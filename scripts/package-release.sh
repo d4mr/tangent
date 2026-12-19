@@ -23,9 +23,10 @@ usage() {
 Usage:
   scripts/package-release.sh \
     --arch arm64|x86_64 \
-    --channel stable|beta|dev \
+    --channel stable|nightly \
     --shipped-version MAJOR.MINOR.PATCH \
     --shipped-build N \
+    --sync-origin https://sync.tangent.place|none \
     --artifact-base-url https://updates.example/releases \
     [--source-root /path/to/tangent]
 
@@ -40,10 +41,14 @@ before the build:
   TANGENT_SPARKLE_FEED_URL          HTTPS appcast URL for this channel
   TANGENT_SPARKLE_PUBLIC_ED_KEY     base64 Ed25519 public key for this channel
 
-The architecture and channel are required because D5 and D6 are open
-decisions. The gateway never guesses them. Universal packaging and
-channel-customized bundle IDs are not enabled by an invocation flag; they need
-their decision and implementation first.
+The architecture and channel are required; the gateway never guesses them.
+Universal packaging is not supported.
+
+Nightly is the same build as Stable under its own identity
+(tangent-chromium/branding/tangent_config.py), so both install side by side.
+
+The sync server is compiled into the app, so it is named here and never taken
+from whatever the shell happens to export. "none" makes an app without sync.
 
   scripts/package-release.sh --self-test
 EOF
@@ -59,6 +64,7 @@ CHANNEL=""
 SHIPPED_VERSION=""
 SHIPPED_BUILD=""
 ARTIFACT_BASE_URL=""
+SYNC_ORIGIN=""
 SOURCE_ROOT="$PIPELINE_ROOT"
 SELF_TEST=0
 
@@ -87,6 +93,11 @@ while [ "$#" -gt 0 ]; do
         --artifact-base-url)
             [ "$#" -ge 2 ] || { usage >&2; exit 2; }
             ARTIFACT_BASE_URL="$2"
+            shift 2
+            ;;
+        --sync-origin)
+            [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+            SYNC_ORIGIN="$2"
             shift 2
             ;;
         --source-root)
@@ -250,24 +261,147 @@ print(f"Verified {checked} signed-DMG version projection(s)")
 PY
 }
 
-verify_stable_profile_identity() {
+channel_identity() {
+    # Prints what a channel's app is, one value a line: bundle identifier, app
+    # name, profile directory, and 1 if Chromium's signer renames the build.
+    # tangent_config.py states it for that signer, and BRANDING states what
+    # was built. Nothing here carries a second copy.
+    python3 - "$1" "$2" <<'PY'
+import sys
+import types
+from pathlib import Path
+
+root, channel = Path(sys.argv[1]), sys.argv[2]
+# The file is written for Chromium's signer. Only its table is read here.
+signing = types.ModuleType("signing")
+chromium_config = types.ModuleType("signing.chromium_config")
+chromium_config.ChromiumCodeSignConfig = object
+model = types.ModuleType("signing.model")
+model.Distribution = dict
+sys.modules.update({"signing": signing, "signing.chromium_config": chromium_config,
+                    "signing.model": model})
+path = root / "tangent-chromium" / "branding" / "tangent_config.py"
+scope = {}
+exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), scope)
+if channel not in scope["CHANNELS"]:
+    raise SystemExit(f"ERROR: {path} has no channel {channel!r}")
+distribution = scope["CHANNELS"][channel]
+branding_path = path.parent / "theme" / "tangent" / "BRANDING"
+branding = dict(line.split("=", 1) for line in branding_path.read_text().splitlines()
+                if "=" in line and not line.startswith("#"))
+renamed = bool(distribution.get("channel_customize"))
+print(branding["MAC_BUNDLE_ID"] + ("." + distribution["channel"] if renamed else ""))
+print(branding["PRODUCT_FULLNAME"]
+      + (" " + distribution["app_name_fragment"] if renamed else ""))
+print(distribution["product_dirname"])
+print(int(renamed))
+PY
+}
+
+prepare_channel_identity() {
+    # Chromium's signer gives a renamed channel its identity when it signs.
+    # The updater is staged before that, and it refuses an app whose bundle
+    # identifier, feed and channel disagree. So the identifier is written
+    # here, and the signer then writes the same value again.
+    python3 - "$1/Contents/Info.plist" "$2" <<'PY'
+import plistlib
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+raw = path.read_bytes()
+fmt = plistlib.FMT_BINARY if raw.startswith(b"bplist") else plistlib.FMT_XML
+info = plistlib.loads(raw)
+info["CFBundleIdentifier"] = sys.argv[2]
+path.write_bytes(plistlib.dumps(info, fmt=fmt, sort_keys=False))
+PY
+}
+
+verify_channel_identity() {
     # Check the actual mounted app after Chromium's signing customizations.
-    # A missing directory would select stock Chromium's profile on macOS.
-    python3 - "$1/Contents/Info.plist" "$2" "$3" <<'PY'
+    # A missing directory would select stock Chromium's profile on macOS, and
+    # a wrong one would open another channel's data.
+    python3 - "$1/Contents/Info.plist" "$2" "$3" "$4" "$5" "$6" <<'PY'
 import plistlib
 import sys
 from pathlib import Path
 
 info = plistlib.loads(Path(sys.argv[1]).read_bytes())
-for key, expected in (("CrProductDirName", "Tangent"),
-                      ("CFBundleIdentifier", "place.tangent.browser")):
+bundle_id, app_name, product_dirname = sys.argv[4:7]
+for key, expected in (("CrProductDirName", product_dirname),
+                      ("CFBundleIdentifier", bundle_id),
+                      ("CFBundleName", app_name),
+                      ("CFBundleExecutable", app_name)):
     if info.get(key) != expected:
-        raise SystemExit(f"ERROR: stable {key} is {info.get(key)!r}, expected {expected!r}")
+        raise SystemExit(f"ERROR: {key} is {info.get(key)!r}, expected {expected!r}")
 branding = dict(line.split("=", 1) for line in Path(sys.argv[2]).read_text().splitlines()
                 if "=" in line and not line.startswith("#"))
 team = branding.get("MAC_TEAM_ID")
 if not team or f"TeamIdentifier={team}" not in sys.argv[3].splitlines():
-    raise SystemExit("ERROR: stable app signature does not match BRANDING.MAC_TEAM_ID")
+    raise SystemExit("ERROR: app signature does not match BRANDING.MAC_TEAM_ID")
+PY
+}
+
+select_sync_origin() {
+    # A release build accepts one server, the constant below, and treats any
+    # other value as no server at all. A typing mistake would therefore ship
+    # an app that says "Sync isn't configured".
+    local source_root="$1"
+    local origin="$2"
+    case "$origin" in
+        none) return 0 ;;
+        "")
+            fail "--sync-origin is required: the sync server is compiled into the app. Name it, or pass 'none' for an app without sync."
+            return 1
+            ;;
+    esac
+    local service
+    service="$(sed -n 's/^pub const SERVICE: &str = "\(.*\)";$/\1/p' \
+        "$source_root/sync/browser/src/lib.rs")"
+    [ -n "$service" ] \
+        || { fail "cannot read the sync server from sync/browser/src/lib.rs"; return 1; }
+    [ "$origin" = "$service" ] \
+        || { fail "--sync-origin '$origin' is not the server a release build accepts ($service). The app would have no sync."; return 1; }
+}
+
+verify_compiled_settings() {
+    # The compiler writes down every environment variable the UI library and
+    # sync read while they were compiled. That record, and not what this
+    # script exported, says what is inside the library.
+    python3 - "$1" "$2" "$3" <<'PY'
+import sys
+from pathlib import Path
+
+deps, build, origin = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+
+def recorded(path):
+    found = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("# env-dep:"):
+            name, separator, value = line[len("# env-dep:"):].partition("=")
+            found[name] = value if separator else None
+    return found
+
+ui = deps / "tangent_ui.d"
+sync = max(deps.glob("tangent_sync_chromium-*.d"), key=lambda p: p.stat().st_mtime,
+           default=None)
+if not ui.is_file() or sync is None:
+    raise SystemExit(f"ERROR: no compiler record of the UI library or sync in {deps}")
+expected = {
+    "TANGENT_BUILD_NUMBER": build,
+    "TANGENT_SYNC_ORIGIN": None if origin == "none" else origin,
+    "TANGENT_LOCAL_LAB": None,
+}
+for path, names in ((ui, expected), (sync, ("TANGENT_BUILD_NUMBER",))):
+    seen = recorded(path)
+    for name in names:
+        if name not in seen:
+            raise SystemExit(f"ERROR: {path.name} does not record {name}; "
+                             "the library no longer reads it, or this check is stale")
+        if seen[name] != expected[name]:
+            raise SystemExit(f"ERROR: {path.name} was compiled with {name}="
+                             f"{seen[name]!r}, expected {expected[name]!r}")
+print(f"Verified what was compiled in: build {build}, sync server {origin}")
 PY
 }
 
@@ -308,12 +442,15 @@ PY
 install_signing_config() {
     local packaging_dir="$1"
     local source_root="$2"
+    local channel="$3"
+    local renamed="$4"
+    local app="$5"
     local signing_dir="$packaging_dir/signing"
     [ -f "$signing_dir/config_factory.py" ] \
         || fail "generated signing/config_factory.py is missing from $packaging_dir"
     cp "$source_root/tangent-chromium/branding/tangent_config.py" \
         "$signing_dir/tangent_config.py"
-    python3 - "$signing_dir/config_factory.py" <<'PY'
+    python3 - "$signing_dir/config_factory.py" <<'PY' || return
 import sys
 from pathlib import Path
 
@@ -332,7 +469,115 @@ if count != 1:
 compile(updated, str(path), "exec")
 path.write_text(updated, encoding="utf-8")
 print("Installed TangentCodeSignConfig into the transaction-local signer")
+
+# Chromium renames a channel the way it renames Chrome Canary, and one line of
+# that assumes Keystone's product key, which only Google Chrome's app has.
+modification = path.parent / "modification.py"
+text = modification.read_text(encoding="utf-8")
+line = "            app_plist[_KS_PRODUCT_ID] += '.' + dist.channel\n"
+if text.count(line) != 1:
+    raise SystemExit(
+        f"ERROR: {modification} expected one Keystone product line, found {text.count(line)}")
+updated = text.replace(line, "            if _KS_PRODUCT_ID in app_plist:\n    " + line)
+compile(updated, str(modification), "exec")
+modification.write_text(updated, encoding="utf-8")
+print("Made the signer's channel renaming independent of Keystone")
 PY
+    if [ "$renamed" -eq 1 ]; then
+        # Chromium's signer replaces a renamed channel's icon with the files
+        # below. Nightly has no art of its own yet, so it carries the icon
+        # this build already has, which is Stable's.
+        cp "$app/Contents/Resources/Assets.car" "$packaging_dir/Assets_$channel.car"
+        cp "$app/Contents/Resources/app.icns" "$packaging_dir/app_$channel.icns"
+    fi
+}
+
+# The window a mounted disk image opens with: the picture behind the icons,
+# where the two icons sit, and the volume's own icon. Chromium's signer dresses
+# a disk image only for Google Chrome, so two places of its transaction-local
+# pipeline.py are changed, each counted. Finder reads the layout from a
+# .DS_Store that names the volume and the app, which differ per channel, so
+# Chromium's generator writes it here and nothing binary is kept for it.
+#
+# The numbers are the layout in
+# tangent-chromium/branding/src/dmg/make-background.swift. The window is the
+# 400 points of picture it shows plus Finder's 28-point title bar.
+install_dmg_window() {
+    local packaging_dir="$1"
+    local source_root="$2"
+    local chromium_src="$3"
+    local app="$4"
+    local app_name="$5"
+    local window="$packaging_dir/tangent_dmg"
+    local picture="$source_root/tangent-chromium/branding/dmg/background.tiff"
+    local generator="$chromium_src/chrome/installer/mac/generate_dsstore.py"
+    [ -f "$picture" ] || { fail "disk image picture missing at $picture"; return 1; }
+    [ -f "$generator" ] || { fail "Chromium's disk image layout generator missing at $generator"; return 1; }
+    mkdir -p "$window" || return 1
+    cp "$picture" "$window/background.tiff" || return 1
+    cp "$app/Contents/Resources/app.icns" "$window/volume.icns" || return 1
+    python3 "$generator" \
+        --volume-name "$app_name" --app-name "$app_name.app" \
+        --background-image /.background/background.tiff \
+        --window-width 640 --window-height 428 --icon-size 128 --text-size 12 \
+        --app-x 176 --app-y 172 --link-x 464 --link-y 172 \
+        "$window/dsstore" || { fail "the disk image layout was not written"; return 1; }
+    python3 - "$packaging_dir/signing/pipeline.py" "$window/dsstore" \
+        "$chromium_src" <<'PY' || return
+import os
+import sys
+from pathlib import Path
+
+pipeline = Path(sys.argv[1])
+dsstore = sys.argv[2]
+chromium_src = sys.argv[3]
+
+# Chromium names the link to /Applications with one space, and its generator
+# places that name. Tangent names the link, so its place is recorded too.
+for part in ("ds_store", "ds_store/src/src", "mac_alias", "mac_alias/src/src"):
+    sys.path.append(os.path.join(chromium_src, "third_party", part))
+from ds_store import DSStore
+
+with DSStore.open(dsstore, "r+") as store:
+    store["Applications"]["Iloc"] = store[" "]["Iloc"]
+
+text = pipeline.read_text(encoding="utf-8")
+link = "    pkg_dmg += ['--symlink', '/Applications:/ ']\n"
+run = "    commands.run_command(pkg_dmg)\n"
+for line, name in ((link, "Applications link"), (run, "pkg-dmg run")):
+    if text.count(line) != 1:
+        raise SystemExit(
+            f"ERROR: {pipeline} expected one {name} line, found {text.count(line)}")
+text = text.replace(link, "    pkg_dmg += ['--symlink', '/Applications:/Applications']\n")
+text = text.replace(run, """    tangent_dmg = os.path.join(packaging_dir, 'tangent_dmg')
+    pkg_dmg += [
+        '--icon', os.path.join(tangent_dmg, 'volume.icns'),
+        '--mkdir', '.background',
+        '--copy',
+            '{}/background.tiff:/.background/background.tiff'.format(tangent_dmg),
+        '--copy', '{}/dsstore:/.DS_Store'.format(tangent_dmg),
+    ]
+""" + run)
+compile(text, str(pipeline), "exec")
+pipeline.write_text(text, encoding="utf-8")
+print("Gave the signer's disk image Tangent's window")
+PY
+}
+
+# The mounted disk image must hold what install_dmg_window asked for, byte for
+# byte. How Finder then draws the window is not something a script can see.
+verify_dmg_window() {
+    local mount="$1"
+    local packaging_dir="$2"
+    local window="$packaging_dir/tangent_dmg"
+    cmp "$window/background.tiff" "$mount/.background/background.tiff" \
+        || { fail "the disk image's picture is not the committed one"; return 1; }
+    cmp "$window/dsstore" "$mount/.DS_Store" \
+        || { fail "the disk image's window layout is not the generated one"; return 1; }
+    cmp "$window/volume.icns" "$mount/.VolumeIcon.icns" \
+        || { fail "the disk image has no volume icon"; return 1; }
+    [ "$(readlink "$mount/Applications")" = "/Applications" ] \
+        || { fail "the disk image has no link named Applications"; return 1; }
 }
 
 verify_w6_layout() {
@@ -429,7 +674,7 @@ select_architecture() {
 
 select_channel() {
     case "$1" in
-        stable) ;;
+        stable|nightly) ;;
         beta|dev)
             fail "channel '$1' is not supported: it has no bundle ID, profile or signing distribution of its own."
             return 1
@@ -530,14 +775,59 @@ verify_publication_notice() {
 
 run_release_test_gate() {
     local root="$1"
+    local channel="${2:-}"
+    if [ "$channel" = "nightly" ]; then
+        "$root/scripts/test-nightly.sh" || return $?
+        return 0
+    fi
     "$root/scripts/test-all.sh" --self-test || return $?
     "$root/scripts/test-all.sh" || return $?
 }
 
+release_test_receipt() {
+    if [ "$1" = "nightly" ]; then
+        echo "scripts/test-nightly.sh passed"
+    else
+        echo "scripts/test-all.sh passed"
+    fi
+}
+
+# Writes the build settings of one release build. scripts/release-args.gn is
+# the shared part. A Nightly adds one line: its compiler warnings are printed
+# and do not stop the build. With mac_deployment_target at 14.0, Chromium and
+# WebRTC call functions that Apple deprecated in macOS 14 (Chromium itself
+# compiles for 13), and those warnings are in code Tangent does not own. The
+# compiled code is the same either way. Stable keeps warnings as errors, and
+# the candidate's receipt names which of the two applied.
+write_release_args() {
+    local source_root="$1" args_file="$2" gn_arch="$3" version="$4" channel="$5"
+    cp "$source_root/scripts/release-args.gn" "$args_file" || return 1
+    printf '\ntarget_cpu = "%s"\ntangent_release_version = "%s"\n' \
+        "$gn_arch" "$version" >>"$args_file" || return 1
+    if [ "$(release_warning_receipt "$channel")" = "printed" ]; then
+        printf 'treat_warnings_as_errors = false\n' >>"$args_file" || return 1
+    fi
+}
+
+release_warning_receipt() {
+    if [ "$1" = "nightly" ]; then
+        echo "printed"
+    else
+        echo "stop the build"
+    fi
+}
+
 check_gateway_preconditions() {
     local root="$1"
-    [ -d "$root/chromium/src" ] \
-        || { fail "Chromium checkout missing at $root/chromium/src"; return 1; }
+    # Every checkout builds in one shared tree (scripts/lib/chromium_tree.py),
+    # which need not be inside this one.
+    local chromium_src="${2:-$root/chromium/src}"
+    [ -d "$chromium_src" ] \
+        || { fail "Chromium checkout missing at $chromium_src"; return 1; }
+    [ -x "$root/scripts/test-nightly.sh" ] \
+        || { fail "Nightly test gateway missing at $root/scripts/test-nightly.sh"; return 1; }
+    [ -f "$root/tangent-chromium/branding/dmg/background.tiff" ] \
+        || { fail "disk image picture missing at $root/tangent-chromium/branding/dmg/background.tiff"; return 1; }
     [ -x "$root/scripts/build-chromium.sh" ] \
         || { fail "build gateway missing at $root/scripts/build-chromium.sh"; return 1; }
     [ -x "$root/scripts/test-all.sh" ] \
@@ -655,6 +945,20 @@ fi
 printf 'test-all called\n' >>"$TANGENT_PACKAGE_SELF_TEST_LOG"
 SH
     chmod +x "$fake_source/scripts/test-all.sh"
+    cat >"$fake_source/scripts/test-nightly.sh" <<'SH'
+#!/bin/bash
+if [ -f "$(dirname "$0")/reject-nightly" ]; then
+    echo "NIGHTLY TESTS REJECTED" >&2
+    exit 42
+fi
+printf 'test-nightly called\n' >>"$TANGENT_PACKAGE_SELF_TEST_LOG"
+SH
+    chmod +x "$fake_source/scripts/test-nightly.sh"
+    mkdir -p "$fake_source/tangent-chromium/branding/dmg"
+    printf 'picture' >"$fake_source/tangent-chromium/branding/dmg/background.tiff"
+    mkdir -p "$fake_source/sync/browser/src"
+    printf '%s\n' 'pub const SERVICE: &str = "https://sync.example";' \
+        >"$fake_source/sync/browser/src/lib.rs"
     touch "$fake_source/tangent-chromium/crash/features.gni"
     touch "$fake_source/scripts/check-branding.py" \
         "$fake_source/scripts/tangent-version.py" \
@@ -758,6 +1062,46 @@ SH
         || fail "self-test: complete-test failure did not reach the gateway"
     rm "$fake_source/scripts/reject-tests"
 
+    : >"$test_gate_log"
+    TANGENT_PACKAGE_SELF_TEST_LOG="$test_gate_log" \
+        run_release_test_gate "$fake_source" nightly
+    printf '%s\n' "test-nightly called" >"$test_root/expected-nightly-gate.log"
+    cmp "$test_root/expected-nightly-gate.log" "$test_gate_log" \
+        || fail "self-test: a Nightly did not run exactly the Nightly test gate"
+    touch "$fake_source/scripts/reject-nightly"
+    if TANGENT_PACKAGE_SELF_TEST_LOG="$test_gate_log" \
+        run_release_test_gate "$fake_source" nightly \
+        2>"$test_root/nightly-gate.err"; then
+        fail "self-test: release gateway accepted a failing Nightly test run"
+        return 1
+    fi
+    grep -F "NIGHTLY TESTS REJECTED" "$test_root/nightly-gate.err" >/dev/null \
+        || fail "self-test: Nightly test failure did not reach the gateway"
+    rm "$fake_source/scripts/reject-nightly"
+    [ "$(release_test_receipt nightly)" = "scripts/test-nightly.sh passed" ] \
+        && [ "$(release_test_receipt stable)" = "scripts/test-all.sh passed" ] \
+        || fail "self-test: the receipt does not name the test gate that ran"
+
+    local args_channel
+    for args_channel in stable nightly; do
+        write_release_args "$fake_source" "$test_root/args-$args_channel.gn" \
+            arm64 1.2.3 "$args_channel" \
+            || fail "self-test: build settings for $args_channel were not written"
+        grep -Fx 'target_cpu = "arm64"' "$test_root/args-$args_channel.gn" >/dev/null \
+            && grep -Fx 'tangent_release_version = "1.2.3"' \
+                "$test_root/args-$args_channel.gn" >/dev/null \
+            || fail "self-test: build settings for $args_channel lack the architecture or version"
+    done
+    if grep -F "treat_warnings_as_errors" "$test_root/args-stable.gn" >/dev/null; then
+        fail "self-test: a Stable build would ignore compiler warnings"
+        return 1
+    fi
+    grep -Fx "treat_warnings_as_errors = false" "$test_root/args-nightly.gn" >/dev/null \
+        || fail "self-test: a Nightly build would still stop at a compiler warning"
+    [ "$(release_warning_receipt stable)" = "stop the build" ] \
+        && [ "$(release_warning_receipt nightly)" = "printed" ] \
+        || fail "self-test: the receipt does not say how warnings were treated"
+
     local authority_paths=(
         "scripts/check-branding.py"
         "scripts/tangent-version.py"
@@ -843,6 +1187,69 @@ SH
     fi
     grep -F "'beta' is not supported" "$test_root/channel.err" >/dev/null \
         || fail "self-test: channel stop did not name beta"
+    select_channel stable
+    select_channel nightly
+
+    select_sync_origin "$fake_source" "https://sync.example"
+    select_sync_origin "$fake_source" "none"
+    local bad_origin
+    for bad_origin in "" "https://sync.exmple" "http://127.0.0.1:53613"; do
+        if select_sync_origin "$fake_source" "$bad_origin" \
+            2>"$test_root/sync-origin.err"; then
+            fail "self-test: sync server '$bad_origin' was accepted"
+            return 1
+        fi
+    done
+    grep -F "would have no sync" "$test_root/sync-origin.err" >/dev/null \
+        || fail "self-test: a wrong sync server did not say what it would ship"
+
+    local deps="$test_root/deps"
+    mkdir -p "$deps"
+    printf '%s\n' "lib: src/lib.rs" "# env-dep:TANGENT_BUILD_NUMBER=2041" \
+        "# env-dep:TANGENT_LOCAL_LAB" \
+        "# env-dep:TANGENT_SYNC_ORIGIN=https://sync.example" >"$deps/tangent_ui.d"
+    printf '%s\n' "lib: src/lib.rs" "# env-dep:TANGENT_BUILD_NUMBER=2041" \
+        >"$deps/tangent_sync_chromium-0123.d"
+    verify_compiled_settings "$deps" 2041 "https://sync.example" >/dev/null
+    local settings_case
+    for settings_case in "2042 https://sync.example" "2041 none" \
+        "2041 https://sync.other"; do
+        # shellcheck disable=SC2086
+        if verify_compiled_settings "$deps" $settings_case \
+            >/dev/null 2>"$test_root/settings.err"; then
+            fail "self-test: compiled settings passed as '$settings_case'"
+            return 1
+        fi
+    done
+    printf '%s\n' "# env-dep:TANGENT_LOCAL_LAB=1" >>"$deps/tangent_ui.d"
+    if verify_compiled_settings "$deps" 2041 "https://sync.example" \
+        >/dev/null 2>"$test_root/settings.err"; then
+        fail "self-test: a library compiled for the lab passed"
+        return 1
+    fi
+    grep -F "TANGENT_LOCAL_LAB" "$test_root/settings.err" >/dev/null \
+        || fail "self-test: the lab setting was not named"
+    printf '%s\n' "lib: src/lib.rs" "# env-dep:TANGENT_BUILD_NUMBER=7" \
+        >"$deps/tangent_sync_chromium-4567.d"
+    touch -t 203001010000 "$deps/tangent_sync_chromium-4567.d"
+    sed -i.bak '/TANGENT_LOCAL_LAB=1/d' "$deps/tangent_ui.d"
+    if verify_compiled_settings "$deps" 2041 "https://sync.example" \
+        >/dev/null 2>"$test_root/settings.err"; then
+        fail "self-test: sync compiled as another build passed"
+        return 1
+    fi
+
+    local identity
+    identity="$(channel_identity "$PIPELINE_ROOT" stable | tr '\n' '|')"
+    [ "$identity" = "place.tangent.browser|Tangent|Tangent|0|" ] \
+        || fail "self-test: Stable's identity is $identity"
+    identity="$(channel_identity "$PIPELINE_ROOT" nightly | tr '\n' '|')"
+    [ "$identity" = "place.tangent.browser.nightly|Tangent Nightly|Tangent Nightly|1|" ] \
+        || fail "self-test: Nightly's identity is $identity"
+    if channel_identity "$PIPELINE_ROOT" beta >/dev/null 2>&1; then
+        fail "self-test: a channel without an identity got one"
+        return 1
+    fi
 
     local fake_repo="$test_root/revision"
     git init -q "$fake_repo"
@@ -950,15 +1357,158 @@ def get_class():
     config_class = ChromiumCodeSignConfig
     return config_class
 PY
-    install_signing_config "$fake_packaging" "$fake_source"
+    printf '%s\n' "def customize(app_plist, dist):" "    if dist:" \
+        "        if dist.channel_customize:" \
+        "            app_plist[_KS_PRODUCT_ID] += '.' + dist.channel" \
+        >"$fake_packaging/signing/modification.py"
+    local fake_built_app="$test_root/built/Tangent.app"
+    mkdir -p "$fake_built_app/Contents/Resources"
+    printf 'art' >"$fake_built_app/Contents/Resources/Assets.car"
+    printf 'icon' >"$fake_built_app/Contents/Resources/app.icns"
+    cp -R "$fake_packaging" "$test_root/packaging-nightly"
+    cp -R "$fake_packaging" "$test_root/packaging-upgraded"
+    install_signing_config "$fake_packaging" "$fake_source" stable 0 \
+        "$fake_built_app"
+    grep -F "if _KS_PRODUCT_ID in app_plist:" \
+        "$fake_packaging/signing/modification.py" >/dev/null \
+        || fail "self-test: the signer still needs Keystone to rename a channel"
+    [ ! -e "$fake_packaging/Assets_stable.car" ] \
+        || fail "self-test: Stable was given a renamed channel's icon"
+    install_signing_config "$test_root/packaging-nightly" "$fake_source" \
+        nightly 1 "$fake_built_app" >/dev/null
+    cmp "$fake_built_app/Contents/Resources/app.icns" \
+        "$test_root/packaging-nightly/app_nightly.icns" \
+        && cmp "$fake_built_app/Contents/Resources/Assets.car" \
+            "$test_root/packaging-nightly/Assets_nightly.car" \
+        || fail "self-test: Nightly did not get the icon its signer asks for"
+    echo "def customize(app_plist, dist): pass" \
+        >"$test_root/packaging-upgraded/signing/modification.py"
+    if install_signing_config "$test_root/packaging-upgraded" "$fake_source" \
+        nightly 1 "$fake_built_app" >/dev/null 2>"$test_root/keystone.err"; then
+        fail "self-test: a signer without the known Keystone line was accepted"
+        return 1
+    fi
+    grep -F "expected one Keystone product line" "$test_root/keystone.err" \
+        >/dev/null || fail "self-test: a changed signer was not named"
     grep -F "SELF_TEST_SOURCE_ROOT_SIGNING_CONFIG" \
         "$fake_packaging/signing/tangent_config.py" >/dev/null \
         || fail "self-test: signer installation ignored --source-root"
+
+    local fake_chromium="$test_root/window-chromium"
+    mkdir -p "$fake_chromium/chrome/installer/mac" \
+        "$fake_chromium/third_party/ds_store" \
+        "$fake_source/tangent-chromium/branding/dmg"
+    printf 'picture' >"$fake_source/tangent-chromium/branding/dmg/background.tiff"
+    cat >"$fake_chromium/chrome/installer/mac/generate_dsstore.py" <<'PY'
+import json, sys
+json.dump({"args": sys.argv[1:-1], " ": {"Iloc": [464, 172]}},
+          open(sys.argv[-1], "w"))
+PY
+    cat >"$fake_chromium/third_party/ds_store/ds_store.py" <<'PY'
+import json
+class DSStore(dict):
+    @classmethod
+    def open(cls, path, mode):
+        store = cls(json.load(open(path)))
+        store.path = path
+        return store
+    def __missing__(self, key):
+        self[key] = {}
+        return self[key]
+    def __enter__(self):
+        return self
+    def __exit__(self, *error):
+        json.dump(self, open(self.path, "w"))
+PY
+    printf '%s\n' "import os" "def _package_dmg(packaging_dir, pkg_dmg, commands):" \
+        "    pkg_dmg += ['--symlink', '/Applications:/ ']" \
+        "    commands.run_command(pkg_dmg)" \
+        >"$fake_packaging/signing/pipeline.py"
+    cp "$fake_packaging/signing/pipeline.py" "$test_root/pipeline.stock"
+    install_dmg_window "$fake_packaging" "$fake_source" "$fake_chromium" \
+        "$fake_built_app" "Tangent Nightly" >/dev/null \
+        || fail "self-test: the disk image window was not installed"
+    python3 - "$fake_packaging" <<'PY' || fail "self-test: the disk image window is not what the layout asks for"
+import json, sys
+from pathlib import Path
+packaging = Path(sys.argv[1])
+store = json.loads((packaging / "tangent_dmg/dsstore").read_text())
+args = store["args"]
+def value(name):
+    return args[args.index(name) + 1]
+assert value("--volume-name") == "Tangent Nightly", args
+assert value("--app-name") == "Tangent Nightly.app", args
+assert value("--background-image") == "/.background/background.tiff", args
+assert store["Applications"]["Iloc"] == [464, 172], store
+assert (packaging / "tangent_dmg/background.tiff").read_text() == "picture"
+assert (packaging / "tangent_dmg/volume.icns").read_text() == "icon"
+calls = []
+class Commands:
+    def run_command(self, command):
+        calls.append(list(command))
+scope = {}
+exec((packaging / "signing/pipeline.py").read_text(), scope)
+scope["_package_dmg"](str(packaging), [], Commands())
+(command,) = calls
+window = str(packaging / "tangent_dmg")
+assert command[:2] == ["--symlink", "/Applications:/Applications"], command
+assert command[2:] == [
+    "--icon", window + "/volume.icns",
+    "--mkdir", ".background",
+    "--copy", window + "/background.tiff:/.background/background.tiff",
+    "--copy", window + "/dsstore:/.DS_Store",
+], command
+PY
+    local fake_mount="$test_root/window-mount"
+    mkdir -p "$fake_mount/.background"
+    cp "$fake_packaging/tangent_dmg/background.tiff" "$fake_mount/.background/background.tiff"
+    cp "$fake_packaging/tangent_dmg/dsstore" "$fake_mount/.DS_Store"
+    cp "$fake_packaging/tangent_dmg/volume.icns" "$fake_mount/.VolumeIcon.icns"
+    ln -s /Applications "$fake_mount/Applications"
+    verify_dmg_window "$fake_mount" "$fake_packaging" \
+        || fail "self-test: a complete disk image window was refused"
+    local window_part
+    for window_part in .background/background.tiff .DS_Store .VolumeIcon.icns Applications; do
+        mv "$fake_mount/$window_part" "$test_root/window-part"
+        if verify_dmg_window "$fake_mount" "$fake_packaging" >/dev/null 2>&1; then
+            fail "self-test: a disk image without $window_part was accepted"
+            return 1
+        fi
+        mv "$test_root/window-part" "$fake_mount/$window_part"
+    done
+    printf 'other' >"$fake_mount/.background/background.tiff"
+    if verify_dmg_window "$fake_mount" "$fake_packaging" >/dev/null 2>&1; then
+        fail "self-test: a disk image with another picture was accepted"
+        return 1
+    fi
+    cp "$test_root/pipeline.stock" "$fake_packaging/signing/pipeline.py"
+    printf '%s\n' "    commands.run_command(pkg_dmg)" >>"$fake_packaging/signing/pipeline.py"
+    if install_dmg_window "$fake_packaging" "$fake_source" "$fake_chromium" \
+        "$fake_built_app" "Tangent" >/dev/null 2>"$test_root/window.err"; then
+        fail "self-test: a signer with a changed disk image step was accepted"
+        return 1
+    fi
+    grep -F "expected one pkg-dmg run line" "$test_root/window.err" >/dev/null \
+        || fail "self-test: a changed disk image step was not named"
+    rm "$fake_source/tangent-chromium/branding/dmg/background.tiff"
+    if install_dmg_window "$fake_packaging" "$fake_source" "$fake_chromium" \
+        "$fake_built_app" "Tangent" >/dev/null 2>&1; then
+        fail "self-test: a disk image without its picture was accepted"
+        return 1
+    fi
+    if check_gateway_preconditions "$fake_source" >/dev/null 2>&1; then
+        fail "self-test: the gateway would build before noticing the missing picture"
+        return 1
+    fi
+    printf 'picture' >"$fake_source/tangent-chromium/branding/dmg/background.tiff"
+    check_gateway_preconditions "$fake_source" \
+        || fail "self-test: the gateway refuses a source tree that has the picture"
     grep -F "TangentCodeSignConfig" \
         "$fake_packaging/signing/config_factory.py" >/dev/null \
         || fail "self-test: signer factory did not select Tangent config"
     if (
         unset TANGENT_RELEASE_VERSION TANGENT_RELEASE_BUNDLE_VERSION
+        export TANGENT_RELEASE_CHANNEL=stable
         PYTHONPATH="$fake_python" python3 -c \
             'from signing.tangent_config import TangentCodeSignConfig; TangentCodeSignConfig()'
     ) 2>"$test_root/config.err"; then
@@ -967,17 +1517,37 @@ PY
     fi
     grep -F "scripts/tangent-version.py" "$test_root/config.err" >/dev/null \
         || fail "self-test: signing config failure did not name version authority"
+    if (
+        unset TANGENT_RELEASE_CHANNEL
+        TANGENT_RELEASE_VERSION=1.2.3 TANGENT_RELEASE_BUNDLE_VERSION=2041 \
+        PYTHONPATH="$fake_python" python3 -c \
+            'from signing.tangent_config import TangentCodeSignConfig; TangentCodeSignConfig()'
+    ) 2>"$test_root/config-channel.err"; then
+        fail "self-test: signing config guessed a channel"
+        return 1
+    fi
+    grep -F "TANGENT_RELEASE_CHANNEL" "$test_root/config-channel.err" >/dev/null \
+        || fail "self-test: signing config failure did not name the channel"
     local signed_name_version
     signed_name_version="$(
         TANGENT_RELEASE_VERSION=1.2.3 \
         TANGENT_RELEASE_BUNDLE_VERSION=2041 \
+        TANGENT_RELEASE_CHANNEL=stable \
         PYTHONPATH="$fake_python" python3 -c \
             'from signing.tangent_config import TangentCodeSignConfig
 config = TangentCodeSignConfig()
 dist, = config.distributions
 assert dist.product_dirname == "Tangent"
+assert not getattr(dist, "channel_customize", False)
 print(config.version)'
     )"
+    TANGENT_RELEASE_VERSION=1.2.3 TANGENT_RELEASE_BUNDLE_VERSION=2041 \
+        TANGENT_RELEASE_CHANNEL=nightly PYTHONPATH="$fake_python" python3 -c \
+        'from signing.tangent_config import TangentCodeSignConfig
+dist, = TangentCodeSignConfig().distributions
+assert (dist.channel, dist.app_name_fragment, dist.product_dirname,
+        dist.channel_customize) == ("nightly", "Nightly", "Tangent Nightly", True)' \
+        || fail "self-test: signing config does not rename Nightly"
     [ "$signed_name_version" = "1.2.3" ] \
         || fail "self-test: signing config did not project supplied Tangent version"
 
@@ -1010,29 +1580,57 @@ import plistlib
 import sys
 from pathlib import Path
 
-stable = {"CFBundleIdentifier": "place.tangent.browser", "CrProductDirName": "Tangent"}
+stable = {"CFBundleIdentifier": "place.tangent.browser", "CrProductDirName": "Tangent",
+          "CFBundleName": "Tangent", "CFBundleExecutable": "Tangent"}
+nightly = {"CFBundleIdentifier": "place.tangent.browser.nightly",
+           "CrProductDirName": "Tangent Nightly", "CFBundleName": "Tangent Nightly",
+           "CFBundleExecutable": "Tangent Nightly"}
 for name, info in (
     ("stable", stable),
-    ("implicit", {"CFBundleIdentifier": stable["CFBundleIdentifier"]}),
+    ("nightly", nightly),
+    ("implicit", {key: value for key, value in stable.items() if key != "CrProductDirName"}),
     ("renamed", dict(stable, CrProductDirName="Tangent 2")),
     ("foreign", dict(stable, CFBundleIdentifier="org.chromium.Chromium")),
+    ("halfway", dict(nightly, CFBundleExecutable="Tangent")),
+    ("shared", dict(nightly, CrProductDirName="Tangent")),
 ):
     contents = Path(sys.argv[1]) / name / "Contents"
     contents.mkdir(parents=True)
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
 PY
-    verify_stable_profile_identity "$test_root/stable" "$branding" "$signature"
+    verify_channel_identity "$test_root/stable" "$branding" "$signature" \
+        place.tangent.browser Tangent Tangent
+    verify_channel_identity "$test_root/nightly" "$branding" "$signature" \
+        place.tangent.browser.nightly "Tangent Nightly" "Tangent Nightly"
     local invalid_profile
-    for invalid_profile in implicit renamed foreign; do
-        if verify_stable_profile_identity "$test_root/$invalid_profile" "$branding" "$signature" 2>/dev/null; then
-            fail "self-test: accepted $invalid_profile profile identity"
+    for invalid_profile in implicit renamed foreign nightly; do
+        if verify_channel_identity "$test_root/$invalid_profile" "$branding" \
+            "$signature" place.tangent.browser Tangent Tangent 2>/dev/null; then
+            fail "self-test: accepted $invalid_profile as Stable"
             return 1
         fi
     done
-    if verify_stable_profile_identity "$test_root/stable" "$branding" "TeamIdentifier=WRONG" 2>/dev/null; then
+    for invalid_profile in halfway shared stable; do
+        if verify_channel_identity "$test_root/$invalid_profile" "$branding" \
+            "$signature" place.tangent.browser.nightly "Tangent Nightly" \
+            "Tangent Nightly" 2>/dev/null; then
+            fail "self-test: accepted $invalid_profile as Nightly"
+            return 1
+        fi
+    done
+    if verify_channel_identity "$test_root/stable" "$branding" \
+        "TeamIdentifier=WRONG" place.tangent.browser Tangent Tangent 2>/dev/null; then
         fail "self-test: accepted an unexpected signing team"
         return 1
     fi
+    prepare_channel_identity "$test_root/stable" place.tangent.browser.nightly
+    python3 - "$test_root/stable/Contents/Info.plist" <<'PY'
+import plistlib
+import sys
+info = plistlib.loads(open(sys.argv[1], "rb").read())
+assert info["CFBundleIdentifier"] == "place.tangent.browser.nightly", info
+assert info["CrProductDirName"] == "Tangent", info
+PY
 
     local fake_dmg="$test_root/Tangent-1.2.3-arm64.dmg"
     printf 'test dmg bytes' >"$fake_dmg"
@@ -1092,7 +1690,10 @@ PY
     echo "  - a missing or malformed shipped build fails closed, and the version gate receives it"
     echo "  - signer refuses a missing version and projects the supplied value"
     echo "  - both bundle version fields are stamped from supplied authority values"
-    echo "  - stable profile directory, bundle identifier and signing team are checked"
+    echo "  - each channel's profile directory, bundle identifier, name and signing team are checked"
+    echo "  - a Nightly runs the Nightly test gate, and its failure blocks a candidate"
+    echo "  - Nightly is renamed by a signer that no longer needs Keystone, and gets its icon"
+    echo "  - only the release sync server or 'none' is accepted, and the compiler's record must agree"
     echo "  - candidate manifests pass only with an increasing shipped-version comparator"
     echo "  - every local candidate is marked NOT PUBLISHED with external steps"
     cleanup_self_test
@@ -1108,6 +1709,11 @@ select_architecture "$ARCH"
 select_channel "$CHANNEL"
 require_shipped_version "$SHIPPED_VERSION"
 require_shipped_build "$SHIPPED_BUILD"
+select_sync_origin "$SOURCE_ROOT" "$SYNC_ORIGIN"
+# Both are compiled into the UI library. Only the choice made on the
+# command line may reach it, never what the shell happened to export. A lab
+# server is not part of a release.
+unset TANGENT_LOCAL_LAB TANGENT_SYNC_ORIGIN
 
 HOST_ARCH="$(uname -m)"
 if [ "$ARCH" = "arm64" ] && [ "$HOST_ARCH" != "arm64" ]; then
@@ -1131,7 +1737,10 @@ case "$ARTIFACT_BASE_URL" in
         ;;
 esac
 
-check_gateway_preconditions "$SOURCE_ROOT"
+# shellcheck source=scripts/lib/chromium-tree.sh
+source "$SOURCE_ROOT/scripts/lib/chromium-tree.sh"
+tangent_chromium_tree "$SOURCE_ROOT"
+check_gateway_preconditions "$SOURCE_ROOT" "$CHROMIUM_SRC"
 
 # Sparkle is opt-in and all-or-nothing; a half-configured updater never ships.
 STAGE_SPARKLE="$SOURCE_ROOT/tangent-chromium/packaging/stage-sparkle.py"
@@ -1158,6 +1767,15 @@ VERSION="$(python3 "$SOURCE_ROOT/scripts/tangent-version.py")"
 BUNDLE_VERSION="$(
     python3 "$SOURCE_ROOT/scripts/tangent-version.py" --bundle-version
 )"
+{
+    IFS= read -r CHANNEL_BUNDLE_ID || true
+    IFS= read -r CHANNEL_APP_NAME || true
+    IFS= read -r CHANNEL_PRODUCT_DIRNAME || true
+    IFS= read -r CHANNEL_RENAMED || true
+} < <(channel_identity "$SOURCE_ROOT" "$CHANNEL")
+[ -n "${CHANNEL_RENAMED:-}" ] \
+    || { fail "tangent_config.py does not say what the $CHANNEL app is"; exit 1; }
+echo "Channel $CHANNEL: $CHANNEL_APP_NAME.app, $CHANNEL_BUNDLE_ID, profile directory '$CHANNEL_PRODUCT_DIRNAME'"
 
 echo "==> Gate: committed source authority"
 require_clean_revision "$SOURCE_ROOT" "source tree"
@@ -1168,17 +1786,17 @@ fi
 echo "==> Gate: captured Chromium wiring"
 python3 "$SOURCE_ROOT/scripts/check-wiring-complete.py"
 
-if pgrep -f "$SOURCE_ROOT/chromium/src/out/.*/.*\\.app/Contents/MacOS/" \
+if pgrep -f "$CHROMIUM_SRC/out/.*/.*\\.app/Contents/MacOS/" \
     >/dev/null 2>&1; then
     fail "a Tangent/Chromium process from this source tree is running. Rebuilding or re-signing the UI dylib it has mapped would crash it (SIGBUS)."
     exit 1
 fi
 
 echo "==> Gate: complete repository test pyramid"
-run_release_test_gate "$SOURCE_ROOT"
+run_release_test_gate "$SOURCE_ROOT" "$CHANNEL"
 
 OUT_REL="out/TangentRelease-$GN_ARCH"
-OUT_DIR="$SOURCE_ROOT/chromium/src/$OUT_REL"
+OUT_DIR="$CHROMIUM_SRC/$OUT_REL"
 ARGS_FILE="$OUT_DIR/args.gn"
 APP_NAME="Tangent.app"
 PACKAGING_NAME="Tangent Packaging"
@@ -1190,9 +1808,7 @@ CANDIDATE_DIR="$CANDIDATE_ROOT/$CHANNEL/$VERSION-$BUNDLE_VERSION/$ARCH"
 [ ! -e "$CANDIDATE_DIR" ] \
     || { fail "immutable release candidate already exists: $CANDIDATE_DIR"; exit 1; }
 mkdir -p "$OUT_DIR" "$CANDIDATE_ROOT"
-cp "$SOURCE_ROOT/scripts/release-args.gn" "$ARGS_FILE"
-printf '\ntarget_cpu = "%s"\ntangent_release_version = "%s"\n' \
-    "$GN_ARCH" "$VERSION" >>"$ARGS_FILE"
+write_release_args "$SOURCE_ROOT" "$ARGS_FILE" "$GN_ARCH" "$VERSION" "$CHANNEL"
 
 TRANSACTION_DIR="$(mktemp -d "$CANDIDATE_ROOT/.incomplete.XXXXXX")"
 PRIVATE_INPUT_ROOT="$(mktemp -d "$TASK_TMP_ROOT/tangent-release-input.XXXXXX")"
@@ -1244,6 +1860,11 @@ echo "==> Build: Rust snapshot then Chromium official bundle (W6 gateway)"
 # release output directory; it does not create a second Rust build path.
 # The browser itself knows its build only from this. Sync reads everything
 # again after an update, and two Nightlies of one version differ only here.
+# The tests above ran without a sync server compiled in. The release gets the
+# one named on the command line.
+if [ "$SYNC_ORIGIN" != "none" ]; then
+    export TANGENT_SYNC_ORIGIN="$SYNC_ORIGIN"
+fi
 TANGENT_BUILD_DIR="$OUT_REL" TANGENT_BUILD_NUMBER="$BUNDLE_VERSION" \
     "$SOURCE_ROOT/scripts/build-chromium.sh" \
     chrome chrome/installer/mac
@@ -1259,6 +1880,8 @@ fi
     || { fail "Chromium build produced no $OUT_DIR/$APP_NAME"; exit 1; }
 [ -d "$OUT_DIR/$PACKAGING_NAME" ] \
     || { fail "Chromium build produced no $OUT_DIR/$PACKAGING_NAME"; exit 1; }
+verify_compiled_settings "$SOURCE_ROOT/tangent-ui/target/release/deps" \
+    "$BUNDLE_VERSION" "$SYNC_ORIGIN"
 
 # The reusable build output is never a release artifact. Keep an unmistakable
 # marker inside it; only the transaction-local copy has the marker removed.
@@ -1275,6 +1898,9 @@ SIGNED_DIR="$TRANSACTION_DIR"
 ditto "$OUT_DIR/$APP_NAME" "$INPUT_DIR/$APP_NAME"
 ditto "$OUT_DIR/$PACKAGING_NAME" "$INPUT_DIR/$PACKAGING_NAME"
 rm -f -- "$INPUT_DIR/$APP_NAME/Contents/Resources/THIS_IS_NOT_A_RELEASE.txt"
+if [ "$CHANNEL_RENAMED" -eq 1 ]; then
+    prepare_channel_identity "$INPUT_DIR/$APP_NAME" "$CHANNEL_BUNDLE_ID"
+fi
 if [ "$SPARKLE_ENABLED" -eq 1 ]; then
     python3 "$STAGE_SPARKLE" stage \
         --framework "$TANGENT_SPARKLE_FRAMEWORK" \
@@ -1291,13 +1917,17 @@ if [ "$SPARKLE_ENABLED" -eq 1 ]; then
 else
     python3 "$STAGE_SPARKLE" verify --app "$INPUT_DIR/$APP_NAME" --expect-absent
 fi
-install_signing_config "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT"
+install_signing_config "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT" \
+    "$CHANNEL" "$CHANNEL_RENAMED" "$INPUT_DIR/$APP_NAME"
 verify_w6_layout "$INPUT_DIR/$APP_NAME" "$INPUT_DIR/$PACKAGING_NAME"
+install_dmg_window "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT" "$CHROMIUM_SRC" \
+    "$INPUT_DIR/$APP_NAME" "$CHANNEL_APP_NAME"
 
 echo "==> Sign: Developer ID (D1 gate)"
 require_signing_authority "$SOURCE_ROOT"
 export TANGENT_RELEASE_VERSION="$VERSION"
 export TANGENT_RELEASE_BUNDLE_VERSION="$BUNDLE_VERSION"
+export TANGENT_RELEASE_CHANNEL="$CHANNEL"
 if [ "$SPARKLE_ENABLED" -eq 1 ]; then
     # Inside out: Sparkle's nested code is sealed before Chromium's signer
     # signs the outer app, which seals the framework as-is.
@@ -1335,6 +1965,8 @@ done < <(find "$DMG_MOUNT" -maxdepth 1 -type d -name '*.app' -print0)
 [ "${#OUTER_APPS[@]}" -eq 1 ] \
     || { fail "expected one outer app in DMG; found ${#OUTER_APPS[@]}"; exit 1; }
 OUTER_APP="${OUTER_APPS[0]}"
+[ "$(basename "$OUTER_APP")" = "$CHANNEL_APP_NAME.app" ] \
+    || { fail "the DMG holds $(basename "$OUTER_APP"), expected $CHANNEL_APP_NAME.app"; exit 1; }
 verify_bundle_versions "$OUTER_APP" "$VERSION" "$BUNDLE_VERSION"
 verify_bundle_architecture "$OUTER_APP" "$ARCH"
 
@@ -1348,8 +1980,9 @@ for app in "${SIGNED_APPS[@]}"; do
     codesign --verify --deep --strict --verbose=2 "$app"
 done
 SIGNATURE="$(codesign -dv --verbose=4 "$OUTER_APP" 2>&1)"
-verify_stable_profile_identity "$OUTER_APP" \
-    "$SOURCE_ROOT/tangent-chromium/branding/theme/tangent/BRANDING" "$SIGNATURE"
+verify_channel_identity "$OUTER_APP" \
+    "$SOURCE_ROOT/tangent-chromium/branding/theme/tangent/BRANDING" "$SIGNATURE" \
+    "$CHANNEL_BUNDLE_ID" "$CHANNEL_APP_NAME" "$CHANNEL_PRODUCT_DIRNAME"
 xcrun stapler validate "$OUTER_APP"
 spctl --assess --type execute --verbose "$OUTER_APP"
 
@@ -1365,6 +1998,7 @@ if [ "$SPARKLE_ENABLED" -eq 1 ]; then
 else
     python3 "$STAGE_SPARKLE" verify --app "$OUTER_APP" --expect-absent
 fi
+verify_dmg_window "$DMG_MOUNT" "$INPUT_DIR/$PACKAGING_NAME"
 
 cleanup_dmg_mount
 
@@ -1377,7 +2011,9 @@ validate_candidate_manifest \
 
 python3 - "$SIGNED_DIR/RELEASE_RECEIPT.json" "$VERSION" "$BUNDLE_VERSION" \
     "$ARCH" "$CHANNEL" "$SHIPPED_VERSION" "$SHIPPED_BUILD" "$SOURCE_ROOT" \
-    "$PIPELINE_ROOT" "$SPARKLE_ENABLED" <<'PY'
+    "$PIPELINE_ROOT" "$SPARKLE_ENABLED" "$CHANNEL_BUNDLE_ID" "$SYNC_ORIGIN" \
+    "$(release_test_receipt "$CHANNEL")" \
+    "$(release_warning_receipt "$CHANNEL")" <<'PY'
 import json
 import subprocess
 import sys
@@ -1394,6 +2030,10 @@ path = Path(sys.argv[1])
     source_root,
     pipeline_root,
     sparkle_enabled,
+    bundle_id,
+    sync_origin,
+    test_receipt,
+    compiler_warnings,
 ) = sys.argv[2:]
 def commit(root):
     return subprocess.run(
@@ -1405,10 +2045,13 @@ path.write_text(json.dumps({
     "cf_bundle_version": bundle_version,
     "arch": arch,
     "channel": channel,
+    "bundle_id": bundle_id,
+    "sync_origin": None if sync_origin == "none" else sync_origin,
     "last_shipped_version": shipped_version,
     "last_shipped_build": int(shipped_build),
     "state": "locally_verified_candidate_not_published",
-    "test_receipt": "scripts/test-all.sh passed",
+    "test_receipt": test_receipt,
+    "compiler_warnings": compiler_warnings,
     "source_commit": commit(source_root),
     "pipeline_commit": commit(pipeline_root),
     "sparkle_enabled": sparkle_enabled == "1",
@@ -1428,7 +2071,7 @@ mv "$TRANSACTION_DIR" "$CANDIDATE_DIR"
 TRANSACTION_DIR=""
 trap - EXIT INT TERM
 
-echo "CANDIDATE READY: Tangent $VERSION (CFBundleVersion $BUNDLE_VERSION)"
+echo "CANDIDATE READY: $CHANNEL_APP_NAME $VERSION (CFBundleVersion $BUNDLE_VERSION)"
 echo "NOT PUBLISHED: no artifact upload or R2 channel write was performed."
 echo "Candidate directory: $CANDIDATE_DIR"
 echo "Required external transition: $CANDIDATE_DIR/PUBLICATION_REQUIRED.txt"

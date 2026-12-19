@@ -44,10 +44,15 @@ use_system_xcode = true
 proprietary_codecs = true
 ffmpeg_branding = "Chrome"
 
-# Branding. All three are declare_args, so no Chromium source is patched.
-# The directories are symlinked in by scripts/link-tangent.sh.
+# Branding, the same two settings as the dev build. Both are declare_args, so
+# no Chromium source is patched. The directories are symlinked in by
+# scripts/link-tangent.sh.
+#
+# branding_path_product stays at Chromium's default. It selects the string
+# files (chrome/app/<product>_strings.grd and two more), and Tangent's product
+# strings are the wired edits of chromium_strings.grd. Setting it to "tangent"
+# asks for files that nothing provides, and the build stops before compiling.
 branding_path_component = "tangent"
-branding_path_product = "tangent"
 branding_file_path = "//chrome/app/theme/tangent/BRANDING"
 
 # The Crashpad handler knows the reviewed collection endpoint, but stock
@@ -64,3 +69,8 @@ tangent_crash_reporting_enabled = false
 #
 # Both are macOS 27 beta SDK workarounds carried by the dev config. A release
 # build must not silently ignore compiler warnings.
+#
+# mac_deployment_target at 14.0 turns calls that Apple deprecated in macOS 14 into warnings, inside
+# Chromium and WebRTC, which compile for 13. package-release.sh adds
+# treat_warnings_as_errors = false for a Nightly only and says so in the
+# receipt. Stable compiles from this file as it is. See docs/releases.md.
