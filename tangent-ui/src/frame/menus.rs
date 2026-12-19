@@ -345,7 +345,10 @@ impl BrowserFrame {
                 self.run_command(command);
             }
             SitePress::Extension(id) => self.run_extension_action(id, None),
-            SitePress::ExtensionMenu(id) => self.leave_site_menu(HostEvent::ExtensionContextRequested { id }),
+            // Keep the site menu open while the native context menu tracks:
+            // Pin/Unpin updates in place, and commands that leave the menu
+            // (Options, Manage, Remove) end the host's site controls session.
+            SitePress::ExtensionMenu(id) => self.emit(HostEvent::ExtensionContextRequested { id }),
             SitePress::Pin(id) => self.emit(HostEvent::ExtensionPinToggled { id }),
             SitePress::AddExtensions => self.leave_site_menu(HostEvent::Navigate { target: "new_tab", input: WEB_STORE.into() }),
             SitePress::Manage => self.leave_site_menu(HostEvent::ExtensionsManage),

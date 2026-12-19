@@ -118,6 +118,32 @@ fn a_session_the_host_ends_closes_the_menu_opened_on_it() {
     assert!(frame.site_menu.is_open());
 }
 
+#[test]
+fn right_clicking_an_extension_keeps_the_site_menu_open() {
+    let (mut frame, state) = mount(|_| {});
+    frame.toggle_site_menu();
+    state.borrow_mut().site_controls = Some(facts(frame.site_menu.generation));
+    take_events();
+
+    frame.site_menu_from_chrome(SitePress::ExtensionMenu("ublock".into()));
+    let events = take_events();
+    assert!(
+        events.iter().any(|e| e == r#"{"type":"extension_context_requested","id":"ublock"}"#),
+        "{events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| e.contains(r#""type":"transient_ui_closed""#)),
+        "opening the extension context menu must not dismiss the site menu: {events:?}"
+    );
+    assert!(frame.site_menu.is_open());
+
+    // Choosing a leaving command (Options, Manage, Remove) ends the host session.
+    state.borrow_mut().site_controls_ended += 1;
+    frame.advance_unseen();
+    assert!(!frame.site_menu.is_open());
+    assert!(take_events().iter().any(|e| e.contains(r#""type":"transient_ui_closed""#)));
+}
+
 // --- The WebKit tab's rows ---
 
 fn webkit_facts(generation: u64) -> SiteControls {

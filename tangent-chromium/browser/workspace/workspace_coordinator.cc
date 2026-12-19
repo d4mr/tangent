@@ -2665,6 +2665,7 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
     MarkViewportNativeVerified(viewport_id);
     MarkViewportNativeVerified(loser.id);
     ActivateDisplayedTabIfFocused(viewport_id);
+    presentation_backend_->Focus(viewport_id);
     PublishIfChanged();
     finish(TabSelectionOutcome::kSelected);
     return;
@@ -2686,6 +2687,9 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
                      /*require_target=*/true,
                      TabsDisplayedByOtherViewports(viewport_id, profile_key)),
       {}, {}, "tab selection");
+  if (selected) {
+    presentation_backend_->Focus(viewport_id);
+  }
   PublishIfChanged();
   finish(selected ? TabSelectionOutcome::kSelected
                   : TabSelectionOutcome::kPresentationFailed);
@@ -2788,6 +2792,9 @@ void WorkspaceCoordinator::ReduceCreateSplit(
           base::Unretained(this), viewport_id, host, profile_key, prior,
           excluded),
       "split-create");
+  if (created) {
+    presentation_backend_->Focus(viewport_id);
+  }
   PublishIfChanged();
   presentation_backend_->EndModelMutationSuppression();
   finish(created ? TabSelectionOutcome::kSelected
@@ -2849,6 +2856,9 @@ bool WorkspaceCoordinator::CloseDisplayedSplit(const ViewportId &viewport_id,
       // every valid Peek parked.
       base::BindOnce([](const PresentationReplaceResult &) { return false; }),
       "split-close");
+  if (closed) {
+    presentation_backend_->Focus(viewport_id);
+  }
   PublishIfChanged();
   presentation_backend_->EndModelMutationSuppression();
   return closed;
@@ -2957,6 +2967,9 @@ void WorkspaceCoordinator::ReduceSwapSplit(ViewportId viewport_id,
           base::Unretained(&*presentation_backend_), viewport_id, split.host,
           split.profile_key, split.split, excluded),
       "split-swap");
+  if (swapped) {
+    presentation_backend_->Focus(viewport_id);
+  }
   PublishIfChanged();
   presentation_backend_->EndModelMutationSuppression();
   finish(swapped ? TabSelectionOutcome::kSelected
@@ -3016,6 +3029,9 @@ void WorkspaceCoordinator::ReduceOpenUrlInSplit(ViewportId viewport_id,
           base::Unretained(&*presentation_backend_), viewport_id, host,
           profile_key, anchor_tab, excluded),
       "split-open-url");
+  if (opened) {
+    presentation_backend_->Focus(viewport_id);
+  }
   PublishIfChanged();
   presentation_backend_->EndModelMutationSuppression();
   finish(opened ? TabSelectionOutcome::kSelected
@@ -3103,6 +3119,9 @@ void WorkspaceCoordinator::ReduceReplaceSplitPane(
                        base::Unretained(&*presentation_backend_), viewport_id,
                        split.host, split.profile_key, split.split),
         "split-insert-pane");
+    if (inserted) {
+      presentation_backend_->Focus(viewport_id);
+    }
     PublishIfChanged();
     presentation_backend_->EndModelMutationSuppression();
     finish(inserted ? TabSelectionOutcome::kSelected
@@ -3142,6 +3161,9 @@ void WorkspaceCoordinator::ReduceReplaceSplitPane(
           base::Unretained(&*presentation_backend_), viewport_id, split.host,
           split.profile_key, split.split, pane, excluded),
       "split-replace-pane");
+  if (replaced) {
+    presentation_backend_->Focus(viewport_id);
+  }
   PublishIfChanged();
   presentation_backend_->EndModelMutationSuppression();
   finish(replaced ? TabSelectionOutcome::kSelected
@@ -3205,6 +3227,9 @@ void WorkspaceCoordinator::ReduceOpenUrlReplacingOtherPane(
           base::Unretained(&*presentation_backend_), viewport_id, split.host,
           split.profile_key, split.split, pane, excluded),
       "split-open-url-other-pane");
+  if (opened) {
+    presentation_backend_->Focus(viewport_id);
+  }
   PublishIfChanged();
   presentation_backend_->EndModelMutationSuppression();
   finish(opened ? TabSelectionOutcome::kSelected
@@ -3280,6 +3305,9 @@ void WorkspaceCoordinator::ReducePresentSavedSplit(
           },
           base::Unretained(this), viewport_id, host, profile_key, prior),
       "saved-split-present");
+  if (presented) {
+    presentation_backend_->Focus(viewport_id);
+  }
   PublishIfChanged();
   presentation_backend_->EndModelMutationSuppression();
   finish(presented ? TabSelectionOutcome::kSelected
@@ -3438,6 +3466,9 @@ void WorkspaceCoordinator::ReduceSwitchContentEngine(
           },
           std::move(effect), std::move(unchanged)),
       {}, {}, "content engine switch");
+  if (switched) {
+    presentation_backend_->Focus(viewport_id);
+  }
   PublishIfChanged();
   finish(switched ? RefreshOutcome::kRefreshed
                   : RefreshOutcome::kPresentationFailed);
@@ -4849,6 +4880,9 @@ void WorkspaceCoordinator::ReduceDismissPeek(PeekCommandTarget command,
     finish(PeekCommandOutcome::kInvalidRequest);
     return;
   }
+  if (placement) {
+    presentation_backend_->Focus(placement->viewport_id);
+  }
   PublishIfChanged();
   if (!peek_backend_->Retire(record)) {
     VLOG(1) << "tangent-diag: dismissed peek host retirement failed";
@@ -4989,6 +5023,7 @@ void WorkspaceCoordinator::ReducePromotePeek(PeekCommandTarget command,
   peek_backend_->RetirePromotedHost(*receipt);
   favorite_backend_->EndProjectionSuppression(command.profile_key);
   ActivateDisplayedTabIfFocused(command.source_viewport_id);
+  presentation_backend_->Focus(command.source_viewport_id);
   finish(PeekCommandOutcome::kCommitted);
 }
 

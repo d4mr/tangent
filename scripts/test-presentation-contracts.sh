@@ -13,6 +13,7 @@ tests=(
     TangentOwnedSurfacesTest.BrowserWindowsRespectDisplayMode
     TangentOwnedSurfacesTest.MenuOutranksStaleDragZones
     TangentOwnedSurfacesTest.DownloadMenuReturnsTheFirstMoveAndClickToThePage
+    TangentWindowConfirmTest.ExtensionContextMenuKeepsSiteControlsOnPinAndEndsOnRemove
     TangentOwnedSurfacesTest.DownloadsLeavesPageInteractiveAndEdgeResizable
     TangentOwnedSurfacesTest.ExtensionSidePanelDividerFollowsNativeDrag
     TangentOwnedSurfacesTest.ExtensionSidePanelSlideKeepsSplitPagesAligned
@@ -31,6 +32,7 @@ tests=(
     TangentWorkspacePresentationTest.PipMuteTracksOnlyThePresentedPlayer
     TangentWorkspacePresentationTest.SidebarMuteTargetsVideoWithoutMutingTabOrOtherAudio
     TangentWorkspacePresentationTest.ReturningToWindowKeepsSpaceOnTheDisplayedPage
+    TangentWorkspacePresentationTest.SwitchingFavoritesKeepsSpaceOnTheDisplayedPage
     TangentWorkspacePresentationTest.AWindowThatLostItsTabClearsItsUrlBar
     TangentRestoreBrowserTest.RestoresFourPanesWithoutDividingAnotherSplit
     TangentRestoreBrowserTest.SavedSplitsRestoreEveryPaneInOrder

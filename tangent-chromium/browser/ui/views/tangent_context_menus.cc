@@ -1661,6 +1661,7 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       content::WebContents* contents = view_->EffectiveActiveWebContents();
       if (extension && contents && contents->GetBrowserContext() == profile &&
           extensions::OptionsPageInfo::HasOptionsPage(extension)) {
+        view_->EndSiteControlsSession();
         extensions::ExtensionTabUtil::OpenOptionsPageFromWebContents(extension,
                                                                      contents);
       }
@@ -1670,6 +1671,7 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       Profile* profile = menu_target_extension_profile_.get();
       Browser* owner = view_->EffectiveCommandBrowser();
       if (profile && owner && owner->GetProfile() == profile) {
+        view_->EndSiteControlsSession();
         chrome::ShowExtensions(owner, menu_target_extension_id_);
       }
       return;
@@ -1677,6 +1679,7 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
     case kExtensionMenuRemove: {
       const extensions::Extension* extension = menu_extension();
       if (extension && view_->GetWidget()) {
+        view_->EndSiteControlsSession();
         TangentExtensionUninstallHelper::Begin(
             menu_target_extension_profile_.get(),
             view_->GetWidget()->GetNativeWindow(), extension);

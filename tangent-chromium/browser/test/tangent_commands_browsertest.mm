@@ -108,6 +108,131 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ExpectSystemInvariants();
 }
 
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SwitchingFavoritesKeepsSpaceOnTheDisplayedPage) {
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* space_host = AddBoundSpace(space);
+  ASSERT_TRUE(space_host);
+  const auto today_tab = AddTab(space_host, true);
+  const auto fav_youtube = AddTab(space_host, false);
+  const auto fav_other = AddTab(space_host, false);
+  SelectSpace(space);
+
+  auto* bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_TRUE(bridge);
+  ASSERT_TRUE(bridge->ready());
+  const base::Uuid space_uuid = base::Uuid::ParseLowercase(space);
+  const auto promote_favorite = [&](const std::string& tab_id,
+                                    const char* url,
+                                    const std::u16string& title) {
+    const base::Uuid tab_uuid = base::Uuid::ParseLowercase(tab_id);
+    const std::optional<base::Uuid> saved_id = bridge->AddRow(
+        space_uuid, "Test space", GURL(url), title, std::nullopt, tab_uuid);
+    ASSERT_TRUE(saved_id);
+    base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+    service_->SetFavorite(SavedTarget(space, saved_id->AsLowercaseString()),
+                          tab_id, /*favorite=*/true, favorited.GetCallback());
+    ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+  };
+  ASSERT_NO_FATAL_FAILURE(
+      promote_favorite(fav_youtube, "https://youtube.example/", u"YouTube"));
+  ASSERT_NO_FATAL_FAILURE(
+      promote_favorite(fav_other, "https://other.example/", u"Other"));
+
+  const auto install_counter = [](content::WebContents* page) {
+    ASSERT_TRUE(page);
+    ASSERT_TRUE(content::WaitForLoadStop(page));
+    ASSERT_TRUE(content::ExecJs(page, R"(
+      window.spaces = 0;
+      document.addEventListener('keydown', e => {
+        if (e.code === 'Space') ++window.spaces;
+      });
+    )"));
+  };
+
+  SelectTab(fav_youtube);
+  auto* youtube_page = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_NO_FATAL_FAILURE(install_counter(youtube_page));
+
+  SelectTab(fav_other);
+  auto* other_page = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_NO_FATAL_FAILURE(install_counter(other_page));
+
+  NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  NSView* youtube_renderer =
+      youtube_page->GetContentNativeView().GetNativeNSView();
+  NSView* other_renderer = other_page->GetContentNativeView().GetNativeNSView();
+  const auto press_space = [&](content::WebContents* target) {
+    for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+      [window sendEvent:[NSEvent keyEventWithType:type
+                                         location:NSZeroPoint
+                                    modifierFlags:0
+                                        timestamp:NSProcessInfo.processInfo.systemUptime
+                                     windowNumber:window.windowNumber
+                                          context:nil
+                                       characters:@" "
+                      charactersIgnoringModifiers:@" "
+                                        isARepeat:NO
+                                          keyCode:kVK_Space]];
+    }
+    content::RunUntilInputProcessed(
+        target->GetPrimaryMainFrame()->GetRenderWidgetHost());
+  };
+
+  // Start on YouTube, then simulate clicking another favorite icon in the
+  // sidebar (which moves AppKit's first responder to the window content view)
+  // and clicking back to YouTube. Spacebar must work without clicking the page.
+  SelectTab(fav_youtube);
+  ASSERT_EQ(window.firstResponder, youtube_renderer);
+  press_space(youtube_page);
+  EXPECT_EQ(true, content::EvalJs(youtube_page, "document.hasFocus()"));
+  EXPECT_EQ(1, content::EvalJs(youtube_page, "window.spaces"));
+
+  [window makeFirstResponder:window.contentView];
+  SelectTab(fav_other);
+  ASSERT_EQ(window.firstResponder, other_renderer);
+  press_space(other_page);
+  EXPECT_EQ(true, content::EvalJs(other_page, "document.hasFocus()"));
+  EXPECT_EQ(1, content::EvalJs(other_page, "window.spaces"));
+
+  [window makeFirstResponder:window.contentView];
+  SelectTab(fav_youtube);
+  ASSERT_EQ(window.firstResponder, youtube_renderer);
+  press_space(youtube_page);
+  EXPECT_EQ(true, content::EvalJs(youtube_page, "document.hasFocus()"));
+  EXPECT_EQ(2, content::EvalJs(youtube_page, "window.spaces"));
+
+  // Leaving a favorite for a Today tab and returning keeps Spacebar live too.
+  [window makeFirstResponder:window.contentView];
+  SelectTab(today_tab);
+  auto* today_page = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_TRUE(today_page);
+  EXPECT_EQ(window.firstResponder,
+            today_page->GetContentNativeView().GetNativeNSView());
+
+  [window makeFirstResponder:window.contentView];
+  SelectTab(fav_youtube);
+  ASSERT_EQ(window.firstResponder, youtube_renderer);
+  press_space(youtube_page);
+  EXPECT_EQ(true, content::EvalJs(youtube_page, "document.hasFocus()"));
+  EXPECT_EQ(3, content::EvalJs(youtube_page, "window.spaces"));
+
+  // An active chrome keyboard claim (e.g. command palette or inline rename)
+  // keeps keyboard focus across a tab switch until the claim is released.
+  view_->OnGpuiEvent(R"({"type":"keyboard_claim_changed","claimed":true})");
+  SelectTab(fav_other);
+  EXPECT_NE(window.firstResponder, other_renderer);
+  view_->OnGpuiEvent(R"({"type":"keyboard_claim_changed","claimed":false})");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return window.firstResponder == other_renderer;
+  }));
+  press_space(other_page);
+  EXPECT_EQ(true, content::EvalJs(other_page, "document.hasFocus()"));
+  EXPECT_EQ(2, content::EvalJs(other_page, "window.spaces"));
+  ExpectSystemInvariants();
+}
+
 // AppKit's key bindings say which edit a key makes. BridgedContentView sends a
 // key along that only views::Textfield understands, such as Ctrl-Shift-Backspace
 // for Cmd-Backspace. The command bar's field has to make the edit instead.
