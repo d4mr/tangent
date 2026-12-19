@@ -145,6 +145,14 @@ enum SettingsSection {
     About,
 }
 
+/// A replacement shell starts in the same section. Only the navigation
+/// value crosses windows. The new controls bind to their own host.
+pub(crate) fn carry_section(from: &Ui, to: &mut Ui) -> bool {
+    let section = *from.models().read::<SettingsSection>();
+    to.provide(section);
+    *to.models().read::<SettingsSection>() == section
+}
+
 impl SettingsSection {
     /// The rail's quiet groups, in order.
     const GROUPS: [(&'static str, &'static [Self]); 3] = [
@@ -1511,7 +1519,7 @@ fn flat_tag_pill(label: &str, dark: bool) -> El {
         .decorative()
 }
 
-fn autofill_link(craft: &Craft, section: State<SettingsSection>) -> El {
+fn autofill_link(craft: &Craft, section: ModelHandle<SettingsSection>) -> El {
     surface_card(craft, ph::PASSWORDS, "Passwords & Autofill", "Saved passwords, addresses and payment methods.",
         move |act| section.set(act, SettingsSection::Autofill))
 }
@@ -1574,7 +1582,7 @@ fn autofill_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -
     )
 }
 
-fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, section: State<SettingsSection>) -> El {
+fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, section: ModelHandle<SettingsSection>) -> El {
     let craft = page_craft(cx.theme());
     let c = craft;
 
@@ -3306,7 +3314,7 @@ fn proxy_url_row(
         .child(controls)
 }
 
-fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, section: State<SettingsSection>) -> El {
+fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, section: ModelHandle<SettingsSection>) -> El {
     let craft = page_craft(cx.theme());
     let dark = craft.dark;
     let bs = &model.browser_settings;
@@ -3754,7 +3762,7 @@ fn rail_head(cx: &Cx, plan: &Plan, has_top_bar: bool) -> El {
     if has_top_bar { head } else { head.window_drag() }
 }
 
-fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: SettingsSection, section: State<SettingsSection>) -> El {
+fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: SettingsSection, section: ModelHandle<SettingsSection>) -> El {
     let c = *craft;
     let compact = plan.compact;
     let item = |which: SettingsSection| {
@@ -3853,8 +3861,8 @@ pub(super) fn page_radii(has_top_bar: bool) -> [f32; 4] {
 pub(crate) fn element(cx: &mut Cx, model: &SettingsModel, host: &Rc<Host>, window_w: f32, window_h: f32) -> El {
     let craft = page_craft(cx.theme());
     let plan = Plan::of(model.island, window_w, window_h);
-    let section = cx.component("settings", |cx| cx.state("section", || SettingsSection::General));
-    let active = section.get(cx);
+    let section = cx.model::<SettingsSection>();
+    let active = *section.read(cx);
 
     // Each section scrolls from its own top; the header draws its rule only
     // while content has gone under it.
@@ -4100,6 +4108,19 @@ mod tests {
     /// Whether the tree holds an element labelled `label`, in view or not.
     fn labelled(ui: &Ui, label: &str) -> bool {
         ui.tree_json().to_string().contains(&format!("\"{label}\""))
+    }
+
+    #[test]
+    fn replacement_keeps_profiles_without_changing_the_source() {
+        let (mut old, _) = page(PALETTES[0].spec(Appearance::Dark), model());
+        let (mut new, _) = page(PALETTES[0].spec(Appearance::Dark), model());
+        open(&mut old, SettingsSection::Profiles);
+        assert!(carry_section(&old, &mut new));
+        new.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 90);
+        assert!(new.rect_of_key("settings-new-profile").is_some());
+        open(&mut new, SettingsSection::General);
+        assert!(new.rect_of_key("settings-new-profile").is_none());
+        assert!(old.rect_of_key("settings-new-profile").is_some());
     }
 
     const SECTIONS: [SettingsSection; 10] = [

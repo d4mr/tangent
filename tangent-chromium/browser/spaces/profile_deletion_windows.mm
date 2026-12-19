@@ -15,6 +15,8 @@
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/exclusive_access/exclusive_access_manager.h"
+#include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "tangent/browser/session/tangent_window_tag_controller.h"
 #include "tangent/browser/tabs/display_context.h"
@@ -156,9 +158,18 @@ class ProfileDeletionWindows {
   };
 
   bool Prepare(TangentBrowserView* old, Profile* target) {
+    // A fullscreen controller owns the page's exclusive access. A new
+    // NSWindow cannot inherit it or another desktop's Space membership.
+    auto* fullscreen =
+        ExclusiveAccessManager::From(old->browser())->fullscreen_controller();
+    NSWindow* before = Native(old);
     if (GetBrowserWindowCreationStatusForProfile(*target) !=
             BrowserWindowInterface::CreationStatus::kOk ||
-        (Native(old).styleMask & NSWindowStyleMaskFullScreen)) {
+        fullscreen->IsWindowFullscreenForTabOrPending() ||
+        fullscreen->IsFullscreenForBrowser() || old->IsFullscreen() ||
+        (before.styleMask & NSWindowStyleMaskFullScreen) ||
+        (before.visible && !before.miniaturized && !before.onActiveSpace) ||
+        before.tabGroup.windows.count > 1) {
       return false;
     }
     Pair& pair =
@@ -187,7 +198,9 @@ class ProfileDeletionWindows {
         next->viewport_id().empty() || shell->GetProfile() != target) {
       return false;
     }
-    if (!Live(pair.old.get())) {
+    if (!Live(pair.old.get()) ||
+        !CarrySettingsSectionGpuiMac(pair.old->gpui_handle(),
+                                     next->gpui_handle())) {
       return false;
     }
     if (const auto& bounds = pair.old->peek_presentation().bounds()) {

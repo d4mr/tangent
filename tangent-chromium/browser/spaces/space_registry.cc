@@ -829,8 +829,14 @@ void SpaceRegistry::MoveNextSpaceForDeletion() {
 
 void SpaceRegistry::OnSpaceMovedForDeletion(
     workspace::RebindSpaceProfileResult result) {
+  // A degraded rebind is committed, but it cannot authorize deletion.
+  // Stop here without retrying an already committed binding.
   if (result.status != workspace::Status::kOk ||
-      !result.profile_binding_committed) {
+      !result.profile_binding_committed ||
+      result.outcome != workspace::RebindOutcome::kCommitted ||
+      std::ranges::any_of(result.affected_viewports, [](const auto& receipt) {
+        return !receipt.native_verified;
+      })) {
     return RefuseProfileDeletion(ProfileDeletionRefusal::kSpaceCouldNotMove);
   }
   MoveNextSpaceForDeletion();

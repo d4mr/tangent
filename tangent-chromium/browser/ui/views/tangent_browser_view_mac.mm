@@ -1679,6 +1679,12 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
   return reinterpret_cast<uintptr_t>(handle);
 }
 
+bool CarrySettingsSectionGpuiMac(uintptr_t original, uintptr_t replacement) {
+  return original && replacement &&
+         g_api.window_carry_settings_section(reinterpret_cast<void*>(original),
+                                             reinterpret_cast<void*>(replacement));
+}
+
 void DestroyGpuiBridgeMac(uintptr_t handle) {
   if (!handle) {
     return;

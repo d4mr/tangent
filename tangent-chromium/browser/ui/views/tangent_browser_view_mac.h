@@ -117,6 +117,7 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
                             views::View* gpui_host);
 
 void DestroyGpuiBridgeMac(uintptr_t handle);
+bool CarrySettingsSectionGpuiMac(uintptr_t original, uintptr_t replacement);
 
 // Occlude/hide the native traffic lights behind the sliding page island's left
 // edge (`clip_right_x`, in window points). Each button stays uncovered to the

@@ -34,6 +34,33 @@ bool WindowShown(TangentBrowserView* view) {
   return window.visible && window.alphaValue == 1;
 }
 
+// A cold profile load can run any number of previously scheduled refreshes.
+// Inject only after the final candidate exists, before the synchronous replay.
+class FailShellReplay : public BrowserCollectionObserver {
+ public:
+  explicit FailShellReplay(int candidates) : remaining_(candidates) {
+    observation_.Observe(GlobalBrowserCollection::GetInstance());
+  }
+
+  void OnBrowserCreated(BrowserWindowInterface* shell) override {
+    if (shell->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+        IsInternalBrowser(shell)) {
+      return;
+    }
+    if (--remaining_ == 0) {
+      observation_.Reset();
+      TangentWorkspaceService::GetInstance()->FailNextReplaceForTesting();
+    }
+  }
+
+  bool armed() const { return remaining_ == 0; }
+
+ private:
+  int remaining_;
+  base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
+      observation_{this};
+};
+
 void DeleteProfileAt(const base::FilePath& path) {
   g_browser_process->profile_manager()
       ->GetDeleteProfileHelper()
@@ -111,6 +138,128 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeleteProfileKeepsFormSelectionAndPlayingVideo) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  auto* doomed = CreateProfile(u"Shell only");
+  ASSERT_TRUE(doomed);
+  const auto path = doomed->GetPath();
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const auto tab =
+      AddTab(host, true, embedded_test_server()->GetURL("/empty.html"));
+  auto* moving = ProfileWindow(CreateBrowser(doomed));
+  ASSERT_TRUE(moving);
+  const auto id = moving->viewport_id();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(id, space, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  auto* page = service_->DisplayedContents(id);
+  ASSERT_TRUE(page && content::WaitForLoadStop(page));
+  auto* widget = moving->GetWidget();
+  auto bounds = widget->GetWindowBoundsInScreen();
+  bounds.Inset(46);
+  widget->SetBounds(bounds);
+  widget->Activate();
+  ASSERT_TRUE(base::test::RunUntil([&] { return widget->IsActive(); }));
+  ASSERT_TRUE(content::ExecJs(page, R"JS(
+    window.draft = document.body.appendChild(document.createElement('input'));
+    draft.focus();
+    document.execCommand('insertText', false, 'unsent text');
+    draft.setSelectionRange(1, 6);
+    window.player = document.body.appendChild(document.createElement('video'));
+    player.loop = player.muted = true;
+    player.src = '/media/bigbuck.webm';
+    player.play().then(() => true);
+  )JS"));
+  ASSERT_EQ(true, content::EvalJs(page, R"JS(
+    document.activeElement === draft && draft.value === 'unsent text' &&
+    draft.selectionStart === 1 && draft.selectionEnd === 6 && !player.paused
+  )JS"));
+  const auto frame = WindowFrame(moving);
+  DeleteProfileAt(path);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return IsProfileDirectoryMarkedForDeletion(path); }));
+  auto* replacement =
+      DisplayContextRegistry::GetInstance()->ViewportBrowserById(id);
+  ASSERT_TRUE(replacement);
+  auto* after = ProfileWindow(replacement);
+  ASSERT_TRUE(after);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return WindowShown(after) && after->GetWidget()->IsActive(); }));
+  EXPECT_TRUE(NSEqualRects(WindowFrame(after), frame));
+  EXPECT_EQ(service_->DisplayedTabId(id), tab);
+  ASSERT_EQ(service_->DisplayedContents(id), page);
+  EXPECT_EQ(true, content::EvalJs(page, R"JS(
+    document.activeElement === draft && draft.value === 'unsent text' &&
+    draft.selectionStart === 1 && draft.selectionEnd === 6 && !player.paused
+  )JS"));
+  EXPECT_EQ(true, content::EvalJs(page, R"JS(
+    new Promise(resolve => {
+      const before = player.currentTime;
+      player.addEventListener('timeupdate', () =>
+        resolve(!player.paused && player.currentTime !== before), {once: true});
+    })
+  )JS"));
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeleteProfileRefusesToBreakFullscreen) {
+  auto* doomed = CreateProfile(u"Fullscreen shell");
+  ASSERT_TRUE(doomed);
+  const auto path = doomed->GetPath();
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const auto tab = AddTab(host, true, GURL("data:text/html,<body>Player"));
+  auto* moving = ProfileWindow(CreateBrowser(doomed));
+  ASSERT_TRUE(moving);
+  const auto id = moving->viewport_id();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(id, space, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  auto* page = service_->DisplayedContents(id);
+  ASSERT_TRUE(page && content::WaitForLoadStop(page));
+  auto* controller =
+      ExclusiveAccessManager::From(moving->browser())->fullscreen_controller();
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting hint(
+      "SubtleNotificationView");
+  ASSERT_TRUE(content::ExecJs(page, "document.body.requestFullscreen()"));
+  base::test::TestFuture<void> entered;
+  controller->RunOrDeferUntilTransitionIsComplete(entered.GetCallback());
+  ASSERT_TRUE(entered.Wait());
+  ASSERT_TRUE(page->IsFullscreen());
+  const auto frame = WindowFrame(moving);
+  std::optional<ProfileDeletionRefusal> refusal;
+  SetProfileDeletionRefusedPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](const std::string& key, ProfileDeletionRefusal why) {
+        if (key == path.BaseName().value()) {
+          refusal = why;
+        }
+      }));
+  DeleteProfileAt(path);
+  const bool settled = base::test::RunUntil([&] {
+    return refusal.has_value() || IsProfileDirectoryMarkedForDeletion(path);
+  });
+  SetProfileDeletionRefusedPushCallbackForTesting({});
+  ASSERT_TRUE(settled);
+  ASSERT_EQ(refusal, ProfileDeletionRefusal::kWindowCouldNotMove);
+  EXPECT_FALSE(IsProfileDirectoryMarkedForDeletion(path));
+  EXPECT_EQ(service_->DisplayedTabId(id), tab);
+  EXPECT_EQ(service_->DisplayedContents(id), page);
+  EXPECT_TRUE(NSEqualRects(WindowFrame(moving), frame));
+  EXPECT_TRUE(moving->IsFullscreen());
+  EXPECT_TRUE(page->IsFullscreen());
+  EXPECT_EQ(controller->exclusive_access_tab(), page);
+  ASSERT_TRUE(content::ExecJs(page, "document.exitFullscreen()"));
+  base::test::TestFuture<void> exited;
+  controller->RunOrDeferUntilTransitionIsComplete(exited.GetCallback());
+  ASSERT_TRUE(exited.Wait());
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        DeleteProfileRollsBackWindowsBeforeMovingSpaces) {
   auto* doomed = CreateProfile(u"Keep");
   ASSERT_TRUE(doomed);
@@ -141,12 +290,15 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
           refusal = why;
         }
       }));
-  service_->FailNextReplaceForTesting();
+  FailShellReplay fail(/*candidates=*/2);
   DeleteProfileAt(path);
-  const bool refused =
-      base::test::RunUntil([&] { return refusal.has_value(); });
+  const bool settled = base::test::RunUntil([&] {
+    return refusal.has_value() || IsProfileDirectoryMarkedForDeletion(path);
+  });
   SetProfileDeletionRefusedPushCallbackForTesting({});
-  ASSERT_TRUE(refused);
+  ASSERT_TRUE(settled);
+  ASSERT_TRUE(fail.armed());
+  ASSERT_TRUE(refusal.has_value());
   EXPECT_EQ(refusal, ProfileDeletionRefusal::kWindowCouldNotMove);
   base::RunLoop().RunUntilIdle();
   EXPECT_FALSE(IsProfileDirectoryMarkedForDeletion(path));
@@ -187,12 +339,15 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
           refusal = why;
         }
       }));
-  service_->FailNextReplaceForTesting();
+  FailShellReplay fail(/*candidates=*/1);
   DeleteProfileAt(path);
-  const bool refused =
-      base::test::RunUntil([&] { return refusal.has_value(); });
+  const bool settled = base::test::RunUntil([&] {
+    return refusal.has_value() || IsProfileDirectoryMarkedForDeletion(path);
+  });
   SetProfileDeletionRefusedPushCallbackForTesting({});
-  ASSERT_TRUE(refused);
+  ASSERT_TRUE(settled);
+  ASSERT_TRUE(fail.armed());
+  ASSERT_TRUE(refusal.has_value());
   EXPECT_EQ(refusal, ProfileDeletionRefusal::kWindowCouldNotMove);
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return manager->GetNumberOfProfiles() == 1u; }));

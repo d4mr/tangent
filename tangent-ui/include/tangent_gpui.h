@@ -736,6 +736,9 @@ typedef void (*TangentFrameWakeCallback)(void* context);
 
 /* Drive one chrome frame and report its result. */
 TangentFrameTickResult tangent_gpui_window_on_frame_ex(void* window);
+/* Prepare the selected Settings section on a replacement shell. */
+bool tangent_gpui_window_carry_settings_section(void* original,
+                                                 void* replacement);
 /* The host window's on-screen fact (occluded or minimized = false). While
  * false the host sends no frames; an owed present is held until shown. */
 void tangent_gpui_window_set_visible(void* window, bool visible);
@@ -1669,6 +1672,7 @@ const void* tangent_gpui_observed_api(void);
   X(agent_indicators) \
   X(window_set_chrome_keyboard) \
   X(window_on_frame_ex) \
+  X(window_carry_settings_section) \
   X(window_set_visible) \
   X(window_set_wake_callback) \
   X(window_set_page_engine) \

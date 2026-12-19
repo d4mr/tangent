@@ -2908,6 +2908,38 @@ pub unsafe extern "C" fn tangent_gpui_window_on_frame_ex(handle: *mut c_void) ->
     )
 }
 
+/// Prepare the new shell's Settings page without moving host callbacks,
+/// input ownership or controls. A busy or stale window refuses the swap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_carry_settings_section(
+    original: *mut c_void,
+    replacement: *mut c_void,
+) -> bool {
+    ffi_guard(
+        "tangent_gpui_window_carry_settings_section",
+        || false,
+        || {
+            let (Some(old), Some(new)) = (window_from(original), window_from(replacement)) else {
+                return false;
+            };
+            let showing_settings = match old.state.try_borrow() {
+                Ok(state) => state.tangent_settings_pane().is_some(),
+                Err(_) => return false,
+            };
+            if !showing_settings {
+                return true;
+            }
+            let (Some(old), Some(new)) = (old.secant_overlay(), new.secant_overlay()) else {
+                return false;
+            };
+            let (Ok(old), Ok(mut new)) = (old.try_borrow(), new.try_borrow_mut()) else {
+                return false;
+            };
+            frame::secant_settings::carry_section(old.read_ui(), new.root().ui())
+        },
+    )
+}
+
 /// Host window's on-screen state changed (occluded, minimized, shown).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_visible(handle: *mut c_void, visible: bool) {
