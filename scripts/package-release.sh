@@ -439,12 +439,35 @@ print(f"Verified app and Tangent dylib architecture: {expected}")
 PY
 }
 
+# Chromium builds the base icon. The signer customizes both the outer app
+# and the Alerts helper later, after the DMG window has been prepared.
+channel_icon_dir() {
+    local source_root="$1" channel="$2" renamed="$3"
+    local mac="$source_root/tangent-chromium/branding/theme/tangent/mac"
+    if [ "$renamed" -eq 1 ]; then
+        mac="$mac/$channel"
+    fi
+    printf '%s\n' "$mac"
+}
+
+verify_app_icons() {
+    local app="$1" icons="$2"
+    local alerts="$app/Contents/Frameworks/Tangent Framework.framework/Helpers/Tangent Helper (Alerts).app"
+    local bundle name
+    for bundle in "$app" "$alerts"; do
+        for name in app.icns Assets.car; do
+            cmp "$icons/$name" "$bundle/Contents/Resources/$name" \
+                || { fail "wrong channel artwork in $bundle ($name)"; return 1; }
+        done
+    done
+}
+
 install_signing_config() {
     local packaging_dir="$1"
     local source_root="$2"
     local channel="$3"
     local renamed="$4"
-    local app="$5"
+    local icons="$5"
     local signing_dir="$packaging_dir/signing"
     [ -f "$signing_dir/config_factory.py" ] \
         || fail "generated signing/config_factory.py is missing from $packaging_dir"
@@ -484,11 +507,8 @@ modification.write_text(updated, encoding="utf-8")
 print("Made the signer's channel renaming independent of Keystone")
 PY
     if [ "$renamed" -eq 1 ]; then
-        # Chromium's signer replaces a renamed channel's icon with the files
-        # below. Nightly has no art of its own yet, so it carries the icon
-        # this build already has, which is Stable's.
-        cp "$app/Contents/Resources/Assets.car" "$packaging_dir/Assets_$channel.car"
-        cp "$app/Contents/Resources/app.icns" "$packaging_dir/app_$channel.icns"
+        cp "$icons/Assets.car" "$packaging_dir/Assets_$channel.car" || return 1
+        cp "$icons/app.icns" "$packaging_dir/app_$channel.icns" || return 1
     fi
 }
 
@@ -506,7 +526,7 @@ install_dmg_window() {
     local packaging_dir="$1"
     local source_root="$2"
     local chromium_src="$3"
-    local app="$4"
+    local icons="$4"
     local app_name="$5"
     local window="$packaging_dir/tangent_dmg"
     local picture="$source_root/tangent-chromium/branding/dmg/background.tiff"
@@ -515,7 +535,7 @@ install_dmg_window() {
     [ -f "$generator" ] || { fail "Chromium's disk image layout generator missing at $generator"; return 1; }
     mkdir -p "$window" || return 1
     cp "$picture" "$window/background.tiff" || return 1
-    cp "$app/Contents/Resources/app.icns" "$window/volume.icns" || return 1
+    cp "$icons/app.icns" "$window/volume.icns" || return 1
     python3 "$generator" \
         --volume-name "$app_name" --app-name "$app_name.app" \
         --background-image /.background/background.tiff \
@@ -1405,30 +1425,53 @@ PY
         "        if dist.channel_customize:" \
         "            app_plist[_KS_PRODUCT_ID] += '.' + dist.channel" \
         >"$fake_packaging/signing/modification.py"
-    local fake_built_app="$test_root/built/Tangent.app"
-    mkdir -p "$fake_built_app/Contents/Resources"
-    printf 'art' >"$fake_built_app/Contents/Resources/Assets.car"
-    printf 'icon' >"$fake_built_app/Contents/Resources/app.icns"
+    local stable_icons nightly_icons
+    stable_icons="$(channel_icon_dir "$fake_source" stable 0)"
+    nightly_icons="$(channel_icon_dir "$fake_source" nightly 1)"
+    local fake_mac="$fake_source/tangent-chromium/branding/theme/tangent/mac"
+    mkdir -p "$fake_mac/nightly"
+    printf 'art' >"$fake_mac/Assets.car"
+    printf 'icon' >"$fake_mac/app.icns"
+    printf 'night sky' >"$fake_mac/nightly/Assets.car"
+    printf 'crescent' >"$fake_mac/nightly/app.icns"
     cp -R "$fake_packaging" "$test_root/packaging-nightly"
     cp -R "$fake_packaging" "$test_root/packaging-upgraded"
     install_signing_config "$fake_packaging" "$fake_source" stable 0 \
-        "$fake_built_app"
+        "$stable_icons"
     grep -F "if _KS_PRODUCT_ID in app_plist:" \
         "$fake_packaging/signing/modification.py" >/dev/null \
         || fail "self-test: the signer still needs Keystone to rename a channel"
     [ ! -e "$fake_packaging/Assets_stable.car" ] \
         || fail "self-test: Stable was given a renamed channel's icon"
     install_signing_config "$test_root/packaging-nightly" "$fake_source" \
-        nightly 1 "$fake_built_app" >/dev/null
-    cmp "$fake_built_app/Contents/Resources/app.icns" \
+        nightly 1 "$nightly_icons" >/dev/null
+    cmp "$fake_mac/nightly/app.icns" \
         "$test_root/packaging-nightly/app_nightly.icns" \
-        && cmp "$fake_built_app/Contents/Resources/Assets.car" \
+        && cmp "$fake_mac/nightly/Assets.car" \
             "$test_root/packaging-nightly/Assets_nightly.car" \
         || fail "self-test: Nightly did not get the icon its signer asks for"
+    local fake_app="$test_root/Tangent Nightly.app"
+    local fake_alerts="$fake_app/Contents/Frameworks/Tangent Framework.framework/Helpers/Tangent Helper (Alerts).app"
+    local bundle name
+    for bundle in "$fake_app" "$fake_alerts"; do
+        mkdir -p "$bundle/Contents/Resources"
+        cp "$fake_mac/nightly/"* "$bundle/Contents/Resources/"
+    done
+    verify_app_icons "$fake_app" "$nightly_icons" || return 1
+    for bundle in "$fake_app" "$fake_alerts"; do
+        for name in app.icns Assets.car; do
+            cp "$stable_icons/$name" "$bundle/Contents/Resources/$name"
+            if verify_app_icons "$fake_app" "$nightly_icons" >/dev/null 2>&1; then
+                fail "self-test: Stable's $name in $bundle was accepted for Nightly"
+                return 1
+            fi
+            cp "$nightly_icons/$name" "$bundle/Contents/Resources/$name"
+        done
+    done
     echo "def customize(app_plist, dist): pass" \
         >"$test_root/packaging-upgraded/signing/modification.py"
     if install_signing_config "$test_root/packaging-upgraded" "$fake_source" \
-        nightly 1 "$fake_built_app" >/dev/null 2>"$test_root/keystone.err"; then
+        nightly 1 "$nightly_icons" >/dev/null 2>"$test_root/keystone.err"; then
         fail "self-test: a signer without the known Keystone line was accepted"
         return 1
     fi
@@ -1470,7 +1513,7 @@ PY
         >"$fake_packaging/signing/pipeline.py"
     cp "$fake_packaging/signing/pipeline.py" "$test_root/pipeline.stock"
     install_dmg_window "$fake_packaging" "$fake_source" "$fake_chromium" \
-        "$fake_built_app" "Tangent Nightly" >/dev/null \
+        "$nightly_icons" "Tangent Nightly" >/dev/null \
         || fail "self-test: the disk image window was not installed"
     python3 - "$fake_packaging" <<'PY' || fail "self-test: the disk image window is not what the layout asks for"
 import json, sys
@@ -1485,7 +1528,7 @@ assert value("--app-name") == "Tangent Nightly.app", args
 assert value("--background-image") == "/.background/background.tiff", args
 assert store["Applications"]["Iloc"] == [464, 172], store
 assert (packaging / "tangent_dmg/background.tiff").read_text() == "picture"
-assert (packaging / "tangent_dmg/volume.icns").read_text() == "icon"
+assert (packaging / "tangent_dmg/volume.icns").read_text() == "crescent"
 calls = []
 class Commands:
     def run_command(self, command):
@@ -1528,7 +1571,7 @@ PY
     cp "$test_root/pipeline.stock" "$fake_packaging/signing/pipeline.py"
     printf '%s\n' "    commands.run_command(pkg_dmg)" >>"$fake_packaging/signing/pipeline.py"
     if install_dmg_window "$fake_packaging" "$fake_source" "$fake_chromium" \
-        "$fake_built_app" "Tangent" >/dev/null 2>"$test_root/window.err"; then
+        "$stable_icons" "Tangent" >/dev/null 2>"$test_root/window.err"; then
         fail "self-test: a signer with a changed disk image step was accepted"
         return 1
     fi
@@ -1536,7 +1579,7 @@ PY
         || fail "self-test: a changed disk image step was not named"
     rm "$fake_source/tangent-chromium/branding/dmg/background.tiff"
     if install_dmg_window "$fake_packaging" "$fake_source" "$fake_chromium" \
-        "$fake_built_app" "Tangent" >/dev/null 2>&1; then
+        "$stable_icons" "Tangent" >/dev/null 2>&1; then
         fail "self-test: a disk image without its picture was accepted"
         return 1
     fi
@@ -2039,11 +2082,12 @@ if [ "$SPARKLE_ENABLED" -eq 1 ]; then
 else
     python3 "$STAGE_SPARKLE" verify --app "$INPUT_DIR/$APP_NAME" --expect-absent
 fi
+CHANNEL_ICONS="$(channel_icon_dir "$SOURCE_ROOT" "$CHANNEL" "$CHANNEL_RENAMED")"
 install_signing_config "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT" \
-    "$CHANNEL" "$CHANNEL_RENAMED" "$INPUT_DIR/$APP_NAME"
+    "$CHANNEL" "$CHANNEL_RENAMED" "$CHANNEL_ICONS"
 verify_w6_layout "$INPUT_DIR/$APP_NAME" "$INPUT_DIR/$PACKAGING_NAME"
 install_dmg_window "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT" "$CHROMIUM_SRC" \
-    "$INPUT_DIR/$APP_NAME" "$CHANNEL_APP_NAME"
+    "$CHANNEL_ICONS" "$CHANNEL_APP_NAME"
 install_dmg_cleaner "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT"
 
 echo "==> Sign: Developer ID (D1 gate)"
@@ -2092,6 +2136,7 @@ OUTER_APP="${OUTER_APPS[0]}"
     || { fail "the DMG holds $(basename "$OUTER_APP"), expected $CHANNEL_APP_NAME.app"; exit 1; }
 verify_bundle_versions "$OUTER_APP" "$VERSION" "$BUNDLE_VERSION"
 verify_bundle_architecture "$OUTER_APP" "$ARCH"
+verify_app_icons "$OUTER_APP" "$CHANNEL_ICONS"
 
 SIGNED_APPS=()
 while IFS= read -r -d '' app; do

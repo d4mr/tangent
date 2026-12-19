@@ -2,6 +2,7 @@
 """Generate Tangent's macOS branding asset set from one source image.
 
     ./scripts/make-icons.py tangent-chromium/branding/src/app.png
+    ./scripts/make-icons.py --nightly              # only the Nightly macOS icon
     ./scripts/make-icons.py --placeholder          # synthesize obvious stand-ins
 
 Chromium keys every branded asset off `branding_path_component` and expects the
@@ -69,11 +70,13 @@ def wordmarks():
 
 
 def expected_files() -> list[Path]:
-    """Every file the Chromium build will look for in our branding component."""
+    """Files consumed by the Chromium build and channel packaging."""
     out = [
         THEME / "tangent" / "BRANDING",
         THEME / "tangent" / "mac" / "app.icns",
         THEME / "tangent" / "mac" / "Assets.car",
+        THEME / "tangent" / "mac" / "nightly" / "app.icns",
+        THEME / "tangent" / "mac" / "nightly" / "Assets.car",
         THEME / "tangent" / "product_logo.svg",
         THEME / "tangent" / "product_logo_animation.svg",
         THEME / "tangent" / "product_logo_22_mono.png",
@@ -249,7 +252,29 @@ class Rasterizer:
 ICON_COMPOSER = BRANDING / "src" / "icon-composer" / "tangent.icon"
 
 
-def build_mac_icon(mac_dir: Path, work: Path) -> None:
+def add_nightly_layers(document: Path) -> None:
+    """Keep the painted sky, letterform and materials of the source icon."""
+    path = document / "icon.json"
+    icon = json.loads(path.read_text())
+    foreground, background = icon["groups"]
+    dot, mark = foreground["layers"]
+    (sky,) = background["layers"]
+    if [layer["image-name"] for layer in (dot, mark, sky)] != [
+        "3-dot.svg", "2-mark.svg", "0-sky.png"
+    ]:
+        fail("the Tangent layers changed, review the Nightly composition")
+    assets = document / "Assets"
+    for name in ("1-twilight.svg", "3-moon.svg"):
+        shutil.copyfile(ICON_COMPOSER.parent / "nightly" / name, assets / name)
+    (assets / "3-dot.svg").unlink()
+    dot.update({"name": "3-moon", "image-name": "3-moon.svg"})
+    background["layers"].insert(0, {
+        **sky, "name": "1-twilight", "image-name": "1-twilight.svg",
+    })
+    path.write_text(json.dumps(icon, indent=2))
+
+
+def build_mac_icon(mac_dir: Path, work: Path, *, nightly: bool = False) -> None:
     """Compile the Icon Composer document into app.icns and Assets.car.
 
     Icon Composer owns the squircle, the specular lighting and the Dark/Tinted
@@ -274,6 +299,8 @@ def build_mac_icon(mac_dir: Path, work: Path) -> None:
     # the emitted fallback .icns is subsequently renamed.
     document = work / "AppIcon.icon"
     shutil.copytree(ICON_COMPOSER, document, dirs_exist_ok=True)
+    if nightly:
+        add_nightly_layers(document)
     compiled = work / "iconout"
     if compiled.exists():
         shutil.rmtree(compiled)
@@ -298,7 +325,7 @@ def build_mac_icon(mac_dir: Path, work: Path) -> None:
     mac_dir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(icns, mac_dir / "app.icns")
     shutil.copyfile(car, mac_dir / "Assets.car")
-    print(f"  mac/app.icns + mac/Assets.car (Icon Composer, "
+    print(f"  {mac_dir.relative_to(THEME)}: app.icns + Assets.car (Icon Composer, "
           f"{icns.stat().st_size // 1024} KB / {car.stat().st_size // 1024} KB)")
 
 
@@ -326,6 +353,10 @@ def verify() -> int:
     if missing:
         print(f"\n{len(missing)} missing.", file=sys.stderr)
         return 1
+    mac = THEME / "tangent" / "mac"
+    for name in ("app.icns", "Assets.car"):
+        if (mac / "nightly" / name).read_bytes() == (mac / name).read_bytes():
+            fail(f"Nightly has Stable's {name}")
     # The app icon's placeholder flag says nothing about the other artwork.
     stamp = BRANDING / "wordmarks.sha256"
     actual = hashlib.sha256(b"".join(p.read_bytes() for p in wordmarks())).hexdigest()
@@ -342,6 +373,8 @@ def main() -> int:
                     help="source .svg or >=1024px .png for the app icon")
     ap.add_argument("--placeholder", action="store_true",
                     help="synthesize obviously-fake sources and build from them")
+    ap.add_argument("--nightly", action="store_true",
+                    help="regenerate only the Nightly macOS icon")
     ap.add_argument("--verify", action="store_true",
                     help="list the required asset set and report what is missing")
     args = ap.parse_args()
@@ -350,6 +383,12 @@ def main() -> int:
         return verify()
     if sys.platform != "darwin":
         fail("macOS only (needs iconutil, actool, sips)")
+    if args.nightly:
+        if args.source or args.placeholder:
+            ap.error("--nightly takes its layers from the Icon Composer sources")
+        with tempfile.TemporaryDirectory() as work:
+            build_mac_icon(THEME / "tangent" / "mac" / "nightly", Path(work), nightly=True)
+        return 0
     if bool(args.source) == bool(args.placeholder):
         fail("give exactly one of: a source image, or --placeholder")
 
