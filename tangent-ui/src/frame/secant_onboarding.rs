@@ -200,7 +200,7 @@ fn utility(model: &OnboardingViewModel, sink: &ActionSink) -> El {
         .child(control_icon(glyph, 18., WHITE)),
     );
     if model.transfer.page == Page::Committing
-        || matches!(model.beat, Beat::Storage { .. } | Beat::OpeningStorage { .. } | Beat::WaitingForStorage { .. })
+        || matches!(model.beat, Beat::CheckingStorage { .. } | Beat::Storage { .. } | Beat::OpeningStorage { .. } | Beat::WaitingForStorage { .. })
     {
         return sound;
     }
@@ -525,7 +525,7 @@ pub fn element(
 ) -> El {
     let (w, h) = (width, height);
     let t = film_time(model, cx.now(), cx.reduced_motion());
-    let welcome = model.beat == Beat::Arrival;
+    let welcome = matches!(model.beat, Beat::Arrival | Beat::CheckingStorage { .. });
     cx.animate_while(welcome && model.paused_at.is_none() && t < 16.);
     let stage = stack()
         .key(STAGE)
@@ -769,6 +769,10 @@ mod tests {
         take_events();
         frame.handle_onboarding_action(OnboardingAction::Skip);
         frame.handle_onboarding_action(OnboardingAction::Advance);
+        let events = take_events();
+        assert_eq!(events.len(), 1);
+        assert!(events[0].contains("check_storage"));
+        frame.onboarding_import_reply(Reply::StorageItem { name: "Tangent Dev Safe Storage".into() });
         frame.onboarding_import_reply(Reply::StorageReady);
         assert_eq!(frame.onboarding_projection().unwrap().beat, Beat::Storage { skip: true });
         frame.handle_onboarding_action(OnboardingAction::ConfirmStorage);
@@ -782,6 +786,27 @@ mod tests {
         assert!(frame.onboarding_projection().is_none());
         let events = take_events().join(" ");
         assert!(events.contains("onboarding_finished") && !events.contains("discover"));
+    }
+
+    #[test]
+    fn silent_storage_never_opens_the_context_sheet_or_requests_interaction() {
+        use crate::onboarding::transfer::Reply;
+        for skip in [false, true] {
+            let (mut frame, _) = mount(|_| {});
+            let mut ctrl = OnboardingController::new(true, 0.);
+            ctrl.sound_muted = true;
+            frame.onboarding = Some(ctrl);
+            take_events();
+            frame.handle_onboarding_action(if skip { OnboardingAction::Skip } else { OnboardingAction::Advance });
+            assert_eq!(frame.onboarding_projection().unwrap().beat, Beat::CheckingStorage { skip });
+            frame.onboarding_import_reply(Reply::StorageReady);
+            frame.onboarding_import_reply(Reply::StorageItem { name: "stale".into() });
+            assert_eq!(frame.onboarding_projection().map(|model| model.beat), (!skip).then_some(Beat::Import));
+            let events = take_events().join(" ");
+            assert!(events.contains("check_storage") && !events.contains("open_storage"));
+            assert_eq!(events.contains("discover"), !skip);
+            assert_eq!(events.contains("onboarding_finished"), skip);
+        }
     }
 
     #[test]
@@ -895,9 +920,9 @@ mod tests {
             take_events();
             frame.handle_onboarding_action(OnboardingAction::Advance);
             if first_run {
-                frame.handle_onboarding_action(OnboardingAction::ConfirmStorage);
-                frame.handle_onboarding_action(OnboardingAction::StorageShown);
+                assert_eq!(frame.onboarding_projection().unwrap().beat, Beat::CheckingStorage { skip: false });
                 frame.onboarding_import_reply(crate::onboarding::transfer::Reply::StorageReady);
+                assert_eq!(frame.onboarding_projection().unwrap().beat, Beat::Import);
             }
             frame.handle_onboarding_action(OnboardingAction::Later);
             frame.handle_onboarding_action(OnboardingAction::SelectEngine(2));
@@ -948,9 +973,6 @@ mod tests {
             root.layout(paint, 1400., 900., 20.);
         };
         layout(&mut root, &mut frame);
-        frame.onboarding_import_reply(crate::onboarding::transfer::Reply::StorageItem {
-            name: "Tangent Nightly Safe Storage".into(),
-        });
         for label in ["Get started", "Continue", "Start fresh", "DuckDuckGo", "Continue", "Pine", "Continue"] {
             assert!(root.handle_key(true, "escape", None, 0));
             assert!(root.handle_key(false, "escape", None, 0));
@@ -963,6 +985,12 @@ mod tests {
                 assert!(root.handle_mouse(kind, x.into(), y.into(), 0, 0, 1, 0., 0.));
             }
             layout(&mut root, &mut frame);
+            if matches!(frame.onboarding_projection().unwrap().beat, Beat::CheckingStorage { .. }) {
+                frame.onboarding_import_reply(crate::onboarding::transfer::Reply::StorageItem {
+                    name: "Tangent Nightly Safe Storage".into(),
+                });
+                layout(&mut root, &mut frame);
+            }
             if matches!(frame.onboarding_projection().unwrap().beat, Beat::OpeningStorage { .. }) {
                 assert!(root.ui().rect_of_key("keychain-companion-top").is_some());
                 frame.handle_onboarding_action(OnboardingAction::StorageShown);

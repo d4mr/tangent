@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Request {
+    CheckStorage,
     OpenStorage,
     Discover,
     Preview {

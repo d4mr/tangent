@@ -20,8 +20,6 @@
 
 #include "base/apple/bundle_locations.h"
 #include "base/check_is_test.h"
-#include "base/json/json_writer.h"
-#include "components/os_crypt/common/keychain_password_mac.h"
 #include "base/containers/span.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
@@ -1746,13 +1744,6 @@ void SetWelcomePanelGpuiMac(uintptr_t handle, bool visible) {
     TangentWelcomePanel* panel = [[TangentWelcomePanel alloc] initWithHost:host];
     host.welcomePanel = panel;
     [panel present];
-    base::DictValue info;
-    info.Set("kind", "storage_item");
-    info.Set("name", KeychainPassword::GetServiceName());
-    if (auto json = base::WriteJson(info)) {
-      g_api.window_onboarding_update(reinterpret_cast<void*>(handle),
-                                     json->c_str());
-    }
   } else if (!visible && host.welcomePanel) {
     TangentWelcomePanel* panel = static_cast<TangentWelcomePanel*>(host.welcomePanel);
     host.welcomePanel = nil;

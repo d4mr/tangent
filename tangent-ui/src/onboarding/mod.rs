@@ -685,6 +685,7 @@ pub struct SearchChoice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnboardingBeat {
     Arrival,
+    CheckingStorage { skip: bool },
     Storage { skip: bool },
     OpeningStorage { skip: bool },
     WaitingForStorage { skip: bool },
@@ -758,9 +759,9 @@ impl OnboardingController {
 
     pub fn advance(&mut self) {
         self.beat = match self.beat {
-            OnboardingBeat::Arrival if self.first_run => OnboardingBeat::Storage { skip: false },
+            OnboardingBeat::Arrival if self.first_run => OnboardingBeat::CheckingStorage { skip: false },
             OnboardingBeat::Arrival => OnboardingBeat::Import,
-            OnboardingBeat::Storage { .. } | OnboardingBeat::OpeningStorage { .. }
+            OnboardingBeat::CheckingStorage { .. } | OnboardingBeat::Storage { .. } | OnboardingBeat::OpeningStorage { .. }
             | OnboardingBeat::WaitingForStorage { .. } => return,
             OnboardingBeat::Import => OnboardingBeat::Search,
             OnboardingBeat::Search => OnboardingBeat::Tone,
@@ -782,7 +783,7 @@ impl OnboardingController {
     pub fn audio_cue(&self) -> AudioStemCue {
         match self.beat {
             OnboardingBeat::Arrival => AudioStemCue::Hero,
-            OnboardingBeat::Storage { .. } | OnboardingBeat::OpeningStorage { .. }
+            OnboardingBeat::CheckingStorage { .. } | OnboardingBeat::Storage { .. } | OnboardingBeat::OpeningStorage { .. }
             | OnboardingBeat::WaitingForStorage { .. }
             | OnboardingBeat::Import | OnboardingBeat::Search | OnboardingBeat::Tone | OnboardingBeat::Home => AudioStemCue::Loop,
             OnboardingBeat::Completed if self.sound_muted => AudioStemCue::Silent,

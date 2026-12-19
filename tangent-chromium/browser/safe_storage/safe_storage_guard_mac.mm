@@ -17,9 +17,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
-#include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
-#include "base/one_shot_event.h"
 #include "base/path_service.h"
 #include "base/process/process.h"
 #include "base/strings/sys_string_conversions.h"
@@ -36,36 +34,23 @@ namespace tangent::safe_storage {
 
 namespace {
 
-// The provider and its gate have the same lifetime. The presenting
-// window can signal it but never sees a key or a KeyCallback.
-class OnboardingProvider final : public os_crypt_async::KeyProvider {
- public:
-  explicit OnboardingProvider(std::unique_ptr<KeyProvider> provider)
-      : provider_(std::move(provider)) {}
-
-  void GetKey(KeyCallback callback) override {
-    ready_.Post(FROM_HERE, base::BindOnce(&OnboardingProvider::Start,
-                                         weak_.GetWeakPtr(), std::move(callback)));
-  }
-
-  bool UseForEncryption() override { return provider_->UseForEncryption(); }
-
-  base::OnceClosure Resume() {
-    return base::BindOnce(&OnboardingProvider::Release, weak_.GetWeakPtr());
-  }
-
- private:
-  void Release() { ready_.Signal(); }
-  void Start(KeyCallback callback) { provider_->GetKey(std::move(callback)); }
-
-  std::unique_ptr<KeyProvider> provider_;
-  base::OneShotEvent ready_;
-  base::WeakPtrFactory<OnboardingProvider> weak_{this};
+// Browser UI sequence only. Both callbacks hold weak receivers. An
+// interactive retry belongs to the provider, never to the window.
+struct FirstRun {
+  base::OnceClosure show;
+  base::OnceClosure retry;
 };
 
-base::OnceClosure& PendingExplanation() {
-  static base::NoDestructor<base::OnceClosure> resume;
-  return *resume;
+FirstRun& Pending() {
+  static base::NoDestructor<FirstRun> pending;
+  return *pending;
+}
+
+void NotifyIfNeeded() {
+  if (Pending().retry && Pending().show) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, std::move(Pending().show));
+  }
 }
 
 // Password database filenames from components/password_manager (kept as local
@@ -231,15 +216,22 @@ void HandleSafeStorageUnreadable(OSStatus status, base::OnceClosure retry) {
 
 }  // namespace
 
-void DeferForOnboarding(std::unique_ptr<os_crypt_async::KeyProvider>& provider) {
-  auto held = std::make_unique<OnboardingProvider>(std::move(provider));
-  PendingExplanation() = held->Resume();
-  provider = std::move(held);
+void ConfigureForOnboarding(os_crypt_async::KeychainKeyProvider& provider) {
+  Pending() = {};
+  provider.ExplainBeforeInteraction(base::BindOnce([](base::OnceClosure retry) {
+    Pending().retry = std::move(retry);
+    NotifyIfNeeded();
+  }));
+}
+
+void WhenInteractionRequired(base::OnceClosure show) {
+  Pending().show = std::move(show);
+  NotifyIfNeeded();
 }
 
 void ContinueAfterExplanation() {
-  if (auto& resume = PendingExplanation()) {
-    std::move(resume).Run();
+  if (Pending().retry) {
+    std::move(Pending().retry).Run();
   }
 }
 

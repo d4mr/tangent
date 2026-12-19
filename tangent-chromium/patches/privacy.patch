@@ -684,7 +684,7 @@ diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
 diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
 --- a/chrome/browser/browser_process_impl.cc
 +++ b/chrome/browser/browser_process_impl.cc
-@@ -30,6 +30,7 @@
+@@ -33,6 +33,7 @@
  #include "base/run_loop.h"
  #include "base/synchronization/waitable_event.h"
  #include "base/task/sequenced_task_runner.h"
@@ -692,7 +692,8 @@ diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_pro
  #include "base/task/single_thread_task_runner.h"
  #include "base/task/task_traits.h"
  #include "base/task/thread_pool.h"
-@@ -295,6 +296,9 @@
+@@ -294,6 +295,9 @@
+ #include "chrome/common/chrome_paths_internal.h"
  #include "components/os_crypt/async/browser/key_provider.h"
  #include "components/os_crypt/async/browser/keychain_key_provider.h"
 +#include "content/public/common/content_switches.h"
@@ -701,29 +702,46 @@ diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_pro
  #endif
  
  #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
- #include "base/memory/scoped_refptr.h"
-@@ -1717,6 +1721,11 @@ void BrowserProcessImpl::PreMainMessageLoopRun() {
-               "v11", kCustomUserDataSalt));
-     }
-+    const auto& cmd = *base::CommandLine::ForCurrentProcess();
-+    if (!cmd.HasSwitch(switches::kTestType) &&
-+        tangent::ShouldPresentOnboarding(local_state(), cmd)) {
-+      tangent::safe_storage::DeferForOnboarding(providers.back().second);
-+    }
-   }
- #endif  // BUILDFLAG(IS_MAC)
- 
-   os_crypt_async_ =
-@@ -1740,6 +1749,9 @@ void BrowserProcessImpl::PreMainMessageLoopRun() {
+@@ -546,6 +550,9 @@
+     local_state()->ClearPref(prefs::kProcessIsolationEnabled);
    }
  #endif  // BUILDFLAG(IS_WIN)
- 
++
 +  // Tangent: apply optional user-configured Local State proxy URLs at startup.
 +  tangent::privacy::ApplyLocalStateProxyPrefs(local_state());
-+
+ 
    CHECK(!webrtc_event_log_manager_, base::NotFatalUntil::M162);
    webrtc_event_log_manager_ = WebRtcEventLogManager::CreateSingletonInstance();
+@@ -1697,10 +1704,19 @@
  
+ #if BUILDFLAG(IS_MAC)
+   if (base::FeatureList::IsEnabled(features::kUseKeychainKeyProvider)) {
++    auto add_keychain = [&](size_t precedence,
++                            std::unique_ptr<os_crypt_async::KeychainKeyProvider> provider) {
++      const auto& cmd = *base::CommandLine::ForCurrentProcess();
++      if (!cmd.HasSwitch(switches::kTestType) &&
++          tangent::ShouldPresentOnboarding(local_state(), cmd)) {
++        tangent::safe_storage::ConfigureForOnboarding(*provider);
++      }
++      providers.emplace_back(precedence, std::move(provider));
++    };
+     if (!base::FeatureList::IsEnabled(
+             features::kKeychainKeyProviderUserDataDirProtection) ||
+         chrome::IsUsingDefaultDataDirectory().value_or(false)) {
+-      providers.emplace_back(
++      add_keychain(
+           /*precedence=*/10u,
+           std::make_unique<os_crypt_async::KeychainKeyProvider>());
+     } else {
+@@ -1708,7 +1724,7 @@
+           std::to_array<uint8_t>({'p', 'e', 'p', 'p', 'e', 'r'});
+       providers.emplace_back(
+           /*precedence=*/10u, std::make_unique<UnavailableKeyProvider>("v10"));
+-      providers.emplace_back(
++      add_keychain(
+           /*precedence=*/15u,
+           std::make_unique<os_crypt_async::KeychainKeyProvider>(
+               "v11", kCustomUserDataSalt));
 diff --git a/chrome/browser/component_updater/BUILD.gn b/chrome/browser/component_updater/BUILD.gn
 --- a/chrome/browser/component_updater/BUILD.gn
 +++ b/chrome/browser/component_updater/BUILD.gn

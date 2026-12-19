@@ -212,26 +212,60 @@ TEST_F(SafeStorageGuardTest, EmptyStoredKeychainItemReportedAsDamaged) {
   EXPECT_EQ(result.error(), errSecDecode);
 }
 
-TEST_F(SafeStorageGuardTest, FirstRunWaitsForExplanationBeforeKeychainIO) {
-  ScriptedKeychain keychain;
-  keychain.QueueFind(std::string("test-only"));
-  std::unique_ptr<os_crypt_async::KeyProvider> provider =
-      os_crypt_async::KeychainKeyProvider::CreateForTesting(&keychain);
-  DeferForOnboarding(provider);
-  base::test::TestFuture<
-      const std::string&,
-      base::expected<os_crypt_async::Encryptor::Key,
-                     os_crypt_async::KeyProvider::KeyError>>
-      result;
-  provider->GetKey(result.GetCallback());
-  task_environment_.RunUntilIdle();
-  EXPECT_FALSE(result.IsReady());
-  EXPECT_EQ(keychain.find_calls(), 0);
-  ContinueAfterExplanation();
-  ContinueAfterExplanation();
-  ASSERT_TRUE(std::get<1>(result.Get()).has_value());
-  EXPECT_EQ(keychain.find_calls(), 1);
-  EXPECT_EQ(keychain.add_if_absent_calls(), 0);
+using KeyResult = base::test::TestFuture<
+    const std::string&,
+    base::expected<os_crypt_async::Encryptor::Key,
+                   os_crypt_async::KeyProvider::KeyError>>;
+
+TEST_F(SafeStorageGuardTest, FirstRunCreatesOrReadsWithoutExplanation) {
+  for (bool fresh : {true, false}) {
+    ScriptedKeychain keychain;
+    ResetSafeStorageGuardForTesting(fresh);
+    if (!fresh) {
+      keychain.QueueFind(std::string("test-only"));
+    }
+    auto provider = os_crypt_async::KeychainKeyProvider::CreateForTesting(&keychain);
+    ConfigureForOnboarding(*provider);
+    base::test::TestFuture<void> shown;
+    WhenInteractionRequired(shown.GetCallback());
+    KeyResult result;
+    static_cast<os_crypt_async::KeyProvider&>(*provider).GetKey(result.GetCallback());
+    ASSERT_TRUE(std::get<1>(result.Get()).has_value());
+    task_environment_.RunUntilIdle();
+    EXPECT_FALSE(shown.IsReady());
+    EXPECT_EQ(keychain.find_calls(), 1);
+    EXPECT_EQ(keychain.add_if_absent_calls(), fresh ? 1 : 0);
+    EXPECT_EQ(keychain.add_or_update_calls(), 0);
+  }
+}
+
+TEST_F(SafeStorageGuardTest, InteractionRequiresOneExplainedRetry) {
+  for (bool window_first : {false, true}) {
+    ScriptedKeychain keychain;
+    keychain.QueueFind(base::unexpected(errSecInteractionNotAllowed));
+    keychain.QueueFind(std::string("test-only"));
+    auto provider = os_crypt_async::KeychainKeyProvider::CreateForTesting(&keychain);
+    ConfigureForOnboarding(*provider);
+    KeyResult result;
+    base::test::TestFuture<void> shown;
+    if (window_first) {
+      WhenInteractionRequired(shown.GetCallback());
+    }
+    static_cast<os_crypt_async::KeyProvider&>(*provider).GetKey(result.GetCallback());
+    task_environment_.RunUntilIdle();
+    if (!window_first) {
+      EXPECT_FALSE(shown.IsReady());
+      WhenInteractionRequired(shown.GetCallback());
+    }
+    ASSERT_TRUE(shown.Wait());
+    EXPECT_FALSE(result.IsReady());
+    EXPECT_EQ(keychain.find_calls(), 1);
+    ContinueAfterExplanation();
+    ContinueAfterExplanation();
+    ASSERT_TRUE(std::get<1>(result.Get()).has_value());
+    EXPECT_EQ(keychain.find_calls(), 2);
+    EXPECT_EQ(keychain.add_if_absent_calls(), 0);
+  }
 }
 
 TEST_F(SafeStorageGuardTest, ProviderFailsClosedAndRecoversOnStartOver) {

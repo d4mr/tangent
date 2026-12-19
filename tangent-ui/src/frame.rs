@@ -1096,12 +1096,16 @@ impl BrowserFrame {
             return;
         }
         if let crate::onboarding::transfer::Reply::StorageItem { name } = reply {
+            use crate::onboarding::OnboardingBeat;
+            let OnboardingBeat::CheckingStorage { skip } = ctrl.beat else { return };
             ctrl.storage_item = name;
+            ctrl.beat = OnboardingBeat::Storage { skip };
             return;
         }
         if let crate::onboarding::transfer::Reply::StorageReady = reply {
             use crate::onboarding::OnboardingBeat;
-            let OnboardingBeat::WaitingForStorage { skip } = ctrl.beat else {
+            let (OnboardingBeat::CheckingStorage { skip } | OnboardingBeat::WaitingForStorage { skip })
+                = ctrl.beat else {
                 return;
             };
             ctrl.beat = OnboardingBeat::Import;
@@ -1144,11 +1148,12 @@ impl BrowserFrame {
                 ctrl.beat = OnboardingBeat::OpeningStorage { skip };
                 return;
             }
-            _ if matches!(ctrl.beat, OnboardingBeat::Storage { .. }
+            _ if matches!(ctrl.beat, OnboardingBeat::CheckingStorage { .. } | OnboardingBeat::Storage { .. }
                 | OnboardingBeat::OpeningStorage { .. } | OnboardingBeat::WaitingForStorage { .. }) => return,
-            Action::Skip if ctrl.first_run && ctrl.beat == OnboardingBeat::Arrival => {
-                ctrl.beat = OnboardingBeat::Storage { skip: true };
+            Action::Skip | Action::Advance if ctrl.first_run && ctrl.beat == OnboardingBeat::Arrival => {
+                ctrl.beat = OnboardingBeat::CheckingStorage { skip: skipped };
                 self.onboarding_audio.sync_cue(ctrl.audio_cue(), ctrl.sound_muted);
+                self.emit(HostEvent::OnboardingImport { request: Request::CheckStorage });
                 return;
             }
             Action::Skip => (),

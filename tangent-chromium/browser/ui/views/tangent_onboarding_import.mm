@@ -19,10 +19,12 @@
 #include "base/barrier_closure.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "components/os_crypt/async/browser/os_crypt_async.h"
+#include "components/os_crypt/common/keychain_password_mac.h"
 #include "tangent/browser/safe_storage/safe_storage_guard.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
@@ -192,13 +194,22 @@ class TangentOnboardingImport {
     const auto* action = request ? request->FindString("action") : nullptr;
     if (!action || busy_)
       return;
-    if (*action == "open_storage" && view_->OwnsFirstRun()) {
+    if (*action == "open_storage" && view_->OwnsFirstRun() && awaiting_consent_) {
+      awaiting_consent_ = false;
       busy_ = true;
       safe_storage::ContinueAfterExplanation();
+      return;
+    }
+    if (*action == "check_storage" && view_->OwnsFirstRun()) {
+      busy_ = true;
+      safe_storage::WhenInteractionRequired(base::BindOnce(
+          &TangentOnboardingImport::StoragePrompt, weak_.GetWeakPtr()));
       // Wait through the system prompt and any existing retry flow. Only
       // readiness crosses the bridge. The provider owns the key.
-      g_browser_process->os_crypt_async()->GetInstance(base::BindOnce(
-          &TangentOnboardingImport::StorageReady, weak_.GetWeakPtr()));
+      // GetInstance may complete inline. Never re-enter the UI dispatch.
+      g_browser_process->os_crypt_async()->GetInstance(
+          base::BindPostTaskToCurrentDefault(base::BindOnce(
+              &TangentOnboardingImport::StorageReady, weak_.GetWeakPtr())));
       return;
     }
     if (*action == "discover") {
@@ -309,6 +320,19 @@ class TangentOnboardingImport {
   }
 
  private:
+  bool awaiting_consent_ = false;
+
+  void StoragePrompt() {
+    if (!view_->OwnsFirstRun())
+      return;
+    busy_ = false;
+    awaiting_consent_ = true;
+    Dict reply;
+    reply.Set("kind", "storage_item");
+    reply.Set("name", KeychainPassword::GetServiceName());
+    Send(std::move(reply));
+  }
+
   void StorageReady(scoped_refptr<os_crypt_async::Encryptor>) {
     if (!view_->OwnsFirstRun())
       return;
