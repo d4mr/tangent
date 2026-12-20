@@ -168,8 +168,8 @@ fn escape_key(
     }
 }
 
-// The same in-surface link wash as Settings and Extensions. Secant paints
-// the keyboard focus ring for each focusable control.
+// A bounded wash for the checkbox and close button. Secant supplies the
+// keyboard focus ring. The disclosure and text link have their own looks.
 fn interactive(control: El, theme: &Theme) -> El {
     let wash = secant_kit::wash(theme);
     control
@@ -183,8 +183,9 @@ fn interactive(control: El, theme: &Theme) -> El {
 fn dismiss(host: &Rc<Host>, notice: &UpdateNotice, theme: &Theme) -> El {
     interactive(row(), theme)
         .key("update-dismiss")
-        .size(22., 24.)
-        .radius(7.)
+        .size(24., 24.)
+        .radius(12.)
+        .shrink(0.)
         .role(Role::Button)
         .label("Dismiss update notice")
         .align(Align::Center)
@@ -397,11 +398,6 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
     };
     let sky = background(seed, dark);
     let enabled = open && reveal >= 0.999;
-    let release_link = row()
-        .align(Align::Center)
-        .gap(2.)
-        .child(text("Release notes").font_size(11.5).weight(530.).ink(accent))
-        .child(symbol(Glyph::Forward, 14.).rotate(-45.).ink(accent));
     let mut caption = row().height(15.);
     if !installed {
         // Hand the same line over to the link without drawing two
@@ -413,7 +409,7 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
                 .truncate(),
         );
     }
-    let mut heading = interactive(row(), cx.theme())
+    let mut heading = row()
         .radius(9.)
         .grow()
         .min_width(0.)
@@ -421,8 +417,6 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         .align(Align::Center)
         .gap(6.)
         .key("update-heading")
-        .role(Role::Button)
-        .label(format!("{title} {}", notice.version))
         .child(mark(installed, lift, seed, dark))
         .child(
             column()
@@ -438,15 +432,28 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
                 })
                 .child(caption),
         );
-    if installed {
-        heading = heading
-            .role(Role::Link)
-            .label("Tangent updated. Release notes")
-            .on_press(notes(host));
-    } else {
+    if !installed {
         let toggle = state.clone();
         let hover = state.clone();
-        heading = heading.expanded(open).on_hover(move |act, inside| {
+        let down = state.clone();
+        heading = heading
+            .role(Role::Button)
+            .label(format!("{title} {}", notice.version))
+            .focusable()
+            .cursor(Cursor::Pointer)
+            .hover(|s| s.opacity(0.84))
+            .pressed(|s| s.opacity(0.62))
+            .animate_look(secant::motion::SNAPPY)
+            .expanded(open)
+            // A deliberate press owns disclosure until release. Don't let
+            // the dwell timer put Download or Restart under a held button.
+            .on_pointer_down(move |act, p| {
+                if !open && p.button == Button::Primary {
+                    down.closed.set(true);
+                    act.request_frame();
+                }
+            })
+            .on_hover(move |act, inside| {
             hover.over_heading.set(inside);
             if !inside && !open {
                 hover.entered.set(None);
@@ -466,20 +473,32 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
     // target and focus stop. Never nest a link inside the disclosure button.
     let mut header = stack().grow().min_width(0.).height(COMPACT).child(heading.fill_width());
     if installed || reveal > 0. {
-        let mut link = release_link.left(40.).top(25.).height(20.);
-        if installed {
-            link = link.pass_through();
-        } else {
-            link = interactive(link, cx.theme())
-                .radius(5.)
-                .key("update-notes")
-                .role(Role::Link)
-                .disabled(!enabled)
-                .label("Release notes")
-                .opacity((2. * reveal - 1.).max(0.))
-                .cursor(if enabled { Cursor::Pointer } else { Cursor::Default })
-                .on_press(notes(host));
-        }
+        let active = installed || enabled;
+        let link = row()
+            .key("update-notes")
+            .left(40.)
+            .top(25.)
+            .height(20.)
+            .align(Align::Center)
+            .gap(2.)
+            .radius(4.)
+            .role(Role::Link)
+            .label(if installed { "Tangent updated. Release notes" } else { "Release notes" })
+            .focusable()
+            .disabled(!active)
+            .opacity(if installed { 1. } else { (2. * reveal - 1.).max(0.) })
+            .cursor(if active { Cursor::Pointer } else { Cursor::Default })
+            .on_press(notes(host))
+            .group("update-link")
+            .pressed(|s| s.opacity(0.62))
+            .animate_look(secant::motion::SNAPPY)
+            .child(text("Release notes").font_size(11.5).weight(530.).ink(accent))
+            .child(symbol(Glyph::Forward, 14.).rotate(-45.).ink(accent)
+                .group_hover("update-link", |s| s.translate(1., -1.))
+                .animate_look(secant::motion::SNAPPY))
+            .child(el().left(0.).right(16.).bottom(2.).height(1.).fill(accent)
+                .opacity(0.).group_hover("update-link", |s| s.opacity(1.))
+                .animate_look(secant::motion::SNAPPY).decorative().pass_through());
         header = header.child(link);
     }
     if let Some((status, percent)) = transfer {
@@ -1000,7 +1019,7 @@ mod tests {
                         activate("update-heading", "open");
                         activate("update-notes", "notes");
                     }
-                    Installed => activate("update-heading", "notes"),
+                    Installed => activate("update-notes", "notes"),
                     WaitingForQuit => activate("update-retry", "retry-quit"),
                     _ => {}
                 }
@@ -1119,6 +1138,24 @@ mod tests {
     }
 
     #[test]
+    fn pressing_before_dwell_keeps_the_disclosure_under_the_pointer() {
+        let mut ui = scene(UpdatePhase::Ready, Appearance::Light, 200.);
+        ui.set_reduced_motion(true);
+        hover(&mut ui, 200.);
+        let rect = ui.rect_of_key("update-heading").unwrap();
+        let [x, y, _, _] = rect;
+        let (x, y) = (x + 49., y + 26.);
+        ui.input(Input::PointerDown { x, y });
+        ui.frame_at(200., HEIGHT, 0.6);
+        assert_eq!(ui.rect_of_key("update-heading"), Some(rect));
+        assert!(ui.rect_of_key("update-action").is_none());
+        ui.input(Input::PointerUp { x, y });
+        ui.frame_at(200., HEIGHT, 0.7);
+        assert!(ui.rect_of_key("update-action").is_some());
+        assert!(test_frame::take_events().is_empty());
+    }
+
+    #[test]
     fn dwelling_over_close_never_puts_restart_under_the_pointer() {
         for phase in [UpdatePhase::Available, UpdatePhase::Ready] {
             let mut ui = scene(phase, Appearance::Dark, 200.);
@@ -1144,7 +1181,7 @@ mod tests {
         let mut missing = Vec::new();
         for mode in [Appearance::Light, Appearance::Dark] {
             for (phase, target) in [
-                (Installed, "update-heading"), (Installed, "update-dismiss"),
+                (Installed, "update-notes"), (Installed, "update-dismiss"),
                 (Available, "update-heading"), (Ready, "update-notes"),
                 (Ready, "update-automatic"), (Ready, "update-action"),
                 (WaitingForQuit, "update-retry"),
@@ -1284,10 +1321,8 @@ mod tests {
                 assert!(ui.rect_of_key("update-action").is_none());
                 assert!(ui.rect_of_key("brand-wordmark").is_some());
                 assert!(ui.find_label("Tangent updated. Release notes").is_some());
-                click(&mut ui, "update-heading");
-            } else {
-                click(&mut ui, "update-notes");
             }
+            click(&mut ui, "update-notes");
             assert_eq!(
                 test_frame::take_events(),
                 [r#"{"type":"navigate","target":"new_tab","input":"https://tangent.place/release-notes/"}"#]
