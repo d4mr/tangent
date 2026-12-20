@@ -75,9 +75,15 @@ IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest, InstalledExtensionCards) {
   extensions::TestExtensionDir dir;
   dir.WriteManifest(R"({"name":"Ordinary","version":"1","manifest_version":3,
                         "permissions":["management"],"action":{}})");
-  auto ordinary = extensions::ChromeTestExtensionLoader(profile).LoadExtension(
-      dir.UnpackedPath());
+  // Applying the incognito default reloads uBlock. LoadExtension waits for
+  // any load in this profile, whereas the async loader matches our path.
+  base::test::TestFuture<const extensions::Extension*> loaded;
+  extensions::ChromeTestExtensionLoader(profile).LoadUnpackedExtensionAsync(
+      dir.UnpackedPath(), loaded.GetCallback());
+  scoped_refptr<const extensions::Extension> ordinary = loaded.Get();
   ASSERT_TRUE(ordinary);
+  ASSERT_EQ(ordinary->path(), dir.UnpackedPath());
+  ASSERT_NE(ordinary->id(), kUBlockOriginExtensionId);
   auto* registry = extensions::ExtensionRegistry::Get(profile);
   ASSERT_TRUE(base::test::RunUntil([&] {
     return extensions::util::IsIncognitoEnabled(kUBlockOriginExtensionId,
@@ -105,6 +111,10 @@ IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest, InstalledExtensionCards) {
   EXPECT_TRUE(other->can_uninstall);
   EXPECT_TRUE(bundled->can_pin);
   EXPECT_TRUE(other->can_pin);
+  EXPECT_FALSE(toolbar->IsActionPinned(kUBlockOriginExtensionId));
+  EXPECT_FALSE(bundled->pinned);
+  const bool was_pinned = toolbar->IsActionPinned(ordinary->id());
+  EXPECT_EQ(other->pinned, was_pinned);
 
   TangentContextMenus menus(*view);
   auto menu = menus.BuildExtensionMenu(ordinary->id());
@@ -112,6 +122,14 @@ IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest, InstalledExtensionCards) {
   using browser_view_internal::kExtensionMenuRemove;
   using browser_view_internal::kExtensionMenuTogglePin;
   EXPECT_TRUE(menu->GetIndexOfCommandId(kExtensionMenuRemove).has_value());
+  ASSERT_TRUE(menu->GetIndexOfCommandId(kExtensionMenuTogglePin).has_value());
+  menus.ExecuteCommand(kExtensionMenuTogglePin, 0);
+  EXPECT_NE(toolbar->IsActionPinned(ordinary->id()), was_pinned);
+  EXPECT_FALSE(toolbar->IsActionPinned(kUBlockOriginExtensionId));
+  base::DictValue event;
+  event.Set("id", ordinary->id());
+  controller->TogglePin(event);
+  EXPECT_EQ(toolbar->IsActionPinned(ordinary->id()), was_pinned);
   menu = menus.BuildExtensionMenu(kUBlockOriginExtensionId);
   ASSERT_TRUE(menu);
   EXPECT_FALSE(menu->GetIndexOfCommandId(kExtensionMenuRemove).has_value());
@@ -132,19 +150,20 @@ IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest, InstalledExtensionCards) {
                 extension_management_api_constants::kUserCantModifyError,
                 kUBlockOriginExtensionId));
 
-  base::DictValue event;
   event.Set("id", kUBlockOriginExtensionId);
   controller->TogglePin(event);
   EXPECT_TRUE(toolbar->IsActionPinned(kUBlockOriginExtensionId));
-  EXPECT_FALSE(toolbar->IsActionPinned(ordinary->id()));
+  EXPECT_EQ(toolbar->IsActionPinned(ordinary->id()), was_pinned);
   controller->TogglePin(event);
   EXPECT_FALSE(toolbar->IsActionPinned(kUBlockOriginExtensionId));
+  EXPECT_EQ(toolbar->IsActionPinned(ordinary->id()), was_pinned);
   controller->Remove(event);
   EXPECT_TRUE(registry->enabled_extensions().Contains(kUBlockOriginExtensionId));
   EXPECT_TRUE(registry->enabled_extensions().Contains(ordinary->id()));
   event.Set("enabled", false);
   controller->SetEnabled(event);
   EXPECT_TRUE(registry->disabled_extensions().Contains(kUBlockOriginExtensionId));
+  EXPECT_FALSE(menus.BuildExtensionMenu(kUBlockOriginExtensionId));
   controller->Remove(event);
   EXPECT_TRUE(registry->disabled_extensions().Contains(kUBlockOriginExtensionId));
   event.Set("enabled", true);
@@ -153,6 +172,7 @@ IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest, InstalledExtensionCards) {
   event.Set("id", ordinary->id());
   controller->Remove(event);
   EXPECT_FALSE(registry->GetInstalledExtension(ordinary->id()));
+  EXPECT_FALSE(menus.BuildExtensionMenu(ordinary->id()));
   controller->Remove(event);  // Late delivery after the ordinary card vanished.
   EXPECT_TRUE(registry->enabled_extensions().Contains(kUBlockOriginExtensionId));
 }

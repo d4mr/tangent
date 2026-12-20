@@ -1674,6 +1674,18 @@ IN_PROC_BROWSER_TEST_F(TangentWindowConfirmTest,
   ASSERT_TRUE(sheet_test::PressSheetButton("Cancel"));
   ASSERT_TRUE(base::test::RunUntil([] { return !sheet_test::SheetText(); }));
   EXPECT_TRUE(Installed(extension->id()));
+
+  auto menu = menus.BuildExtensionMenu(extension->id());
+  ASSERT_TRUE(menu);
+  const auto remove =
+      menu->GetIndexOfCommandId(browser_view_internal::kExtensionMenuRemove);
+  ASSERT_TRUE(remove);
+  menu->ActivatedAt(*remove);
+  ASSERT_TRUE(
+      base::test::RunUntil([] { return sheet_test::SheetText().has_value(); }));
+  ASSERT_TRUE(sheet_test::PressSheetButton("Remove"));
+  EXPECT_TRUE(base::test::RunUntil([&] { return !Installed(extension->id()); }));
+  EXPECT_FALSE(menus.BuildExtensionMenu(extension->id()));
 }
 
 // chrome.management.uninstallSelf({showConfirmDialog: true}) asks through
