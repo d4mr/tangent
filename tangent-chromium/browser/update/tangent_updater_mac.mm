@@ -28,6 +28,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/check_is_test.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/strings/sys_string_conversions.h"
@@ -46,8 +47,7 @@ NSString* const kInstallId = @"TangentInstallID";
 
 // The one place that reads or makes the install ID. Each channel has its own
 // bundle identifier and so its own defaults and its own ID.
-NSString* InstallId() {
-  NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+NSString* InstallId(NSUserDefaults* defaults) {
   NSString* stored = [defaults stringForKey:kInstallId];
   if (stored && tangent::updater::IsInstallId(base::SysNSStringToUTF8(stored))) {
     return stored;
@@ -105,7 +105,8 @@ void PublishNotice() {
 
 @interface TangentUpdaterController : NSObject <NSMenuItemValidation>
 - (instancetype)initWithUpdaterClass:(Class)updaterClass
-                       runningBuild:(NSString*)running;
+                       runningBuild:(NSString*)running
+                           defaults:(NSUserDefaults*)defaults;
 - (BOOL)start;
 - (tu::Notice)notice;
 - (void)performNoticeAction:(const std::string&)action
@@ -122,6 +123,7 @@ void PublishNotice() {
   NSString* _lastResult;
   NSDictionary* _release;
   NSString* _runningBuild;
+  NSUserDefaults* _defaults;
   uint64_t _expectedLength;
   uint64_t _receivedLength;
   NSMenuItem* _actionItem;
@@ -133,12 +135,14 @@ void PublishNotice() {
 }
 
 - (instancetype)initWithUpdaterClass:(Class)updaterClass
-                       runningBuild:(NSString*)running {
+                       runningBuild:(NSString*)running
+                           defaults:(NSUserDefaults*)defaults {
   if ((self = [super init])) {
     _updaterClass = updaterClass;
     _phase = tu::Phase::kIdle;
     _lastResult = @"Not checked yet";
     _runningBuild = [running copy];
+    _defaults = defaults;
   }
   return self;
 }
@@ -159,7 +163,7 @@ void PublishNotice() {
               userDriver:self
                 delegate:self];
   // Lets the update service count copies without looking at addresses.
-  _updater.httpHeaders = @{@(tu::kInstallIdHeader) : InstallId()};
+  _updater.httpHeaders = @{@(tu::kInstallIdHeader) : InstallId(_defaults)};
   NSError* error = nil;
   if (!_updater || ![_updater startUpdater:&error]) {
     LOG(ERROR) << "tangent: Sparkle updater did not start: "
@@ -205,7 +209,7 @@ void PublishNotice() {
 // the running bundle identify the completion a window can acknowledge.
 - (NSDictionary*)installedNotice {
   NSDictionary* staged =
-      [NSUserDefaults.standardUserDefaults dictionaryForKey:kStagedNotice];
+      [_defaults dictionaryForKey:kStagedNotice];
   if ([staged[@"build"] isKindOfClass:NSString.class] &&
       [staged[@"version"] isKindOfClass:NSString.class] &&
       tu::InstalledStagedBuild(base::SysNSStringToUTF8(_runningBuild ?: @""),
@@ -227,7 +231,7 @@ void PublishNotice() {
                      _phase == tu::Phase::kRestartFailed;
   NSDictionary* item = installed ?: (offer ? _release : nil);
   NSString* dismissed =
-      [NSUserDefaults.standardUserDefaults stringForKey:kDismissedBuild];
+      [_defaults stringForKey:kDismissedBuild];
   return {installed ? "installed" : tu::PhaseName(_phase),
           base::SysNSStringToUTF8(item[@"build"] ?: @""),
           base::SysNSStringToUTF8(item[@"version"] ?: @""),
@@ -245,7 +249,7 @@ void PublishNotice() {
     NSDictionary* installed = [self installedNotice];
     const auto target = base::SysNSStringToUTF8(installed[@"build"] ?: @"");
     if (tu::MatchesNoticeAction("installed", target, build, action)) {
-      [NSUserDefaults.standardUserDefaults removeObjectForKey:kStagedNotice];
+      [_defaults removeObjectForKey:kStagedNotice];
       PublishNotice();
     }
     return;
@@ -259,7 +263,7 @@ void PublishNotice() {
       [self tangentToggleAutoDownload:nil];
     }
   } else if (action == "dismiss") {
-    [NSUserDefaults.standardUserDefaults setObject:_release[@"build"]
+    [_defaults setObject:_release[@"build"]
                                             forKey:kDismissedBuild];
     PublishNotice();
   } else {
@@ -275,7 +279,7 @@ void PublishNotice() {
   }
   if (tu::OffersRestart(phase) && _release) {
     // Remember the staged target. The next launch must match it exactly.
-    [NSUserDefaults.standardUserDefaults setObject:_release forKey:kStagedNotice];
+    [_defaults setObject:_release forKey:kStagedNotice];
   }
   if (result) {
     _lastResult = [result copy];
@@ -689,7 +693,8 @@ void StartOnce() {
   TangentUpdaterController* controller =
       [[TangentUpdaterController alloc]
           initWithUpdaterClass:updater_class
-                  runningBuild:info[@"CFBundleVersion"]];
+                  runningBuild:info[@"CFBundleVersion"]
+                      defaults:NSUserDefaults.standardUserDefaults];
   if ([controller start]) {
     g_controller = controller;
     PublishNotice();
@@ -728,20 +733,29 @@ void ActOnNotice(std::string build, std::string action) {
   });
 }
 
-#if defined(TANGENT_UPDATER_TEST)
-// Only compiled into the standalone test executable. Exercise the real
-// main-queue gateway without loading a framework or starting a browser.
-id SetUpdaterForTesting(Class updater_class, NSString* running) {
+// Keep the real controller, observers and main-queue action gateway. Browser
+// tests supply a private suite shared only by a PRE_ pair.
+id SetUpdaterForTesting(Class updater_class, NSString* running,
+                        NSUserDefaults* defaults) {
+  CHECK_IS_TEST();
   g_controller = nil;
   if (updater_class) {
     auto* controller =
         [[TangentUpdaterController alloc] initWithUpdaterClass:updater_class
-                                                 runningBuild:running];
+                                                 runningBuild:running
+                                                     defaults:defaults];
     if ([controller start]) {
       g_controller = controller;
     }
   }
+  PublishNotice();
   return g_controller;
+}
+
+#if defined(TANGENT_UPDATER_TEST)
+id SetUpdaterForTesting(Class updater_class, NSString* running) {
+  return SetUpdaterForTesting(updater_class, running,
+                              NSUserDefaults.standardUserDefaults);
 }
 #endif
 
