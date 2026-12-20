@@ -318,6 +318,7 @@ IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Ready) {
   EXPECT_EQ(sparkle.retries, 1);
   EXPECT_EQ(sparkle.installs, 1);
   EXPECT_FALSE(Find(second, @"Retry quit"));
+  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);
   controls.Click({kDismiss, @"quit-close", Feedback::kCircle});
   EXPECT_FALSE(Find(second, kDismiss));
 }

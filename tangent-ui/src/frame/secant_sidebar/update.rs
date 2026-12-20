@@ -447,6 +447,12 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         let hover = state.clone();
         let down = state.clone();
         heading = heading
+            // Leave the keyboard ring inside the card and clear of the
+            // action row. Clicking a disabled checkbox must not erase part
+            // of a ring painted over that checkbox by the heading.
+            .top(8.)
+            .left(0.)
+            .height(COMPACT - 16.)
             .role(Role::Button)
             .label(format!("{title} {}", notice.version))
             .focusable()
