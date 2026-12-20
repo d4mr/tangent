@@ -631,13 +631,7 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::ToggleSavedSection => {
                 let mut state = self.state.borrow_mut();
                 state.saved_section_collapsed = !state.saved_section_collapsed;
-                state.prune_tab_selection();
-            }
-            secant_sidebar::RootRequest::ToggleSavedFolder(key) => {
-                let mut state = self.state.borrow_mut();
-                if !state.collapsed_saved_folders.remove(&key) {
-                    state.collapsed_saved_folders.insert(key);
-                }
+                state.prune_saved_rename();
                 state.prune_tab_selection();
             }
             secant_sidebar::RootRequest::ToggleTodaySplit(group) => {
@@ -670,10 +664,7 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::BeginRenameSaved(key) => {
                 let mut state = self.state.borrow_mut();
                 if let Some(space) = state.active_space_id
-                    && let Some(row) = state
-                        .saved_tabs
-                        .iter()
-                        .find(|row| row.space_id() == space && row.key() == key)
+                    && let Some(row) = state.visible_saved_row(&key)
                 {
                     let target = row.target();
                     let is_folder = row.is_folder;
@@ -1495,6 +1486,8 @@ impl BrowserFrame {
             A::ToggleSavedSectionCollapsed => {
                 let mut s = self.state.borrow_mut();
                 s.saved_section_collapsed = !s.saved_section_collapsed;
+                s.prune_saved_rename();
+                s.prune_tab_selection();
             }
             A::ToggleLoadingPreview => {
                 let mut s = self.state.borrow_mut();

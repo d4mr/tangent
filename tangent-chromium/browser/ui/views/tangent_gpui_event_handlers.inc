@@ -47,6 +47,7 @@ TANGENT_GPUI_EVENT_HANDLER(kSavedFolderIconChanged,
 TANGENT_GPUI_EVENT_HANDLER(kSavedFolderDeleteConfirmed,
                            OnEventSavedFolderDeleteConfirmed)
 TANGENT_GPUI_EVENT_HANDLER(kConfirmAnswered, OnEventConfirmAnswered)
+TANGENT_GPUI_EVENT_HANDLER(kSavedFolderToggled, OnEventSavedFolderToggled)
 TANGENT_GPUI_EVENT_HANDLER(kSavedFolderRenamed, OnEventSavedFolderRenamed)
 TANGENT_GPUI_EVENT_HANDLER(kSavedTabRenamed, OnEventSavedTabRenamed)
 TANGENT_GPUI_EVENT_HANDLER(kSavedTabMovedToFolder,

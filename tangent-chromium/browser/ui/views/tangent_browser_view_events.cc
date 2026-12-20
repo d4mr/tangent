@@ -761,6 +761,20 @@ void TangentBrowserView::OnEventConfirmAnswered(const base::DictValue& event) {
                                          text ? *text : std::string());
 }
 
+void TangentBrowserView::OnEventSavedFolderToggled(
+    const base::DictValue& event) {
+  const auto target = ParseSavedTarget(event);
+  if (!target || target->space_id.value() != ActiveSpaceIdString())
+    return;
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(*target);
+  if (resolved) {
+    resolved.bridge->ChangeFolderDisclosure(
+        base::Uuid::ParseLowercase(target->space_id.value()),
+        base::Uuid::ParseLowercase(target->saved_id.value()),
+        TangentSavedTabBridge::Disclosure::kToggle);
+  }
+}
+
 void TangentBrowserView::OnEventSavedFolderRenamed(
     const base::DictValue& event) {
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);

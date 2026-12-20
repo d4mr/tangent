@@ -67,6 +67,10 @@ class TangentSavedTabsController {
       const workspace::ProfileKey& profile_key,
       const std::string& space_id,
       const std::vector<TangentSavedTabBridge::FolderTab>& items);
+  void BeginNewFolderRename(TangentSavedTabBridge& bridge,
+                            const workspace::ProfileKey& profile_key,
+                            const std::string& space_id,
+                            const base::Uuid& folder_id);
   void Rename(workspace::SavedTarget target,
               const std::string& name,
               bool expect_folder);
@@ -133,9 +137,6 @@ class TangentSavedTabsController {
   void PersistSplitShape(const workspace::TabTarget& pane);
 
  private:
-  void BeginNewFolderRename(Profile* profile,
-                            const std::string& space_id,
-                            const base::Uuid& folder_id);
   // Shows saved split `split` (folder `folder`) with pane `active_pane`
   // active; `on_shown` runs when the presentation committed.
   void PresentSplit(const workspace::SavedTarget& folder,

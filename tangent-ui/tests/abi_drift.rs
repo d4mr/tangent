@@ -778,7 +778,7 @@ fn repr_c_struct_layouts_are_frozen() {
             favorite_index: 84, is_folder: 88, depth: 89, icon: 96,
             profile_key: 104, has_peek: 112, peek_is_loading: 113,
             peek_favicon_png: 120, peek_favicon_png_len: 128,
-            split_layout: 136,
+            split_layout: 136, folder_open: 137,
         }
     });
 

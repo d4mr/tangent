@@ -305,6 +305,7 @@ unsafe fn parse_saved_row(tab: &SavedTabInfo) -> Option<SavedTab> {
             favorite_index: tab.favorite_index,
             icon: c_str_to_string(tab.icon),
             is_folder: tab.is_folder,
+            folder_open: tab.is_folder && tab.folder_open,
             depth: tab.depth,
             has_peek: tab.has_peek,
             peek_is_loading: tab.peek_is_loading,
@@ -618,6 +619,7 @@ pub struct SavedTabInfo {
     /// Folder rows only: 0 an ordinary folder, 1 a saved split side by side,
     /// 2 a saved split stacked. Appended LAST.
     pub split_layout: u8,
+    pub folder_open: bool,
 }
 
 #[repr(C)]
@@ -2083,17 +2085,7 @@ ffi_window_list_setter! {
             }
             state.saved_tabs = next;
             state.saved_revision = state.saved_revision.wrapping_add(1);
-            // Prune collapse state for folders that no longer exist so the
-            // per-window set can't grow without bound across syncs.
-            let folder_ids: std::collections::HashSet<crate::state::SavedKey> = state
-                .saved_tabs
-                .iter()
-                .filter(|row| row.is_folder)
-                .map(|row| row.key().clone())
-                .collect();
-            state
-                .collapsed_saved_folders
-                .retain(|id| folder_ids.contains(id));
+            state.prune_saved_rename();
             state.prune_tab_selection();
             true
         }
@@ -4038,15 +4030,18 @@ ffi_window_setter! {
         let Some(target) = parse_saved_target(profile_key, space_id, uuid) else {
             return false;
         };
-        // Seed with this exact profile-scoped folder's current title.
-        let name = state
-            .saved_tabs
-            .iter()
-            .find(|row| row.is_folder && target.matches_key(&row.key()))
-            .map(|row| row.title.clone());
+        let Some(row) = state.visible_saved_rows(space_id).into_iter()
+            .map(|row| &state.saved_tabs[row.index])
+            .find(|row| row.target == target && row.is_folder)
+        else { return false };
+        if state.active_space_id != Some(space_id) {
+            return false;
+        }
+        let seed = row.title.clone();
+        state.saved_section_collapsed = false;
         state.begin_rename(crate::state::Rename {
             target: crate::state::RenameTarget::Saved { target, is_folder: true },
-            seed: name.unwrap_or_default(),
+            seed,
         });
         true
     }
@@ -4069,14 +4064,18 @@ ffi_window_setter! {
         let Some(target) = parse_saved_target(profile_key, space_id, uuid) else {
             return false;
         };
-        let name = state
-            .saved_tabs
-            .iter()
-            .find(|row| !row.is_folder && target.matches_key(&row.key()))
-            .map(|row| row.title.clone());
+        let Some(row) = state.visible_saved_rows(space_id).into_iter()
+            .map(|row| &state.saved_tabs[row.index])
+            .find(|row| row.target == target && !row.is_folder)
+        else { return false };
+        if state.active_space_id != Some(space_id) {
+            return false;
+        }
+        let seed = row.title.clone();
+        state.saved_section_collapsed = false;
         state.begin_rename(crate::state::Rename {
             target: crate::state::RenameTarget::Saved { target, is_folder: false },
-            seed: name.unwrap_or_default(),
+            seed,
         });
         true
     }
@@ -5102,6 +5101,7 @@ mod scoped_identity_ingress_tests {
             peek_favicon_png: std::ptr::null(),
             peek_favicon_png_len: 0,
             split_layout: 0,
+            folder_open: false,
             profile_key: good.as_ptr(),
         };
         let rows = [row(1, 5, 0), row(0, 5, 0), row(2, 0, 0), row(3, 5, 9)];
@@ -5274,6 +5274,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 peek_favicon_png,
                 peek_favicon_png_len,
                 split_layout,
+                folder_open,
             });
             abi_struct!(PeekInfo {
                 generation,

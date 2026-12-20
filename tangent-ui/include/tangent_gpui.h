@@ -204,6 +204,7 @@ typedef struct {
                                  * meta-info AND exactly two URL rows; a
                                  * malformed one projects 0, untouched.
                                  * Appended LAST (append-only ABI). */
+    bool folder_open;          /* local profile disclosure, false if unknown */
 } TangentSavedTabInfo;
 
 /* Projected Peek overlay detail for one viewport. Layout (64-bit): size 136,

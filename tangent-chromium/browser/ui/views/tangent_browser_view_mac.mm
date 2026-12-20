@@ -1024,6 +1024,7 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentSavedTabInfo, peek_favicon_png);
     TANGENT_ABI_FIELD(TangentSavedTabInfo, peek_favicon_png_len);
     TANGENT_ABI_FIELD(TangentSavedTabInfo, split_layout);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, folder_open);
     TANGENT_ABI_STRUCT(TangentPeekInfo);
     TANGENT_ABI_FIELD(TangentPeekInfo, generation);
     TANGENT_ABI_FIELD(TangentPeekInfo, anchor_tab_id);

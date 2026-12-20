@@ -28,6 +28,8 @@
 #include "components/bookmarks/browser/bookmark_storage.h"
 #include "components/bookmarks/browser/scoped_group_bookmark_actions.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
+#include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "components/sync/protocol/bookmark_model_metadata.pb.h"
 #include "tangent/browser/saved_tabs/space_folder_retirement.h"
 #include "tangent/browser/spaces/space_registry.h"
@@ -260,7 +262,8 @@ TangentSavedTabBridge* TangentSavedTabBridge::GetForProfile(Profile* profile) {
   }
   auto bridge = std::unique_ptr<TangentSavedTabBridge>(
       new TangentSavedTabBridge(BookmarkModelFactory::GetForBrowserContext(profile),
-                                profile->GetBaseName().AsUTF8Unsafe()));
+                                profile->GetBaseName().AsUTF8Unsafe(),
+                                profile->GetPrefs()));
   auto* result = bridge.get();
   profile->SetUserData(kBridgeUserDataKey, std::move(bridge));
   result->opened_ = base::BindOnce([](std::string key) {
@@ -279,8 +282,9 @@ TangentSavedTabBridge* TangentSavedTabBridge::IfLoaded(Profile* profile) {
 }
 
 TangentSavedTabBridge::TangentSavedTabBridge(bookmarks::BookmarkModel* model,
-                                             std::string profile_key)
-    : model_(model), profile_key_(std::move(profile_key)) {
+                                             std::string profile_key,
+                                             PrefService* prefs)
+    : model_(model), profile_key_(std::move(profile_key)), prefs_(prefs) {
   if (!model_) {
     state_ = State::kDestroyed;
     return;
@@ -291,11 +295,81 @@ TangentSavedTabBridge::TangentSavedTabBridge(bookmarks::BookmarkModel* model,
     // callback will not refire.
     state_ = State::kReady;
     NormalizeSubtree();
+    PruneOpenFolders();
     root_was_valid_ = LookupRoot().state == LookupState::kFound;
   }
 }
 
 TangentSavedTabBridge::~TangentSavedTabBridge() = default;
+
+bool TangentSavedTabBridge::IsFolderOpen(const base::Uuid& folder) const {
+  return prefs_ && prefs_->GetDict(kOpenSavedFolders)
+                       .FindBool(folder.AsLowercaseString()).value_or(false);
+}
+
+// The only writer, including removal and startup cleanup. Closed is absence.
+bool TangentSavedTabBridge::WriteOpenFolders(
+    const std::vector<std::string>& ids, bool open) {
+  if (!prefs_ || ids.empty() ||
+      !prefs_->IsUserModifiablePreference(kOpenSavedFolders)) {
+    return false;
+  }
+  {
+    ScopedDictPrefUpdate update(prefs_, kOpenSavedFolders);
+    for (const auto& id : ids) {
+      if (open)
+        update->Set(id, true);
+      else
+        update->Remove(id);
+    }
+  }
+  const auto& stored = prefs_->GetDict(kOpenSavedFolders);
+  return std::ranges::all_of(ids, [&](const auto& id) {
+    return open ? stored.FindBool(id).value_or(false) : !stored.contains(id);
+  });
+}
+
+// Only after BookmarkModel is loaded. A crash can put the bookmark and
+// preference files on different revisions.
+void TangentSavedTabBridge::PruneOpenFolders() {
+  if (!prefs_)
+    return;
+  std::vector<std::string> stale;
+  for (const auto [id, value] : prefs_->GetDict(kOpenSavedFolders)) {
+    const auto* node = NodeByUuid(base::Uuid::ParseLowercase(id));
+    if (!node || !node->is_folder() || !value.is_bool() || !value.GetBool())
+      stale.emplace_back(id);
+  }
+  WriteOpenFolders(stale, false);
+}
+
+bool TangentSavedTabBridge::ChangeFolderDisclosure(
+    const base::Uuid& space_id,
+    const base::Uuid& folder,
+    Disclosure action) {
+  const auto* node = NodeInSpaceTree(space_id, folder);
+  if (!node || !node->is_folder() || projection_invalid_)
+    return false;
+  const auto* root = LookupSpaceFolder(space_id).node.get();
+  const bool open = action == Disclosure::kReveal || !IsFolderOpen(folder);
+  std::vector<std::string> changes;
+  if (IsFolderOpen(folder) != open)
+    changes.push_back(folder.AsLowercaseString());
+  for (node = node->parent(); node && node != root; node = node->parent()) {
+    if (IsFolderOpen(node->uuid()))
+      continue;
+    if (action == Disclosure::kToggle)
+      return false;
+    changes.push_back(node->uuid().AsLowercaseString());
+  }
+  if (!root || node != root)
+    return false;
+  if (changes.empty())
+    return true;
+  const bool committed = WriteOpenFolders(changes, open);
+  NotifyChanged();
+  return committed;
+}
 
 void TangentSavedTabBridge::AddObserver(Observer* observer) {
   observers_.AddObserver(observer);
@@ -1689,7 +1763,8 @@ bool TangentSavedTabBridge::MoveRow(const base::Uuid& space_id,
     return false;
   }
   model_->Move(node, target, *index);
-  return true;
+  const auto* moved = NodeInSpaceTree(space_id, saved_id);
+  return moved && moved->parent() == target;
 }
 
 bool TangentSavedTabBridge::MoveFavoriteToFolder(
@@ -1731,6 +1806,8 @@ bool TangentSavedTabBridge::MoveFavoriteToFolder(
   model_->Move(source, target, target_index);
   if (source->parent() == target &&
       target->GetIndexOf(source) == std::make_optional(target_index)) {
+    if (folder_id)
+      ChangeFolderDisclosure(space_id, *folder_id, Disclosure::kReveal);
     return true;
   }
 
@@ -2084,6 +2161,7 @@ void TangentSavedTabBridge::BookmarkModelChanged() {
 void TangentSavedTabBridge::BookmarkModelLoaded(bool ids_reassigned) {
   state_ = State::kReady;
   NormalizeSubtree();
+  PruneOpenFolders();
   root_was_valid_ = LookupRoot().state == LookupState::kFound;
   pending_external_transactions_ = 0;
   pending_meta_info_receipts_.clear();
@@ -2124,6 +2202,7 @@ void TangentSavedTabBridge::BookmarkModelBeingDeleted() {
   }
   model_observation_.Reset();
   model_ = nullptr;
+  prefs_ = nullptr;
   state_ = State::kDestroyed;
   for (Observer& observer : observers_) {
     observer.OnTangentSavedTabsDestroyed(this);
@@ -2210,6 +2289,21 @@ void TangentSavedTabBridge::BookmarkNodeRemoved(
     const bookmarks::BookmarkNode* node,
     const std::set<GURL>& removed_urls,
     const base::Location& location) {
+  // The detached subtree is still available here. Retire its disclosure
+  // before a same-UUID undo or sync add, even under a projection barrier.
+  if (prefs_ && node->is_folder() && !prefs_->GetDict(kOpenSavedFolders).empty()) {
+    std::vector<TraversedBookmarkNode> removed;
+    if (CollectSubtreeDepthFirst(node, true, 0, &removed)) {
+      std::vector<std::string> ids;
+      for (const auto& item : removed) {
+        if (item.node->is_folder() && IsFolderOpen(item.node->uuid()))
+          ids.push_back(item.node->uuid().AsLowercaseString());
+      }
+      WriteOpenFolders(ids, false);
+    } else {
+      PruneOpenFolders();
+    }
+  }
   const bool externally_initiated =
       !favorite_projection_suppressed_ && !bookmark_mutation_in_progress_;
   std::optional<PendingExternalRemovalPreflight> preflight;

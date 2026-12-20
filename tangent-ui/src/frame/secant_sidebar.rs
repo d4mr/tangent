@@ -254,8 +254,6 @@ pub(crate) enum RootRequest {
     TabSelectionChanged,
     /// Toggle whether the Saved section under the space header is collapsed.
     ToggleSavedSection,
-    /// Toggle whether one saved folder is collapsed.
-    ToggleSavedFolder(crate::state::SavedKey),
     /// Toggle whether a Today split minimal folder is collapsed.
     ToggleTodaySplit(u32),
     /// Double-clicking a Today split header opens inline rename for it.
@@ -361,6 +359,13 @@ impl Host {
     }
 
     /// The saved row `key` names, as the host addresses it.
+    fn toggle_saved_folder(&self, key: &SavedKey) {
+        let target = self.state.borrow().visible_saved_row(key).filter(|row| row.is_folder).map(|row| row.target());
+        if let Some(target) = target {
+            self.emit(HostEvent::SavedFolderToggled { target });
+        }
+    }
+
     fn saved_target(&self, key: &SavedKey) -> Option<SavedTarget> {
         self.saved_target_in(&self.state.borrow(), key)
     }
@@ -1777,25 +1782,17 @@ fn saved_split_folder(
         .focus_on_press(false)
         .drag(saved.entry.id.clone())
         .on_press(move |_, _| {
-            if !is_renaming {
-                if is_in_other_window
-                    && let Some(lead) = &lead_pane_key
-                    && let Some(target) = click_host.saved_target(lead)
-                {
-                    click_host.emit(HostEvent::SavedTabActivated { target });
-                } else if !after && is_active {
-                    click_host.request(RootRequest::ToggleSavedFolder(press_toggle_key.clone()));
-                } else if !is_active
-                    && let Some(lead) = &lead_pane_key
-                    && let Some(target) = click_host.saved_target(lead)
-                {
-                    click_host.emit(HostEvent::SavedTabActivated { target });
-                }
+            if !is_renaming
+                && (is_in_other_window || !is_active)
+                && let Some(lead) = &lead_pane_key
+                && let Some(target) = click_host.saved_target(lead)
+            {
+                click_host.emit(HostEvent::SavedTabActivated { target });
             }
         })
         .on_disclose(move |_| {
             if !is_renaming {
-                toggle_host.request(RootRequest::ToggleSavedFolder(toggle_key.clone()));
+                toggle_host.toggle_saved_folder(&toggle_key);
             }
         })
         .on_title_double_click(move |_, modifiers| {
@@ -2235,19 +2232,18 @@ impl<'a> SavedTree<'a> {
             EntryId::Saved(key) => model.rename.is_saved(key, true),
             EntryId::Live(_) => false,
         });
-        // Opening and closing is this window's (GPUI flips its
-        // state as the button goes down; the host is not told).
         let mut folder = folder_row(cx, row.entry.title.clone(), !collapsed)
             .key(row_key(&row.entry.id))
             .indent(row.depth)
             .folder_style(secant_kit::chrome::FolderStyle::Clean)
+            .focusable(renaming.is_none())
             .renaming(renaming.is_some())
             .press_on(PressOn::Down)
             .claims(false)
             .on_toggle(move |act| {
                 flyouts::dismiss(act);
                 if let EntryId::Saved(key) = &toggle_id {
-                    toggle.request(RootRequest::ToggleSavedFolder(key.clone()));
+                    toggle.toggle_saved_folder(key);
                 }
             })
             .on_context_menu(move |_, _| {
@@ -3134,6 +3130,7 @@ mod drag_drop_tests {
             peek_is_loading: false,
             peek_favicon_png: None,
             split_layout: None,
+            folder_open: false,
         };
         (row, live_tab)
     }
@@ -3439,6 +3436,7 @@ mod drag_drop_tests {
             let (mut saved, tab) = saved_item(space, id, false, false, nested && id <= 2);
             if nested {
                 saved.depth = (id - 1).min(2) as u8;
+                saved.folder_open = saved.is_folder;
             }
             (saved, tab)
         }).collect();

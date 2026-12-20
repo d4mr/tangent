@@ -357,6 +357,7 @@ mod tests {
             peek_is_loading: false,
             peek_favicon_png: None,
             split_layout: None,
+            folder_open: false,
         };
         row.tab_key = bound.map(key);
         if let Some(index) = favorite {

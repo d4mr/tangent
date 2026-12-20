@@ -1834,15 +1834,9 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       }
       if (const auto created = resolved.bridge->CreateNestedFolder(
               space_id, folder_id, u"New Folder")) {
-        view_->SyncSavedTabsToAllWindows();
-        if (view_->gpui_handle_ &&
-            menu_target_saved_->space_id.value() ==
-                view_->ActiveSpaceIdString()) {
-          BeginSavedFolderRenameGpuiMac(
-              view_->gpui_handle_, created->AsLowercaseString(),
-              menu_target_saved_->profile_key.value(),
-              menu_target_saved_->space_id.value());
-        }
+        view_->saved_tabs_->BeginNewFolderRename(
+            *resolved.bridge, menu_target_saved_->profile_key,
+            menu_target_saved_->space_id.value(), *created);
       }
       return;
     }
@@ -1857,8 +1851,10 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
       const base::Uuid folder_id =
           base::Uuid::ParseLowercase(menu_target_saved_->saved_id.value());
       if (resolved && space_id.is_valid() && folder_id.is_valid()) {
-        resolved.bridge->DuplicateFolder(space_id, folder_id);
-        view_->SyncSavedTabsToAllWindows();
+        if (auto copy = resolved.bridge->DuplicateFolder(space_id, folder_id)) {
+          resolved.bridge->ChangeFolderDisclosure(
+              space_id, *copy, TangentSavedTabBridge::Disclosure::kReveal);
+        }
       }
       return;
     }

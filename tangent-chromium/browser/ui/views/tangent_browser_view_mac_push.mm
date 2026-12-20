@@ -344,6 +344,7 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
         tab.peek_favicon_png.empty() ? nullptr : tab.peek_favicon_png.data();
     ffi_tab.peek_favicon_png_len = tab.peek_favicon_png.size();
     ffi_tab.split_layout = tab.split_layout;
+    ffi_tab.folder_open = tab.folder_open;
     ffi_tabs.push_back(ffi_tab);
   }
 

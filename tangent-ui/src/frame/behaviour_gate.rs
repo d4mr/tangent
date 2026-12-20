@@ -1189,6 +1189,8 @@ const PALETTE_SELECTS_ALL: &str = "the address opens selected, as palette.rs int
 const POPUP_OWNS_OUTSIDE_CLICKS: &str = "the extension popup suspends window dragging until it closes";
 
 pub(super) const KNOWN_DIFFERENCES: &[KnownDifference] = &[
+    KnownDifference { script: "keyboard_walk", intended: "Tab reaches saved folder headers" },
+    KnownDifference { script: "folder", intended: "disclosure waits for the profile preference push" },
     KnownDifference { script: "extension_popup_dismiss", intended: POPUP_OWNS_OUTSIDE_CLICKS },
     KnownDifference { script: "extension_popup_from_site_menu", intended: POPUP_OWNS_OUTSIDE_CLICKS },
     KnownDifference { script: "extension_popup_resize_and_close", intended: POPUP_OWNS_OUTSIDE_CLICKS },
@@ -1595,6 +1597,7 @@ fn saved(n: u128, title: &str, depth: u8) -> SavedTab {
         peek_is_loading: false,
         peek_favicon_png: None,
         split_layout: None,
+        folder_open: false,
     }
 }
 
@@ -1618,6 +1621,7 @@ pub(super) fn sidebar_seed(state: &mut WindowState) {
     notes.tab_key = Some(key(11));
     let mut reading = saved(4, "Reading", 0);
     reading.is_folder = true;
+    reading.folder_open = true;
     state.saved_tabs = vec![docs, mail, notes, reading, saved(5, "Paper", 1), saved(6, "Essay", 1)];
     state.active_tab_id = Some(key(2));
 }
@@ -1792,7 +1796,7 @@ pub(super) fn sidebar_scripts() -> Vec<Script> {
         ]),
         s("keyboard_walk", {
             let mut steps = vec![ChromeKeyboard(true)];
-            steps.extend(std::iter::repeat_n(Key("tab"), 12));
+            steps.extend(std::iter::repeat_n(Key("tab"), 14));
             steps.extend([Key("enter"), Key("shift-tab"), Key("space"), Key("escape")]);
             steps
         }),

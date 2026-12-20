@@ -501,6 +501,10 @@ pub enum HostEvent {
     SavedFolderDeleteConfirmed {
         target: SavedTarget,
     },
+    /// The host toggles its current profile preference and republishes the rows.
+    SavedFolderToggled {
+        target: SavedTarget,
+    },
     /// Commit of the inline saved-folder rename. The retained target carries
     /// the folder node UUID and its immutable profile/space authority scope.
     SavedFolderRenamed {

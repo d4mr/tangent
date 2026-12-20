@@ -536,6 +536,7 @@ void TangentTabsProjection::SyncSavedTabs() {
             *row.split_layout == SavedSplitLayout::kStacked ? 2 : 1;
       }
       if (row.is_folder) {
+        info.folder_open = bridge->IsFolderOpen(row.saved_id);
         // Folder rows carry no URL, favicon, favorite bit, or
         // materialization binding.
         saved.push_back(std::move(info));

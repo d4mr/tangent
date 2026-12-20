@@ -847,6 +847,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventSavedFolderIconChanged(const base::DictValue& event);
   void OnEventSavedFolderDeleteConfirmed(const base::DictValue& event);
   void OnEventConfirmAnswered(const base::DictValue& event);
+  void OnEventSavedFolderToggled(const base::DictValue& event);
   void OnEventSavedFolderRenamed(const base::DictValue& event);
   void OnEventSavedTabRenamed(const base::DictValue& event);
   void OnEventSavedTabMovedToFolder(const base::DictValue& event);

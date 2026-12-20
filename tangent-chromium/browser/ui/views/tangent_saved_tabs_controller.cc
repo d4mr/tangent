@@ -11,6 +11,7 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_tabs_projection.h"
 
 namespace tangent {
 
@@ -65,8 +66,9 @@ void TangentSavedTabsController::SaveTab(
     LOG(ERROR) << "Saved row add rejected by authoritative bridge";
     return;
   }
-  if (into_subfolder) {
-    bridge->MoveRow(space_uuid, *added, folder_id, before);
+  if (into_subfolder && bridge->MoveRow(space_uuid, *added, folder_id, before)) {
+    bridge->ChangeFolderDisclosure(space_uuid, *folder_id,
+                                   TangentSavedTabBridge::Disclosure::kReveal);
   }
   view_->SyncTabsToAllWindows();
   view_->SyncSavedTabsToAllWindows();
@@ -401,7 +403,7 @@ void TangentSavedTabsController::CreateFolder(workspace::ProfileKey profile_key,
   if (!folder_id) {
     return;
   }
-  BeginNewFolderRename(profile, space_id, *folder_id);
+  BeginNewFolderRename(*bridge, profile_key, space_id, *folder_id);
 }
 
 void TangentSavedTabsController::GroupTabsInNewFolder(
@@ -423,20 +425,24 @@ void TangentSavedTabsController::GroupTabsInNewFolder(
   const auto folder = bridge->GroupTabsInNewFolder(
       base::Uuid::ParseLowercase(space_id), space->name, items);
   if (folder) {
-    BeginNewFolderRename(profile, space_id, *folder);
+    BeginNewFolderRename(*bridge, profile_key, space_id, *folder);
   }
 }
 
 void TangentSavedTabsController::BeginNewFolderRename(
-    Profile* profile,
+    TangentSavedTabBridge& bridge,
+    const workspace::ProfileKey& profile_key,
     const std::string& space_id,
     const base::Uuid& folder_id) {
-  // The folder's projection must arrive before the inline editor opens.
-  view_->SyncSavedTabsToAllWindows();
+  bridge.ChangeFolderDisclosure(base::Uuid::ParseLowercase(space_id), folder_id,
+                                TangentSavedTabBridge::Disclosure::kReveal);
   if (view_->gpui_handle_ && space_id == view_->ActiveSpaceIdString()) {
+    // All-window updates coalesce on a later task. The editor needs the
+    // new row and its open ancestors in this window before it can start.
+    view_->tabs_projection().SyncSavedTabs();
     BeginSavedFolderRenameGpuiMac(view_->gpui_handle_,
                                   folder_id.AsLowercaseString(),
-                                  ProfileRuntimeKey(profile), space_id);
+                                  profile_key.value(), space_id);
   }
 }
 
@@ -503,6 +509,10 @@ void TangentSavedTabsController::MoveToFolder(
     return;
   }
   if (bridge->MoveRow(space_id, guid, folder, before)) {
+    if (folder) {
+      bridge->ChangeFolderDisclosure(space_id, *folder,
+                                     TangentSavedTabBridge::Disclosure::kReveal);
+    }
     view_->SyncSavedTabsToAllWindows();
   }
 }
@@ -679,12 +689,15 @@ bool TangentSavedTabsController::SaveSplit(
     rows.push_back(PaneRow(tab->GetContents()));
   }
   const split_tabs::SplitTabVisualData* shape = split->visual_data();
-  if (!bridge->CreateSavedSplit(space_uuid, space->name, rows,
-                                BridgeLayout(shape->split_layout()),
-                                shape->split_ratio(), before)) {
+  const auto folder = bridge->CreateSavedSplit(
+      space_uuid, space->name, rows, BridgeLayout(shape->split_layout()),
+      shape->split_ratio(), before);
+  if (!folder) {
     LOG(ERROR) << "Saved split add rejected by authoritative bridge";
     return true;
   }
+  bridge->ChangeFolderDisclosure(space_uuid, *folder,
+                                 TangentSavedTabBridge::Disclosure::kReveal);
   view_->SyncTabsToAllWindows();
   view_->SyncSavedTabsToAllWindows();
   return true;
@@ -860,6 +873,8 @@ void TangentSavedTabsController::CreateSplitFromRow(
     LOG(ERROR) << "Saved split from row rejected by authoritative bridge";
     return;
   }
+  scope.bridge->ChangeFolderDisclosure(
+      scope.space_id, *folder_id, TangentSavedTabBridge::Disclosure::kReveal);
   view_->SyncTabsToAllWindows();
   view_->SyncSavedTabsToAllWindows();
   if (const std::optional<TangentSavedTabBridge::SavedSplit> split =

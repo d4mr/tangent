@@ -416,7 +416,7 @@ fn default_split_title_shortens_verbose_page_titles() {
     );
     assert_eq!(
         crate::state::default_split_title([
-            ("(14) Inbox - you@example.com - Gmail", "https://mail.google.com/"),
+            ("(14) Inbox - you@gmail.com - Gmail", "https://mail.google.com/"),
             ("GitHub · Build and ship software on a single, collaborative platform", "https://github.com/"),
         ]),
         "Inbox · GitHub"
@@ -858,11 +858,12 @@ fn saved_row(n: u128, title: &str, depth: u8) -> SavedTab {
         peek_is_loading: false,
         peek_favicon_png: None,
         split_layout: None,
+        folder_open: false,
     }
 }
 
 fn split_folder(n: u128, layout: SplitLayout) -> SavedTab {
-    SavedTab { is_folder: true, url: String::new(), split_layout: Some(layout), ..saved_row(n, "", 0) }
+    SavedTab { is_folder: true, folder_open: true, url: String::new(), split_layout: Some(layout), ..saved_row(n, "", 0) }
 }
 
 /// Today as [`seed`]; Saved: an unnamed saved split of Docs and Mail, then
@@ -991,8 +992,12 @@ fn a_named_saved_split_switches_when_inactive_and_folds_by_its_disclosure() {
     cx.host(|state| state.active_tab_id = Some(key(2)));
     let fold = bounds(&mut cx, Role::Button, "Research panes");
     press(&mut cx, fold);
+    assert_eq!(saved_events(&take_events(), "saved_folder_toggled").len(), 1);
+    cx.host(|state| state.saved_tabs[0].folder_open = false);
     assert!(!labels(&mut cx, Role::Tab).iter().any(|row| row == "Docs" || row == "Mail"), "collapsed hides panes");
     press(&mut cx, fold);
+    assert_eq!(saved_events(&take_events(), "saved_folder_toggled").len(), 1);
+    cx.host(|state| state.saved_tabs[0].folder_open = true);
     assert!(labels(&mut cx, Role::Tab).iter().any(|row| row == "Docs") && labels(&mut cx, Role::Tab).iter().any(|row| row == "Mail"), "expanded shows panes again");
 }
 

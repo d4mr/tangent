@@ -613,14 +613,66 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest, SavedFolderManualAndDelete) {
   auto* prefs = browser()->GetProfile()->GetPrefs();
   ASSERT_TRUE(prefs->FindPreference(kOpenSavedFolders));
   ASSERT_EQ(prefs->GetDict(kOpenSavedFolders).FindBool(id.AsLowercaseString()), true);
+  const auto nested = saved_->CreateNestedFolder(space, id, u"Nested");
+  ASSERT_TRUE(nested);
+  controller.BeginNewFolderRename(*saved_, workspace::ProfileKey(profile_key_),
+                                  kFirstSpaceId, *nested);
+  ASSERT_TRUE(saved_->IsFolderOpen(*nested));
   ASSERT_TRUE(saved_->DeleteFolderWithContents(space, id));
   EXPECT_FALSE(prefs->GetDict(kOpenSavedFolders).contains(id.AsLowercaseString()));
+  EXPECT_FALSE(prefs->GetDict(kOpenSavedFolders).contains(nested->AsLowercaseString()));
+  auto* model = BookmarkModelFactory::GetForBrowserContext(browser()->GetProfile());
+  const auto root = saved_->SpaceFolderUuid(space);
+  ASSERT_TRUE(root);
+  const auto* parent = model->GetNodeByUuid(
+      *root, bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_TRUE(parent);
+  ASSERT_TRUE(model->AddFolder(parent, 0, u"Restored", nullptr, std::nullopt, id));
+  EXPECT_FALSE(saved_->IsFolderOpen(id));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest, SavedFolderDisclosureIsLocal) {
   auto* prefs = browser()->GetProfile()->GetPrefs();
   ASSERT_TRUE(prefs->FindPreference(kOpenSavedFolders));
   EXPECT_FALSE(PreferenceRecorder::IsSetting(kOpenSavedFolders));
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  SelectSpace(kFirstSpaceId);
+  const auto space = base::Uuid::ParseLowercase(kFirstSpaceId);
+  const auto id = saved_->CreateFolder(space, kFirstSpaceName, u"Imported");
+  ASSERT_TRUE(id);
+  const auto* folder = saved_->ResolveNodeForCommand(space, *id);
+  ASSERT_TRUE(folder);
+  const auto metadata = [&] {
+    const auto* map = folder->GetMetaInfoMap();
+    return map ? *map : bookmarks::BookmarkNode::MetaInfoMap();
+  };
+  const auto before = metadata();
+  ASSERT_TRUE(saved_->ChangeFolderDisclosure(
+      space, *id, TangentSavedTabBridge::Disclosure::kToggle));
+  EXPECT_TRUE(saved_->IsFolderOpen(*id));
+  EXPECT_EQ(metadata(), before);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest, SavedFolderDropIntoClosed) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  SelectSpace(kFirstSpaceId);
+  const auto space = base::Uuid::ParseLowercase(kFirstSpaceId);
+  const auto folder = saved_->CreateFolder(space, kFirstSpaceName, u"Target");
+  const auto other = saved_->CreateFolder(space, kFirstSpaceName, u"Other");
+  const auto row = AddSavedRow(kFirstSpaceId, kFirstSpaceName,
+                               GURL("https://drop.example/"), u"Drop", kSavedTabA);
+  ASSERT_TRUE(folder && other && row);
+  ASSERT_FALSE(saved_->IsFolderOpen(*folder));
+  TangentSavedTabsController controller(*view_);
+  controller.MoveToFolder(
+      {workspace::ProfileKey(profile_key_), workspace::SpaceId(kFirstSpaceId),
+       workspace::SavedId(row->AsLowercaseString())},
+      folder->AsLowercaseString(), std::nullopt);
+  const auto* moved = saved_->ResolveNodeForCommand(space, *row);
+  ASSERT_TRUE(moved);
+  EXPECT_EQ(moved->parent()->uuid(), *folder);
+  EXPECT_TRUE(saved_->IsFolderOpen(*folder));
+  EXPECT_FALSE(saved_->IsFolderOpen(*other));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,

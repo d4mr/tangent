@@ -27,6 +27,7 @@
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "url/gurl.h"
 
+class PrefService;
 class Profile;
 
 namespace tangent {
@@ -186,6 +187,14 @@ class TangentSavedTabBridge final
                         const std::string& title);
 
   bool ready() const { return state_ == State::kReady; }
+
+  // Local profile preference. Reveal also opens the path to a newly made
+  // folder. Toggle requires a visible header and reads the current preference.
+  enum class Disclosure { kToggle, kReveal };
+  bool IsFolderOpen(const base::Uuid& folder) const;
+  bool ChangeFolderDisclosure(const base::Uuid& space_id,
+                              const base::Uuid& folder,
+                              Disclosure action);
 
   void AddObserver(Observer* observer);
   void RemoveObserver(Observer* observer);
@@ -583,7 +592,11 @@ class TangentSavedTabBridge final
   };
 
   friend class sync_test::MoveStore;
-  TangentSavedTabBridge(bookmarks::BookmarkModel* model, std::string profile_key);
+  TangentSavedTabBridge(bookmarks::BookmarkModel* model,
+                        std::string profile_key,
+                        PrefService* prefs = nullptr);
+  bool WriteOpenFolders(const std::vector<std::string>& ids, bool open);
+  void PruneOpenFolders();
 
   // Fail-closed tagged-folder resolution. A duplicate tagged folder is
   // corrupt input: reads return nothing and writes refuse rather than
@@ -717,6 +730,7 @@ class TangentSavedTabBridge final
   raw_ptr<bookmarks::BookmarkModel> model_ = nullptr;
   // Durable profile identity only; no raw Profile survives an async task.
   std::string profile_key_;
+  raw_ptr<PrefService> prefs_ = nullptr;
   std::weak_ptr<const SyncPort> sync_port_;
   base::ScopedObservation<bookmarks::BookmarkModel,
                           bookmarks::BookmarkModelObserver>

@@ -369,3 +369,24 @@ fn switching_spaces_with_different_favorite_counts_never_jumps_header_or_tabs() 
     // And verify the header sits cleanly below both rows of favourites (44 + 12 + 44 + 8 + 44 + 12 = 164).
     assert!(header_first >= 160.0, "header below both rows of favourites, got {header_first}");
 }
+
+#[test]
+fn drop_on_an_unknown_saved_folder_targets_its_id() {
+    let mut cx = SecantDriver::mount_product(|state| {
+        seed(state);
+        use super::folder_motion_tests::saved;
+        state.saved_tabs = vec![saved(100, true, 0), saved(101, false, 1), saved(102, false, 0)];
+    });
+    let [_, x, y, _] = row(&mut cx, "Tab 0");
+    let tree = cx.tree();
+    let header = tree.nodes.iter().find(|(_, node)| node.role() == Role::Button && node.label() == Some("Saved 100")).unwrap().1.bounds().unwrap();
+    let to = (((header.x0 + header.x1) / 2.) as f32, ((header.y0 + header.y1) / 2.) as f32);
+    carry(&mut cx, (x, y), to);
+    take_events();
+    cx.mouse(1, to.0, to.1, 0, 0, 1);
+    let events = take_events();
+    let save = events.iter().find(|e| e.contains("tab_save_requested")).expect("save into folder");
+    let save: serde_json::Value = serde_json::from_str(save).unwrap();
+    assert_eq!(save["folder_id"], uuid::Uuid::from_u128(100).to_string());
+    assert!(cx.read(|state| state.visible_saved_rows(super::super::test_frame::SPACE)[0].collapsed));
+}

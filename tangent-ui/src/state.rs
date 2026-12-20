@@ -522,6 +522,8 @@ pub struct SavedTab {
     /// read its split meta-info and found exactly two URL rows). A malformed
     /// folder arrives as `None` and renders as an ordinary folder.
     pub split_layout: Option<SplitLayout>,
+    /// Local profile preference projected with the row. Unknown means closed.
+    pub folder_open: bool,
 }
 
 impl SavedTab {
@@ -577,12 +579,12 @@ pub struct PeekSnapshot {
     pub security_level: SecurityLevel,
 }
 
-/// One visible row of a space's Saved section after applying the per-window
-/// folder-collapse set: an index into `WindowState::saved_tabs` plus the
+/// One visible row of a space's Saved section after applying the profile's
+/// folder preferences: an index into `WindowState::saved_tabs` plus the
 /// tree facts renders and the drag machine both need. Produced by
 /// [`WindowState::visible_saved_rows`] — the ONE place the flat depth-first
 /// projection is turned into the on-screen row list, so the sidebar's rows
-/// and drag.rs's slot math can never disagree.
+/// and insertion slots can never disagree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VisibleSavedRow {
     /// Index into `WindowState::saved_tabs`.
@@ -1809,13 +1811,6 @@ pub struct WindowState {
     /// so two editors can never be open at once; opening one closes the other.
     /// Read through [`Self::rename`] and [`Self::icon_picker_target`].
     pub editor: Option<Editor>,
-    /// Folder ids (saved ids of folder rows) collapsed in THIS window's
-    /// Saved section. GPUI-local per-window UI state (not persisted v1); the
-    /// host never writes it. SidebarView is the only WRITER; the root's drag
-    /// machine (drag.rs) is the foreign READER — both consume the same
-    /// [`Self::visible_saved_rows`] walk, which is what keeps their row math
-    /// aligned.
-    pub collapsed_saved_folders: std::collections::HashSet<SavedKey>,
     /// Today split groups collapsed into their minimal folder header (per-window
     /// UI state; default expanded).
     pub collapsed_today_splits: std::collections::HashSet<u32>,
@@ -1823,7 +1818,7 @@ pub struct WindowState {
     /// or absent falls back to joined pane titles).
     pub today_split_names: std::collections::HashMap<u32, String>,
     /// The space header has folded this window's Saved rows. Per-window UI
-    /// state like [`Self::collapsed_saved_folders`]: not persisted, and the
+    /// state independent of the profile’s folder preferences. The
     /// host never writes it.
     pub saved_section_collapsed: bool,
     /// The icon picker's search text, while [`Self::editor`] holds it.
@@ -2076,7 +2071,6 @@ impl WindowState {
             palette_query_generation: 0,
             history_query_generation: 0,
             editor: None,
-            collapsed_saved_folders: std::collections::HashSet::new(),
             collapsed_today_splits: std::collections::HashSet::new(),
             today_split_names: std::collections::HashMap::new(),
             saved_section_collapsed: false,
@@ -2355,10 +2349,9 @@ impl WindowState {
     /// The saved split folder `key` of space `id` is, whether or not a
     /// collapsed folder hides it here; `None` for any other row.
     pub fn saved_split(&self, id: Uuid, key: &SavedKey) -> Option<SavedSplitRows> {
-        visible_saved_rows(&self.saved_tabs, id, &std::collections::HashSet::new())
-            .into_iter()
-            .find(|row| self.saved_tabs[row.index].key() == *key)?
-            .split
+        let flat: Vec<_> = space_saved_rows(&self.saved_tabs, id).collect();
+        let at = flat.iter().position(|(_, row)| row.target.matches_key(key))?;
+        saved_split_rows(&flat, at)
     }
 
     /// What a saved split is called: its custom name, or a concise joined label
@@ -2410,28 +2403,28 @@ impl WindowState {
     /// non-favorite rows in the host's flat depth-first order, with every
     /// collapsed folder's subtree elided. The sidebar renders exactly this
     /// list and the drag machine slot-indexes into it — one walk, two
-    /// consumers (see `collapsed_saved_folders`).
+    /// consumers.
     pub fn visible_saved_rows(&self, id: Uuid) -> Vec<VisibleSavedRow> {
-        visible_saved_rows(&self.saved_tabs, id, &self.collapsed_saved_folders)
+        visible_saved_rows(&self.saved_tabs, id)
     }
 
-    /// The rows `folder` shows when open (its nested folders' own collapse
-    /// kept): what a folder that has just closed folds away.
-    pub fn saved_folder_run(&self, id: Uuid, folder: &SavedKey) -> Vec<VisibleSavedRow> {
-        let mut collapsed = self.collapsed_saved_folders.clone();
-        collapsed.remove(folder);
-        let rows = visible_saved_rows(&self.saved_tabs, id, &collapsed);
-        let Some(at) = rows
-            .iter()
-            .position(|row| row.is_folder && self.saved_tabs[row.index].key() == *folder)
-        else {
-            return Vec::new();
-        };
-        rows[at + 1..]
-            .iter()
-            .take_while(|row| row.depth > rows[at].depth)
-            .cloned()
-            .collect()
+    /// Only an on-screen header or standalone URL can host an inline editor.
+    pub(crate) fn visible_saved_row(&self, key: &SavedKey) -> Option<&SavedTab> {
+        let space = self.active_space_id?;
+        if self.seal.refuses_durable() || self.saved_section_collapsed {
+            return None;
+        }
+        self.visible_saved_rows(space).into_iter()
+            .map(|row| &self.saved_tabs[row.index])
+            .find(|row| row.target.matches_key(key))
+    }
+
+    pub(crate) fn prune_saved_rename(&mut self) {
+        if let Some(Rename { target: RenameTarget::Saved { target, is_folder }, .. }) = self.rename()
+            && !self.visible_saved_row(&target.key()).is_some_and(|row| row.target == *target && row.is_folder == *is_folder)
+        {
+            self.take_rename();
+        }
     }
 
     /// A saved folder's title and how many rows its subtree holds, read from
@@ -2469,7 +2462,7 @@ impl WindowState {
     /// only when the space has no saved rows AND `slot` is 0 — that maps to
     /// an append at the space root.
     pub fn saved_slot_target(&self, id: Uuid, slot: usize) -> SavedDropTarget {
-        saved_slot_target(&self.saved_tabs, id, &self.collapsed_saved_folders, slot)
+        saved_slot_target(&self.saved_tabs, id, slot)
     }
 
     /// Whether dropping `saved_id` at `target` leaves it where it is: the
@@ -2524,11 +2517,12 @@ impl WindowState {
             .into_iter()
             .map(VisibleTab::from)
             .collect();
-        if !self.seal.refuses_durable() {
-            // A saved split's tile stands for all its rows, in pane order.
+        if !self.seal.refuses_durable() && !self.saved_section_collapsed {
+            // A closed saved split has no visible pane rows.
             visible.extend(self.visible_saved_rows(id).into_iter().flat_map(|row| {
                 let rows = match (row.split, row.is_folder) {
-                    (Some(split), _) => split.panes,
+                    (Some(split), _) if !row.collapsed => split.panes,
+                    (Some(_), _) => Vec::new(),
                     (None, true) => Vec::new(),
                     (None, false) => vec![row.index],
                 };
@@ -3719,6 +3713,7 @@ mod sealed_window_tests {
             peek_is_loading: false,
             peek_favicon_png: None,
             split_layout: None,
+            folder_open: false,
         });
         state.reading_list.push(ReadingListEntry {
             url: "https://example.test".into(),
@@ -3878,7 +3873,6 @@ pub fn saved_row_is_active(row: &SavedTab, active_tab_id: Option<&TabKey>) -> bo
 fn visible_saved_rows(
     saved: &[SavedTab],
     id: Uuid,
-    collapsed: &std::collections::HashSet<SavedKey>,
 ) -> Vec<VisibleSavedRow> {
     let flat: Vec<(usize, &SavedTab)> = space_saved_rows(saved, id).collect();
     let mut rows = Vec::with_capacity(flat.len());
@@ -3893,7 +3887,7 @@ fn visible_saved_rows(
             skip_below = None;
         }
         let split = saved_split_rows(&flat, flat_ix);
-        let is_collapsed = row.is_folder && collapsed.contains(&row.key());
+        let is_collapsed = row.is_folder && !row.folder_open;
         if is_collapsed || split.is_some() {
             skip_below = Some(row.depth);
         }
@@ -3971,14 +3965,13 @@ fn saved_row_positions(saved: &[SavedTab], id: Uuid) -> Vec<(SavedKey, Option<Sa
 fn saved_slot_target(
     saved: &[SavedTab],
     id: Uuid,
-    collapsed: &std::collections::HashSet<SavedKey>,
     slot: usize,
 ) -> SavedDropTarget {
     let append = SavedDropTarget {
         parent_folder: None,
         before: None,
     };
-    let visible = visible_saved_rows(saved, id, collapsed);
+    let visible = visible_saved_rows(saved, id);
     let Some(next) = visible.get(slot) else {
         return append;
     };
@@ -4034,6 +4027,7 @@ mod saved_tree_tests {
             peek_is_loading: false,
             peek_favicon_png: None,
             split_layout: None,
+            folder_open: false,
         }
     }
 
@@ -4058,19 +4052,16 @@ mod saved_tree_tests {
     #[test]
     fn visible_rows_elide_collapsed_subtrees() {
         let space = Uuid::from_u128(99);
-        let saved = fixture(space);
-        let none = std::collections::HashSet::new();
-        let all = visible_saved_rows(&saved, space, &none);
+        let mut saved = fixture(space);
+        saved[1].folder_open = true;
+        saved[3].folder_open = true;
+        let all = visible_saved_rows(&saved, space);
         assert_eq!(all.len(), 6);
         assert_eq!(all[1].child_count, 2, "folder 2 counts url rows 3 and 5");
         assert_eq!(all[3].child_count, 1);
 
-        let mut collapsed = std::collections::HashSet::new();
-        collapsed.insert(SavedKey::new(
-            ProfileKey::new("tree-profile"),
-            Uuid::from_u128(2),
-        ));
-        let vis = visible_saved_rows(&saved, space, &collapsed);
+        saved[1].folder_open = false;
+        let vis = visible_saved_rows(&saved, space);
         let ids: Vec<u128> = vis
             .iter()
             .map(|r| saved[r.index].key().uuid().as_u128())
@@ -4102,12 +4093,13 @@ mod saved_tree_tests {
     #[test]
     fn slot_targets_anchor_on_the_next_visible_row() {
         let space = Uuid::from_u128(99);
-        let saved = fixture(space);
-        let none = std::collections::HashSet::new();
+        let mut saved = fixture(space);
+        saved[1].folder_open = true;
+        saved[3].folder_open = true;
         let key = |id: u128| SavedKey::new(ProfileKey::new("tree-profile"), Uuid::from_u128(id));
         // Slot 0: in front of url 1, at the root.
         assert_eq!(
-            saved_slot_target(&saved, space, &none, 0),
+            saved_slot_target(&saved, space, 0),
             SavedDropTarget {
                 parent_folder: None,
                 before: Some(key(1)),
@@ -4116,7 +4108,7 @@ mod saved_tree_tests {
         // Slot 2: directly under folder 2's header — in front of its first
         // child.
         assert_eq!(
-            saved_slot_target(&saved, space, &none, 2),
+            saved_slot_target(&saved, space, 2),
             SavedDropTarget {
                 parent_folder: Some(key(2)),
                 before: Some(key(3)),
@@ -4124,7 +4116,7 @@ mod saved_tree_tests {
         );
         // Slot 5: in front of url 6 — root, after folder 2.
         assert_eq!(
-            saved_slot_target(&saved, space, &none, 5),
+            saved_slot_target(&saved, space, 5),
             SavedDropTarget {
                 parent_folder: None,
                 before: Some(key(6)),
@@ -4132,17 +4124,16 @@ mod saved_tree_tests {
         );
         // Slot past the end: append at the space root.
         assert_eq!(
-            saved_slot_target(&saved, space, &none, 6),
+            saved_slot_target(&saved, space, 6),
             SavedDropTarget {
                 parent_folder: None,
                 before: None,
             }
         );
         // With folder 2 collapsed, slot 2 anchors on url 6.
-        let mut collapsed = std::collections::HashSet::new();
-        collapsed.insert(key(2));
+        saved[1].folder_open = false;
         assert_eq!(
-            saved_slot_target(&saved, space, &collapsed, 2),
+            saved_slot_target(&saved, space, 2),
             SavedDropTarget {
                 parent_folder: None,
                 before: Some(key(6)),
@@ -4685,6 +4676,7 @@ mod today_section_tests {
             peek_is_loading: false,
             peek_favicon_png: None,
             split_layout: None,
+            folder_open: false,
         }
     }
 
@@ -5284,10 +5276,8 @@ mod today_section_tests {
         folder_a.is_folder = true;
         let mut folder_b = row_in_profile(9, other_space(), None, false, profile_b());
         folder_b.is_folder = true;
-        let mut state = window(Vec::new(), vec![folder_a, folder_b]);
-        state
-            .collapsed_saved_folders
-            .insert(state.saved_tabs[0].key().clone());
+        folder_b.folder_open = true;
+        let state = window(Vec::new(), vec![folder_a, folder_b]);
         assert!(state.visible_saved_rows(space())[0].collapsed);
         assert!(!state.visible_saved_rows(other_space())[0].collapsed);
     }

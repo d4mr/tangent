@@ -92,6 +92,7 @@ inline constexpr std::string_view kSavedFolderContextRequested = "saved_folder_c
 inline constexpr std::string_view kSavedFolderDeleteConfirmed = "saved_folder_delete_confirmed";
 inline constexpr std::string_view kSavedFolderIconChanged = "saved_folder_icon_changed";
 inline constexpr std::string_view kSavedFolderRenamed = "saved_folder_renamed";
+inline constexpr std::string_view kSavedFolderToggled = "saved_folder_toggled";
 inline constexpr std::string_view kSavedSplitCreated = "saved_split_created";
 inline constexpr std::string_view kSavedSplitPaneDropped = "saved_split_pane_dropped";
 inline constexpr std::string_view kSavedSplitUnsaved = "saved_split_unsaved";
@@ -152,7 +153,7 @@ inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remem
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 135> kAll = {
+inline constexpr std::array<std::string_view, 136> kAll = {
     kBrowserCommand,
     kBrowserSettingAction,
     kChromeFocusReleased,
@@ -229,6 +230,7 @@ inline constexpr std::array<std::string_view, 135> kAll = {
     kSavedFolderDeleteConfirmed,
     kSavedFolderIconChanged,
     kSavedFolderRenamed,
+    kSavedFolderToggled,
     kSavedSplitCreated,
     kSavedSplitPaneDropped,
     kSavedSplitUnsaved,
