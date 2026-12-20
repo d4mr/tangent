@@ -39,7 +39,9 @@
 namespace tu = tangent::updater;
 
 namespace {
+char g_checkAvailabilityContext;
 NSString* const kStagedNotice = @"TangentStagedUpdateNotice";
+NSString* const kDismissedBuild = @"TangentDismissedUpdateBuild";
 NSString* const kInstallId = @"TangentInstallID";
 
 // The one place that reads or makes the install ID. Each channel has its own
@@ -102,10 +104,12 @@ void PublishNotice() {
 @end
 
 @interface TangentUpdaterController : NSObject <NSMenuItemValidation>
-- (instancetype)initWithUpdaterClass:(Class)updaterClass;
+- (instancetype)initWithUpdaterClass:(Class)updaterClass
+                       runningBuild:(NSString*)running;
 - (BOOL)start;
 - (tu::Notice)notice;
-- (void)performNoticeAction:(const std::string&)action;
+- (void)performNoticeAction:(const std::string&)action
+                   forBuild:(const std::string&)build;
 @end
 
 @implementation TangentUpdaterController {
@@ -117,8 +121,7 @@ void PublishNotice() {
   void (^_restartAction)(void);
   NSString* _lastResult;
   NSDictionary* _release;
-  NSDictionary* _installed;
-  NSString* _dismissedBuild;
+  NSString* _runningBuild;
   uint64_t _expectedLength;
   uint64_t _receivedLength;
   NSMenuItem* _actionItem;
@@ -129,20 +132,13 @@ void PublishNotice() {
   NSMenuItem* _separatorItem;
 }
 
-- (instancetype)initWithUpdaterClass:(Class)updaterClass {
+- (instancetype)initWithUpdaterClass:(Class)updaterClass
+                       runningBuild:(NSString*)running {
   if ((self = [super init])) {
     _updaterClass = updaterClass;
     _phase = tu::Phase::kIdle;
     _lastResult = @"Not checked yet";
-    NSDictionary* staged =
-        [NSUserDefaults.standardUserDefaults dictionaryForKey:kStagedNotice];
-    NSString* running = NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"];
-    if ([staged[@"build"] isKindOfClass:NSString.class] &&
-        [staged[@"version"] isKindOfClass:NSString.class] &&
-        tu::InstalledStagedBuild(base::SysNSStringToUTF8(running ?: @""),
-                                 base::SysNSStringToUTF8(staged[@"build"]))) {
-      _installed = staged;
-    }
+    _runningBuild = [running copy];
   }
   return self;
 }
@@ -171,43 +167,100 @@ void PublishNotice() {
     _updater = nil;
     return NO;
   }
-  [self installMenu];
+  // The scheduled session may still be closing when the offer arrives.
+  // Use Sparkle's availability notification, never a guessed delay.
+  [(NSObject*)_updater addObserver:self
+                        forKeyPath:@"canCheckForUpdates"
+                           options:0
+                           context:&g_checkAvailabilityContext];
+  [self installMenuIn:NSApp.mainMenu.itemArray.firstObject.submenu];
   return YES;
+}
+
+- (void)dealloc {
+  [(NSObject*)_updater removeObserver:self
+                           forKeyPath:@"canCheckForUpdates"
+                              context:&g_checkAvailabilityContext];
+}
+
+- (void)observeValueForKeyPath:(NSString*)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary*)change
+                       context:(void*)context {
+  if (context == &g_checkAvailabilityContext) {
+    if (self == g_controller) {
+      PublishNotice();
+    }
+    return;
+  }
+  [super observeValueForKeyPath:keyPath
+                       ofObject:object
+                         change:change
+                        context:context];
 }
 
 #pragma mark - Phase (the one visible state)
 
+// A check can temporarily cover a completion. Only the staged record and
+// the running bundle identify the completion a window can acknowledge.
+- (NSDictionary*)installedNotice {
+  NSDictionary* staged =
+      [NSUserDefaults.standardUserDefaults dictionaryForKey:kStagedNotice];
+  if ([staged[@"build"] isKindOfClass:NSString.class] &&
+      [staged[@"version"] isKindOfClass:NSString.class] &&
+      tu::InstalledStagedBuild(base::SysNSStringToUTF8(_runningBuild ?: @""),
+                               base::SysNSStringToUTF8(staged[@"build"]))) {
+    return staged;
+  }
+  return nil;
+}
+
 - (tu::Notice)notice {
-  const bool installed = _installed && (_phase == tu::Phase::kIdle ||
-                                         _phase == tu::Phase::kUpToDate);
+  NSDictionary* installed =
+      (_phase == tu::Phase::kIdle || _phase == tu::Phase::kUpToDate)
+          ? [self installedNotice]
+          : nil;
   const bool downloading = _phase == tu::Phase::kDownloading;
   const bool offer = _phase == tu::Phase::kAvailable || downloading ||
                      _phase == tu::Phase::kPreparing ||
                      tu::HasStagedSession(_phase) ||
                      _phase == tu::Phase::kRestartFailed;
-  NSDictionary* item = installed ? _installed : (offer ? _release : nil);
+  NSDictionary* item = installed ?: (offer ? _release : nil);
+  NSString* dismissed =
+      [NSUserDefaults.standardUserDefaults stringForKey:kDismissedBuild];
   return {installed ? "installed" : tu::PhaseName(_phase),
           base::SysNSStringToUTF8(item[@"build"] ?: @""),
           base::SysNSStringToUTF8(item[@"version"] ?: @""),
           static_cast<bool>(_updater.automaticallyChecksForUpdates),
           static_cast<bool>(_updater.automaticallyDownloadsUpdates),
-          item && ![item[@"build"] isEqualToString:_dismissedBuild],
+          item && ![item[@"build"] isEqualToString:dismissed],
           downloading ? tu::DownloadPercent(_receivedLength, _expectedLength)
-                      : -1};
+                      : -1,
+          static_cast<bool>(_updater.canCheckForUpdates)};
 }
 
-- (void)performNoticeAction:(const std::string&)action {
+- (void)performNoticeAction:(const std::string&)action
+                   forBuild:(const std::string&)build {
   if (action == "acknowledge") {
-    _installed = nil;
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:kStagedNotice];
-    PublishNotice();
-  } else if (action == "enable-downloads" || action == "disable-downloads") {
-    if (_updater.automaticallyChecksForUpdates &&
-        _updater.automaticallyDownloadsUpdates != (action == "enable-downloads")) {
+    NSDictionary* installed = [self installedNotice];
+    const auto target = base::SysNSStringToUTF8(installed[@"build"] ?: @"");
+    if (tu::MatchesNoticeAction("installed", target, build, action)) {
+      [NSUserDefaults.standardUserDefaults removeObjectForKey:kStagedNotice];
+      PublishNotice();
+    }
+    return;
+  }
+  const auto current = [self notice];
+  if (!tu::MatchesNoticeAction(current.phase, current.build, build, action)) {
+    return;
+  }
+  if (action == "enable-downloads" || action == "disable-downloads") {
+    if (current.automatic_downloads != (action == "enable-downloads")) {
       [self tangentToggleAutoDownload:nil];
     }
   } else if (action == "dismiss") {
-    _dismissedBuild = _release[@"build"];
+    [NSUserDefaults.standardUserDefaults setObject:_release[@"build"]
+                                            forKey:kDismissedBuild];
     PublishNotice();
   } else {
     // The same validation and Sparkle session as the application menu.
@@ -223,7 +276,6 @@ void PublishNotice() {
   if (tu::OffersRestart(phase) && _release) {
     // Remember the staged target. The next launch must match it exactly.
     [NSUserDefaults.standardUserDefaults setObject:_release forKey:kStagedNotice];
-    _installed = nil;
   }
   if (result) {
     _lastResult = [result copy];
@@ -234,8 +286,7 @@ void PublishNotice() {
 
 #pragma mark - Menu projection
 
-- (void)installMenu {
-  NSMenu* appMenu = NSApp.mainMenu.itemArray.firstObject.submenu;
+- (void)installMenuIn:(NSMenu*)appMenu {
   if (!appMenu || _actionItem) {
     return;
   }
@@ -285,17 +336,22 @@ void PublishNotice() {
 
 - (NSString*)statusText {
   NSDictionary* info = [NSBundle mainBundle].infoDictionary;
-  NSString* channel = info[@"TangentUpdateChannel"] ?: @"unknown";
-  NSString* version = [NSString
-      stringWithFormat:@"%@ (%@)", info[@"CFBundleShortVersionString"] ?: @"?",
-                       info[@"CFBundleVersion"] ?: @"?"];
+  NSString* channel = info[@"TangentUpdateChannel"];
+  NSString* version = info[@"CFBundleShortVersionString"];
+  NSMutableString* title = [@"Tangent" mutableCopy];
+  if (version.length) {
+    [title appendFormat:@" %@", version];
+  }
+  if (channel.length) {
+    [title appendFormat:@" · %@", channel.capitalizedString];
+  }
   NSString* detail = _lastResult;
   if (_phase == tu::Phase::kDownloading && _expectedLength > 0) {
     detail = [NSString stringWithFormat:@"Downloading %d%%",
         tu::DownloadPercent(_receivedLength, _expectedLength)];
   }
-  return [NSString stringWithFormat:@"Tangent %@ · %@ · %@", version, channel,
-                                    detail];
+  [title appendFormat:@" · %@", detail];
+  return title;
 }
 
 - (void)refreshMenu {
@@ -304,6 +360,8 @@ void PublishNotice() {
   }
   if (_phase == tu::Phase::kWaitingForQuit) {
     _actionItem.title = @"Retry Quit to Update";
+  } else if (_phase == tu::Phase::kAvailable) {
+    _actionItem.title = @"Download Update";
   } else {
     _actionItem.title = tu::HasStagedSession(_phase) ? @"Restart to Update"
                                                        : @"Check for Updates…";
@@ -323,10 +381,11 @@ void PublishNotice() {
     return YES;
   }
   if (item == _autoDownloadItem) {
-    item.state = _updater.automaticallyDownloadsUpdates
+    const auto notice = [self notice];
+    item.state = notice.automatic_checks && notice.automatic_downloads
                      ? NSControlStateValueOn
                      : NSControlStateValueOff;
-    return _updater.automaticallyChecksForUpdates;
+    return notice.automatic_checks;
   }
   return YES;
 }
@@ -365,6 +424,9 @@ void PublishNotice() {
 }
 
 - (void)tangentToggleAutoDownload:(id)sender {
+  if (!_updater.automaticallyChecksForUpdates) {
+    return;
+  }
   _updater.automaticallyDownloadsUpdates = !_updater.automaticallyDownloadsUpdates;
   PublishNotice();
 }
@@ -390,9 +452,11 @@ void PublishNotice() {
                                  state:(id<TangentSPUUserUpdateState>)state
                                  reply:(void (^)(NSInteger))reply {
   NSString* build = [item.versionString copy] ?: @"";
+  NSString* version = item.displayVersionString;
+  // Sparkle can fall back to the build when the short version is absent.
   _release = @{
     @"build" : build,
-    @"version" : item.displayVersionString ?: build,
+    @"version" : [version isEqualToString:build] ? @"" : (version ?: @""),
   };
   tu::FoundStage stage = static_cast<tu::FoundStage>(state.stage);
   switch (tu::ActionForFoundUpdate(stage, state.userInitiated)) {
@@ -410,7 +474,7 @@ void PublishNotice() {
       return;
     case tu::FoundAction::kDismiss:
       [self setPhase:tu::Phase::kAvailable
-              result:[NSString stringWithFormat:@"%@ available", build]];
+              result:@"Update available"];
       reply(static_cast<NSInteger>(tu::Choice::kDismiss));
       return;
   }
@@ -424,7 +488,7 @@ void PublishNotice() {
     reply(static_cast<NSInteger>(tu::Choice::kInstall));
   };
   [self setPhase:tu::Phase::kReadyOnQuit
-          result:[NSString stringWithFormat:@"%@ installs on quit", _release[@"build"]]];
+          result:@"Update ready. Installs on quit."];
 }
 
 - (void)showUpdateReleaseNotesWithDownloadData:(id)downloadData {
@@ -445,7 +509,10 @@ void PublishNotice() {
                << base::SysNSStringToUTF8(error.localizedDescription ?: @"?");
   const auto phase = tu::HasStagedSession(_phase) ? tu::Phase::kRestartFailed
                                                   : tu::Phase::kError;
-  [self setPhase:phase result:error.localizedDescription ?: @"Update failed"];
+  [self setPhase:phase
+          result:phase == tu::Phase::kRestartFailed
+                     ? @"Update interrupted. Check for updates again."
+                     : @"Update failed. Try again."];
   acknowledgement();
 }
 
@@ -524,6 +591,7 @@ void PublishNotice() {
     didFinishUpdateCycleForUpdateCheck:(NSInteger)updateCheck
                                  error:(NSError*)error {
   [self refreshMenu];
+  PublishNotice();
 }
 
 @end
@@ -619,7 +687,9 @@ void StartOnce() {
     return;
   }
   TangentUpdaterController* controller =
-      [[TangentUpdaterController alloc] initWithUpdaterClass:updater_class];
+      [[TangentUpdaterController alloc]
+          initWithUpdaterClass:updater_class
+                  runningBuild:info[@"CFBundleVersion"]];
   if ([controller start]) {
     g_controller = controller;
     PublishNotice();
@@ -654,21 +724,19 @@ base::CallbackListSubscription ObserveNotice(
 void ActOnNotice(std::string build, std::string action) {
   // Return from the UI callback before potentially entering a quit loop.
   dispatch_async(dispatch_get_main_queue(), ^{
-    const auto current = CurrentNotice();
-    if (MatchesNoticeAction(current.phase, current.build, build, action)) {
-      [g_controller performNoticeAction:action];
-    }
+    [g_controller performNoticeAction:action forBuild:build];
   });
 }
 
 #if defined(TANGENT_UPDATER_TEST)
 // Only compiled into the standalone test executable. Exercise the real
 // main-queue gateway without loading a framework or starting a browser.
-id SetUpdaterForTesting(Class updater_class) {
+id SetUpdaterForTesting(Class updater_class, NSString* running) {
   g_controller = nil;
   if (updater_class) {
     auto* controller =
-        [[TangentUpdaterController alloc] initWithUpdaterClass:updater_class];
+        [[TangentUpdaterController alloc] initWithUpdaterClass:updater_class
+                                                 runningBuild:running];
     if ([controller start]) {
       g_controller = controller;
     }

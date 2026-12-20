@@ -3,6 +3,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use secant::prelude::*;
+use secant::theme::Theme;
 use secant::vector::{Icon, Path};
 use secant_kit::chrome::{Glyph, glyph};
 
@@ -18,7 +19,7 @@ const NOTES: &str = "https://tangent.place/release-notes/";
 
 #[derive(Default)]
 struct Disclosure {
-    hovering: Cell<bool>,
+    over_heading: Cell<bool>,
     entered: Cell<Option<f64>>,
     pinned: Cell<bool>,
     closed: Cell<bool>,
@@ -140,29 +141,57 @@ fn background(seed: Seed, dark: bool) -> Gradient {
     }
 }
 
-fn dismiss(host: &Rc<Host>, notice: &UpdateNotice) -> El {
-    row()
+fn close_action(host: &Rc<Host>, notice: &UpdateNotice) -> impl Fn(&mut Act) + 'static {
+    action(host, notice, if notice.phase == UpdatePhase::Installed { "acknowledge" } else { "dismiss" })
+}
+
+fn escape_key(
+    host: &Rc<Host>,
+    notice: &UpdateNotice,
+    expanded: Option<Rc<Disclosure>>,
+) -> impl Fn(&mut Act, KeyPress) -> Handled + 'static {
+    let close = close_action(host, notice);
+    move |act, key| {
+        if key.key != Key::Escape || key.modifiers != Modifiers::NONE {
+            return Handled::No;
+        }
+        if !key.repeat {
+            if let Some(state) = &expanded {
+                state.close();
+                act.focus_key("update-heading");
+                act.request_frame();
+            } else {
+                close(act);
+            }
+        }
+        Handled::Yes
+    }
+}
+
+// The same in-surface link wash as Settings and Extensions. Secant paints
+// the keyboard focus ring for each focusable control.
+fn interactive(control: El, theme: &Theme) -> El {
+    let wash = secant_kit::wash(theme);
+    control
+        .focusable()
+        .cursor(Cursor::Pointer)
+        .hover(move |s| s.fill(wash.rest))
+        .pressed(move |s| s.fill(wash.hover))
+        .animate_look(secant::motion::SNAPPY)
+}
+
+fn dismiss(host: &Rc<Host>, notice: &UpdateNotice, theme: &Theme) -> El {
+    interactive(row(), theme)
         .key("update-dismiss")
         .size(22., 24.)
         .radius(7.)
         .role(Role::Button)
         .label("Dismiss update notice")
-        .focusable()
-        .cursor(Cursor::Pointer)
         .align(Align::Center)
         .justify(Justify::Center)
-        .hover(|s| s.fill(Tok::Hover))
         .press_scale(0.93)
         .child(icon(&glyph(Glyph::Close)).size(13., 13.).ink(Ink::Quiet).decorative())
-        .on_press(action(
-            host,
-            notice,
-            if notice.phase == UpdatePhase::Installed {
-                "acknowledge"
-            } else {
-                "dismiss"
-            },
-        ))
+        .on_press(close_action(host, notice))
 }
 
 // The menu, sidebar and About all use Sparkle’s measured whole percent.
@@ -296,13 +325,12 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
             );
         if notice.phase == UpdatePhase::WaitingForQuit {
             card = card.child(
-                row()
+                secant_kit::in_surface(row(), theme)
                     .key("update-retry")
                     .height(30.)
                     .padding_xy(7., 0.)
                     .radius(8.)
                     .shrink(0.)
-                    .fill(Tok::Hover)
                     .role(Role::Button)
                     .label("Retry quit")
                     .focusable()
@@ -312,7 +340,7 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
                     .on_press(action(host, notice, "retry-quit")),
             );
         }
-        return card.child(dismiss(host, notice));
+        return card.on_key(escape_key(host, notice, None)).child(dismiss(host, notice, theme));
     }
     let installed = notice.phase == UpdatePhase::Installed;
     // A recheck, unknown length, byte samples and extraction are one
@@ -336,7 +364,9 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
     let now = cx.now();
     let still = cx.reduced_motion() || cx.instant();
     // The input clock can still be at the last frame before a long idle.
-    if state.hovering.get() && state.entered.get().is_none() {
+    // Only the heading starts disclosure. Dwelling over × must never
+    // replace the close target under a stationary pointer with Restart.
+    if state.over_heading.get() && state.entered.get().is_none() {
         state.entered.set(Some(now));
     }
     let age = state.entered.get().map(|start| (now - start).max(0.0));
@@ -353,12 +383,13 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
     } else {
         age.map_or(0.0, |s| ((s / DWELL).min(1.0) as f32 * std::f32::consts::PI).sin())
     };
-    let flowing = !still && reveal > 0. && transfer.is_none();
+    let available = request != "download" || notice.can_check;
+    let flowing = available && !still && reveal > 0. && transfer.is_none();
     cx.animate_while(running || waiting || flowing);
 
     let dark = cx.theme().dark;
     let seed = cx.theme().spec.seed;
-    let tint = |l, c, shift| Paint::Raw(tone(seed, l, c, shift), 1.);
+    let tint = move |l, c, shift| Paint::Raw(tone(seed, l, c, shift), 1.);
     let accent = if dark {
         tint(0.84, 0.14, 0.)
     } else {
@@ -376,13 +407,14 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         // Hand the same line over to the link without drawing two
         // strings on top of each other during the transition.
         caption = caption.opacity((1. - 2. * reveal).max(0.)).child(
-            text(format!("Tangent {}", notice.version))
+            text(if notice.version.is_empty() { "Tangent".into() } else { format!("Tangent {}", notice.version) })
                 .font_size(11.5)
                 .ink(Ink::Quiet)
                 .truncate(),
         );
     }
-    let mut heading = row()
+    let mut heading = interactive(row(), cx.theme())
+        .radius(9.)
         .grow()
         .min_width(0.)
         .height(COMPACT)
@@ -390,9 +422,7 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         .gap(6.)
         .key("update-heading")
         .role(Role::Button)
-        .focusable()
         .label(format!("{title} {}", notice.version))
-        .cursor(Cursor::Pointer)
         .child(mark(installed, lift, seed, dark))
         .child(
             column()
@@ -415,7 +445,14 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
             .on_press(notes(host));
     } else {
         let toggle = state.clone();
-        heading = heading.expanded(open).on_press(move |act| {
+        let hover = state.clone();
+        heading = heading.expanded(open).on_hover(move |act, inside| {
+            hover.over_heading.set(inside);
+            if !inside && !open {
+                hover.entered.set(None);
+            }
+            act.request_frame();
+        }).on_press(move |act| {
             if open {
                 toggle.close();
             } else {
@@ -433,14 +470,14 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         if installed {
             link = link.pass_through();
         } else {
-            link = link
+            link = interactive(link, cx.theme())
+                .radius(5.)
                 .key("update-notes")
                 .role(Role::Link)
-                .focusable()
                 .disabled(!enabled)
                 .label("Release notes")
                 .opacity((2. * reveal - 1.).max(0.))
-                .cursor(Cursor::Pointer)
+                .cursor(if enabled { Cursor::Pointer } else { Cursor::Default })
                 .on_press(notes(host));
         }
         header = header.child(link);
@@ -450,7 +487,7 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         // enough to fade into the live header. The bottom edge stays put.
         header = transfer_header(cx, status, percent, reveal);
     }
-    let close = dismiss(host, notice);
+    let close = dismiss(host, notice, cx.theme());
     let header = row()
         .fill_width()
         .height(COMPACT)
@@ -460,7 +497,6 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         .child(header)
         .child(close);
     let hover = state.clone();
-    let escape = state.clone();
     let leave = state.clone();
     let mut card = column()
         .key("update-card")
@@ -473,8 +509,8 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         .grain(if dark { 0.068 } else { 0.022 })
         .shadow(Shadow::drop(3., 12.).paint(Paint::black(if dark { 0.14 } else { 0.08 })))
         .on_hover(move |act, inside| {
-            hover.hovering.set(inside);
             if !inside {
+                hover.over_heading.set(false);
                 hover.closed.set(false);
                 hover.entered.set(None);
             }
@@ -484,15 +520,7 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
             leave.close();
             act.request_frame();
         })
-        .on_key(move |act, key| {
-            if key.key != Key::Escape || !open {
-                return Handled::No;
-            }
-            escape.close();
-            act.focus_key("update-heading");
-            act.request_frame();
-            Handled::Yes
-        })
+        .on_key(escape_key(host, notice, open.then(|| state.clone())))
         .child(header);
     if reveal > 0.0 {
         // The two actions share the same row, even at minimum sidebar width.
@@ -540,7 +568,14 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
                     .animate_look(secant::motion::SNAPPY),
             );
         let tip = cx.theme().clone();
-        let auto = row()
+        let can_toggle = enabled && notice.automatic_downloads.is_some();
+        let setting = if notice.automatic_downloads.is_none() {
+            "Enable automatic checks in Update Settings to download automatically"
+        } else {
+            "Automatically download updates"
+        };
+        let auto = interactive(row(), cx.theme())
+            .radius(7.)
             .key("update-automatic")
             .height(33.)
             .width(if narrow { 58. } else { 114. })
@@ -548,15 +583,14 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
             .padding_xy(4., 0.)
             .align(Align::Center)
             .gap(6.)
-            .opacity(arrive)
+            .opacity(if notice.automatic_downloads.is_some() { arrive } else { 0.5 * arrive })
             .translate(-9. * (1. - arrive), 0.)
-            .tooltip(move || secant_kit::tooltip(&tip, "Automatically download updates"))
+            .tooltip(move || secant_kit::tooltip(&tip, setting))
             .role(Role::Checkbox)
             .selected(checked)
-            .label("Automatically download updates")
-            .focusable()
-            .cursor(Cursor::Pointer)
-            .disabled(!enabled || notice.automatic_downloads.is_none())
+            .label(setting)
+            .cursor(if can_toggle { Cursor::Pointer } else { Cursor::Default })
+            .disabled(!can_toggle)
             .on_press(action(
                 host,
                 notice,
@@ -591,8 +625,9 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
             .role(Role::Button)
             .label(verb)
             .focusable()
-            .disabled(!enabled)
-            .cursor(Cursor::Pointer)
+            .disabled(!enabled || !available)
+            .opacity(if available { 1. } else { 0.5 })
+            .cursor(if enabled && available { Cursor::Pointer } else { Cursor::Default })
             .justify(Justify::Center)
             .align(Align::Center)
             .gap(5.)
@@ -603,6 +638,8 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
                     .stop(1., tint(0.415, 0.185, -4.)),
             )
             .grain(0.044)
+            .hover(|s| s.border(1.5, Paint::white(0.58)))
+            .pressed(move |s| s.fill(tint(0.37, 0.17, 0.)))
             .press_scale(0.97)
             .on_press(action(host, notice, request))
             .child(
@@ -644,14 +681,19 @@ mod tests {
     use secant_kit::chrome::PALETTES;
 
     fn scene(phase: UpdatePhase, mode: Appearance, width: f32) -> Ui {
+        scene_with_setting(phase, mode, width, Some(true), true)
+    }
+
+    fn scene_with_setting(phase: UpdatePhase, mode: Appearance, width: f32, automatic_downloads: Option<bool>, can_check: bool) -> Ui {
         let (_, state) = test_frame::mount(|_| {});
         let host = Host::new(state.clone(), HostBridge::for_window(state));
         let notice = UpdateNotice {
             phase,
             build: "123".into(),
             version: "1.2.0".into(),
-            automatic_downloads: Some(true),
+            automatic_downloads,
             sidebar_visible: true,
+            can_check,
         };
         let mut ui = Ui::new(PALETTES[0].spec(mode), move |cx| {
             column()
@@ -694,6 +736,7 @@ mod tests {
                 version: "1.2".into(),
                 automatic_downloads: Some(true),
                 sidebar_visible: true,
+                can_check: true,
             };
             column()
                 .size(280., 160.)
@@ -854,6 +897,246 @@ mod tests {
     }
 
     #[test]
+    fn installed_close_survives_dwell_press_frame_and_host_reply() {
+        use crate::frame::behaviour_gate::{SecantDriver, sidebar_seed};
+
+        let mut driver = SecantDriver::mount_product(|state| {
+            sidebar_seed(state);
+            state.sidebar_width = 200.0.into();
+            state.update_notice = Some(UpdateNotice {
+                phase: UpdatePhase::Installed,
+                build: "202612200655".into(),
+                version: "1.2.0".into(),
+                automatic_downloads: Some(true),
+                sidebar_visible: true,
+                can_check: true,
+            });
+        });
+        let [x, y, w, h] = driver.rect_of_key("update-dismiss").unwrap();
+        let (x, y) = (x + w / 2., y + h / 2.);
+        driver.mouse(2, x, y, 0, 0, 0);
+        driver.dwell(500);
+        test_frame::take_events();
+        driver.mouse(0, x, y, 0, 0, 1);
+        driver.dwell(100);
+        driver.mouse(1, x, y, 0, 0, 1);
+        let events = test_frame::take_events();
+        let updates: Vec<_> = events.iter().filter(|e| e.contains("update_notice")).collect();
+        assert_eq!(updates, [r#"{"type":"update_notice","build":"202612200655","action":"acknowledge"}"#]);
+        driver.host(|state| {
+            let notice = state.update_notice.as_mut().unwrap();
+            notice.phase = UpdatePhase::Idle;
+            notice.build.clear();
+            notice.sidebar_visible = false;
+        });
+        driver.dwell(500);
+        assert!(driver.rect_of_key("update-card").is_none());
+    }
+
+    fn keypress(ui: &mut Ui, key: Key) {
+        ui.input(Input::KeyDown { key, modifiers: Modifiers::NONE, repeat: false });
+        ui.input(Input::KeyUp { key, modifiers: Modifiers::NONE });
+        ui.settle(200., 160., 1. / 60., 20);
+    }
+
+    #[test]
+    fn tab_return_and_space_follow_the_visible_controls() {
+        use UpdatePhase::*;
+        for key in [Key::Enter, Key::Char(' ')] {
+            for phase in [Available, Ready, Installed, Downloading(None), Downloading(Some(52)),
+                          Preparing, Restarting, WaitingForQuit, QuitRequested, RestartFailed] {
+                let mut ui = scene(phase, Appearance::Light, 200.);
+                ui.set_reduced_motion(true);
+                let mut activate = |target, verb| {
+                    keypress(&mut ui, Key::Tab);
+                    assert_eq!(ui.focused_key(), Some(target), "{phase:?}");
+                    keypress(&mut ui, key);
+                    let events = test_frame::take_events();
+                    match verb {
+                        "open" => assert!(events.is_empty()),
+                        "notes" => assert_eq!(events, [r#"{"type":"navigate","target":"new_tab","input":"https://tangent.place/release-notes/"}"#]),
+                        _ => assert_eq!(events, [format!(r#"{{"type":"update_notice","build":"123","action":"{verb}"}}"#)]),
+                    }
+                };
+                match phase {
+                    Available | Ready => {
+                        activate("update-heading", "open");
+                        activate("update-notes", "notes");
+                    }
+                    Installed => activate("update-heading", "notes"),
+                    WaitingForQuit => activate("update-retry", "retry-quit"),
+                    _ => {}
+                }
+                // Hold the host reply to walk the rest of the same tree.
+                activate("update-dismiss", if phase == Installed { "acknowledge" } else { "dismiss" });
+                if matches!(phase, Available | Ready) {
+                    activate("update-automatic", "disable-downloads");
+                    activate("update-action", if phase == Available { "download" } else { "restart" });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn busy_sparkle_blocks_download_but_keeps_the_staged_reply_live() {
+        for phase in [UpdatePhase::Available, UpdatePhase::Ready] {
+            let mut ui = scene_with_setting(phase, Appearance::Light, 200., Some(true), false);
+            ui.set_reduced_motion(true);
+            keypress(&mut ui, Key::Tab);
+            keypress(&mut ui, Key::Enter);
+            let ready = phase == UpdatePhase::Ready;
+            assert_eq!(ui.focus_key("update-action"), ready);
+            click(&mut ui, "update-action");
+            assert_eq!(ui.cursor() == Cursor::Pointer, ready);
+            let events = test_frame::take_events();
+            if ready {
+                assert_eq!(events, [r#"{"type":"update_notice","build":"123","action":"restart"}"#]);
+            } else {
+                assert!(events.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn automatic_checks_gate_the_checkbox_but_never_restart() {
+        for setting in [None, Some(false)] {
+            let mut ui = scene_with_setting(UpdatePhase::Ready, Appearance::Dark, 200., setting, true);
+            ui.set_reduced_motion(true);
+            keypress(&mut ui, Key::Tab);
+            keypress(&mut ui, Key::Enter);
+            let [x, y, w, h] = ui.rect_of_key("update-automatic").unwrap();
+            ui.input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+            assert_eq!(ui.cursor() == Cursor::Pointer, setting.is_some());
+            assert_eq!(ui.focus_key("update-automatic"), setting.is_some());
+            click(&mut ui, "update-automatic");
+            let events = test_frame::take_events();
+            if setting.is_some() {
+                assert_eq!(events, [r#"{"type":"update_notice","build":"123","action":"enable-downloads"}"#]);
+            } else {
+                assert!(events.is_empty());
+            }
+            click(&mut ui, "update-action");
+            assert_eq!(test_frame::take_events(), [r#"{"type":"update_notice","build":"123","action":"restart"}"#]);
+        }
+    }
+
+    #[test]
+    fn two_product_sidebars_hide_the_build_without_changing_either_space() {
+        use crate::frame::behaviour_gate::{SecantDriver, sidebar_seed};
+        use crate::state::{BROWSER, WindowState};
+
+        fn offer(state: &mut WindowState) {
+            sidebar_seed(state);
+            state.update_notice = Some(UpdateNotice {
+                phase: UpdatePhase::Ready, build: "123".into(), version: "1.2".into(),
+                automatic_downloads: Some(true), sidebar_visible: true, can_check: true,
+            });
+        }
+        for different in [false, true] {
+            let mut first = SecantDriver::mount_product(offer);
+            let mut other = SecantDriver::mount_product(offer);
+            if different {
+                other.host(|state| {
+                    BROWSER.with(|browser| {
+                        let mut browser = browser.borrow_mut();
+                        let home = browser.spaces.last_mut().unwrap();
+                        home.profile_id = "Second".into();
+                        state.active_space_id = Some(home.id);
+                    });
+                });
+            }
+            let left = first.read(|s| s.active_space_id);
+            let right = other.read(|s| s.active_space_id);
+            assert_eq!(left != right, different);
+            for window in [&mut first, &mut other] {
+                assert!(window.rect_of_key("update-dismiss").is_some());
+                window.host(|s| s.update_notice.as_mut().unwrap().sidebar_visible = false);
+                assert!(window.rect_of_key("update-card").is_none());
+                assert_eq!(window.read(|s| s.update_notice.as_ref().unwrap().phase), UpdatePhase::Ready);
+            }
+            assert_eq!(first.read(|s| s.active_space_id), left);
+            assert_eq!(other.read(|s| s.active_space_id), right);
+        }
+    }
+
+    #[test]
+    fn focused_escape_dismisses_only_after_folding_the_offer() {
+        use UpdatePhase::*;
+        for phase in [Available, Ready, Installed, Downloading(None), Downloading(Some(52)),
+                      Preparing, Restarting, WaitingForQuit, QuitRequested, RestartFailed] {
+            let mut ui = scene(phase, Appearance::Light, 200.);
+            ui.set_reduced_motion(true);
+            keypress(&mut ui, Key::Tab);
+            if matches!(phase, Available | Ready) {
+                keypress(&mut ui, Key::Enter);
+                assert!(ui.rect_of_key("update-action").is_some());
+                keypress(&mut ui, Key::Escape);
+                assert!(ui.rect_of_key("update-action").is_none());
+                assert!(test_frame::take_events().is_empty());
+            }
+            keypress(&mut ui, Key::Escape);
+            let verb = if phase == Installed { "acknowledge" } else { "dismiss" };
+            assert_eq!(test_frame::take_events(),
+                [format!(r#"{{"type":"update_notice","build":"123","action":"{verb}"}}"#)], "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn dwelling_over_close_never_puts_restart_under_the_pointer() {
+        for phase in [UpdatePhase::Available, UpdatePhase::Ready] {
+            let mut ui = scene(phase, Appearance::Dark, 200.);
+            let rect = ui.rect_of_key("update-dismiss").unwrap();
+            let [x, y, w, h] = rect;
+            let (x, y) = (x + w / 2., y + h / 2.);
+            ui.input(Input::PointerMove { x, y });
+            for t in [0.03, 0.4, 0.9] {
+                ui.frame_at(200., 160., t);
+            }
+            assert_eq!(ui.rect_of_key("update-dismiss"), Some(rect));
+            ui.input(Input::PointerDown { x, y });
+            ui.input(Input::PointerUp { x, y });
+            ui.frame_at(200., 160., 1.);
+            assert_eq!(test_frame::take_events(), [r#"{"type":"update_notice","build":"123","action":"dismiss"}"#]);
+        }
+    }
+
+    #[test]
+    fn controls_paint_hover_and_press_at_minimum_width() {
+        use UpdatePhase::*;
+        let mut missing = Vec::new();
+        for mode in [Appearance::Light, Appearance::Dark] {
+            for (phase, target) in [
+                (Installed, "update-heading"), (Installed, "update-dismiss"),
+                (Available, "update-heading"), (Ready, "update-notes"),
+                (Ready, "update-automatic"), (Ready, "update-action"),
+                (WaitingForQuit, "update-retry"),
+            ] {
+                let mut ui = scene(phase, mode, 200.);
+                ui.set_reduced_motion(true);
+                if phase == Ready {
+                    keypress(&mut ui, Key::Tab);
+                    keypress(&mut ui, Key::Enter);
+                }
+                ui.input(Input::PointerMove { x: 0., y: 0. });
+                ui.settle(200., 160., 1. / 60., 10);
+                let [x, y, w, h] = ui.rect_of_key(target).expect(target);
+                let (x, y) = (x + w / 2., y + h / 2.);
+                let rest = ui.scene().clone();
+                ui.input(Input::PointerMove { x, y });
+                ui.settle(200., 160., 1. / 60., 10);
+                assert_eq!(ui.cursor(), Cursor::Pointer, "{phase:?} {target}");
+                let hover = ui.scene().clone();
+                ui.input(Input::PointerDown { x, y });
+                ui.settle(200., 160., 1. / 60., 10);
+                if rest == hover || &hover == ui.scene() {
+                    missing.push((mode, phase, target, rest == hover, &hover == ui.scene()));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "missing hover or press: {missing:?}");
+    }
+
+    #[test]
     fn product_sidebar_sends_the_build_instead_of_the_display_version() {
         use crate::frame::behaviour_gate::{SecantDriver, sidebar_seed};
 
@@ -866,6 +1149,7 @@ mod tests {
                 version: "1.2.0".into(),
                 automatic_downloads: Some(true),
                 sidebar_visible: true,
+                can_check: true,
             });
         });
         let [x, y, w, h] = driver.rect_of_key("update-heading").unwrap();
@@ -979,7 +1263,12 @@ mod tests {
         use crate::frame::secant_about::tests::snapshot;
         let mut gpu = secant::gpu::Headless::new().unwrap();
         for mode in [Appearance::Dark, Appearance::Light] {
-            for phase in [UpdatePhase::Available, UpdatePhase::Ready, UpdatePhase::Installed] {
+            for phase in [
+                UpdatePhase::Available, UpdatePhase::Ready, UpdatePhase::Installed,
+                UpdatePhase::Downloading(None), UpdatePhase::Downloading(Some(47)), UpdatePhase::Preparing,
+                UpdatePhase::Restarting, UpdatePhase::WaitingForQuit, UpdatePhase::QuitRequested,
+                UpdatePhase::RestartFailed,
+            ] {
                 for width in [200., 320.] {
                     let mut ui = scene(phase, mode, width);
                     hover(&mut ui, width);

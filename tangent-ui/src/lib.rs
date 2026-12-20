@@ -2332,6 +2332,7 @@ ffi_window_setter! {
         automatic_downloads: bool,
         sidebar_visible: bool,
         percent: i32,
+        can_check: bool,
     ) => |state| {
         use crate::state::{UpdateNotice, UpdatePhase};
         let phase = match c_str_to_string(phase).as_str() {
@@ -2353,6 +2354,7 @@ ffi_window_setter! {
         let build = c_str_to_string(build);
         let notice = Some(UpdateNotice {
             sidebar_visible: sidebar_visible && !build.is_empty(),
+            can_check,
             phase, build, version: c_str_to_string(version),
             automatic_downloads: automatic_checks.then_some(automatic_downloads),
         });
@@ -4219,8 +4221,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x3096_662b_0404_b269,
     0x1525_5c33_a795_4384,
-    0x553e_852a_c877_e384,
-    0xef23_b1c9_221c_f59c,
+    0x3f8a_a9fc_fbe7_97e5,
+    0xb237_2c1c_cc8a_d592,
 ];
 
 #[cfg(test)]

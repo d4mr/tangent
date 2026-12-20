@@ -151,6 +151,19 @@ class CompilerTest(unittest.TestCase):
             self.assertIn("RunContextMenu", failures[0])
             self.assertIn("ReleaseCapture", failures[1])
 
+    def test_installed_acknowledgement_is_independent_of_the_visible_phase(self):
+        path = "tangent/browser/update/tangent_updater_mac.mm"
+        rows = self.compile(path, """
+            namespace {
+            int CurrentNotice() { return 0; }
+            void PublishNotice() { CurrentNotice(); }
+            }
+            void ActOnNotice() { CurrentNotice(); }
+        """)
+        failures = contracts.collect(rows, {})[-1]
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn("installed build", failures[0])
+
     def test_restart_cannot_recheck_or_gate_on_check_availability(self):
         path = "tangent/browser/update/tangent_updater_mac.mm"
         rows = self.compile(path, """

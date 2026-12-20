@@ -5954,4 +5954,5 @@ pub struct UpdateNotice {
     pub version: String,
     pub automatic_downloads: Option<bool>,
     pub sidebar_visible: bool,
+    pub can_check: bool,
 }

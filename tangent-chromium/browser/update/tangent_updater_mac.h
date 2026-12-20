@@ -29,6 +29,7 @@ struct Notice {
   // Dismissal affects the sidebar only. About keeps the same live state.
   bool sidebar_visible = false;
   int percent = -1;
+  bool can_check = false;
 };
 
 // Sends the current snapshot on subscribe, including to late windows.

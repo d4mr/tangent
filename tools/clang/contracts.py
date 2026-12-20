@@ -163,10 +163,15 @@ def collect(rows, changed, *, require_menu=False):
                 kind == "call" and name.startswith("extensions::ManagementPolicy::")):
             extension_permissions[caller].add(symbol)
         if owned or added:
+            if (kind == "call" and symbol == "CurrentNotice" and
+                    path == "tangent/browser/update/tangent_updater_mac.mm" and
+                    not caller.endswith("PublishNotice")):
+                failures.append(f"{location}: the visible update phase is only for publication, "
+                                "validate acknowledgement against the installed build")
             if kind == "sparkle-check" and not (
                     path == "tangent/browser/update/tangent_updater_mac.mm" and
                     (caller == "checkForUpdateIfAllowed" or
-                     (caller == "validateMenuItem:" and name == "canCheckForUpdates"))):
+                     (caller in {"validateMenuItem:", "notice"} and name == "canCheckForUpdates"))):
                 failures.append(f"{location}: use Sparkle checks only for checks and downloads, "
                                 "keep the staged reply for restart")
             # Registration and shell replacement share the same private ID.

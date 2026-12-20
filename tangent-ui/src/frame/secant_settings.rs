@@ -3628,7 +3628,8 @@ fn update_status(cx: &mut Cx, craft: &Craft, model: &SettingsModel, host: &Rc<Ho
         None => ("Updates unavailable", "This build does not run the automatic updater.", None),
         Some(Idle) => ("Software updates", "Check for a newer version of Tangent.", Some(("Check for updates", "check"))),
         Some(Checking) => ("Checking for updates…", "Looking for the latest version of Tangent.", None),
-        Some(UpToDate | Installed) => ("Tangent is up to date", "You have the latest version.", Some(("Check again", "check"))),
+        Some(Installed) => ("Tangent updated", "The update was installed.", Some(("Check again", "check"))),
+        Some(UpToDate) => ("Tangent is up to date", "You have the latest version.", Some(("Check again", "check"))),
         Some(Error) => ("Update failed", "Tangent couldn’t complete the update.", Some(("Try again", "check"))),
         Some(Available) => ("Update available", "", Some(("Download update", "download"))),
         Some(Downloading(_)) => ("Downloading update", "", None),
@@ -3643,7 +3644,7 @@ fn update_status(cx: &mut Cx, craft: &Craft, model: &SettingsModel, host: &Rc<Ho
     let mut trailing = row().align(Align::Center).gap(8.);
     let mut bar = None;
     if let Some(n) = notice {
-        if matches!(n.phase, Available | Downloading(_)) {
+        if matches!(n.phase, Available | Downloading(_)) && !n.version.is_empty() {
             info = row_text(title, &format!("Tangent {}", n.version));
         }
         if let Downloading(value) = n.phase {
@@ -3655,14 +3656,19 @@ fn update_status(cx: &mut Cx, craft: &Craft, model: &SettingsModel, host: &Rc<Ho
             bar = Some(update::progress(cx, "settings-update-progress", None, title));
         }
         if let Some((label, request)) = command {
+            let enabled = !matches!(request, "check" | "download") || n.can_check;
             trailing = trailing.child(push_button(craft, Weight::Raised, 32., button_label(label))
-                .key("settings-update-action").label(label).on_press(update::action(host, n, request)));
+                .disabled(!enabled)
+                .cursor(if enabled { Cursor::Pointer } else { Cursor::Default })
+                .opacity(if enabled { 1. } else { 0.5 })
+                .key("settings-update-action").focusable().label(label).on_press(update::action(host, n, request)));
         }
     }
     let status = column().key("settings-update-status").fill_width().padding_xy(14., 12.).gap(10.)
         .child(row().fill_width().align(Align::Center).gap(12.).child(info).child(trailing))
         .children(bar);
-    let notes = link_row(craft, ph::ABOUT, "Release notes", "See what’s new in Tangent.", None, Mark::Out, update::notes(host));
+    let notes = link_row(craft, ph::ABOUT, "Release notes", "See what’s new in Tangent.", None, Mark::Out, update::notes(host))
+        .key("settings-update-notes").focusable();
     group(Some("Updates"), rows(craft, 14., [status, notes]), None)
 }
 
@@ -4516,7 +4522,7 @@ mod tests {
                       Some(QuitRequested), Some(RestartFailed), Some(Installed)] {
             let update = phase.map(|phase| UpdateNotice {
                 phase, build: "42".into(), version: "1.2.0".into(),
-                automatic_downloads: Some(true), sidebar_visible: false,
+                automatic_downloads: Some(true), sidebar_visible: false, can_check: true,
             });
             let (mut ui, _) = page(spec, SettingsModel { update, ..model() });
             open(&mut ui, SettingsSection::About);
@@ -4532,15 +4538,44 @@ mod tests {
     }
 
     #[test]
+    fn about_busy_sparkle_disables_only_checks_and_downloads() {
+        use super::super::{HostBridge, test_frame};
+        use crate::state::{UpdateNotice, UpdatePhase::*};
+        for phase in [Idle, UpToDate, Installed, Error, Available, RestartFailed, Ready, WaitingForQuit] {
+            let (_, state) = test_frame::mount(|_| {});
+            let host = Host::new(state.clone(), HostBridge::for_window(state));
+            let update = Some(UpdateNotice {
+                phase, build: "12".into(), version: "1.2".into(),
+                automatic_downloads: Some(true), sidebar_visible: false, can_check: false,
+            });
+            let m = SettingsModel { update, ..model() };
+            let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| {
+                let craft = page_craft(cx.theme());
+                update_status(cx, &craft, &m, &host)
+            });
+            ui.frame_at(520., 220., 0.);
+            let enabled = matches!(phase, Ready | WaitingForQuit);
+            assert_eq!(ui.focus_key("settings-update-action"), enabled, "{phase:?}");
+            assert!(ui.focus_key("settings-update-notes"));
+            test_frame::take_events();
+            press_key_in(&mut ui, (520., 220.), "settings-update-action");
+            let events = test_frame::take_events();
+            assert_eq!(!events.is_empty(), enabled, "{phase:?} {events:?}");
+            assert_eq!(ui.cursor() == Cursor::Pointer, enabled);
+        }
+    }
+
+    #[test]
     fn about_sends_the_displayed_operation_for_the_offered_build() {
         use super::super::{HostBridge, test_frame};
         use crate::state::{UpdateNotice, UpdatePhase::*};
-        for (phase, build, action) in [(Idle, "", "check"), (Available, "12", "download"), (Ready, "12", "restart"),
+        for (phase, build, action) in [(Idle, "", "check"), (Error, "", "check"), (Installed, "12", "check"),
+                                       (UpToDate, "", "check"), (Available, "12", "download"), (Ready, "12", "restart"),
                                        (WaitingForQuit, "12", "retry-quit"), (RestartFailed, "12", "check")] {
             let (_, state) = test_frame::mount(|_| {});
             let host = Host::new(state.clone(), HostBridge::for_window(state));
             let update = Some(UpdateNotice { phase, build: build.into(), version: "1.2.0".into(),
-                automatic_downloads: Some(true), sidebar_visible: false });
+                automatic_downloads: Some(true), sidebar_visible: false, can_check: true });
             let m = SettingsModel { update, ..model() };
             let mut ui = Ui::new(PALETTES[0].spec(Appearance::Light), move |cx| {
                 let craft = page_craft(cx.theme());
@@ -4550,6 +4585,15 @@ mod tests {
             test_frame::take_events();
             press_key_in(&mut ui, (520., 220.), "settings-update-action");
             assert_eq!(test_frame::take_events(), [format!(r#"{{"type":"update_notice","build":"{build}","action":"{action}"}}"#)]);
+            ui.blur();
+            for expected in ["settings-update-action", "settings-update-notes"] {
+                ui.input(Input::KeyDown { key: Key::Tab, modifiers: Modifiers::NONE, repeat: false });
+                ui.frame_at(520., 220., ui.now() + 0.1);
+                assert_eq!(ui.focused_key(), Some(expected));
+            }
+            ui.input(Input::KeyDown { key: Key::Char(' '), modifiers: Modifiers::NONE, repeat: false });
+            ui.frame_at(520., 220., ui.now() + 0.1);
+            assert_eq!(test_frame::take_events(), [r#"{"type":"navigate","target":"new_tab","input":"https://tangent.place/release-notes/"}"#]);
         }
     }
 
@@ -4560,7 +4604,7 @@ mod tests {
         let mut gpu = secant::gpu::Headless::new().unwrap();
         for (phase, name) in [(Available, "available"), (Downloading(Some(47)), "progress"), (Ready, "ready")] {
             let update = Some(UpdateNotice { phase, build: "42".into(), version: "1.2.0".into(),
-                automatic_downloads: Some(true), sidebar_visible: false });
+                automatic_downloads: Some(true), sidebar_visible: false, can_check: true });
             let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark),
                 SettingsModel { update, island: island(SMALL, SIDEBAR), ..model() }, SMALL);
             open_in(&mut ui, SMALL, SettingsSection::About);
