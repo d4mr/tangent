@@ -340,7 +340,7 @@ fn download_constants_agree_across_the_boundary() {
             (format!("DOWNLOAD_{name}"), surface_constant_value(value.trim().trim_end_matches(';')))
         })
         .collect();
-    assert_eq!(header.len(), 9, "parsed {} header download constants", header.len());
+    assert_eq!(header.len(), 10, "parsed {} header download constants", header.len());
     assert_eq!(header, rust);
 }
 
