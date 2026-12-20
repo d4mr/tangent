@@ -136,7 +136,9 @@ std::unique_ptr<net::test_server::HttpResponse> Site(
   auto response = std::make_unique<net::test_server::BasicHttpResponse>();
   response->set_content_type("text/html");
   const std::string path(request.GetURL().path());
-  if (path == "/notes") {
+  if (path == "/guide") {
+    response->set_content("<title>Trail guide</title><p>Guide</p>");
+  } else if (path == "/notes") {
     response->set_content("<title>Field notes</title><p>Notes</p>");
   } else if (path == "/map") {
     response->set_content("<title>Trail map</title><p>Map</p>");
@@ -3104,7 +3106,8 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
     control_test::ChromeControl controls(view_, nil);
     ASSERT_TRUE(controls.TabTo(header, nil));
     controls.Key(ui::VKEY_RETURN);
-    ASSERT_TRUE(Until([&] { return Find(window, @"Open Field notes here") != nil; }, 5));
+    ASSERT_TRUE(Until(
+        [&] { return Find(window, @"Open Field notes here") != nil; }, 5));
   }
   Meet("tab delivered");
   if (a()) {
@@ -3112,14 +3115,43 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
         school->tab_strip_model()->GetActiveWebContents(),
         embedded_https_test_server().GetURL("a.test", "/map")));
   } else {
-    ASSERT_TRUE(Until([&] { return Find(window, @"Open Trail map here") != nil; }, 5));
+    ASSERT_TRUE(
+        Until([&] { return Find(window, @"Open Trail map here") != nil; }, 5));
     EXPECT_FALSE(Find(window, @"Open Field notes here"));
   }
   Meet("navigation delivered");
+  // Time a visible row as well, now that the group is expanded.
   if (a()) {
-    school->tab_strip_model()->CloseWebContentsAt(0, TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+    const auto start = base::TimeTicks::Now().since_origin().InMicroseconds();
+    AddTab(school, true);
+    ASSERT_TRUE(content::NavigateToURL(
+        school->tab_strip_model()->GetActiveWebContents(),
+        embedded_https_test_server().GetURL("a.test", "/guide")));
+    Write("guide.a", base::NumberToString(start));
   } else {
-    ASSERT_TRUE(Until([&] { return !Find(window, header); }, 5));
+    ASSERT_TRUE(Until(
+        [&] { return Find(window, @"Open Trail guide here") != nil; }, 10));
+    const auto end = base::TimeTicks::Now().since_origin();
+    int64_t start;
+    ASSERT_TRUE(base::StringToInt64(Theirs("guide").value_or(""), &start));
+    const auto elapsed = end - base::Microseconds(start);
+    printf("SYNC b received visible row in %.3f s\n", elapsed.InSecondsF());
+    EXPECT_LE(elapsed, base::Seconds(5));
+    EXPECT_TRUE(Find(window, @"Open Trail map here"));
+  }
+  Meet("guide delivered");
+  if (a()) {
+    school->tab_strip_model()->CloseWebContentsAt(
+        1, TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+    school->tab_strip_model()->CloseWebContentsAt(
+        0, TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+  } else {
+    ASSERT_TRUE(Until(
+        [&] {
+          return !Find(window, @"Open Trail guide here") &&
+                 !Find(window, @"Open Trail map here") && !Find(window, header);
+        },
+        5));
     EXPECT_FALSE(Find(window, @"Open Trail map here"));
   }
   Meet("close delivered");
@@ -3143,35 +3175,63 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
   Meet("split ready");
   if (!a()) {
     std::string first;
-    EXPECT_TRUE(Until([&] {
-      NSArray* devices = ListDevices();
-      Close();
-      for (NSDictionary* device in devices) {
-        NSArray* rows = device[@"tabs"];
-        for (NSUInteger i = 1; i < rows.count; ++i) {
-          if ([rows[i - 1][@"url"] hasSuffix:@"/home"] &&
-              [rows[i][@"url"] hasSuffix:@"/login"]) {
-            first = base::SysNSStringToUTF8(rows[i - 1][@"title"]);
-            return first == "Read together";
+    EXPECT_TRUE(Until(
+        [&] {
+          NSArray* devices = ListDevices();
+          Close();
+          for (NSDictionary* device in devices) {
+            NSArray* rows = device[@"tabs"];
+            for (NSUInteger i = 1; i < rows.count; ++i) {
+              if ([rows[i - 1][@"url"] hasSuffix:@"/home"] &&
+                  [rows[i][@"url"] hasSuffix:@"/login"]) {
+                first = base::SysNSStringToUTF8(rows[i - 1][@"title"]);
+                return first == "Read together";
+              }
+            }
           }
-        }
-      }
-      return false;
-    }, 20)) << first;
+          return false;
+        },
+        20))
+        << first;
   }
   if (!a()) {
-    ASSERT_TRUE(Until([&] { return Find(window, @"Open Read together here") != nil; }, 5));
+    ASSERT_TRUE(Until(
+        [&] { return Find(window, @"Open Read together here") != nil; }, 5));
     EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FOCUS_NEXT_PANE));
   }
   Meet("read split");
+  if (!a()) {
+    base::test::TestFuture<std::optional<workspace::TabTarget>> opened;
+    service_->OpenTabInSpace(
+        kSchool, embedded_https_test_server().GetURL("a.test", "/guide"),
+        opened.GetCallback());
+    ASSERT_TRUE(opened.Get());
+    base::test::TestFuture<TabSelectionOutcome> selected;
+    service_->SelectTab(view_->viewport_id(), *opened.Get(),
+                        selected.GetCallback());
+    ASSERT_EQ(selected.Get(), TabSelectionOutcome::kSelected);
+  } else {
+    SelectSpace(kSchool);
+    for (NSDictionary* device in ListDevices()) {
+      if (![device[@"current"] boolValue])
+        header = [NSString stringWithFormat:@"On %@ · 1 tab", device[@"name"]];
+    }
+    Close();
+    ASSERT_TRUE(header);
+    ASSERT_TRUE(Until([&] { return Find(window, header) != nil; }, 10));
+  }
+  Meet("both reporting");
   if (a()) {
     Open();
     Click(@"Sign out of this Mac");
     Click(@"Keep data on this Mac");
     ASSERT_TRUE(Until([&] { return SheetText().find("Signed out.") != std::string::npos; }));
     Close();
+    EXPECT_FALSE(Find(window, header));
   } else {
     EXPECT_TRUE(Until([&] { return !Find(window, @"Open Read together here"); }, 10));
+    ASSERT_TRUE(view_->EffectiveActiveWebContents());
+    EXPECT_EQ(view_->EffectiveActiveWebContents()->GetLastCommittedURL().path(), "/guide");
   }
   Meet("device removed");
 }
