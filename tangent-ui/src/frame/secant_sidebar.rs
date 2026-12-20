@@ -3093,14 +3093,36 @@ mod favicon_tests {
             Ui::new(spec, move |cx| today_row(cx, &entry, None, &host))
         };
         let mut windows = [window(Appearance::Light, true), window(Appearance::Dark, false)];
+        let mut gpu = secant::gpu::Headless::new().expect("a GPU");
         for ui in &mut windows {
             // The 160 point sidebar has eight points of inset on each side.
             ui.frame(144.0, 40.0, 0.0);
             let title = ui.scene().texts().find(|t| t.shaped.shown == TITLE).expect("full title under the fade");
-            assert!(title.fade.is_some());
+            let [start, end] = title.fade.expect("long titles fade at the edge");
+            assert!(title.origin[0] < start && start < end && end <= 144.0);
             assert!(title.shaped.runs.iter().flat_map(|r| &r.glyphs).all(|g| g.0 != 0));
             assert!((title.shaped.width - secant::text::shape_line(TITLE, 12.0, 500.0).width).abs() < 0.01);
             assert!(ui.scene().prims.iter().any(|p| matches!(p, Prim::Picture(pic) if pic.bitmap.id() == id)));
+
+            // Isolate the real title so the plate, icon and close button
+            // cannot contribute pixels to the measurement.
+            let mut render = |fade| {
+                let mut scene = secant::scene::Scene::default();
+                let mut label = title.clone();
+                label.fade = fade;
+                scene.prims.push(Prim::Text(label));
+                gpu.render(&scene, 144.0, 40.0, 2.0).unwrap()
+            };
+            let faded = render(title.fade);
+            let plain = render(None);
+            let ink = |image: &secant::gpu::Image, from: f32, to: f32| -> u32 {
+                (0..image.height)
+                    .flat_map(|y| ((2.0 * from).ceil() as u32..(2.0 * to).ceil() as u32).map(move |x| u32::from(image.pixel(x, y)[3])))
+                    .sum()
+            };
+            let edge = ink(&faded, start, end);
+            assert!(edge > 0 && edge < ink(&plain, start, end), "the title fades gradually");
+            assert_eq!(ink(&faded, end, 144.0), 0, "no ink beyond the title slot");
         }
     }
 
