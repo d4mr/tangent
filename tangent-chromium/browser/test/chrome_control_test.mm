@@ -56,16 +56,19 @@ void CheckPaint(NSBitmapImageRep* before,
   ASSERT_EQ(before.pixelsHigh, after.pixelsHigh);
   ASSERT_EQ(before.bitsPerPixel, 32);
   ASSERT_EQ(after.bitsPerPixel, 32);
+  ASSERT_EQ(before.bitsPerSample, 8);
+  ASSERT_EQ(after.bitsPerSample, 8);
   double scale = before.pixelsWide / NSWidth(frame);
   NSRect paint = target.paint;
   NSRect guard = target.guard;
   int changed = 0, outside = 0, inner = 0, longest = 0;
   int first = before.pixelsWide, last = -1;
+  int bright_top = 0, bright_bottom = 0;
   for (int y = std::max(0, int((NSMaxY(frame) - NSMaxY(guard)) * scale));
        y < std::min<int>(before.pixelsHigh,
                          (NSMaxY(frame) - NSMinY(guard)) * scale);
        ++y) {
-    std::array<NSUInteger, 5> a, b;
+    std::array<NSUInteger, 5> a{}, b{};
     int line = 0;
     for (int x = std::max(0, int((NSMinX(guard) - NSMinX(frame)) * scale));
          x < std::min<int>(before.pixelsWide,
@@ -95,6 +98,13 @@ void CheckPaint(NSBitmapImageRep* before,
                        : !NSPointInRect(p, NSInsetRect(paint, -2, -2));
         continue;
       }
+      // A moving gradient alone must never satisfy an outline check.
+      if (target.feedback == Feedback::kOutline &&
+          int(b[0]) + int(b[1]) + int(b[2]) >
+              int(a[0]) + int(a[1]) + int(a[2]) + 90) {
+        bright_top += p.y > NSMaxY(paint) - 2;
+        bright_bottom += p.y < NSMinY(paint) + 2;
+      }
       ++changed;
       first = std::min(first, x);
       last = std::max(last, x);
@@ -116,7 +126,9 @@ void CheckPaint(NSBitmapImageRep* before,
     EXPECT_GT(changed, inner * 0.04);
     EXPECT_LT(changed, inner * 0.55);
   } else if (target.feedback == Feedback::kOutline && !pressing) {
-    EXPECT_GT(changed, inner * 0.05);
+    EXPECT_GT(std::min(bright_top, bright_bottom),
+              NSWidth(paint) * scale * 0.50)
+        << "missing hover outline";
   } else {
     EXPECT_GT(changed, inner * 0.4);
   }
@@ -154,7 +166,7 @@ ChromeControl::ChromeControl(TangentBrowserView* view, NSString* prefix)
       prefix_(prefix),
       view_(view) {}
 
-void ChromeControl::Move(NSPoint screen) {
+void ChromeControl::Move(NSPoint screen, int settle_ms) {
   NSPoint point = [window_ convertPointFromScreen:screen];
   // A tracking area continues receiving moves over draggable background
   // even when the click hit test returns nil. AppKit only synthesizes these
@@ -165,7 +177,7 @@ void ChromeControl::Move(NSPoint screen) {
   // A synthetic tracking move doesn't cause AppKit to send the matching
   // cursor update. Ask the window to install the cursor Views supplied.
   [window_ cursorUpdate:move];
-  Frames();
+  Frames(settle_ms);
 }
 
 NSBitmapImageRep* ChromeControl::Save(NSString* state) {
@@ -182,14 +194,17 @@ NSBitmapImageRep* ChromeControl::Save(NSString* state) {
     return nil;
   NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
   CGImageRelease(image);
+  Write(rep, state);
+  return rep;
+}
+
+void ChromeControl::Write(NSBitmapImageRep* rep, NSString* state) {
   if (prefix_ && state) {
     NSString* path = [NSString stringWithFormat:@"%@-%@.png", prefix_, state];
     EXPECT_TRUE([[rep representationUsingType:NSBitmapImageFileTypePNG
                                    properties:@{}] writeToFile:path
                                                     atomically:YES]);
   }
-
-  return rep;
 }
 
 void ChromeControl::Click(Target target) {
@@ -208,15 +223,13 @@ void ChromeControl::Click(Target target) {
   NSView* hit = Hit(window_, point);
   EXPECT_TRUE(hit) << "AppKit classified the control as window background "
                    << base::SysNSStringToUTF8(NSStringFromPoint(point));
-  auto shot = [&](NSString* suffix) {
-    return Save([target.shot stringByAppendingString:suffix]);
-  };
-  auto* rest = shot(@"-rest");
-  Move(screen);
+  // Keep PNG encoding and comparisons off the input path. A disclosure
+  // may have a dwell timer, so sample its hover before that timer expires.
+  auto* rest = Save(nil);
+  Move(screen, target.hover_ms);
   EXPECT_TRUE([NSCursor.currentCursor isEqual:target.cursor])
       << base::SysNSStringToUTF8(NSCursor.currentCursor.description);
-  auto* hover = shot(@"-hover");
-  CheckPaint(rest, hover, window_.frame, target, false);
+  auto* hover = Save(nil);
   auto stable = [&] {
     id current = Find(window_, target.label);
     EXPECT_TRUE(current && [current isEqual:control]);
@@ -226,11 +239,15 @@ void ChromeControl::Click(Target target) {
   stable();
   [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
   Frames();
-  auto* held = shot(@"-pressed");
-  CheckPaint(hover, held, window_.frame, target, true);
+  auto* held = Save(nil);
   stable();
   [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseUp)];
   Frames(350);
+  Write(rest, [target.shot stringByAppendingString:@"-rest"]);
+  Write(hover, [target.shot stringByAppendingString:@"-hover"]);
+  Write(held, [target.shot stringByAppendingString:@"-pressed"]);
+  CheckPaint(rest, hover, window_.frame, target, false);
+  CheckPaint(hover, held, window_.frame, target, true);
 }
 void ChromeControl::Key(ui::KeyboardCode code) {
   for (auto type : {ui::EventType::kKeyPressed, ui::EventType::kKeyReleased}) {

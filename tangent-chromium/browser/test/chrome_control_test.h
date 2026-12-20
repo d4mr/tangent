@@ -27,18 +27,21 @@ struct Target {
   NSRect paint = NSZeroRect;
   NSRect guard = NSZeroRect;
   NSCursor* cursor = NSCursor.pointingHandCursor;
+  int hover_ms = 200;
 };
 
 class ChromeControl {
  public:
   ChromeControl(TangentBrowserView* view, NSString* prefix);
   void Click(Target target);
-  void Move(NSPoint screen);
+  void Move(NSPoint screen, int settle_ms = 200);
   void Key(ui::KeyboardCode code);
   bool TabTo(NSString* label, NSString* shot);
   NSBitmapImageRep* Save(NSString* state);
 
  private:
+  void Write(NSBitmapImageRep* rep, NSString* state);
+
   NSWindow* window_;
   NSString* prefix_;
   raw_ptr<TangentBrowserView> view_;

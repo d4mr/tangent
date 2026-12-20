@@ -208,8 +208,7 @@ void PublishNotice() {
 // A check can temporarily cover a completion. Only the staged record and
 // the running bundle identify the completion a window can acknowledge.
 - (NSDictionary*)installedNotice {
-  NSDictionary* staged =
-      [_defaults dictionaryForKey:kStagedNotice];
+  NSDictionary* staged = [_defaults dictionaryForKey:kStagedNotice];
   if ([staged[@"build"] isKindOfClass:NSString.class] &&
       [staged[@"version"] isKindOfClass:NSString.class] &&
       tu::InstalledStagedBuild(base::SysNSStringToUTF8(_runningBuild ?: @""),
@@ -230,8 +229,7 @@ void PublishNotice() {
                      tu::HasStagedSession(_phase) ||
                      _phase == tu::Phase::kRestartFailed;
   NSDictionary* item = installed ?: (offer ? _release : nil);
-  NSString* dismissed =
-      [_defaults stringForKey:kDismissedBuild];
+  NSString* dismissed = [_defaults stringForKey:kDismissedBuild];
   return {installed ? "installed" : tu::PhaseName(_phase),
           base::SysNSStringToUTF8(item[@"build"] ?: @""),
           base::SysNSStringToUTF8(item[@"version"] ?: @""),
@@ -263,8 +261,7 @@ void PublishNotice() {
       [self tangentToggleAutoDownload:nil];
     }
   } else if (action == "dismiss") {
-    [_defaults setObject:_release[@"build"]
-                                            forKey:kDismissedBuild];
+    [_defaults setObject:_release[@"build"] forKey:kDismissedBuild];
     PublishNotice();
   } else {
     // The same validation and Sparkle session as the application menu.

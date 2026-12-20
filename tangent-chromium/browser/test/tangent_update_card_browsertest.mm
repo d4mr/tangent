@@ -246,7 +246,7 @@ IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, PRE_Installed) {
   controls.Click({kNotes, @"link", Feedback::kUnderline, link, guard});
   ExpectNotes();
   EXPECT_TRUE(Find(second, kDismiss));
-  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 20)]);
+  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);
   controls.Click({kDismiss, @"close", Feedback::kCircle});
   EXPECT_TRUE(controls.Save(@"closed"));
   EXPECT_FALSE(Find(window_, kDismiss));
@@ -291,16 +291,23 @@ IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Ready) {
   ASSERT_TRUE(
       base::test::RunUntil([&] { return Find(second, kDismiss) != nil; }));
   auto controls = Controls();
-  controls.Click({@"Update ready 1.3", @"ready", Feedback::kInk});
+  controls.Click({.label = @"Update ready 1.3",
+                  .shot = @"ready",
+                  .feedback = Feedback::kInk,
+                  .hover_ms = 100});
+  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);
   ASSERT_TRUE(Find(window_, @"Restart and update"));
   EXPECT_FALSE(Find(second, @"Restart and update"));
   controls.Click({@"Automatically download updates", @"automatic"});
   EXPECT_TRUE(sparkle.automaticallyDownloadsUpdates);
   EXPECT_EQ(sparkle.installs, 0);
+  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);
   controls.Click({@"Restart and update", @"restart", Feedback::kOutline});
   EXPECT_EQ(sparkle.installs, 1);
   EXPECT_EQ(sparkle.checks, 0);
   EXPECT_FALSE(Find(window_, @"Restart and update"));
+  // Restart and Retry overlap. Sample Retry from a real resting state.
+  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);
   [driver_ showInstallingUpdateWithApplicationTerminated:NO
                              retryTerminatingApplication:^{
                                ++sparkle.retries;
@@ -322,7 +329,11 @@ IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Download) {
   ASSERT_TRUE(
       base::test::RunUntil([&] { return Find(second, kDismiss) != nil; }));
   auto controls = Controls();
-  controls.Click({@"Update available 1.3", @"available", Feedback::kInk});
+  controls.Click({.label = @"Update available 1.3",
+                  .shot = @"available",
+                  .feedback = Feedback::kInk,
+                  .hover_ms = 100});
+  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);
   controls.Click({@"Download update", @"download", Feedback::kOutline});
   EXPECT_EQ(sparkle.checks, 1);
   EXPECT_EQ(sparkle.installs, 0);
