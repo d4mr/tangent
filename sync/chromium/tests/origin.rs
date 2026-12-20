@@ -529,6 +529,9 @@ fn a_waiting_tab_report_is_read_again_from_the_returned_host() {
     let space = s.bridge.shared(&s.engine, "space", SPACE).unwrap().unwrap();
     let work = s.bridge.shared(&s.engine, "profile", WORK).unwrap().unwrap();
     let binding = Key::new("space", "", &space);
+    assert_eq!(s.bridge.tab_space(&s.engine, &space, &s.home).unwrap(), Some((SPACE.into(), HOME.into())));
+    assert_eq!(s.bridge.tab_space(&s.engine, &space, &work).unwrap(), None);
+    assert_eq!(s.bridge.tab_space(&s.engine, "unknown", &s.home).unwrap(), None);
     let here = Key::of("tabs", &s.home, &[&device, &space]);
     let away = Key::of("tabs", &work, &[&device, &space]);
     let peer = Key::of("tabs", &s.home, &["peer", &space]);

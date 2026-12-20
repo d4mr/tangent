@@ -1610,10 +1610,16 @@ impl Bridge {
         Ok(())
     }
 
-    /// Resolve account records back to this browser's profile and space.
-    /// Suppress rows during a move until both bindings agree.
-    pub fn tab_spaces(&self, engine: &Engine) -> Result<Vec<[String; 3]>, Error> {
-        Ok(self.places(engine)?.unwrap_or_default())
+    /// Resolve just this report's binding. A space in the middle of a
+    /// profile move must not hide the reports in unrelated spaces.
+    pub fn tab_space(&self, engine: &Engine, space: &str, profile: &str) -> Result<Option<(String, String)>, Error> {
+        let Some(here) = self.by_name(engine, "", "space", space)? else { return Ok(None) };
+        let Some(home) = self.by_name(engine, "", "profile", profile)? else { return Ok(None) };
+        let (Some(binding), Some(owner)) = (here.digest, home.digest) else { return Ok(None) };
+        if binding == GONE || owner == GONE || !types::says(engine, &binding, "profile", &json!(home.called)) {
+            return Ok(None);
+        }
+        Ok(Some((here.called, home.called)))
     }
 
     /// The account's ID of a profile or space. What belongs to no profile belongs to `""` there, too.

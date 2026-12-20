@@ -47,12 +47,11 @@ pub fn name(computer: &str) -> String {
 // sidebar needs joined local bindings. The sheet can list an unloaded space.
 pub fn list(engine: &mut Engine, mut devices: Vec<Value>, sidebar: bool) -> Result<Value, Error> {
     let mut groups = Vec::new();
-    let places = if sidebar {
+    let bridge = if sidebar {
         let device = engine.session().device.id.text();
-        let bridge = tangent_sync_chromium::Bridge::open(engine, &device, &tangent_sync_chromium::build())?;
-        bridge.tab_spaces(engine)?
+        Some(tangent_sync_chromium::Bridge::open(engine, &device, &tangent_sync_chromium::build())?)
     } else {
-        Vec::new()
+        None
     };
     for profile in engine.list("profile", "")? {
         let home = &profile.key.name;
@@ -72,12 +71,11 @@ pub fn list(engine: &mut Engine, mut devices: Vec<Value>, sidebar: bool) -> Resu
                 continue;
             };
             let Some(value) = record.value else { continue };
-            if !sidebar {
+            let Some(bridge) = &bridge else {
                 append_pages(&value, &space["title"], device["tabs"].as_array_mut().unwrap());
                 continue;
-            }
-            let Some([_, local, profile]) = places.iter().find(|p| p[0] == record.key.part(1)) else { continue };
-            if profile.is_empty() { continue; }
+            };
+            let Some((local, profile)) = bridge.tab_space(engine, record.key.part(1), home)? else { continue };
             let mut pages = Vec::new();
             append_pages(&value, &Value::Null, &mut pages);
             if !pages.is_empty() {
