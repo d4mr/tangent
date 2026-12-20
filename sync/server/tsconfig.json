@@ -1,5 +1,6 @@
 {
   "compilerOptions": {
+    "jsx": "react-jsx",
     "target": "ES2024",
     "module": "ESNext",
     "moduleResolution": "Bundler",
@@ -13,5 +14,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src", "test", "secret.ts", "cloudflare.config.ts", "vite.config.ts"]
+  "include": ["email", "src", "test", "secret.ts", "cloudflare.config.ts", "vite.config.ts"]
 }
