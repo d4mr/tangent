@@ -351,8 +351,42 @@ IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Download) {
   EXPECT_FALSE(Find(second, kDismiss));
 }
 
+IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Disabled) {
+  ASSERT_NO_FATAL_FAILURE(Start(false, Phase::kAvailable));
+  auto* other = AddViewport();
+  NSWindow* second = other->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return Find(second, kDismiss) != nil; }));
+  sparkle.automaticallyChecksForUpdates = NO;
+  sparkle.canCheckForUpdates = NO;
+  Frames();
+  auto controls = Controls();
+  ASSERT_TRUE(controls.TabTo(@"Update available 1.3", @"available"));
+  controls.Key(ui::VKEY_RETURN);
+  Frames(600);
+  EXPECT_FALSE(Find(second, @"Download update"));
+  controls.Click({.label = @"Enable automatic checks in Update Settings to "
+                           @"download automatically",
+                  .shot = @"disabled-automatic",
+                  .feedback = Feedback::kDisabled,
+                  .cursor = NSCursor.arrowCursor});
+  controls.Click({.label = @"Download update",
+                  .shot = @"disabled-download",
+                  .feedback = Feedback::kDisabled,
+                  .cursor = NSCursor.arrowCursor});
+  EXPECT_FALSE(sparkle.automaticallyDownloadsUpdates);
+  EXPECT_EQ(sparkle.checks, 0);
+  EXPECT_EQ(sparkle.installs, 0);
+  EXPECT_TRUE(Find(window_, kDismiss));
+  EXPECT_TRUE(Find(second, kDismiss));
+}
+
 IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Stopped) {
   ASSERT_NO_FATAL_FAILURE(Start(false, Phase::kReady));
+  auto* other = AddViewport();
+  NSWindow* second = other->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return Find(second, kDismiss) != nil; }));
   [driver_ showUpdaterError:[NSError errorWithDomain:@"test"
                                                 code:1
                                             userInfo:nil]
@@ -360,7 +394,9 @@ IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Stopped) {
             }];
   Frames();
   EXPECT_TRUE(Find(window_, @"Update stopped"));
+  EXPECT_TRUE(Find(second, @"Update stopped"));
   Controls().Click({kDismiss, @"stopped-close", Feedback::kCircle});
+  EXPECT_FALSE(Find(second, kDismiss));
   EXPECT_FALSE(Find(window_, kDismiss));
   EXPECT_EQ(sparkle.installs, 0);
 }

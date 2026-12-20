@@ -116,6 +116,10 @@ void CheckPaint(NSBitmapImageRep* before,
   }
   ASSERT_GT(inner, 0);
   EXPECT_LE(outside, 4 * scale * scale) << "feedback spilled outside control";
+  if (target.feedback == Feedback::kDisabled) {
+    EXPECT_LE(changed, 4 * scale * scale) << "disabled control reacted";
+    return;
+  }
   if (target.feedback == Feedback::kUnderline) {
     EXPECT_LT(changed, inner * 0.55) << "rectangle over a text link";
     EXPECT_GT(changed, inner * 0.02);
@@ -211,6 +215,8 @@ void ChromeControl::Click(Target target) {
   SCOPED_TRACE(base::SysNSStringToUTF8(target.label));
   id control = Find(window_, target.label);
   ASSERT_TRUE(control);
+  if (target.feedback == Feedback::kDisabled)
+    EXPECT_FALSE([control isAccessibilityEnabled]);
   NSRect rect = [control accessibilityFrame];
   ASSERT_FALSE(NSIsEmptyRect(rect));
   if (NSIsEmptyRect(target.paint))

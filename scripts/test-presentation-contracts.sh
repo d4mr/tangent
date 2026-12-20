@@ -7,10 +7,15 @@ python3 scripts/run_tangent_test.py
 python3 scripts/fuzz_tangent_test.py
 
 tests=(
+    TangentRemoteTabsTest.Pointer
+    TangentRemoteTabsTest.Space
+    TangentRemoteTabsTest.Return
+    TangentRemoteTabsTest.ReportsLeaveLocalStateAlone
     TangentUpdateCardTest.Installed
     TangentUpdateCardTest.Available
     TangentUpdateCardTest.Ready
     TangentUpdateCardTest.Download
+    TangentUpdateCardTest.Disabled
     TangentUpdateCardTest.Stopped
     TangentUpdateCardTest.Return
     TangentUpdateCardTest.Space
