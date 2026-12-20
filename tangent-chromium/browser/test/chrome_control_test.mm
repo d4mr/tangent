@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <tuple>
 
@@ -64,8 +65,7 @@ void CheckPaint(NSBitmapImageRep* before,
        y < std::min<int>(before.pixelsHigh,
                          (NSMaxY(frame) - NSMinY(guard)) * scale);
        ++y) {
-    auto* a = before.bitmapData + y * before.bytesPerRow;
-    auto* b = after.bitmapData + y * after.bytesPerRow;
+    std::array<NSUInteger, 5> a, b;
     int line = 0;
     for (int x = std::max(0, int((NSMinX(guard) - NSMinX(frame)) * scale));
          x < std::min<int>(before.pixelsWide,
@@ -73,9 +73,11 @@ void CheckPaint(NSBitmapImageRep* before,
          ++x) {
       NSPoint p = NSMakePoint(NSMinX(frame) + (x + 0.5) / scale,
                               NSMaxY(frame) - (y + 0.5) / scale);
+      [before getPixel:a.data() atX:x y:y];
+      [after getPixel:b.data() atX:x y:y];
       int diff = 0;
-      for (int c = 0; c < 4; ++c) {
-        diff = std::max(diff, std::abs(a[x * 4 + c] - b[x * 4 + c]));
+      for (size_t c = 0; c < 4; ++c) {
+        diff = std::max(diff, std::abs(int(a[c]) - int(b[c])));
       }
       bool inside = NSPointInRect(p, paint);
       if (target.feedback == Feedback::kCircle) {
@@ -87,7 +89,10 @@ void CheckPaint(NSBitmapImageRep* before,
         continue;
       }
       if (!inside) {
-        outside += !NSPointInRect(p, NSInsetRect(paint, -2, -2));
+        outside += target.feedback == Feedback::kCircle
+                       ? std::hypot(p.x - NSMidX(paint), p.y - NSMidY(paint)) >
+                             NSWidth(paint) / 2 + 1.
+                       : !NSPointInRect(p, NSInsetRect(paint, -2, -2));
         continue;
       }
       ++changed;
@@ -107,6 +112,11 @@ void CheckPaint(NSBitmapImageRep* before,
     if (!pressing) {
       EXPECT_GT(longest, NSWidth(paint) * scale * 0.60) << "missing underline";
     }
+  } else if (target.feedback == Feedback::kInk) {
+    EXPECT_GT(changed, inner * 0.04);
+    EXPECT_LT(changed, inner * 0.55);
+  } else if (target.feedback == Feedback::kOutline && !pressing) {
+    EXPECT_GT(changed, inner * 0.05);
   } else {
     EXPECT_GT(changed, inner * 0.4);
   }
@@ -223,9 +233,10 @@ void ChromeControl::Click(Target target) {
   Frames(350);
 }
 void ChromeControl::Key(ui::KeyboardCode code) {
-  ui::KeyEvent key(ui::EventType::kKeyPressed, code, ui::EF_NONE,
-                   base::TimeTicks::Now());
-  std::ignore = view_->GetWidget()->GetInputMethod()->DispatchKeyEvent(&key);
+  for (auto type : {ui::EventType::kKeyPressed, ui::EventType::kKeyReleased}) {
+    ui::KeyEvent key(type, code, ui::EF_NONE, base::TimeTicks::Now());
+    std::ignore = view_->GetWidget()->GetInputMethod()->DispatchKeyEvent(&key);
+  }
   Frames(60);
 }
 

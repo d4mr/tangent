@@ -19,7 +19,7 @@ void Frames(int ms = 200);
 // Screen coordinates, like accessibilityFrame. The expected paint can be
 // smaller than the accessible hit target (e.g. a text link). The guard
 // includes adjacent inert pixels which must not change with the control.
-enum class Feedback { kFill, kCircle, kUnderline };
+enum class Feedback { kFill, kCircle, kUnderline, kInk, kOutline };
 struct Target {
   NSString* label;
   NSString* shot;
