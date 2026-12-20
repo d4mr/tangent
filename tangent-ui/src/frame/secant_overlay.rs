@@ -968,7 +968,7 @@ struct ChromeZones {
 /// and of the kit parts [`probe_keys::KIT_PARTS`] names (each looked up
 /// inside its own probe-keyed element), by probe key; the
 /// parts of one probe make their union.
-fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
+pub(super) fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
     let mut rects: std::collections::HashMap<&str, [f32; 4]> = std::collections::HashMap::new();
     let own = probe_keys::KEYS.iter().map(|key| (*key, ui.rect_of_key(key)));
     let parts = probe_keys::KIT_PARTS.iter().map(|(parent, part, key)| (*key, ui.rect_of_key_in(parent, part)));

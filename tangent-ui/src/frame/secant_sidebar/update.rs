@@ -685,7 +685,11 @@ mod tests {
     }
 
     fn scene_with_setting(phase: UpdatePhase, mode: Appearance, width: f32, automatic_downloads: Option<bool>, can_check: bool) -> Ui {
-        let (_, state) = test_frame::mount(|_| {});
+        let (_, state) = test_frame::mount(|s| {
+            s.sidebar_width = width.into();
+            s.tabs = vec![test_frame::tab(0)];
+        });
+        let model = super::super::SidebarModel::capture(&state.borrow());
         let host = Host::new(state.clone(), HostBridge::for_window(state));
         let notice = UpdateNotice {
             phase,
@@ -695,32 +699,52 @@ mod tests {
             sidebar_visible: true,
             can_check,
         };
+        let extras = super::super::SidebarExtras { update: Some(notice), favorites_hint_dismissed: true, ..Default::default() };
         let mut ui = Ui::new(PALETTES[0].spec(mode), move |cx| {
-            column()
-                .size(width, 160.)
-                .padding_xy(8., 8.)
-                .justify(Justify::End)
-                .child(element(cx, width - 16., &notice, &host))
+            stack().fill_width().fill_height().child(super::super::element(cx, &model, &host, None, None, None, &extras))
         });
-        ui.frame_at(width, 160., 0.);
-        ui.frame_at(width, 160., 0.016);
+        ui.frame_at(width, HEIGHT, 0.);
+        ui.frame_at(width, HEIGHT, 0.016);
         test_frame::take_events();
         ui
     }
 
+    const HEIGHT: f32 = 800.;
+
     fn hover(ui: &mut Ui, width: f32) {
-        ui.input(Input::PointerMove { x: 65., y: 130. });
-        ui.frame_at(width, 160., 0.03);
+        let [x, y, _, h] = ui.rect_of_key("update-card").unwrap();
+        ui.input(Input::PointerMove { x: x + 57., y: y + h / 2. });
+        ui.frame_at(width, HEIGHT, 0.03);
+    }
+
+    // Secant receives tracking moves even over window drag zones. A real
+    // mouse-down at the same point would be lost before reaching Secant.
+    fn check_target(ui: &Ui, key: &str, width: f32, x: f32, y: f32) {
+        use crate::frame::{drag_regions, secant_overlay::keyed_geometry};
+        let geometry = keyed_geometry(ui);
+        let flags = drag_regions::DragRegionUi {
+            enabled: true, sidebar_expanded: true, sidebar_width: width, window: (width, HEIGHT),
+            ..Default::default()
+        };
+        let zones = drag_regions::compute_drag_zones(&drag_regions::layout_from(&flags, &geometry, false));
+        let drags = |x, y| zones.iter().any(|z| x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h);
+        assert!(!drags(x, y), "{key} at {x},{y} starts a window drag: {zones:?}");
+        assert!(drags(x, y.min(HEIGHT / 2.)), "unused space above the footer must still drag");
     }
 
     fn click(ui: &mut Ui, key: &str) {
         let [x, y, w, h] = ui.rect_of_key(key).expect(key);
         let (x, y) = (x + w / 2., y + h / 2.);
-        ui.input(Input::PointerMove { x, y });
-        ui.input(Input::PointerDown { x, y });
-        ui.input(Input::PointerUp { x, y });
         let width = ui.rect_of_key("update-card").unwrap()[2] + 16.;
-        ui.settle(width, 160., 1. / 60., 20);
+        ui.input(Input::PointerMove { x, y });
+        ui.frame(width, HEIGHT, 1. / 60.);
+        check_target(ui, key, width, x, y);
+        ui.input(Input::PointerDown { x, y });
+        ui.frame(width, HEIGHT, 1. / 60.);
+        let [left, top, w, h] = ui.rect_of_key(key).expect(key);
+        assert!(x >= left && x < left + w && y >= top && y < top + h, "{key} moved off the pointer");
+        ui.input(Input::PointerUp { x, y });
+        ui.settle(width, HEIGHT, 1. / 60., 20);
     }
 
     #[test]
@@ -744,7 +768,8 @@ mod tests {
                 .child(element(cx, 280., &notice, &host))
         });
         ui.frame_at(280., 160., 0.);
-        hover(&mut ui, 280.);
+        ui.input(Input::PointerMove { x: 65., y: 130. });
+        ui.frame_at(280., 160., 0.03);
         for t in [0.3, 0.6] {
             ui.frame_at(280., 160., t);
         }
@@ -774,7 +799,7 @@ mod tests {
         ] {
             let mut ui = scene(phase, Appearance::Dark, 200.);
             hover(&mut ui, 200.);
-            ui.frame_at(200., 160., 0.9);
+            ui.frame_at(200., HEIGHT, 0.9);
             assert!(ui.rect_of_key("update-progress").is_some());
             assert!(ui.rect_of_key("update-action").is_none());
             click(&mut ui, "update-dismiss");
@@ -789,11 +814,11 @@ mod tests {
     fn a_pass_over_the_card_never_exposes_restart() {
         let mut ui = scene(UpdatePhase::Ready, Appearance::Dark, 200.);
         hover(&mut ui, 200.);
-        ui.frame_at(200., 160., 0.19);
+        ui.frame_at(200., HEIGHT, 0.19);
         assert!(ui.rect_of_key("update-action").is_none());
         ui.input(Input::PointerMove { x: 0., y: 0. });
-        ui.frame_at(200., 160., 0.21);
-        ui.frame_at(200., 160., 0.8);
+        ui.frame_at(200., HEIGHT, 0.21);
+        ui.frame_at(200., HEIGHT, 0.8);
         assert_eq!(ui.rect_of_key("update-card").unwrap()[3], COMPACT);
         assert!(test_frame::take_events().is_empty());
     }
@@ -803,9 +828,9 @@ mod tests {
         let mut ui = scene(UpdatePhase::Ready, Appearance::Dark, 260.);
         hover(&mut ui, 260.);
         for t in [0.18, 0.29, 0.36, 0.57] {
-            ui.frame_at(260., 160., t);
+            ui.frame_at(260., HEIGHT, t);
             let [_, y, _, h] = ui.rect_of_key("update-card").unwrap();
-            assert!((y + h - 152.).abs() < 0.01);
+            assert!((y + h - (HEIGHT - 44.)).abs() < 0.01);
             if t == 0.36 {
                 assert!(h > COMPACT && h < COMPACT + ACTION_HEIGHT);
             }
@@ -813,7 +838,7 @@ mod tests {
         assert!(test_frame::take_events().is_empty());
         ui.input(Input::PointerMove { x: 0., y: 0. });
         for t in [0.60, 0.67, 0.88] {
-            ui.frame_at(260., 160., t);
+            ui.frame_at(260., HEIGHT, t);
         }
         assert_eq!(ui.rect_of_key("update-card").unwrap()[3], COMPACT);
     }
@@ -824,10 +849,10 @@ mod tests {
             let mut ui = scene(UpdatePhase::Available, Appearance::Light, width);
             hover(&mut ui, width);
             for t in [0.3, 0.38] {
-                ui.frame_at(width, 160., t);
+                ui.frame_at(width, HEIGHT, t);
             }
             let button = ui.rect_of_key("update-action").unwrap();
-            ui.frame_at(width, 160., 0.6);
+            ui.frame_at(width, HEIGHT, 0.6);
             let [x, y, w, h] = ui.rect_of_key("update-automatic").unwrap();
             let [bx, by, bw, bh] = ui.rect_of_key("update-action").unwrap();
             assert_eq!(button[0], bx);
@@ -843,13 +868,13 @@ mod tests {
     #[test]
     fn idle_time_does_not_count_towards_dwell_and_the_setting_is_not_a_restart() {
         let mut ui = scene(UpdatePhase::Ready, Appearance::Dark, 200.);
-        ui.input(Input::PointerMove { x: 65., y: 130. });
+        ui.input(Input::PointerMove { x: 65., y: HEIGHT - 70. });
         for t in [10.0, 10.18] {
-            ui.frame_at(200., 160., t);
+            ui.frame_at(200., HEIGHT, t);
             assert!(ui.rect_of_key("update-action").is_none());
         }
         for t in [10.3, 10.6] {
-            ui.frame_at(200., 160., t);
+            ui.frame_at(200., HEIGHT, t);
         }
         assert!(ui.rect_of_key("update-action").is_some());
         click(&mut ui, "update-automatic");
@@ -882,9 +907,9 @@ mod tests {
             let mut ui = scene(phase, Appearance::Light, 200.);
             ui.set_reduced_motion(true);
             hover(&mut ui, 200.);
-            ui.frame_at(200., 160., 0.18);
+            ui.frame_at(200., HEIGHT, 0.18);
             assert!(ui.rect_of_key("update-action").is_none());
-            ui.frame_at(200., 160., 0.4);
+            ui.frame_at(200., HEIGHT, 0.4);
             click(&mut ui, "update-action");
             let events = test_frame::take_events();
             assert_eq!(
@@ -934,9 +959,21 @@ mod tests {
     }
 
     fn keypress(ui: &mut Ui, key: Key) {
+        if key == Key::Tab && ui.focused_key().is_none() {
+            // Start at the first card stop, walking through the real rows.
+            for _ in 0..40 {
+                ui.input(Input::KeyDown { key, modifiers: Modifiers::NONE, repeat: false });
+                ui.input(Input::KeyUp { key, modifiers: Modifiers::NONE });
+                ui.frame(200., HEIGHT, 1. / 60.);
+                if ui.focused_key().is_some_and(|k| k.starts_with("update-")) {
+                    return;
+                }
+            }
+            panic!("Tab never reached the card");
+        }
         ui.input(Input::KeyDown { key, modifiers: Modifiers::NONE, repeat: false });
         ui.input(Input::KeyUp { key, modifiers: Modifiers::NONE });
-        ui.settle(200., 160., 1. / 60., 20);
+        ui.settle(200., HEIGHT, 1. / 60., 20);
     }
 
     #[test]
@@ -1090,12 +1127,13 @@ mod tests {
             let (x, y) = (x + w / 2., y + h / 2.);
             ui.input(Input::PointerMove { x, y });
             for t in [0.03, 0.4, 0.9] {
-                ui.frame_at(200., 160., t);
+                ui.frame_at(200., HEIGHT, t);
             }
             assert_eq!(ui.rect_of_key("update-dismiss"), Some(rect));
             ui.input(Input::PointerDown { x, y });
+            ui.frame(200., HEIGHT, 1. / 60.);
             ui.input(Input::PointerUp { x, y });
-            ui.frame_at(200., 160., 1.);
+            ui.frame_at(200., HEIGHT, 1.);
             assert_eq!(test_frame::take_events(), [r#"{"type":"update_notice","build":"123","action":"dismiss"}"#]);
         }
     }
@@ -1118,16 +1156,16 @@ mod tests {
                     keypress(&mut ui, Key::Enter);
                 }
                 ui.input(Input::PointerMove { x: 0., y: 0. });
-                ui.settle(200., 160., 1. / 60., 10);
+                ui.settle(200., HEIGHT, 1. / 60., 10);
                 let [x, y, w, h] = ui.rect_of_key(target).expect(target);
                 let (x, y) = (x + w / 2., y + h / 2.);
                 let rest = ui.scene().clone();
                 ui.input(Input::PointerMove { x, y });
-                ui.settle(200., 160., 1. / 60., 10);
+                ui.settle(200., HEIGHT, 1. / 60., 10);
                 assert_eq!(ui.cursor(), Cursor::Pointer, "{phase:?} {target}");
                 let hover = ui.scene().clone();
                 ui.input(Input::PointerDown { x, y });
-                ui.settle(200., 160., 1. / 60., 10);
+                ui.settle(200., HEIGHT, 1. / 60., 10);
                 if rest == hover || &hover == ui.scene() {
                     missing.push((mode, phase, target, rest == hover, &hover == ui.scene()));
                 }
@@ -1171,7 +1209,7 @@ mod tests {
             let mut ready = scene(UpdatePhase::Ready, Appearance::Dark, width);
             hover(&mut ready, width);
             for t in [0.3, 0.4, 0.6] {
-                ready.frame_at(width, 160., t);
+                ready.frame_at(width, HEIGHT, t);
             }
             click(&mut ready, "update-action");
             assert_eq!(test_frame::take_events(), [r#"{"type":"update_notice","build":"123","action":"restart"}"#]);
@@ -1195,15 +1233,15 @@ mod tests {
         assert!(!ui.animating());
         hover(&mut ui, 260.);
         for t in [0.30, 0.60, 1., 8.] {
-            ui.frame_at(260., 160., t);
+            ui.frame_at(260., HEIGHT, t);
         }
         // Leave the pointer in the header, away from the action.
-        ui.input(Input::PointerMove { x: 60., y: 69. });
-        ui.frame_at(260., 160., 9.);
-        ui.frame_at(260., 160., 15.);
+        ui.input(Input::PointerMove { x: 60., y: HEIGHT - 116. });
+        ui.frame_at(260., HEIGHT, 9.);
+        ui.frame_at(260., HEIGHT, 15.);
         assert!(ui.animating());
         ui.set_reduced_motion(true);
-        ui.settle(260., 160., 1. / 60., 20);
+        ui.settle(260., HEIGHT, 1. / 60., 20);
         assert!(!ui.animating());
         assert!(test_frame::take_events().is_empty());
     }
@@ -1221,7 +1259,7 @@ mod tests {
                 space.appearance = mode;
                 let spec = theme_spec(&Theme::resolve(&space));
                 ui.set_theme(spec);
-                ui.settle(200., 160., 1. / 60., 10);
+                ui.settle(200., HEIGHT, 1. / 60., 10);
                 assert_eq!(ui.theme().dark, mode == Mode::Dark, "{}", preset.name);
                 let [x, _, w, _] = ui.rect_of_key("update-action").unwrap();
                 let [ax, _, aw, _] = ui.rect_of_key("update-automatic").unwrap();
@@ -1240,7 +1278,7 @@ mod tests {
             let mut ui = scene(phase, Appearance::Light, 260.);
             hover(&mut ui, 260.);
             for t in [0.3, 0.6] {
-                ui.frame_at(260., 160., t);
+                ui.frame_at(260., HEIGHT, t);
             }
             if phase == UpdatePhase::Installed {
                 assert!(ui.rect_of_key("update-action").is_none());
@@ -1279,7 +1317,7 @@ mod tests {
                         ("arriving", 0.375),
                         ("open", 0.6),
                     ] {
-                        ui.frame_at(width, 160., t);
+                        ui.frame_at(width, HEIGHT, t);
                         if name != "start" {
                             snapshot(
                                 &mut gpu,
