@@ -79,6 +79,9 @@ pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, 
     let (go, go_columns) = (host.clone(), columns.clone());
     let back = host.clone();
     let (new_space, close) = (host.clone(), host.clone());
+    if model.can_create {
+        overview = overview.on_new_space(move |_| ask(OverviewEvent::NewSpace, &new_space));
+    }
     overview
         .on_go(move |_, index, pick| {
             if let Some(column) = go_columns.get(index) {
@@ -86,7 +89,6 @@ pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, 
             }
         })
         .on_back(move |_| back.request(RootRequest::Library(LibraryPress::BackFromSpaces)))
-        .on_new_space(move |_| ask(OverviewEvent::NewSpace, &new_space))
         .on_close(move |_| close.request(RootRequest::Library(LibraryPress::Key("escape".to_string(), false))))
         .build(cx)
         .left(0.0)
@@ -129,18 +131,22 @@ mod tests {
             ui.frame(1200., 780., 0.016);
             let tree = ui.tree_json();
             let nodes = tree["nodes"].as_array().unwrap();
-            // Internal paths can contain IDs. No rendered text or accessible label may.
-            for node in nodes {
-                for field in ["text", "full_text", "label", "description"] {
-                    if let Some(s) = node[field].as_str() {
-                        assert!(!s.split_whitespace().any(|word| uuid::Uuid::parse_str(word).is_ok()), "{field}: {s}");
-                    }
-                }
+            // This holds for the fixture's own content only. A title may
+            // legitimately contain a UUID, as may internal component paths.
+            let accessible = secant::a11y::Bridge::new().full(&ui);
+            let rendered = nodes.iter().flat_map(|n| [n["text"].as_str(), n["full_text"].as_str(), n["label"].as_str()]);
+            let spoken = accessible.nodes.iter().flat_map(|(_, n)| [n.label(), n.value(), n.description()]);
+            for text in rendered.chain(spoken).flatten() {
+                assert!(!text.split(|ch: char| !ch.is_ascii_hexdigit() && ch != '-')
+                    .any(|word| uuid::Uuid::parse_str(word).is_ok()), "ID in overview: {text}");
             }
-            for name in [expected, "Your Arc"] {
-                assert!(ui.find_label(name).is_some(), "missing chip {name}");
+            for (space, name) in [("Home", expected), ("Work", "Side projects")] {
+                let prefix = format!("{name} · ");
+                assert!(accessible.nodes.iter().any(|(_, n)| n.label() == Some(name)), "missing chip {name}");
+                assert!(accessible.nodes.iter().any(|(_, n)| n.label() == Some(space)
+                    && n.description().is_some_and(|s| s.starts_with(&prefix))), "missing {space} description");
                 assert!(nodes.iter().any(|n| n["text"] == name));
-                assert!(nodes.iter().any(|n| n["text"].as_str().is_some_and(|s| s.starts_with(&format!("{name} · ")))));
+                assert!(nodes.iter().any(|n| n["text"].as_str().is_some_and(|s| s.starts_with(&prefix))));
             }
         };
         draw("Consulting");
@@ -158,6 +164,11 @@ mod tests {
         frame.open_library(LibrarySection::Spaces);
         let model = frame.spaces_overview.projection(true).unwrap();
         assert!(model.columns[0].host_bound && !model.columns[1].host_bound);
+        assert!(!model.can_create);
+        crate::state::BROWSER.with_borrow_mut(|browser| {
+            browser.profiles.push(crate::state::ProfileOption { key: "Default".into(), name: "Personal".into() });
+        });
+        assert!(frame.spaces_overview.projection(true).unwrap().can_create);
         frame.sidebar.set_library_section(LibrarySection::Spaces);
         let events = test_frame::take_events();
         assert_eq!(events.iter().filter(|s| s.contains("spaces_overview_opened")).count(), 1);

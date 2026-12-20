@@ -87,6 +87,7 @@ struct Entry {
 pub(crate) struct OverviewProjection {
     /// It grows in (or draws back).
     pub wanted: bool,
+    pub can_create: bool,
     /// The Library's arrows and Enter are the overview's now.
     pub takes_keys: bool,
     /// The panel's width: where the stage's right edge starts.
@@ -170,7 +171,8 @@ impl SpacesOverviewState {
                 }
             })
             .collect();
-        Some(OverviewProjection { wanted, takes_keys: keys && wanted, panel_width, stage, columns })
+        let can_create = super::space_ftux::validated_default_profile().is_some();
+        Some(OverviewProjection { wanted, can_create, takes_keys: keys && wanted, panel_width, stage, columns })
     }
 
     pub(super) fn new(

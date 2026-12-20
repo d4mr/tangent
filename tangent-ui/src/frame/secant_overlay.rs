@@ -1896,9 +1896,17 @@ impl OverlayRoot {
         if is_down && self.try_paste_image_search(key, modifiers) {
             return self.settle(true);
         }
+        // The gallery has real focus stops. Keep the caret and the focused
+        // button in charge of arrows and Return. Until its field is
+        // laid out the stage borrows focus for a single key.
+        let gallery = self.overview_keys
+            && self.ui.rect_of_key_in(super::secant_library_overview::STAGE, "search-field").is_some();
+        if is_down && gallery && !self.ui.focused_path().is_some_and(|path| path.split('/').any(|part| part == super::secant_library_overview::STAGE)) {
+            self.ui.focus_key(super::secant_library_overview::STAGE);
+        }
         let handled = if !is_down {
             self.ui.input(Input::KeyUp { key, modifiers }).yes()
-        } else if self.overview_keys && !self.feedback_was_open && !modifiers.cmd && matches!(key, Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter) {
+        } else if self.overview_keys && !gallery && !modifiers.cmd && matches!(key, Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter) {
             self.overview_key(key, modifiers);
             false
         } else if self.ui.input(Input::KeyDown { key, modifiers, repeat: false }).yes() {
@@ -2340,6 +2348,41 @@ mod tests {
             frameless_loading: None,
             site_menu_from_lock: false,
         }
+    }
+
+    #[test]
+    fn overview_keys_reach_the_filter_and_the_focused_control() {
+        use secant_kit::chrome::{overview_column, overview_row, spaces_overview};
+
+        let ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, |cx| {
+            let col = overview_column(cx, "Work").tab(overview_row("Mail"));
+            let gallery = spaces_overview(cx, "spaces-overview").open(true).refined(true).area(600., 400.).column(col)
+                .on_go(|act, _, _| act.update::<Vec<String>>(|log| log.push("go".into())))
+                .on_back(|act| act.update::<Vec<String>>(|log| log.push("back".into())))
+                .on_close(|act| act.update::<Vec<String>>(|log| log.push("close".into())))
+                .build(cx);
+            stack().fill_width().fill_height().child(gallery)
+        });
+        let mut root = OverlayRoot::with_ui(ui);
+        root.ui.set_reduced_motion(true);
+        root.layout(OverlayPaint::default(), 600., 400., host_now());
+        root.overview_keys = true;
+        assert!(root.handle_key(true, "tab", None, 0));
+        assert_eq!(root.ui.focused_key(), Some("back"));
+        assert!(root.handle_key(true, "enter", None, 0));
+        assert_eq!(&**root.ui.read::<Vec<String>>(), &["back"]);
+        assert!(root.handle_key(true, "tab", None, 0));
+        assert_eq!(root.ui.focused_key(), Some("search-field"));
+        for (name, text) in [("m", Some("m")), ("i", Some("i")), ("left", None), ("a", Some("a"))] {
+            assert!(root.handle_key(true, name, text, 0), "{name}");
+        }
+        assert!(root.ui.find_label("Mail").is_some(), "left moved the caret to type mai");
+        assert!(root.handle_key(true, "enter", None, 0));
+        assert_eq!(root.ui.focused_key(), Some("header"));
+        assert!(root.handle_key(true, "down", None, 0));
+        assert!(root.handle_key(true, "enter", None, 0));
+        assert!(root.handle_key(true, "escape", None, 0));
+        assert_eq!(&**root.ui.read::<Vec<String>>(), &["back", "go", "close"]);
     }
 
     /// These surfaces are paint only (no ids, listeners or input claims): every
