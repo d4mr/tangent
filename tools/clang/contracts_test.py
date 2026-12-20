@@ -38,6 +38,34 @@ class CompilerTest(unittest.TestCase):
         edges = contracts.collect(rows, {})[0]
         self.assertEqual(set(edges["writers"]), {"Violation -> TabStripModel::ActivateTabAt"})
 
+    def test_external_link_requires_window_choice_and_revalidation(self):
+        path = "chrome/browser/app_controller_mac.mm"
+        source = """
+            namespace tangent {
+            struct ExternalLinkTarget {
+              static ExternalLinkTarget MostRecent();
+              void ResolveWindow();
+            };
+            }
+            namespace app_controller_mac { void RunInLastProfileSafely(); }
+            void Navigate();
+            void OpenStartupTabsInBrowser() { CHOOSE }
+            void OpenStartupTabsInBrowserWithProfile(tangent::ExternalLinkTarget target) {
+              RESOLVE
+              Navigate();
+            }
+        """
+        for choose, resolve, missing in [
+            ("tangent::ExternalLinkTarget::MostRecent();", "target.ResolveWindow();", []),
+            ("app_controller_mac::RunInLastProfileSafely();", "", ["MostRecent", "ResolveWindow"]),
+            ("tangent::ExternalLinkTarget::MostRecent();", "", ["ResolveWindow"]),
+        ]:
+            with self.subTest(choose=choose, resolve=resolve):
+                rows = self.compile(path, source.replace("CHOOSE", choose).replace("RESOLVE", resolve))
+                failures = contracts.check(rows, {path: range(1, 30)})
+                self.assertEqual(sorted(f.rsplit("::", 1)[-1] for f in failures
+                                        if "ExternalLinkTarget::" in f), missing)
+
     def test_bundled_defaults_and_extension_card_permissions(self):
         rows = self.compile("tangent/browser/extensions/bundled_extensions.cc", """
             struct ToolbarActionsModel { void SetActionVisibility(); };

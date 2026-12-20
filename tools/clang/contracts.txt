@@ -121,6 +121,8 @@ JavaScriptTabModalDialogManagerDelegateDesktop::CreateNewDialog -> tangent::surf
 JavaScriptTabModalDialogManagerDelegateDesktop::HandleBeforeUnloadDialog -> tangent::surfaces::HandleQuitConfirmation
 JavaScriptTabModalDialogManagerDelegateDesktop::IsWebContentsForemost -> tangent::DisplayContextRegistry::ForContents
 OpenApplicationTab -> Navigate
+OpenStartupTabsInBrowser -> tangent::ExternalLinkTarget::MostRecent
+OpenStartupTabsInBrowserWithProfile -> tangent::ExternalLinkTarget::ResolveWindow
 OpenStartupTabsInBrowserWithProfile -> Navigate
 OpenStartupTabsInBrowserWithProfile -> ui::mojom::WindowOpenDisposition::kNewBackgroundTab
 OpenStartupTabsInBrowserWithProfile -> ui::mojom::WindowOpenDisposition::kNewForegroundTab

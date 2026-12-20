@@ -327,7 +327,7 @@ def collect(rows, changed, *, require_menu=False):
             if kind == "indirect" and symbol in ("tangent_hook", "g_event_id_resolver"):
                 record("hooks")
             if kind in ("call", "reference") and name.startswith("tangent::") and (
-                    path.startswith(EXT) or symbol in {
+                    path.startswith(EXT) or name.startswith("tangent::ExternalLinkTarget::") or symbol in {
                         "FullscreenAccessForPage", "IsFullscreenForPage", "FullscreenPageForWindow", "CursorAfterMove",
                         "PresentationWindowForTab", "PresentUnownedSurface",
                         "IsWindowlessTabOpen", "OpenUrlInLastUsedProfile", "OpenWindowlessTab",

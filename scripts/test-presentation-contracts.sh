@@ -7,6 +7,12 @@ python3 scripts/run_tangent_test.py
 python3 scripts/fuzz_tangent_test.py
 
 tests=(
+    TangentExternalLinkTest.RecentSpaceAcrossProfiles
+    TangentExternalLinkTest.RecentSpaceWithinProfile
+    TangentExternalLinkTest.BatchSkipsIncognito
+    TangentExternalLinkTest.BatchWithoutRegularWindow
+    TangentExternalLinkTest.LinkSurvivesAttachedSheet
+    TangentOnboardingReadyTest.LinkWaitsBehindWelcome
     TangentWorkspacePresentationTest.SavedDataManagersOpenLockedInTheirOwnWindow
     TangentFrameClockTest.MonitorLeavesAnIdleWindowAsleep
     TangentWorkspacePresentationTest.FrameRateMonitorFollowsOnlyThisWindowsPage

@@ -1224,6 +1224,53 @@ IN_PROC_BROWSER_TEST_F(TangentExternalLinkTest, BatchSkipsIncognito) {
   ExpectSystemInvariants();
 }
 
+// Keep the process alive with only a private window. The last regular
+// commitment still supplies the fallback space for one new regular window.
+IN_PROC_BROWSER_TEST_F(TangentExternalLinkTest, BatchWithoutRegularWindow) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  SelectSpace(space);
+  auto* original = browser();
+  auto* incognito = CreateIncognitoBrowser(original->GetProfile());
+  ASSERT_TRUE(incognito);
+  auto* private_view = TangentBrowserView::ForBrowser(incognito);
+  ASSERT_TRUE(private_view);
+  private_view->InitializeWorkspaceViewportForTesting();
+  base::RunLoop().RunUntilIdle();
+  SetBrowser(incognito);
+  view_ = nullptr;
+  CloseBrowserSynchronously(original);
+  ASSERT_EQ(service_->LastUsedSpaceId(profile_key_), space);
+  [AppController.sharedController
+      setLastProfileForTesting:incognito->GetProfile()];
+  const auto windows_shown = [] {
+    return std::ranges::count_if(
+        GetAllBrowserWindowInterfaces(),
+        [](BrowserWindowInterface* b) { return !IsInternalBrowser(b); });
+  };
+  ASSERT_EQ(windows_shown(), 1);
+  const int private_tabs = incognito->GetTabStripModel()->count();
+  const int before = host->tab_strip_model()->count();
+  ViewportRegistrar registrar;
+  const GURL first = embedded_test_server()->GetURL("/title1.html");
+  const GURL last = embedded_test_server()->GetURL("/title2.html");
+  [AppController.sharedController
+      application:NSApp
+         openURLs:@[ net::NSURLWithGURL(first), net::NSURLWithGURL(last) ]];
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    auto* opened = TabShowing(host, last);
+    const auto id = OtherViewportShowing(space, private_view->viewport_id());
+    return opened && !id.empty() && service_->DisplayedContents(id) == opened;
+  }));
+  EXPECT_TRUE(TabShowing(host, first));
+  EXPECT_EQ(host->tab_strip_model()->count(), before + 2);
+  EXPECT_EQ(incognito->GetTabStripModel()->count(), private_tabs);
+  EXPECT_EQ(windows_shown(), 2);
+  ExpectSystemInvariants();
+}
+
 IN_PROC_BROWSER_TEST_F(TangentExternalLinkTest, LinkSurvivesAttachedSheet) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
