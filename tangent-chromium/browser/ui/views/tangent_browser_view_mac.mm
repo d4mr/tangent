@@ -633,7 +633,7 @@ bool GpuiBridgeReady() {
 
 TestHook<void(double)> g_backing_scale_callback_for_testing;
 TestHook<void(size_t)> g_tabs_push_callback_for_testing;
-TestHook<void(const std::vector<GpuiSavedTabInfo>&)>
+TestHook<void(uintptr_t, const std::vector<GpuiSavedTabInfo>&)>
     g_saved_tabs_push_callback_for_testing;
 TestHook<void(const std::vector<GpuiDownloadRowInfo>&, size_t)>
     g_downloads_list_push_callback_for_testing;
@@ -1951,7 +1951,7 @@ void SetTabsPushCallbackForTesting(
 }
 
 void SetSavedTabsPushCallbackForTesting(
-    base::RepeatingCallback<void(const std::vector<GpuiSavedTabInfo>&)>
+    base::RepeatingCallback<void(uintptr_t, const std::vector<GpuiSavedTabInfo>&)>
         callback) {
   InstallTestHook(g_saved_tabs_push_callback_for_testing, std::move(callback));
 }

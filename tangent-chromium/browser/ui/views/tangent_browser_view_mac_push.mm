@@ -315,7 +315,7 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
   if (!handle) {
     return;
   }
-  RunTestHook(g_saved_tabs_push_callback_for_testing, tabs);
+  RunTestHook(g_saved_tabs_push_callback_for_testing, handle, tabs);
 
   // Point the FFI structs into `tabs`, which outlives the synchronous call
   // (Rust copies during it).

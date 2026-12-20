@@ -86,7 +86,7 @@ void LogContentViewOrder(NSView* content_view, const char* tag);
 
 extern TestHook<void(double)> g_backing_scale_callback_for_testing;
 extern TestHook<void(size_t)> g_tabs_push_callback_for_testing;
-extern TestHook<void(const std::vector<GpuiSavedTabInfo>&)>
+extern TestHook<void(uintptr_t, const std::vector<GpuiSavedTabInfo>&)>
     g_saved_tabs_push_callback_for_testing;
 extern TestHook<void(const std::vector<GpuiDownloadRowInfo>&, size_t)>
     g_downloads_list_push_callback_for_testing;

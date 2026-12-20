@@ -196,7 +196,7 @@ void SetBackingScaleCallbackForTesting(
 void SetTabsPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback);
 void SetSavedTabsPushCallbackForTesting(
-    base::RepeatingCallback<void(const std::vector<GpuiSavedTabInfo>&)>
+    base::RepeatingCallback<void(uintptr_t, const std::vector<GpuiSavedTabInfo>&)>
         callback);
 void SetSpacesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback);
@@ -553,6 +553,7 @@ struct GpuiSavedTabInfo {
   // 2 a saved split stacked (TangentSavedTabBridge reads the meta-info and
   // requires exactly two URL rows; a malformed folder projects 0).
   uint8_t split_layout = 0;
+  bool folder_open = false;
 };
 
 // The singular per-window attached Peek snapshot. This never enters

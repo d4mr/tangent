@@ -31,6 +31,8 @@ class Profile;
 
 namespace tangent {
 
+inline constexpr char kOpenSavedFolders[] = "tangent.open_saved_folders";
+
 class SpaceRegistry;
 struct SyncPort;
 

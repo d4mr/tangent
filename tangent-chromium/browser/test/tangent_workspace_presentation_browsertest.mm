@@ -445,6 +445,48 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SavedFolderToggleReachesBothWindows) {
+  const auto space = base::Uuid::GenerateRandomV4();
+  const auto id = space.AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(id), nullptr);
+  SelectSpace(id);
+  auto *other = AddViewport();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(other->viewport_id(), id, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  auto *bridge = TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  const auto folder = bridge->CreateFolder(space, "Test", u"Disclosure target");
+  ASSERT_TRUE(folder);
+  ASSERT_TRUE(bridge->CreateFolder(space, "Test", u"Disclosure neighbour"));
+  base::RunLoop().RunUntilIdle();
+
+  std::map<uintptr_t, bool> seen;
+  SetSavedTabsPushCallbackForTesting(base::BindRepeating(
+      [](std::map<uintptr_t, bool> *seen, uintptr_t handle,
+         const std::vector<GpuiSavedTabInfo> &rows) {
+        for (const auto &row : rows) {
+          if (row.title == "Disclosure target")
+            (*seen)[handle] = row.folder_open;
+          if (row.title == "Disclosure neighbour")
+            EXPECT_FALSE(row.folder_open);
+        }
+      }, &seen));
+  for (bool open : {true, false}) {
+    seen.clear();
+    base::DictValue event;
+    event.Set("type", "saved_folder_toggled");
+    event.Set("target", SavedTargetJson(id, folder->AsLowercaseString()));
+    view_->OnGpuiEvent(EventJson(std::move(event)));
+    base::RunLoop().RunUntilIdle();
+    for (auto *window : {view_.get(), other}) {
+      EXPECT_TRUE(seen.contains(window->gpui_handle()));
+      EXPECT_EQ(seen[window->gpui_handle()], open);
+    }
+  }
+  SetSavedTabsPushCallbackForTesting({});
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SavedTabRenameCommitsExactBookmarkRow) {
   const std::string space_id =
       base::Uuid::GenerateRandomV4().AsLowercaseString();
@@ -470,7 +512,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   bool saw_renamed_projection = false;
   SetSavedTabsPushCallbackForTesting(base::BindRepeating(
       [](const std::string &expected_profile, bool *saw,
-         const std::vector<GpuiSavedTabInfo> &rows) {
+         uintptr_t, const std::vector<GpuiSavedTabInfo> &rows) {
         *saw |= std::ranges::any_of(rows, [&](const auto &row) {
           return row.profile_key == expected_profile &&
                  row.url == "https://rename-exact.example/" &&

@@ -566,7 +566,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   int pushes = 0;
   int badged_rows = 0;
   SetSavedTabsPushCallbackForTesting(base::BindRepeating(
-      [](int *pushes, int *badged, const std::vector<GpuiSavedTabInfo> &rows) {
+      [](int *pushes, int *badged, uintptr_t, const std::vector<GpuiSavedTabInfo> &rows) {
         ++*pushes;
         for (const GpuiSavedTabInfo &row : rows) {
           *badged += row.has_peek ? 1 : 0;
@@ -688,7 +688,7 @@ IN_PROC_BROWSER_TEST_F(
   bool saw_null_badge_png = false;
   SetSavedTabsPushCallbackForTesting(base::BindRepeating(
       [](bool *saw_badge, bool *saw_null_png,
-         const std::vector<GpuiSavedTabInfo> &rows) {
+         uintptr_t, const std::vector<GpuiSavedTabInfo> &rows) {
         for (const GpuiSavedTabInfo &row : rows) {
           if (row.has_peek) {
             *saw_badge = true;

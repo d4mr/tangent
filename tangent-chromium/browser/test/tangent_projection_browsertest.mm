@@ -596,7 +596,7 @@ IN_PROC_BROWSER_TEST_F(
             [](const std::string &expected_profile,
                const std::string &expected_url,
                const std::string &expected_title, bool *saw,
-               const std::vector<GpuiSavedTabInfo> &rows) {
+               uintptr_t, const std::vector<GpuiSavedTabInfo> &rows) {
               *saw |= std::ranges::any_of(rows, [&](const auto &row) {
                 return row.profile_key == expected_profile &&
                        row.url == expected_url && row.title == expected_title;
@@ -672,7 +672,7 @@ IN_PROC_BROWSER_TEST_F(
       "https://existing-profile-load-projection.example/";
   SetSavedTabsPushCallbackForTesting(base::BindRepeating(
       [](const std::string &expected_profile, const std::string &expected_url,
-         bool *saw, const std::vector<GpuiSavedTabInfo> &rows) {
+         bool *saw, uintptr_t, const std::vector<GpuiSavedTabInfo> &rows) {
         *saw |= std::ranges::any_of(rows, [&](const auto &row) {
           return row.profile_key == expected_profile && row.url == expected_url;
         });

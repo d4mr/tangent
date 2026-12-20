@@ -18,6 +18,9 @@
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/json/json_writer.h"
+#include "components/prefs/pref_service.h"
+#include "tangent/browser/sync/preference_recorder.h"
 #include "base/files/file_enumerator.h"
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/common/chrome_switches.h"
@@ -557,6 +560,62 @@ IN_PROC_BROWSER_TEST_F(TangentProfileUpgradeTest, ProfileData) {
     const data = await chrome.storage.local.get("added");
     return data.added === "after upgrade";
   )JS");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest, PRE_SavedFolderDisclosure) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  SelectSpace(kFirstSpaceId);
+  const auto space = base::Uuid::ParseLowercase(kFirstSpaceId);
+  const auto first = saved_->CreateFolder(space, kFirstSpaceName, u"Imported");
+  const auto second = saved_->CreateFolder(space, kFirstSpaceName, u"Neighbour");
+  ASSERT_TRUE(first && second);
+  base::DictValue target;
+  target.Set("profile_key", profile_key_);
+  target.Set("space_id", kFirstSpaceId);
+  target.Set("saved_id", first->AsLowercaseString());
+  base::DictValue event;
+  event.Set("type", "saved_folder_toggled");
+  event.Set("target", std::move(target));
+  view_->OnGpuiEvent(base::WriteJson(event).value());
+  WriteOracle("SavedFolderDisclosure.txt",
+              {first->AsLowercaseString(), second->AsLowercaseString()});
+  base::RunLoop().RunUntilIdle();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest, SavedFolderDisclosure) {
+  SelectSpace(kFirstSpaceId);
+  const auto ids = ReadOracle("SavedFolderDisclosure.txt");
+  ASSERT_EQ(ids.size(), 2u);
+  const auto rows = saved_->RowsForSpace(base::Uuid::ParseLowercase(kFirstSpaceId));
+  ASSERT_EQ(rows.size(), 2u);
+  EXPECT_EQ(rows[0].saved_id.AsLowercaseString(), ids[0]);
+  EXPECT_EQ(rows[1].saved_id.AsLowercaseString(), ids[1]);
+  auto* prefs = browser()->GetProfile()->GetPrefs();
+  ASSERT_TRUE(prefs->FindPreference(kOpenSavedFolders));
+  EXPECT_EQ(prefs->GetDict(kOpenSavedFolders).FindBool(ids[0]), true);
+  EXPECT_FALSE(prefs->GetDict(kOpenSavedFolders).contains(ids[1]));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest, SavedFolderManualAndDelete) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  SelectSpace(kFirstSpaceId);
+  TangentSavedTabsController controller(*view_);
+  controller.CreateFolder(workspace::ProfileKey(profile_key_), kFirstSpaceId);
+  const auto space = base::Uuid::ParseLowercase(kFirstSpaceId);
+  const auto rows = saved_->RowsForSpace(space);
+  ASSERT_EQ(rows.size(), 1u);
+  const auto id = rows.front().saved_id;
+  auto* prefs = browser()->GetProfile()->GetPrefs();
+  ASSERT_TRUE(prefs->FindPreference(kOpenSavedFolders));
+  ASSERT_EQ(prefs->GetDict(kOpenSavedFolders).FindBool(id.AsLowercaseString()), true);
+  ASSERT_TRUE(saved_->DeleteFolderWithContents(space, id));
+  EXPECT_FALSE(prefs->GetDict(kOpenSavedFolders).contains(id.AsLowercaseString()));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest, SavedFolderDisclosureIsLocal) {
+  auto* prefs = browser()->GetProfile()->GetPrefs();
+  ASSERT_TRUE(prefs->FindPreference(kOpenSavedFolders));
+  EXPECT_FALSE(PreferenceRecorder::IsSetting(kOpenSavedFolders));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
