@@ -318,6 +318,45 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn removal_during_a_press_cancels_navigation() {
+        use crate::frame::secant_favicons::{bitmap, tests::VALID};
+        replace(b"[]");
+        let mut driver = SecantDriver::mount_product(sidebar_seed);
+        let mut mac = json!({"name":"Mini","device":"mini","profile":"Default","space":SPACE.to_string(),
+            "pages":[{"title":"Local file","url":"file:///private"},
+                     {"title":"News","url":"https://one.test/","favicon":"invalid"}]});
+        replace(json!([mac]).to_string().as_bytes());
+        driver.host(|_| {});
+        driver.a11y_click(Ax::Button, "On Mini · 1 tab");
+        driver.host(|_| {});
+        assert!(
+            driver
+                .a11y()
+                .centre(Ax::Button, "Open Local file here")
+                .is_none()
+        );
+        mac["pages"][1]["favicon"] = json!(tangent_sync_browser::TabIcon(VALID.to_vec()));
+        replace(json!([mac]).to_string().as_bytes());
+        driver.host(|_| {});
+        let groups = driver.read(|s| capture(s, SPACE));
+        let icon = groups[0].report.pages[0].favicon.as_ref().unwrap();
+        assert!(bitmap(icon).is_some());
+        let (x, y) = driver.a11y().centre(Ax::Button, "Open News here").unwrap();
+        take_events();
+        driver.mouse(0, x, y, 0, 0, 1);
+        replace(b"[]");
+        driver.mouse(1, x, y, 0, 0, 1);
+        assert!(take_events().iter().all(|e| !e.contains("new_tab")));
+        driver.host(|_| {});
+        assert!(
+            driver
+                .a11y()
+                .centre(Ax::Button, "On Mini · 1 tab")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn reports_in_the_product_sidebar() {
         let page = "研究 · دراسة · अध्ययन · ".repeat(30);
         let one = json!({"name":"MacBook","device":"first","profile":"Default","space":SPACE.to_string(),
