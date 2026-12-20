@@ -272,6 +272,8 @@ def collect(rows, changed, *, require_menu=False):
                 failures.append(f"{location}: use Widget::ReleaseCapture, never fake capture loss")
             if name.startswith("TabStripModel::") and symbol in WRITES:
                 record("writers")
+                if path.startswith("tangent/browser/sync/"):
+                    failures.append(f"{location}: sync may report tabs but cannot mutate a local strip")
                 if symbol == "AddToNewSplit" and (
                         caller != "tangent::production::SplitParticipants::Commit" or detail != "2"):
                     failures.append(f"{location}: split requires two explicit participants at Commit")

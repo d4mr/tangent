@@ -38,6 +38,23 @@ class CompilerTest(unittest.TestCase):
         edges = contracts.collect(rows, {})[0]
         self.assertEqual(set(edges["writers"]), {"Violation -> TabStripModel::ActivateTabAt"})
 
+    def test_remote_tabs_cannot_change_local_membership_or_selection(self):
+        rows = self.compile("tangent/browser/sync/tangent_account_mac.mm", """
+            struct TabStripModel {
+              int count();
+              void CloseAllTabs();
+              void ActivateTabAt(int);
+            };
+            void Report(TabStripModel& tabs) {
+              if (tabs.count()) {
+                tabs.ActivateTabAt(0);
+                tabs.CloseAllTabs();
+              }
+            }
+        """)
+        failures = contracts.collect(rows, {})[-1]
+        self.assertEqual(sum("cannot mutate a local strip" in f for f in failures), 2, failures)
+
     def test_external_link_requires_window_choice_and_revalidation(self):
         path = "chrome/browser/app_controller_mac.mm"
         source = """
