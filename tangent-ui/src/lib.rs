@@ -3055,23 +3055,6 @@ pub unsafe extern "C" fn tangent_gpui_window_set_appearance(handle: *mut c_void,
     )
 }
 
-/// Views can query the cursor before dispatching a move, and again after
-/// Secant has rebuilt. Never synthesize a move or reuse another window's hit.
-#[unsafe(no_mangle)]
-pub extern "C" fn tangent_gpui_window_points_at_control(window: *mut c_void, x: f64, y: f64) -> bool {
-    ffi_guard(
-        "tangent_gpui_window_points_at_control",
-        || false,
-        || {
-            window_from(window)
-                .and_then(|handle| handle.secant_overlay())
-                .is_some_and(|overlay| {
-                    overlay.try_borrow().is_ok_and(|surface| surface.read_ui().cursor_at(x as f32, y as f32) == secant::Cursor::Pointer)
-                })
-        },
-    )
-}
-
 /// Mouse event kinds: 0 = down, 1 = up, 2 = move, 3 = scroll (plain wheel
 /// tick / fingers-down trackpad update), 4 = exited, 5 = scroll gesture began
 /// (fingers down), 6 = scroll gesture ended/cancelled (fingers lifted),
@@ -4238,8 +4221,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x3096_662b_0404_b269,
     0x1525_5c33_a795_4384,
-    0x3f8a_a9fc_fbe7_97e5,
-    0xb237_2c1c_cc8a_d592,
+    0xb862_30fd_d4ed_39f8,
+    0x6548_7d4b_c511_85a7,
 ];
 
 #[cfg(test)]
@@ -5611,4 +5594,23 @@ pub unsafe extern "C" fn tangent_gpui_window_set_chrome_keyboard(handle: *mut c_
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_observed_api() -> *const c_void {
     std::ptr::from_ref(&tangent_sync_browser::OBSERVED_API).cast()
+}
+
+/// Views can query the cursor before dispatching a move, and again after
+/// Secant has rebuilt. Never synthesize a move or reuse another window's hit.
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_gpui_window_points_at_control(window: *mut c_void, x: f64, y: f64) -> bool {
+    ffi_guard(
+        "tangent_gpui_window_points_at_control",
+        || false,
+        || {
+            window_from(window)
+                .and_then(|handle| handle.secant_overlay())
+                .is_some_and(|overlay| {
+                    overlay.try_borrow().is_ok_and(|surface| {
+                        surface.read_ui().cursor_at(x as f32, y as f32) == secant::Cursor::Pointer
+                    })
+                })
+        },
+    )
 }

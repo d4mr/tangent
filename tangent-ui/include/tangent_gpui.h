@@ -780,9 +780,6 @@ typedef enum {
     TANGENT_MOUSE_SCROLL_MOMENTUM = 7, /* system-generated fling tick */
 } TangentMouseEventKind;
 
-/* Read the current chrome tree at a window-local point, without sending input. */
-bool tangent_gpui_window_points_at_control(void* window, double x, double y);
-
 /* Modifier bitmask: 1=control, 2=alt/option, 4=shift, 8=command, 16=fn. */
 
 /*
@@ -1562,6 +1559,9 @@ size_t tangent_gpui_agent_indicators(const char* target_id,
 void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
 const void* tangent_gpui_observed_api(void);
 
+/* Read the current chrome tree at a window-local point, without sending input. */
+bool tangent_gpui_window_points_at_control(void* window, double x, double y);
+
 /* Every entry point above, by name without the tangent_gpui_ prefix. The
  * host builds its function table and its required-symbol list from this one
  * list, so a declaration the host does not load cannot exist
@@ -1571,7 +1571,6 @@ const void* tangent_gpui_observed_api(void);
   X(create_window) \
   X(destroy_window) \
   X(window_on_frame) \
-  X(window_points_at_control) \
   X(window_handle_mouse) \
   X(window_handle_key) \
   X(set_spaces) \
@@ -1684,7 +1683,8 @@ const void* tangent_gpui_observed_api(void);
   X(window_set_page_engine) \
   X(window_set_back_history) \
   X(window_set_saved_data) \
-  X(observed_api)
+  X(observed_api) \
+  X(window_points_at_control)
 
 #ifdef __cplusplus
 }
