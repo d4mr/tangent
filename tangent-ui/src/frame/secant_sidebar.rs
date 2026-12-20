@@ -3077,6 +3077,33 @@ mod favicon_tests {
         assert_eq!(entry_icon(&tab), Some(SpaceIcon::Emoji("⭐".into())));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn narrow_today_titles_keep_their_separator_and_site_bitmap() {
+        const TITLE: &str = "Sign in ・ Cloudflare Access — 日本語 हिन्दी";
+        let png: Png = Arc::new(PngImage::from_bytes(VALID.to_vec()));
+        let id = secant_favicons::bitmap(&png).unwrap().id();
+        let window = |appearance, selected| {
+            let state = Rc::new(RefCell::new(WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None)));
+            let host = Host::new(state.clone(), HostBridge::for_window(state));
+            let mut entry = live(Some(png.clone()));
+            entry.title = TITLE.into();
+            entry.active = selected;
+            let spec = ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance };
+            Ui::new(spec, move |cx| today_row(cx, &entry, None, &host))
+        };
+        let mut windows = [window(Appearance::Light, true), window(Appearance::Dark, false)];
+        for ui in &mut windows {
+            // The 160 point sidebar has eight points of inset on each side.
+            ui.frame(144.0, 40.0, 0.0);
+            let title = ui.scene().texts().find(|t| t.shaped.shown == TITLE).expect("full title under the fade");
+            assert!(title.fade.is_some());
+            assert!(title.shaped.runs.iter().flat_map(|r| &r.glyphs).all(|g| g.0 != 0));
+            assert!((title.shaped.width - secant::text::shape_line(TITLE, 12.0, 500.0).width).abs() < 0.01);
+            assert!(ui.scene().prims.iter().any(|p| matches!(p, Prim::Picture(pic) if pic.bitmap.id() == id)));
+        }
+    }
+
     #[test]
     fn every_row_kind_draws_the_decoded_favicon() {
         let png: Png = Arc::new(PngImage::from_bytes(VALID.to_vec()));
