@@ -153,6 +153,9 @@ void ObserveWindowVisibilityGpuiMac(
 // Running the returned closure resumes forwarding.
 [[nodiscard]] base::OnceClosure PauseContextMenuPointerMac(uintptr_t handle);
 
+// Whether the current Secant hit requests the pointing hand.
+bool PointsAtControlGpuiMac(uintptr_t handle, const gfx::Point& point);
+
 // Forward input events (view-local logical coordinates). Return true when
 // GPUI consumed the event.
 bool ForwardMouseEventGpuiMac(uintptr_t handle, const ui::MouseEvent& event);

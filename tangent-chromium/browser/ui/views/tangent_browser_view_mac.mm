@@ -1830,6 +1830,11 @@ base::OnceClosure PauseContextMenuPointerMac(uintptr_t handle) {
   }, host);
 }
 
+bool PointsAtControlGpuiMac(uintptr_t handle, const gfx::Point& point) {
+  return handle && g_api.window_points_at_control(
+                       reinterpret_cast<void*>(handle), point.x(), point.y());
+}
+
 bool ForwardMouseEventGpuiMac(uintptr_t handle, const ui::MouseEvent& event) {
   if (handle == 0 || HostViewFor(handle).trackingContextMenu) {
     return false;

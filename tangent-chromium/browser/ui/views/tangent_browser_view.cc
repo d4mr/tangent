@@ -887,6 +887,12 @@ ui::Cursor TangentBrowserView::GetCursor(const ui::MouseEvent& event) {
     return ui::Cursor(*divider_column ? ui::mojom::CursorType::kColumnResize
                                       : ui::mojom::CursorType::kRowResize);
   }
+  // Ask the laid-out control at this point. Tracking moves reach Secant
+  // independently of the cursor query. Leave page cursors to the renderer.
+  if ((occluded_by_overlay || !gpui_content_bounds_.Contains(event.location())) &&
+      PointsAtControlGpuiMac(gpui_handle_, event.location())) {
+    return ui::Cursor(ui::mojom::CursorType::kHand);
+  }
   return BrowserView::GetCursor(event);
 }
 

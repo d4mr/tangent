@@ -3055,6 +3055,23 @@ pub unsafe extern "C" fn tangent_gpui_window_set_appearance(handle: *mut c_void,
     )
 }
 
+/// Views can query the cursor before dispatching a move, and again after
+/// Secant has rebuilt. Never synthesize a move or reuse another window's hit.
+#[unsafe(no_mangle)]
+pub extern "C" fn tangent_gpui_window_points_at_control(window: *mut c_void, x: f64, y: f64) -> bool {
+    ffi_guard(
+        "tangent_gpui_window_points_at_control",
+        || false,
+        || {
+            window_from(window)
+                .and_then(|handle| handle.secant_overlay())
+                .is_some_and(|overlay| {
+                    overlay.try_borrow().is_ok_and(|surface| surface.read_ui().cursor_at(x as f32, y as f32) == secant::Cursor::Pointer)
+                })
+        },
+    )
+}
+
 /// Mouse event kinds: 0 = down, 1 = up, 2 = move, 3 = scroll (plain wheel
 /// tick / fingers-down trackpad update), 4 = exited, 5 = scroll gesture began
 /// (fingers down), 6 = scroll gesture ended/cancelled (fingers lifted),

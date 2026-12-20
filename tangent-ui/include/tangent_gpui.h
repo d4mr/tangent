@@ -780,6 +780,9 @@ typedef enum {
     TANGENT_MOUSE_SCROLL_MOMENTUM = 7, /* system-generated fling tick */
 } TangentMouseEventKind;
 
+/* Read the current chrome tree at a window-local point, without sending input. */
+bool tangent_gpui_window_points_at_control(void* window, double x, double y);
+
 /* Modifier bitmask: 1=control, 2=alt/option, 4=shift, 8=command, 16=fn. */
 
 /*
@@ -1568,6 +1571,7 @@ const void* tangent_gpui_observed_api(void);
   X(create_window) \
   X(destroy_window) \
   X(window_on_frame) \
+  X(window_points_at_control) \
   X(window_handle_mouse) \
   X(window_handle_key) \
   X(set_spaces) \

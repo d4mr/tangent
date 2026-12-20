@@ -978,12 +978,6 @@ pub(super) fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
         .map(|i| ui.rect_of_key_in(probe_keys::TOP_BAR, &format!("pinned-{i}")))
         .take_while(Option::is_some)
         .map(|rect| (probe_keys::RIGHT_CLUSTER, rect));
-    // Include the controls above the rail in the non-draggable footer.
-    let chip = [super::secant_media_chip::CHIP, flyouts::STATUS]
-        .into_iter()
-        .filter_map(|key| ui.rect_of_key(key))
-        .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0)
-        .map(|rect| (probe_keys::SIDEBAR_FOOTER, Some(rect)));
     // When a frameless page of Tangent's own (`tangent://settings`, `tangent://surfaces`)
     // skips the URL bar, its top drag strip becomes the window's top drag band.
     let native_page_drag = ui
@@ -994,7 +988,7 @@ pub(super) fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
         .or_else(|| ui.rect_of_key(super::secant_surfaces::GALLERY_DRAG))
         .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0)
         .map(|[x, y, w, h]| (probe_keys::GUTTER, Some([x, 0.0, w, y + h])));
-    for (key, rect) in own.chain(parts).chain(pinned).chain(chip).chain(native_page_drag) {
+    for (key, rect) in own.chain(parts).chain(pinned).chain(native_page_drag) {
         let Some([x, y, w, h]) = rect else { continue };
         rects
             .entry(key)

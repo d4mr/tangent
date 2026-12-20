@@ -2802,13 +2802,16 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         (media, _) => media,
     };
     let (sheet, media) = flyouts::beneath_recents(cx, sheet, media);
+    // Measure the container, including every mounted card and its current
+    // expansion. The rail alone is not the start of the non-draggable area.
     let footer = column()
+        .key(probe_keys::SIDEBAR_FOOTER)
         .fill_width()
         .padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0])
         .gap(FOOTER_GAP)
         .margin_sides([0.0, FOOTER_GAP, 0.0, 0.0])
         .children(media)
-        .child(spaces.key(probe_keys::SIDEBAR_FOOTER));
+        .child(spaces);
     // The traffic-light row: the window's own buttons, then the toggle, on
     // the card toolbar's centre line. In Sidebar URL Bar mode, compact Back,
     // Forward, and Reload/Stop controls sit at the right end of this same row.
