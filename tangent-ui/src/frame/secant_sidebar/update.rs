@@ -308,6 +308,8 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         let theme = cx.theme();
         let mut card = row()
             .key("update-card")
+            .role(Role::Group)
+            .label(title)
             .fill_width()
             .height(COMPACT)
             .padding_xy(7., 0.)
@@ -454,20 +456,21 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
                 }
             })
             .on_hover(move |act, inside| {
-            hover.over_heading.set(inside);
-            if !inside && !open {
-                hover.entered.set(None);
-            }
-            act.request_frame();
-        }).on_press(move |act| {
-            if open {
-                toggle.close();
-            } else {
-                toggle.closed.set(false);
-                toggle.pinned.set(true);
-            }
-            act.request_frame();
-        });
+                hover.over_heading.set(inside);
+                if !inside && !open {
+                    hover.entered.set(None);
+                }
+                act.request_frame();
+            })
+            .on_press(move |act| {
+                if open {
+                    toggle.close();
+                } else {
+                    toggle.closed.set(false);
+                    toggle.pinned.set(true);
+                }
+                act.request_frame();
+            });
     }
     // The release link is a sibling of the disclosure, with a separate hit
     // target and focus stop. Never nest a link inside the disclosure button.
@@ -748,7 +751,7 @@ mod tests {
         let zones = drag_regions::compute_drag_zones(&drag_regions::layout_from(&flags, &geometry, false));
         let drags = |x, y| zones.iter().any(|z| x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h);
         assert!(!drags(x, y), "{key} at {x},{y} starts a window drag: {zones:?}");
-        assert!(drags(x, y.min(HEIGHT / 2.)), "unused space above the footer must still drag");
+        assert!(drags(x, HEIGHT / 2.), "unused space above the footer must still drag");
     }
 
     fn click(ui: &mut Ui, key: &str) {
@@ -1182,13 +1185,18 @@ mod tests {
         for mode in [Appearance::Light, Appearance::Dark] {
             for (phase, target) in [
                 (Installed, "update-notes"), (Installed, "update-dismiss"),
-                (Available, "update-heading"), (Ready, "update-notes"),
-                (Ready, "update-automatic"), (Ready, "update-action"),
-                (WaitingForQuit, "update-retry"),
+                (Available, "update-heading"), (Available, "update-dismiss"),
+                (Available, "update-notes"), (Available, "update-automatic"), (Available, "update-action"),
+                (Ready, "update-heading"), (Ready, "update-dismiss"),
+                (Ready, "update-notes"), (Ready, "update-automatic"), (Ready, "update-action"),
+                (Downloading(None), "update-dismiss"), (Downloading(Some(42)), "update-dismiss"),
+                (Preparing, "update-dismiss"), (Restarting, "update-dismiss"),
+                (WaitingForQuit, "update-retry"), (WaitingForQuit, "update-dismiss"),
+                (QuitRequested, "update-dismiss"), (RestartFailed, "update-dismiss"),
             ] {
                 let mut ui = scene(phase, mode, 200.);
                 ui.set_reduced_motion(true);
-                if phase == Ready {
+                if matches!(phase, Available | Ready) && !matches!(target, "update-heading" | "update-dismiss") {
                     keypress(&mut ui, Key::Tab);
                     keypress(&mut ui, Key::Enter);
                 }

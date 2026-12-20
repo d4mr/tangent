@@ -1925,18 +1925,17 @@ impl Reveal {
     }
 }
 
-/// The media chip's place in the footer, held while no session plays so the
-/// rail never moves in the tree.
-fn media_slot(cx: &mut Cx, extras: &SidebarExtras, width: f32, host: &Rc<Host>) -> El {
+/// Only mounted cards take up space inside the measured footer.
+fn media_slot(cx: &mut Cx, extras: &SidebarExtras, width: f32, host: &Rc<Host>) -> Option<El> {
     let width = (width - 2.0 * SIDEBAR_INSET).max(120.0);
     let player = extras.media.as_ref().map(|m| super::secant_media_chip::element(cx, m, width, host));
     let Some(notice) = &extras.update else {
-        return player.unwrap_or_else(|| el().key(super::secant_media_chip::CHIP).decorative());
+        return player;
     };
     // Both cards yield to the recent downloads overlay as one footer.
-    column().fill_width().gap(FOOTER_GAP)
+    Some(column().fill_width().gap(FOOTER_GAP)
         .child(update::element(cx, width, notice, host))
-        .children(player)
+        .children(player))
 }
 
 /// Fixed height of the dismissible "Drag to add Favorites" empty-state card.
@@ -2796,9 +2795,13 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .clip()
         .child(live.key(if live_is_draft { "draft-column" } else { "space-column" }))
         .children(inert);
-    let media = (!live_is_draft).then(|| media_slot(cx, extras, width, host));
+    let media = if live_is_draft { None } else { media_slot(cx, extras, width, host) };
+    // The empty slot's spacing belongs above the footer. Keeping an empty
+    // chip inside would make eight points of bare sidebar undraggable.
+    let margin = if !live_is_draft && media.is_none() { 2. * FOOTER_GAP } else { FOOTER_GAP };
     let media = match (media, flyouts::status(cx, host)) {
         (Some(media), Some(status)) => Some(column().fill_width().gap(FOOTER_GAP).child(media).child(status)),
+        (None, status) if !live_is_draft => status,
         (media, _) => media,
     };
     let (sheet, media) = flyouts::beneath_recents(cx, sheet, media);
@@ -2809,9 +2812,9 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .fill_width()
         .padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0])
         .gap(FOOTER_GAP)
-        .margin_sides([0.0, FOOTER_GAP, 0.0, 0.0])
+        .margin_sides([0.0, margin, 0.0, 0.0])
         .children(media)
-        .child(spaces);
+        .child(spaces.key("space-rail"));
     // The traffic-light row: the window's own buttons, then the toggle, on
     // the card toolbar's centre line. In Sidebar URL Bar mode, compact Back,
     // Forward, and Reload/Stop controls sit at the right end of this same row.
@@ -3293,6 +3296,64 @@ mod drag_drop_tests {
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
         assert!(root.take_requests().iter().any(|r| matches!(r, RootRequest::FolderSearchFocused(false))));
         assert!(test_frame::take_events().iter().any(|e| e.contains("saved_tab_activated") && e.contains("000000000004")));
+    }
+
+    #[test]
+    fn the_entire_live_footer_stays_out_of_native_window_dragging() {
+        use crate::frame::{drag_regions, secant_overlay::keyed_geometry, secant_media_chip::CHIP};
+        use crate::state::{DownloadRow, DownloadState, MediaStatus, UpdateNotice, UpdatePhase};
+
+        let (host, _) = setup_host(vec![]);
+        {
+            let mut state = host.state.borrow_mut();
+            state.tabs = vec![test_frame::tab(0)];
+            state.sidebar_width = 200.0.into();
+        }
+        let (mut root, mut paint) = hover_root(&host);
+        let flags = drag_regions::DragRegionUi {
+            enabled: true, sidebar_expanded: true, sidebar_width: 200., window: (1028., 800.),
+            ..Default::default()
+        };
+        // Keep the same root through removal. A stale exclusion would leave
+        // the former card unable to drag even after the last card closes.
+        for mask in (0..8).rev() {
+            let (update, media, download) = (mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
+            paint.sidebar_extras.update = update.then(|| UpdateNotice {
+                phase: UpdatePhase::Installed, build: "123".into(), version: "1.2".into(),
+                automatic_downloads: Some(true), sidebar_visible: true, can_check: true,
+            });
+            paint.sidebar_extras.media = media.then(|| MediaChipModel::capture(
+                &MediaStatus {
+                    key: test_frame::tab(0).key, title: "Test song".into(), playing: true,
+                    player_muted: Some(false), can_previous: true, can_next: true, artwork_png: None,
+                    duration_ms: 10000, position_ms: 500, playback_rate: 0., position_updated_at: None,
+                }, &host.state.borrow(), &crate::theme::Theme::default_dark(),
+            ));
+            paint.recent = download.then(|| DownloadRow {
+                filename: "test.pdf".into(), kind: "pdf".into(), host: "example.com".into(), time_unix_sec: 0,
+                id: 22, icon_png: None, received_bytes: 25, total_bytes: Some(100), state: DownloadState::InProgress,
+                actions: Default::default(),
+            }).into_iter().collect();
+            root.layout(paint.clone(), 1028., 800., f64::from(8-mask));
+            let ui = root.read_ui();
+            let geometry = keyed_geometry(ui);
+            let zones = drag_regions::compute_drag_zones(&drag_regions::layout_from(&flags, &geometry, false));
+            let [_, top, _, _] = geometry.sidebar_footer.unwrap();
+            let drag = |x, y| zones.iter().any(|z| x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h);
+            assert!(drag(145., 20.) && drag(90., top - 1.), "lost drag area for {mask}: {zones:?}");
+            assert!(!drag(90., top + 1.));
+            if mask == 0 {
+                assert!(drag(90., 730.), "a dismissed notice left a hole");
+            }
+            for (key, mounted) in [("update-card", update), (CHIP, media), (flyouts::STATUS, download), ("downloads", true)] {
+                let rect = ui.rect_of_key_in(probe_keys::SIDEBAR_FOOTER, key).filter(|r| r[2] > 0. && r[3] > 0.);
+                assert_eq!(rect.is_some(), mounted, "{key} in {mask}");
+                if let Some([x, y, w, h]) = rect {
+                    assert!(y >= top && !zones.iter().any(|z| z.x < x+w && x < z.x+z.w && z.y < y+h && y < z.y+z.h),
+                        "{key} in {mask} overlaps a native drag zone: {zones:?}");
+                }
+            }
+        }
     }
 
     #[test]
