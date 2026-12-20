@@ -22,10 +22,8 @@ namespace tangent {
 inline constexpr char kUBlockOriginExtensionId[] =
     "fkgkibajhfbepljeaefdnfnegdcjomkh";
 
-// Per-profile one-time marker recording that initial bundled uBlock Origin
-// defaults (allow in Incognito and pin to toolbar) have been applied once.
-// After this pref is true, Chromium's ExtensionPrefs and ToolbarActionsModel
-// remain the sole authorities and user changes are never overwritten.
+// Retain the existing marker so upgrades preserve private-window choices.
+// Toolbar visibility is always the user's choice.
 inline constexpr char kUBlockOriginDefaultsAppliedPref[] =
     "tangent.adblock.ublock_defaults_applied";
 
@@ -53,12 +51,8 @@ base::FilePath ResolveBundledUBlockOriginDir();
 std::optional<BundledExtensionManifestEntry> FindBundledUBlockOriginInDir(
     const base::FilePath& dir);
 
-// Applies one-time initial defaults (enable in Incognito, pin to toolbar) the
-// first time bundled uBlock Origin is enabled in `profile`.
+// Allow Incognito once, when the profile first enables bundled uBlock Origin.
 void ApplyInitialUBlockOriginDefaultsIfNeeded(Profile* profile);
-
-// Ensures bundled uBlock Origin is loaded and enabled in `profile`.
-bool ReinstallBundledUBlockOrigin(Profile* profile);
 
 }  // namespace tangent
 

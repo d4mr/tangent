@@ -38,6 +38,35 @@ class CompilerTest(unittest.TestCase):
         edges = contracts.collect(rows, {})[0]
         self.assertEqual(set(edges["writers"]), {"Violation -> TabStripModel::ActivateTabAt"})
 
+    def test_bundled_defaults_and_extension_card_permissions(self):
+        rows = self.compile("tangent/browser/extensions/bundled_extensions.cc", """
+            struct ToolbarActionsModel { void SetActionVisibility(); };
+            void Defaults(ToolbarActionsModel& model) {
+              [&] { model.SetActionVisibility(); }();
+            }
+        """)
+        self.assertIn("toolbar pins", contracts.collect(rows, {})[-1][0])
+        source = """
+            namespace extensions {
+            struct ManagementPolicy {
+              bool UserMayModifySettings();
+              bool MustRemainInstalled();
+            };
+            }
+            namespace tangent {
+            struct TangentExtensionsController {
+              bool PermissionsFor(extensions::ManagementPolicy& policy) {
+                return policy.UserMayModifySettings() EXTRA;
+              }
+            };
+            }
+        """
+        for extra in ("", "&& !policy.MustRemainInstalled()"):
+            rows = self.compile("tangent/browser/ui/views/tangent_extensions_controller.cc",
+                                source.replace("EXTRA", extra))
+            failures = contracts.collect(rows, {})[-1]
+            self.assertEqual(len(failures), 0 if extra else 1, failures)
+
     def test_restore_notice_delivery_and_count(self):
         source = """
             namespace infobars {

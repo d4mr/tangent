@@ -1108,8 +1108,8 @@ void SetInstalledExtensionsGpuiMac(
     if (ext.pinned) {
       flags |= TANGENT_EXTENSION_FLAG_PINNED;
     }
-    if (ext.has_action) {
-      flags |= TANGENT_EXTENSION_FLAG_HAS_ACTION;
+    if (ext.can_pin) {
+      flags |= TANGENT_EXTENSION_FLAG_CAN_PIN;
     }
     if (ext.is_unpacked) {
       flags |= TANGENT_EXTENSION_FLAG_IS_UNPACKED;

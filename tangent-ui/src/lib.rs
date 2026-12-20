@@ -809,7 +809,7 @@ pub struct ExtensionActionInfo {
 
 pub const INSTALLED_EXTENSION_ENABLED: u32 = 1 << 0;
 pub const INSTALLED_EXTENSION_PINNED: u32 = 1 << 1;
-pub const INSTALLED_EXTENSION_HAS_ACTION: u32 = 1 << 2;
+pub const INSTALLED_EXTENSION_CAN_PIN: u32 = 1 << 2;
 pub const INSTALLED_EXTENSION_IS_UNPACKED: u32 = 1 << 3;
 pub const INSTALLED_EXTENSION_CAN_DISABLE: u32 = 1 << 4;
 pub const INSTALLED_EXTENSION_CAN_UNINSTALL: u32 = 1 << 5;
@@ -2254,7 +2254,7 @@ ffi_window_setter! {
                     icon_png: copy_png(e.icon_png, e.icon_png_len),
                     enabled: (e.flags & INSTALLED_EXTENSION_ENABLED) != 0,
                     pinned: (e.flags & INSTALLED_EXTENSION_PINNED) != 0,
-                    has_action: (e.flags & INSTALLED_EXTENSION_HAS_ACTION) != 0,
+                    can_pin: (e.flags & INSTALLED_EXTENSION_CAN_PIN) != 0,
                     is_unpacked: (e.flags & INSTALLED_EXTENSION_IS_UNPACKED) != 0,
                     can_disable: (e.flags & INSTALLED_EXTENSION_CAN_DISABLE) != 0,
                     can_uninstall: (e.flags & INSTALLED_EXTENSION_CAN_UNINSTALL) != 0,

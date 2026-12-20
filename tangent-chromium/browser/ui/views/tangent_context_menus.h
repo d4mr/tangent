@@ -83,6 +83,8 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
 
   // The native menu and its tests use the same model. Submenus and the
   // captured target belong to this delegate until the next menu is built.
+  std::unique_ptr<ui::SimpleMenuModel> BuildExtensionMenu(
+      const std::string& extension_id);
   std::unique_ptr<ui::SimpleMenuModel> BuildSavedTabMenu(
       const workspace::SavedTarget& target);
 

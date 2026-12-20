@@ -578,10 +578,6 @@ void UBlockBridge::SyncChromiumState() {
 
   if (enabled_ext) {
     ApplyInitialUBlockOriginDefaultsIfNeeded(profile_);
-    snapshot_.incognito_enabled = extensions::util::IsIncognitoEnabled(
-        kUBlockOriginExtensionId, profile_);
-    snapshot_.pinned_to_toolbar =
-        toolbar && toolbar->IsActionPinned(kUBlockOriginExtensionId);
     if (state_ == ConnectionState::kNotInstalled ||
         state_ == ConnectionState::kDisabled) {
       state_ = ConnectionState::kStarting;
@@ -875,12 +871,6 @@ bool UBlockBridge::HandleSettingAction(const std::string& key,
             {extensions::disable_reason::DISABLE_USER_ACTION});
       }
     }
-    Refresh();
-    return true;
-  }
-
-  if (key == "adblock_reinstall") {
-    ReinstallBundledUBlockOrigin(profile_);
     Refresh();
     return true;
   }

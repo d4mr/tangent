@@ -336,7 +336,7 @@ typedef struct {
  * Fields are append-only. */
 #define TANGENT_EXTENSION_FLAG_ENABLED       (1u << 0)
 #define TANGENT_EXTENSION_FLAG_PINNED        (1u << 1)
-#define TANGENT_EXTENSION_FLAG_HAS_ACTION    (1u << 2)
+#define TANGENT_EXTENSION_FLAG_CAN_PIN       (1u << 2)
 #define TANGENT_EXTENSION_FLAG_IS_UNPACKED   (1u << 3)
 #define TANGENT_EXTENSION_FLAG_CAN_DISABLE   (1u << 4)
 #define TANGENT_EXTENSION_FLAG_CAN_UNINSTALL (1u << 5)

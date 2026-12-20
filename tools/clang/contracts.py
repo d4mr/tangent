@@ -126,6 +126,7 @@ def collect(rows, changed, *, require_menu=False):
     host_bind_guards = set()
     host_bind_calls = []
     fallback_inputs = set()
+    extension_permissions = defaultdict(set)
     for path, line, caller, kind, name, detail in rows:
         path = path.removeprefix("../../")
         caller = caller.replace("(anonymous namespace)::", "")
@@ -154,6 +155,13 @@ def collect(rows, changed, *, require_menu=False):
                             "BrowserWindowCreateParams::CreationSource::kStartupCreator"}
                 if not required <= fallback_inputs:
                     failures.append(f"{location}: synchronous restore fallback needs the startup window source")
+        if path == "tangent/browser/extensions/bundled_extensions.cc" and (
+                kind in {"call", "reference"} and
+                name == "ToolbarActionsModel::SetActionVisibility"):
+            failures.append(f"{location}: bundled defaults cannot write toolbar pins")
+        if (caller.startswith("tangent::TangentExtensionsController::") and
+                kind == "call" and name.startswith("extensions::ManagementPolicy::")):
+            extension_permissions[caller].add(symbol)
         if owned or added:
             if kind == "sparkle-check" and not (
                     path == "tangent/browser/update/tangent_updater_mac.mm" and
@@ -339,6 +347,9 @@ def collect(rows, changed, *, require_menu=False):
                     "OnSetMute", "IsMuted", "GetMediaPlayerRemote", "player_id",
                     "RespondNow", "ArgumentList", "frame_tree_node_id", "FromFrameTreeNodeId"}:
                 record("hooks")
+    for caller, reads in extension_permissions.items():
+        if "UserMayModifySettings" in reads and "MustRemainInstalled" not in reads:
+            failures.append(f"{caller}: extension cards need separate removal policy")
     for caller, target, location in host_bind_calls:
         if caller not in host_bind_guards:
             edges["host-binding"][f"{caller} -> {target}"] = location

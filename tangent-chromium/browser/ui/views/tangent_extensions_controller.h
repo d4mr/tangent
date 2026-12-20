@@ -42,6 +42,7 @@ class WebView;
 namespace tangent {
 
 class TangentBrowserView;
+struct GpuiInstalledExtensionInfo;
 
 // A viewport's extension action strip: projects the DISPLAYED space profile's
 // toolbar actions to GPUI, follows that profile's ToolbarActionsModel, runs a
@@ -66,6 +67,14 @@ class TangentExtensionsController
   // Push the DISPLAYED SPACE profile's full installed extension catalog and
   // Developer Mode flag to GPUI for `tangent://extensions`.
   void SyncInstalledExtensions();
+  std::vector<GpuiInstalledExtensionInfo> InstalledExtensions() const;
+  // The same Chromium permissions govern cards and toolbar menus.
+  struct Permissions {
+    bool can_modify;
+    bool can_uninstall;
+  };
+  static Permissions PermissionsFor(Profile* profile,
+                                    const extensions::Extension& extension);
   // Re-points observations at `profile` and re-pushes actions + catalog.
   void FollowProfile(Profile* profile);
   // Runs an extension action clicked in the GPUI chrome.
@@ -74,6 +83,7 @@ class TangentExtensionsController
   // GPUI placed the popup's page, or dismissed the popup.
   void PlacePopup(const base::DictValue& event);
   void DismissPopup(const base::DictValue& event);
+  static bool CanTogglePin(Profile* profile, const std::string& id);
   // Pins or unpins the named action in the displayed profile's model.
   void TogglePin(const base::DictValue& event);
   // Native `tangent://extensions` management actions.

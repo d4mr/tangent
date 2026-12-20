@@ -17,15 +17,11 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/values.h"
 #include "base/version.h"
-#include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/extensions/extension_util.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "components/crx_file/id_util.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_service.h"
-#include "extensions/browser/extension_prefs.h"
-#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_util.h"
 
@@ -160,18 +156,8 @@ void ApplyInitialUBlockOriginDefaultsIfNeeded(Profile* profile) {
       !registry->enabled_extensions().GetByID(kUBlockOriginExtensionId)) {
     return;
   }
-  ToolbarActionsModel* model = ToolbarActionsModel::Get(profile);
-  if (!model || !model->actions_initialized() ||
-      !model->HasAction(kUBlockOriginExtensionId)) {
-    // Wait until ToolbarActionsModel has registered the extension's action so
-    // initial pinning succeeds cleanly without skipping.
-    return;
-  }
-
-  // Mark applied BEFORE mutating Chromium state: SetIsIncognitoEnabled reloads
-  // the extension and SetActionVisibility notifies ToolbarActionsModel
-  // observers, both of which must never re-enter this path or mutate
-  // ToolbarActionsModel synchronously inside its own ObserverList iteration.
+  // SetIsIncognitoEnabled reloads the extension. Schedule it outside the
+  // registry notification and suppress re-entry from other windows.
   prefs->SetBoolean(kUBlockOriginDefaultsAppliedPref, true);
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
@@ -181,13 +167,6 @@ void ApplyInitialUBlockOriginDefaultsIfNeeded(Profile* profile) {
             if (!p || p->IsOffTheRecord()) {
               return;
             }
-            if (ToolbarActionsModel* toolbar = ToolbarActionsModel::Get(p);
-                toolbar && toolbar->actions_initialized() &&
-                toolbar->HasAction(kUBlockOriginExtensionId) &&
-                !toolbar->IsActionPinned(kUBlockOriginExtensionId) &&
-                !toolbar->IsActionForcePinned(kUBlockOriginExtensionId)) {
-              toolbar->SetActionVisibility(kUBlockOriginExtensionId, true);
-            }
             if (!extensions::util::IsIncognitoEnabled(kUBlockOriginExtensionId,
                                                        p)) {
               extensions::util::SetIsIncognitoEnabled(kUBlockOriginExtensionId,
@@ -195,26 +174,6 @@ void ApplyInitialUBlockOriginDefaultsIfNeeded(Profile* profile) {
             }
           },
           profile->GetWeakPtr()));
-}
-
-bool ReinstallBundledUBlockOrigin(Profile* profile) {
-  if (!profile || profile->IsOffTheRecord()) {
-    return false;
-  }
-  if (extensions::ExtensionPrefs* ext_prefs =
-          extensions::ExtensionPrefs::Get(profile)) {
-    ext_prefs->ClearExternalExtensionUninstalled(kUBlockOriginExtensionId);
-  }
-  extensions::ComponentLoader* loader = extensions::ComponentLoader::Get(profile);
-  if (loader && !loader->Exists(kUBlockOriginExtensionId)) {
-    loader->AddUBlock();
-  }
-  if (extensions::ExtensionRegistrar* registrar =
-          extensions::ExtensionRegistrar::Get(profile)) {
-    registrar->EnableExtension(kUBlockOriginExtensionId);
-    return true;
-  }
-  return false;
 }
 
 }  // namespace tangent

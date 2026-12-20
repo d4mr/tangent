@@ -623,7 +623,7 @@ struct GpuiInstalledExtensionInfo {
   std::vector<uint8_t> icon_png;
   bool enabled = false;
   bool pinned = false;
-  bool has_action = false;
+  bool can_pin = false;
   bool is_unpacked = false;
   bool can_disable = false;
   bool can_uninstall = false;

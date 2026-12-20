@@ -462,28 +462,44 @@ void TangentExtensionsController::SyncActions() {
   }
 }
 
+TangentExtensionsController::Permissions
+TangentExtensionsController::PermissionsFor(
+    Profile* profile,
+    const extensions::Extension& extension) {
+  extensions::ExtensionSystem* system =
+      extensions::ExtensionSystem::Get(profile);
+  extensions::ManagementPolicy* policy =
+      system ? system->management_policy() : nullptr;
+  const bool can_modify =
+      policy && policy->UserMayModifySettings(&extension, nullptr);
+  return {can_modify,
+          can_modify && !policy->MustRemainInstalled(&extension, nullptr)};
+}
+
 void TangentExtensionsController::SyncInstalledExtensions() {
   if (!view_->gpui_handle_) {
     return;
   }
   Profile* profile = view_->DisplayedProfile();
+  PrefService* prefs = profile ? profile->GetPrefs() : nullptr;
+  const bool dev_mode =
+      prefs && prefs->GetBoolean(prefs::kExtensionsUIDeveloperMode);
+
+  SetInstalledExtensionsGpuiMac(view_->gpui_handle_, InstalledExtensions(),
+                                dev_mode);
+}
+
+std::vector<GpuiInstalledExtensionInfo>
+TangentExtensionsController::InstalledExtensions() const {
+  Profile* profile = view_->DisplayedProfile();
   extensions::ExtensionRegistry* registry =
       profile ? extensions::ExtensionRegistry::Get(profile) : nullptr;
   if (!profile || !registry) {
-    SetInstalledExtensionsGpuiMac(view_->gpui_handle_, {}, false);
-    return;
+    return {};
   }
   ToolbarActionsModel* model = ToolbarActionsModel::Get(profile);
   extensions::ExtensionActionManager* action_manager =
       extensions::ExtensionActionManager::Get(profile);
-  extensions::ExtensionSystem* system =
-      extensions::ExtensionSystem::Get(profile);
-  extensions::ManagementPolicy* policy =
-      system ? system->management_policy() : nullptr;
-  PrefService* prefs = profile->GetPrefs();
-  const bool dev_mode =
-      prefs && prefs->GetBoolean(prefs::kExtensionsUIDeveloperMode);
-
   std::vector<GpuiInstalledExtensionInfo> rows;
   auto collect = [&](const extensions::ExtensionSet& set, bool enabled) {
     for (const scoped_refptr<const extensions::Extension>& ext : set) {
@@ -496,14 +512,13 @@ void TangentExtensionsController::SyncInstalledExtensions() {
       info.version = ext->VersionString();
       info.description = extensions::DescriptionInfo::GetDescription(*ext);
       info.enabled = enabled;
-      info.has_action = model && model->HasAction(ext->id());
-      info.pinned = info.has_action && model->IsActionPinned(ext->id());
+      info.can_pin = CanTogglePin(profile, ext->id());
+      info.pinned = model && model->IsActionPinned(ext->id());
       info.is_unpacked =
           extensions::Manifest::IsUnpackedLocation(ext->location());
-      info.can_disable =
-          !policy || policy->UserMayModifySettings(ext.get(), nullptr);
-      info.can_uninstall =
-          !policy || policy->UserMayModifySettings(ext.get(), nullptr);
+      const Permissions permissions = PermissionsFor(profile, *ext);
+      info.can_disable = permissions.can_modify;
+      info.can_uninstall = permissions.can_uninstall;
 
       if (action_manager) {
         if (extensions::ExtensionAction* action =
@@ -526,7 +541,7 @@ void TangentExtensionsController::SyncInstalledExtensions() {
     return base::CompareCaseInsensitiveASCII(a.name, b.name) < 0;
   });
 
-  SetInstalledExtensionsGpuiMac(view_->gpui_handle_, rows, dev_mode);
+  return rows;
 }
 
 void TangentExtensionsController::OnExtensionLoaded(
@@ -573,10 +588,7 @@ void TangentExtensionsController::OnShutdown(
 // ToolbarActionsModel::Observer — every change re-pushes the whole action strip
 // (the set is tiny; a full re-push is simpler than diffing).
 void TangentExtensionsController::OnToolbarActionAdded(
-    const ToolbarActionsModel::ActionId& id) {
-  if (id == kUBlockOriginExtensionId) {
-    ApplyInitialUBlockOriginDefaultsIfNeeded(view_->DisplayedProfile());
-  }
+    const ToolbarActionsModel::ActionId&) {
   SyncActions();
 }
 
@@ -591,7 +603,6 @@ void TangentExtensionsController::OnToolbarActionUpdated(
 }
 
 void TangentExtensionsController::OnToolbarModelInitialized() {
-  ApplyInitialUBlockOriginDefaultsIfNeeded(view_->DisplayedProfile());
   SyncActions();
 }
 
@@ -764,15 +775,20 @@ void TangentExtensionsController::ExtensionPopupClosed(bool page_had_focus) {
   }
 }
 
+bool TangentExtensionsController::CanTogglePin(Profile* profile,
+                                               const std::string& id) {
+  auto* model = profile ? ToolbarActionsModel::Get(profile) : nullptr;
+  return model && !profile->IsOffTheRecord() && model->HasAction(id) &&
+         !model->IsActionForcePinned(id);
+}
+
 void TangentExtensionsController::TogglePin(const base::DictValue& event) {
   const std::string* id = event.FindString("id");
   Profile* profile = view_->DisplayedProfile();
-  ToolbarActionsModel* model =
-      profile ? ToolbarActionsModel::Get(profile) : nullptr;
-  if (!id || !model || !model->HasAction(*id) ||
-      model->IsActionForcePinned(*id)) {
+  if (!id || !CanTogglePin(profile, *id)) {
     return;
   }
+  auto* model = ToolbarActionsModel::Get(profile);
   model->SetActionVisibility(*id, !model->IsActionPinned(*id));
 }
 
@@ -813,6 +829,13 @@ void TangentExtensionsController::Remove(const base::DictValue& event) {
   const std::string* id = event.FindString("id");
   Profile* profile = view_->DisplayedProfile();
   if (!id || !profile) {
+    return;
+  }
+  // A second window may have already removed it. The registrar requires
+  // an installed extension and rechecks management policy itself.
+  auto* registry = extensions::ExtensionRegistry::Get(profile);
+  if (!registry || !registry->GetInstalledExtension(*id)) {
+    SyncInstalledExtensions();
     return;
   }
   if (extensions::ExtensionRegistrar* registrar =

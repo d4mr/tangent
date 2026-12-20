@@ -17,6 +17,7 @@
 #include "tangent/browser/tabs/split_link_routing.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 #include "tangent/browser/webkit/tangent_content_engine.h"
 
@@ -824,6 +825,13 @@ void TangentContextMenus::ShowSpaceContextMenu(const std::string& space_id) {
 
 void TangentContextMenus::ShowExtensionContextMenu(
     const std::string& extension_id) {
+  if (auto model = BuildExtensionMenu(extension_id)) {
+    RunContextMenu(std::move(model));
+  }
+}
+
+std::unique_ptr<ui::SimpleMenuModel> TangentContextMenus::BuildExtensionMenu(
+    const std::string& extension_id) {
   Profile* profile = view_->DisplayedProfile();
   extensions::ExtensionRegistry* registry =
       profile ? extensions::ExtensionRegistry::Get(profile) : nullptr;
@@ -832,7 +840,7 @@ void TangentContextMenus::ShowExtensionContextMenu(
   ToolbarActionsModel* toolbar_model =
       profile ? ToolbarActionsModel::Get(profile) : nullptr;
   if (!extension || !toolbar_model || !toolbar_model->HasAction(extension_id)) {
-    return;
+    return nullptr;
   }
 
   menu_target_extension_id_ = extension_id;
@@ -846,8 +854,11 @@ void TangentContextMenus::ShowExtensionContextMenu(
   }
   model->AddSeparator(ui::NORMAL_SEPARATOR);
   model->AddItem(kExtensionMenuManage, u"Manage extension");
-  model->AddItem(kExtensionMenuRemove, u"Remove…");
-  RunContextMenu(std::move(model));
+  if (TangentExtensionsController::PermissionsFor(profile, *extension)
+          .can_uninstall) {
+    model->AddItem(kExtensionMenuRemove, u"Remove…");
+  }
+  return model;
 }
 
 void TangentContextMenus::ShowSavedFolderContextMenu(
@@ -1468,10 +1479,8 @@ bool TangentContextMenus::IsCommandIdEnabled(int command_id) const {
   }
   if (command_id == kExtensionMenuTogglePin) {
     Profile* profile = menu_target_extension_profile_.get();
-    ToolbarActionsModel* model =
-        profile ? ToolbarActionsModel::Get(profile) : nullptr;
-    return model && model->HasAction(menu_target_extension_id_) &&
-           !model->IsActionForcePinned(menu_target_extension_id_);
+    return TangentExtensionsController::CanTogglePin(
+        profile, menu_target_extension_id_);
   }
   return true;
 }
@@ -1685,11 +1694,13 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
     }
     case kExtensionMenuRemove: {
       const extensions::Extension* extension = menu_extension();
-      if (extension && view_->GetWidget()) {
+      Profile* profile = menu_target_extension_profile_.get();
+      if (extension && view_->GetWidget() &&
+          TangentExtensionsController::PermissionsFor(profile, *extension)
+              .can_uninstall) {
         view_->EndSiteControlsSession();
         TangentExtensionUninstallHelper::Begin(
-            menu_target_extension_profile_.get(),
-            view_->GetWidget()->GetNativeWindow(), extension);
+            profile, view_->GetWidget()->GetNativeWindow(), extension);
       }
       return;
     }

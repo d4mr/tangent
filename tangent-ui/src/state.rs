@@ -684,7 +684,7 @@ pub struct InstalledExtension {
     pub icon_png: Option<Png>,
     pub enabled: bool,
     pub pinned: bool,
-    pub has_action: bool,
+    pub can_pin: bool,
     pub is_unpacked: bool,
     pub can_disable: bool,
     pub can_uninstall: bool,

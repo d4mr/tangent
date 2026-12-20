@@ -232,6 +232,7 @@ fn icon_action_button(
         .role(Role::Button)
         .label(label)
         .selected(active)
+        .focusable()
         .on_press(on_press)
         .tooltip(move || secant_kit::tooltip(&theme, label).layer(Place::TOOLTIP))
         .child(icon(&glyph(which)).size(14.0, 14.0).ink(ink).decorative());
@@ -312,7 +313,7 @@ fn extension_card(
     host: &Rc<Host>,
 ) -> El {
     let id = ext.id.clone();
-    let display_name = if ext.name.is_empty() { ext.id.clone() } else { ext.name.clone() };
+    let display_name = if ext.name.trim().is_empty() { "Unnamed extension".to_string() } else { ext.name.clone() };
     let version = if ext.version.is_empty() {
         String::new()
     } else {
@@ -335,9 +336,11 @@ fn extension_card(
             enabled: next_enabled,
         });
     })
-    .key(format!("ext-toggle-{id}"));
+    .key(format!("ext-toggle-{id}"))
+    .hover(|s| s.opacity(0.88))
+    .focusable();
     if !ext.can_disable {
-        toggle = toggle.disabled(true).opacity(0.5);
+        toggle = toggle.disabled(true).cursor(Cursor::Default).opacity(0.5);
     }
 
     // Header row: icon + title/version/unpacked + switch
@@ -400,20 +403,12 @@ fn extension_card(
             .cursor(Cursor::Pointer)
             .role(Role::Button)
             .label(format!("Copy ID for {display_name}"))
+            .focusable()
             .on_press(move |act| {
                 super::pasteboard::write(&id_to_copy);
                 copied_at.set(act, act.now());
             })
-            .child(text("ID").font_size(10.5).weight(600.0).ink(Ink::Faint))
-            .child(
-                text(id.clone())
-                    .font(Font::Mono)
-                    .font_size(11.0)
-                    .ink(Ink::Quiet)
-                    .grow()
-                    .min_width(0.0)
-                    .truncate(),
-            )
+            .child(text("Copy extension ID").font_size(11.0).ink(Ink::Quiet).grow().min_width(0.0).truncate())
             .child(if is_copied {
                 row()
                     .gap(3.0)
@@ -440,6 +435,7 @@ fn extension_card(
     )
     .key(format!("ext-details-{id}"))
     .label(format!("Details for {display_name}"))
+    .focusable()
     .on_press(move |_| {
         send(&details_host, ExtensionActionRequest::OpenUrl(details_url.clone()));
     });
@@ -450,12 +446,13 @@ fn extension_card(
         push_button(craft, Weight::Quiet, 28.0, button_label("Remove"))
             .key(format!("ext-remove-{id}"))
             .label(format!("Remove {display_name}"))
+            .focusable()
             .on_press(move |_| {
                 send(&remove_host, ExtensionActionRequest::Remove(remove_id.clone()));
             })
     });
 
-    let pin_btn = (ext.enabled && ext.has_action).then(|| {
+    let pin_btn = (ext.enabled && ext.can_pin).then(|| {
         let pin_host = host.clone();
         let pin_id = id.clone();
         let label = if ext.pinned { "Unpin from toolbar" } else { "Pin to toolbar" };
@@ -579,12 +576,13 @@ fn empty_state(
         }
     };
 
-    let mut actions = row().gap(8.0).align(Align::Center);
+    let mut actions = column().gap(8.0).align(Align::Center);
     if has_query {
         actions = actions.child(
             push_button(craft, Weight::Raised, 30.0, button_label("Clear search"))
                 .key("extensions-clear-search")
                 .label("Clear search")
+                .focusable()
                 .on_press(move |act| query_state.set(act, String::new())),
         );
     } else {
@@ -603,6 +601,7 @@ fn empty_state(
             )
             .key("extensions-empty-store")
             .label("Open Chrome Web Store")
+            .focusable()
             .on_press(move |_| {
                 send(&store_host, ExtensionActionRequest::OpenUrl(CHROME_WEB_STORE_URL.into()));
             }),
@@ -622,6 +621,7 @@ fn empty_state(
                 )
                 .key("extensions-empty-load-unpacked")
                 .label("Load unpacked")
+                .focusable()
                 .on_press(move |_| {
                     send(&load_host, ExtensionActionRequest::LoadUnpacked);
                 }),
@@ -711,7 +711,9 @@ fn rail(
     let filter_item = |which: ExtensionsFilter| {
         let on = which == active;
         let count = model.count_for(which);
-        let plate = on.then(|| raised(el().key("plate").inset(0.0).radius(8.0).squircle(), craft).decorative());
+        let plate = on.then(|| {
+            raised(el().key("plate").inset(0.0).radius(8.0).squircle(), craft).decorative()
+        });
         let ink = if on { Ink::Primary } else { Ink::Quiet };
         let face = if compact {
             row().inset(0.0).align(Align::Center).justify(Justify::Center).child(ico(which.icon(), 16.0, ink))
@@ -746,10 +748,13 @@ fn rail(
             .squircle()
             .cursor(Cursor::Pointer)
             .role(Role::Tab)
-            .label(which.title())
+            .label(format!("{} ({count})", which.title()))
             .selected(on)
+            .focusable()
             .on_press(move |act| filter_state.set(act, which));
-        if !on {
+        if on {
+            item = item.hover(|s| s.opacity(0.92)).pressed(|s| s.opacity(0.8));
+        } else {
             item = item
                 .hover(move |s| s.fill(c.wash.rest))
                 .pressed(move |s| s.fill(c.wash.hover))
@@ -757,7 +762,8 @@ fn rail(
         }
         if compact {
             let theme = cx.theme().clone();
-            item = item.tooltip(move || secant_kit::tooltip(&theme, which.title()).layer(Place::TOOLTIP));
+            let label = format!("{} ({count})", which.title());
+            item = item.tooltip(move || secant_kit::tooltip(&theme, &label).layer(Place::TOOLTIP));
         }
         item.children(plate).child(face)
     };
@@ -800,6 +806,7 @@ fn rail(
             .hover(move |s| s.fill(c.wash.rest))
             .pressed(move |s| s.fill(c.wash.hover))
             .animate_look(motion::SNAPPY)
+            .focusable()
             .on_press(move |_| send(&open, ExtensionActionRequest::OpenUrl(url.into())));
         if compact {
             let theme = cx.theme().clone();
@@ -916,7 +923,9 @@ pub(crate) fn element(
     let dev_switch = switch(&craft, model.developer_mode, "Developer mode", move |_| {
         send(&dev_host, ExtensionActionRequest::SetDeveloperMode(next_dev));
     })
-    .key("extensions-dev-mode-switch");
+    .key("extensions-dev-mode-switch")
+    .hover(|s| s.opacity(0.88))
+    .focusable();
 
     let dev_pill = glass(
         row()
@@ -931,11 +940,12 @@ pub(crate) fn element(
         &craft,
     );
 
-    let title_row = row()
-        .fill_width()
-        .align(Align::Center)
-        .justify(Justify::Between)
-        .gap(12.0)
+    let title_row = if plan.measure < 350.0 {
+        column().fill_width().gap(8.0)
+    } else {
+        row().fill_width().align(Align::Center).justify(Justify::Between).gap(12.0)
+    };
+    let title_row = title_row
         .child(
             column()
                 .grow()
@@ -966,13 +976,14 @@ pub(crate) fn element(
             .label("Clear search")
             .hover(move |s| s.fill(c.wash.hover))
             .press_scale(0.94).pressed(move |s| s.fill(c.wash.press))
+            .focusable()
             .on_press(move |act| query_state.set(act, String::new()))
             .child(mark(Mark::Close, 11.0, Ink::Faint))
     });
 
+    let search_row = if !roomy && model.developer_mode { row().fill_width() } else { row().grow() };
     let search_well = recessed(
-        row()
-            .grow()
+        search_row
             .min_width(160.0)
             .height(34.0)
             .padding_xy(11.0, 0.0)
@@ -988,7 +999,15 @@ pub(crate) fn element(
             .key(SEARCH_FIELD)
             .grow()
             .font_size(13.0)
-            .focus_ring(false)
+            .on_key(move |act, press| {
+                if press.key == Key::Escape {
+                    query_state.set(act, String::new());
+                    act.blur();
+                    Handled::Yes
+                } else {
+                    Handled::No
+                }
+            })
             .placeholder("Search extensions…")
             .label("Search extensions"),
     )
@@ -1009,6 +1028,7 @@ pub(crate) fn element(
         )
         .key("extensions-load-unpacked")
         .label("Load unpacked")
+        .focusable()
         .on_press(move |_| send(&load_host, ExtensionActionRequest::LoadUnpacked));
 
         let update_btn = push_button(
@@ -1023,6 +1043,7 @@ pub(crate) fn element(
         )
         .key("extensions-update-all")
         .label("Update extensions")
+        .focusable()
         .on_press(move |_| send(&update_host, ExtensionActionRequest::UpdateAll));
 
         row().gap(8.0).align(Align::Center).child(load_btn).child(update_btn)
@@ -1160,7 +1181,7 @@ mod tests {
             icon_png: None,
             enabled,
             pinned,
-            has_action: true,
+            can_pin: true,
             is_unpacked,
             can_disable: true,
             can_uninstall: true,
@@ -1174,7 +1195,7 @@ mod tests {
             profile_name: "Personal".into(),
             developer_mode: dev_mode,
             extensions: vec![
-                ext("ublock123", "uBlock Origin", true, true, false),
+                InstalledExtension { can_uninstall: false, ..ext("ublock123", "uBlock Origin", true, false, false) },
                 ext("darkreader456", "Dark Reader", false, false, false),
                 ext("devext789", "Tangent Test Extension", true, false, true),
             ],
@@ -1207,6 +1228,146 @@ mod tests {
         ui.input(Input::PointerDown { x: cx, y: cy });
         ui.input(Input::PointerUp { x: cx, y: cy });
         ui.frame(window.0, window.1, 1.0 / 60.0);
+    }
+
+    fn key(ui: &mut Ui, window: (f32, f32), key: Key) {
+        ui.input(Input::KeyDown { key, modifiers: Modifiers::NONE, repeat: false });
+        ui.input(Input::KeyUp { key, modifiers: Modifiers::NONE });
+        ui.frame(window.0, window.1, 1.0 / 60.0);
+    }
+
+    #[test]
+    fn cards_follow_permissions_and_keyboard_in_both_appearances() {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            for enabled in [true, false] {
+                let mut model = sample_model(false);
+                model.extensions.truncate(2);
+                model.extensions[0].enabled = enabled;
+                model.extensions[1].enabled = enabled;
+                model.extensions[1].pinned = true;
+                let (mut ui, host) = page_in(PALETTES[0].spec(appearance), model, WINDOW);
+                assert!(ui.rect_of_key("ext-remove-ublock123").is_none());
+                assert!(ui.rect_of_key("ext-remove-darkreader456").is_some());
+                let mut expected = vec![
+                    "extensions-nav-all", "extensions-nav-enabled", "extensions-nav-disabled",
+                    "extensions-link-shortcuts", "extensions-link-web-store",
+                    "extensions-dev-mode-switch", SEARCH_FIELD,
+                    "ext-toggle-ublock123", "ext-details-ublock123",
+                ];
+                if enabled {
+                    expected.push("ext-pin-ublock123");
+                }
+                expected.extend(["ext-toggle-darkreader456", "ext-details-darkreader456", "ext-remove-darkreader456"]);
+                if enabled {
+                    expected.push("ext-pin-darkreader456");
+                }
+                for stop in expected {
+                    key(&mut ui, WINDOW, Key::Tab);
+                    assert_eq!(ui.focused_key(), Some(stop));
+                    if stop.starts_with("ext-") || stop == "extensions-dev-mode-switch" {
+                        let [x, y, w, h] = rect(&ui, stop);
+                        let (x, y) = (x + w / 2., y + h / 2.);
+                        ui.input(Input::PointerMove { x, y });
+                        ui.frame(WINDOW.0, WINDOW.1, 0.1);
+                        assert_eq!(ui.cursor(), Cursor::Pointer, "{stop}");
+                        for press in [Key::Enter, Key::Char(' ')] {
+                            key(&mut ui, WINDOW, press);
+                            assert_eq!(host.take_requests().len(), 1, "{stop}");
+                        }
+                        ui.input(Input::PointerDown { x, y });
+                        ui.frame(WINDOW.0, WINDOW.1, 0.1);
+                        assert!(host.take_requests().is_empty());
+                        ui.input(Input::PointerUp { x, y });
+                        ui.frame(WINDOW.0, WINDOW.1, 0.1);
+                        assert_eq!(host.take_requests().len(), 1, "{stop}");
+                    }
+                }
+                assert_eq!(ui.rect_of_key("ext-pin-ublock123").is_some(), enabled);
+                assert_eq!(ui.rect_of_key("ext-pin-darkreader456").is_some(), enabled);
+            }
+        }
+    }
+
+    #[test]
+    fn read_only_controls_and_developer_copy_respect_the_record() {
+        let mut model = sample_model(true);
+        let extension = &mut model.extensions[0];
+        extension.name.clear();
+        extension.can_disable = false;
+        extension.can_pin = false;
+        let (mut ui, host) = page_in(PALETTES[0].spec(Appearance::Light), model, WINDOW);
+        assert!(ui.rect_of_key("ext-pin-ublock123").is_none());
+        assert!(ui.rect_of_key("ext-remove-ublock123").is_none());
+        assert!(!ui.focus_key("ext-toggle-ublock123"));
+        press_key(&mut ui, WINDOW, "ext-toggle-ublock123");
+        assert_ne!(ui.cursor(), Cursor::Pointer);
+        assert!(host.take_requests().is_empty());
+        let tree = ui.tree_json();
+        let nodes = tree["nodes"].as_array().unwrap();
+        assert!(nodes.iter().any(|node| node["text"] == "Unnamed extension"));
+        assert!(!nodes.iter().any(|node| node["text"] == "ublock123"));
+        assert!(ui.focus_key("ext-id-ublock123"));
+        key(&mut ui, WINDOW, Key::Enter);
+        assert_eq!(super::super::pasteboard::read().as_deref(), Some("ublock123"));
+        assert!(ui.tree_json()["nodes"].as_array().unwrap().iter().any(|node| node["text"] == "Copied"));
+    }
+
+    #[test]
+    fn rail_counts_and_empty_state_actions() {
+        let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), sample_model(true), WINDOW);
+        for (filter, count) in ExtensionsFilter::ALL.into_iter().zip([3, 2, 1, 1]) {
+            let label = format!("{} ({count})", filter.title());
+            assert!(ui.find_label(&label).is_some(), "{label}");
+            press_key(&mut ui, WINDOW, &format!("extensions-nav-{}", filter.slug()));
+            let shown = ["ublock123", "darkreader456", "devext789"].iter()
+                .filter(|id| ui.rect_of_key(&format!("ext-card-{id}")).is_some()).count();
+            assert_eq!(shown, count);
+        }
+        let model = ExtensionsModel { extensions: vec![], ..sample_model(true) };
+        let (mut ui, host) = page_in(PALETTES[0].spec(Appearance::Light), model, WINDOW);
+        for (control, request) in [
+            ("extensions-empty-store", ExtensionActionRequest::OpenUrl(CHROME_WEB_STORE_URL.into())),
+            ("extensions-empty-load-unpacked", ExtensionActionRequest::LoadUnpacked),
+        ] {
+            assert!(ui.focus_key(control));
+            key(&mut ui, WINDOW, Key::Char(' '));
+            assert_eq!(host.take_requests(), [RootRequest::ExtensionAction(request)]);
+        }
+    }
+
+    #[test]
+    fn narrow_cards_and_developer_controls_fit_and_counts_follow_the_catalog() {
+        let window = (600., 400.);
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            let model = ExtensionsModel { island: island(window, SIDEBAR), ..sample_model(true) };
+            assert_eq!(ExtensionsFilter::ALL.map(|filter| model.count_for(filter)), [3, 2, 1, 1]);
+            let (ui, _) = page_in(PALETTES[0].spec(appearance), model, window);
+            let [x, _, w, _] = rect(&ui, PANEL);
+            for control in ["extensions-dev-mode-switch", SEARCH_FIELD, "extensions-load-unpacked", "extensions-update-all",
+                            "ext-toggle-devext789", "ext-details-devext789", "ext-remove-devext789", "ext-pin-devext789",
+                            "ext-reload-devext789", "ext-id-devext789"] {
+                let [left, _, width, _] = rect(&ui, control);
+                assert!(left >= x && width > 0. && left + width <= x + w, "{control} {left} {width} outside {x} {w}");
+            }
+            assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
+        }
+    }
+
+    #[test]
+    fn escape_clears_only_the_focused_windows_search() {
+        let (mut first, _) = page_in(PALETTES[0].spec(Appearance::Light), sample_model(false), WINDOW);
+        let (mut second, _) = page_in(PALETTES[0].spec(Appearance::Dark), sample_model(false), WINDOW);
+        for ui in [&mut first, &mut second] {
+            assert!(ui.focus_key(SEARCH_FIELD));
+            ui.input(Input::Commit { text: "dArK".into() });
+            ui.frame(WINDOW.0, WINDOW.1, 0.1);
+            assert!(ui.rect_of_key("ext-card-ublock123").is_none());
+        }
+        key(&mut first, WINDOW, Key::Escape);
+        assert!(first.rect_of_key("ext-card-ublock123").is_some());
+        assert!(second.rect_of_key("ext-card-ublock123").is_none());
+        press_key(&mut second, WINDOW, "extensions-search-clear");
+        assert!(second.rect_of_key("ext-card-ublock123").is_some());
     }
 
     #[test]

@@ -3,24 +3,43 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 
 #include "base/functional/bind.h"
 #include "base/test/run_until.h"
+#include "base/test/test_future.h"
+#include "base/uuid.h"
+#include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "extensions/browser/api/management/management_api.h"
+#include "extensions/browser/api/management/management_api_constants.h"
+#include "extensions/browser/api_test_utils.h"
 #include "extensions/browser/background_script_executor.h"
+#include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_util.h"
+#include "extensions/common/error_utils.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/mojom/manifest.mojom.h"
+#include "extensions/test/test_extension_dir.h"
 #include "tangent/browser/extensions/bundled_extensions.h"
 #include "tangent/browser/extensions/ublock_bridge.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
+#include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "tangent/browser/ui/views/tangent_context_menus.h"
+#include "tangent/browser/ui/views/tangent_extensions_controller.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
+#include "ui/views/view_utils.h"
 
 namespace tangent {
 namespace {
@@ -34,6 +53,150 @@ class TangentUBlockBrowserTest : public TangentBrowserTestBase {
     TangentBrowserTestBase::SetUp();
   }
 };
+
+IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest, InstalledExtensionCards) {
+  Profile* profile = browser()->GetProfile();
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  ASSERT_TRUE(view);
+  view->InitializeWorkspaceViewportForTesting();
+  auto* service = TangentWorkspaceService::GetInstance();
+  const std::string key = profile->GetBaseName().AsUTF8Unsafe();
+  service->EnsureCatalogInitialized(key);
+  const std::string space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<workspace::Status> created;
+  service->CreateDetachedSpace(space, key, "Extensions", "phosphor:planet",
+                               created.GetCallback());
+  ASSERT_EQ(created.Get(), workspace::Status::kOk);
+  base::test::TestFuture<workspace::SelectionOutcome> selected;
+  service->SelectSpace(view->viewport_id(), space, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), workspace::SelectionOutcome::kCommitted);
+  auto* controller = view->extensions_controller();
+  extensions::TestExtensionDir dir;
+  dir.WriteManifest(R"({"name":"Ordinary","version":"1","manifest_version":3,
+                        "permissions":["management"],"action":{}})");
+  auto ordinary = extensions::ChromeTestExtensionLoader(profile).LoadExtension(
+      dir.UnpackedPath());
+  ASSERT_TRUE(ordinary);
+  auto* registry = extensions::ExtensionRegistry::Get(profile);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return extensions::util::IsIncognitoEnabled(kUBlockOriginExtensionId,
+                                                profile) &&
+           registry->enabled_extensions().Contains(kUBlockOriginExtensionId);
+  }));
+  auto* toolbar = ToolbarActionsModel::Get(profile);
+  ASSERT_TRUE(toolbar);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return toolbar->actions_initialized() &&
+           toolbar->HasAction(kUBlockOriginExtensionId) &&
+           toolbar->HasAction(ordinary->id());
+  }));
+  auto rows = controller->InstalledExtensions();
+  const auto bundled = std::ranges::find(rows, kUBlockOriginExtensionId,
+                                         &GpuiInstalledExtensionInfo::id);
+  const auto other = std::ranges::find(rows, ordinary->id(),
+                                       &GpuiInstalledExtensionInfo::id);
+  ASSERT_NE(bundled, rows.end());
+  ASSERT_NE(other, rows.end());
+  EXPECT_TRUE(bundled->enabled);
+  EXPECT_TRUE(bundled->can_disable);
+  EXPECT_FALSE(bundled->can_uninstall);
+  EXPECT_TRUE(other->can_disable);
+  EXPECT_TRUE(other->can_uninstall);
+  EXPECT_TRUE(bundled->can_pin);
+  EXPECT_TRUE(other->can_pin);
+
+  TangentContextMenus menus(*view);
+  auto menu = menus.BuildExtensionMenu(ordinary->id());
+  ASSERT_TRUE(menu);
+  using browser_view_internal::kExtensionMenuRemove;
+  using browser_view_internal::kExtensionMenuTogglePin;
+  EXPECT_TRUE(menu->GetIndexOfCommandId(kExtensionMenuRemove).has_value());
+  menu = menus.BuildExtensionMenu(kUBlockOriginExtensionId);
+  ASSERT_TRUE(menu);
+  EXPECT_FALSE(menu->GetIndexOfCommandId(kExtensionMenuRemove).has_value());
+  EXPECT_TRUE(menu->GetIndexOfCommandId(kExtensionMenuTogglePin).has_value());
+
+  // Exercise the same management.uninstall function used by WebUI and
+  // extensions. A denied uninstall must fail before a gesture or dialog.
+  using Uninstall = extensions::ManagementUninstallFunction;
+  auto uninstall = base::MakeRefCounted<Uninstall>();
+  uninstall->SetName(Uninstall::static_function_name());
+  uninstall->set_histogram_value(Uninstall::static_histogram_value());
+  uninstall->set_extension(ordinary);
+  base::ListValue args;
+  args.Append(kUBlockOriginExtensionId);
+  EXPECT_EQ(extensions::api_test_utils::RunFunctionAndReturnError(
+                uninstall, std::move(args), profile),
+            extensions::ErrorUtils::FormatErrorMessage(
+                extension_management_api_constants::kUserCantModifyError,
+                kUBlockOriginExtensionId));
+
+  base::DictValue event;
+  event.Set("id", kUBlockOriginExtensionId);
+  controller->TogglePin(event);
+  EXPECT_TRUE(toolbar->IsActionPinned(kUBlockOriginExtensionId));
+  EXPECT_FALSE(toolbar->IsActionPinned(ordinary->id()));
+  controller->TogglePin(event);
+  EXPECT_FALSE(toolbar->IsActionPinned(kUBlockOriginExtensionId));
+  controller->Remove(event);
+  EXPECT_TRUE(registry->enabled_extensions().Contains(kUBlockOriginExtensionId));
+  EXPECT_TRUE(registry->enabled_extensions().Contains(ordinary->id()));
+  event.Set("enabled", false);
+  controller->SetEnabled(event);
+  EXPECT_TRUE(registry->disabled_extensions().Contains(kUBlockOriginExtensionId));
+  controller->Remove(event);
+  EXPECT_TRUE(registry->disabled_extensions().Contains(kUBlockOriginExtensionId));
+  event.Set("enabled", true);
+  controller->SetEnabled(event);
+  EXPECT_TRUE(registry->enabled_extensions().Contains(kUBlockOriginExtensionId));
+  event.Set("id", ordinary->id());
+  controller->Remove(event);
+  EXPECT_FALSE(registry->GetInstalledExtension(ordinary->id()));
+  controller->Remove(event);  // Late delivery after the ordinary card vanished.
+  EXPECT_TRUE(registry->enabled_extensions().Contains(kUBlockOriginExtensionId));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest, PRE_InstallationAndChosenPin) {
+  Profile* profile = browser()->GetProfile();
+  auto* bridge = UBlockBridge::GetForProfile(profile);
+  bridge->Refresh();
+  auto* toolbar = ToolbarActionsModel::Get(profile);
+  ASSERT_TRUE(toolbar);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return toolbar->actions_initialized() &&
+           toolbar->HasAction(kUBlockOriginExtensionId) &&
+           extensions::util::IsIncognitoEnabled(kUBlockOriginExtensionId,
+                                                profile);
+  }));
+  EXPECT_FALSE(toolbar->IsActionPinned(kUBlockOriginExtensionId));
+  std::u16string error;
+  EXPECT_FALSE(extensions::ExtensionRegistrar::Get(profile)->UninstallExtension(
+      kUBlockOriginExtensionId, extensions::UNINSTALL_REASON_USER_INITIATED,
+      &error));
+  EXPECT_TRUE(extensions::ExtensionRegistry::Get(profile)
+                  ->enabled_extensions().Contains(kUBlockOriginExtensionId));
+  EXPECT_FALSE(extensions::ExtensionPrefs::Get(profile)
+                   ->IsExternalExtensionUninstalled(kUBlockOriginExtensionId));
+  EXPECT_TRUE(bridge->HandleSettingAction("adblock_pinned", "true"));
+  EXPECT_TRUE(toolbar->IsActionPinned(kUBlockOriginExtensionId));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest, InstallationAndChosenPin) {
+  Profile* profile = browser()->GetProfile();
+  auto* toolbar = ToolbarActionsModel::Get(profile);
+  ASSERT_TRUE(toolbar);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return toolbar->actions_initialized() &&
+           toolbar->HasAction(kUBlockOriginExtensionId);
+  }));
+  EXPECT_TRUE(extensions::ExtensionRegistry::Get(profile)
+                  ->enabled_extensions().Contains(kUBlockOriginExtensionId));
+  EXPECT_TRUE(toolbar->IsActionPinned(kUBlockOriginExtensionId));
+  auto* bridge = UBlockBridge::GetForProfile(profile);
+  EXPECT_TRUE(bridge->HandleSettingAction("adblock_pinned", "false"));
+  EXPECT_FALSE(toolbar->IsActionPinned(kUBlockOriginExtensionId));
+}
 
 IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest,
                        InstallsBundledUBlockOriginAndBridgesSettings) {
@@ -62,17 +225,6 @@ IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest,
     return bridge->snapshot().ready &&
            !bridge->snapshot().filter_lists.empty();
   }));
-
-  // Initial one-time defaults: allowed in Incognito and pinned to toolbar.
-  ASSERT_TRUE(base::test::RunUntil([&]() {
-    return extensions::util::IsIncognitoEnabled(kUBlockOriginExtensionId,
-                                                 profile);
-  }));
-  if (auto* toolbar = ToolbarActionsModel::Get(profile)) {
-    ASSERT_TRUE(base::test::RunUntil([&]() {
-      return toolbar->IsActionPinned(kUBlockOriginExtensionId);
-    }));
-  }
 
   // Verify CNAME uncloaking is live end-to-end inside uBlock Origin.
   EXPECT_TRUE(bridge->snapshot().cname_uncloak_supported);
