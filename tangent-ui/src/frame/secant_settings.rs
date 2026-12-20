@@ -2539,11 +2539,11 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
     // --- Status & Extension Lifecycle ---
     let (status_label, status_detail) = if !ab.installed {
         (
-            "Not Installed",
+            if ab.bundled_available { "Starting…" } else { "Unavailable" },
             if ab.bundled_available {
-                "uBlock Origin was removed from this profile. Reinstall the bundled Manifest V2 package anytime.".to_string()
+                "Waiting for uBlock Origin to load.".to_string()
             } else {
-                "Bundled uBlock Origin package was not found in this build.".to_string()
+                "This build is missing uBlock Origin.".to_string()
             },
         )
     } else if !ab.enabled {
@@ -2565,15 +2565,7 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
     };
 
     let mut header_actions = row().gap(8.0).align(Align::Center);
-    if !ab.installed && ab.bundled_available {
-        let h = host.clone();
-        header_actions = header_actions.child(
-            push_button(&craft, Weight::Raised, 30.0, button_label("Reinstall uBlock Origin"))
-                .key("settings-adblock-reinstall")
-                .label("Reinstall bundled uBlock Origin")
-                .on_press(move |_| send_setting(&h, "adblock_reinstall", "true")),
-        );
-    } else if ab.installed && ab.enabled {
+    if ab.installed && ab.enabled {
         let h = host.clone();
         let update_label = if ab.is_updating { "Updating…" } else { "Update Filter Lists" };
         header_actions = header_actions.child(
@@ -3562,7 +3554,7 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
             if ab.installed && ab.enabled {
                 "Configure uBlock Origin filter lists, default blocking rules and trusted sites."
             } else {
-                "uBlock Origin is currently turned off. Open Ad Blocker to enable or reinstall it."
+                "Open Ad Blocker to check the status of uBlock Origin."
             },
             None,
             Mark::Caret,
@@ -4758,21 +4750,17 @@ mod tests {
     }
 
     #[test]
-    fn adblocker_section_offers_reinstall_when_uninstalled() {
+    fn adblocker_waits_for_the_component_without_offering_reinstall() {
         let mut m = model();
         m.browser_settings.adblock.installed = false;
         m.browser_settings.adblock.enabled = false;
         m.browser_settings.adblock.ready = false;
         m.browser_settings.adblock.bundled_available = true;
-        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), m);
+        let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), m);
         open(&mut ui, SettingsSection::AdBlocker);
         assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
         assert!(ui.rect_of_key("settings-adblock-toggle-collapseBlocked").is_none());
-        press_key(&mut ui, "settings-adblock-reinstall");
-        assert_eq!(
-            host.take_requests(),
-            vec![RootRequest::BrowserSettingAction { key: "adblock_reinstall".into(), value: "true".into() }]
-        );
+        assert!(ui.rect_of_key("settings-adblock-reinstall").is_none());
     }
 
     /// Every section per theme, to PNG, in a laptop's window beside a
