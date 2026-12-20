@@ -1,0 +1,48 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#ifndef TANGENT_BROWSER_TEST_CHROME_CONTROL_TEST_H_
+#define TANGENT_BROWSER_TEST_CHROME_CONTROL_TEST_H_
+
+#import <AppKit/AppKit.h>
+
+#include "base/memory/raw_ptr.h"
+#include "ui/events/keycodes/keyboard_codes.h"
+
+namespace tangent {
+class TangentBrowserView;
+
+namespace control_test {
+id Find(id node, NSString* label, int depth = 0);
+void Frames(int ms = 200);
+
+// Screen coordinates, like accessibilityFrame. The expected paint can be
+// smaller than the accessible hit target (e.g. a text link). The guard
+// includes adjacent inert pixels which must not change with the control.
+enum class Feedback { kFill, kCircle, kUnderline };
+struct Target {
+  NSString* label;
+  NSString* shot;
+  Feedback feedback = Feedback::kFill;
+  NSRect paint = NSZeroRect;
+  NSRect guard = NSZeroRect;
+  NSCursor* cursor = NSCursor.pointingHandCursor;
+};
+
+class ChromeControl {
+ public:
+  ChromeControl(TangentBrowserView* view, NSString* prefix);
+  void Click(Target target);
+  void Move(NSPoint screen);
+  void Key(ui::KeyboardCode code);
+  bool TabTo(NSString* label, NSString* shot);
+  NSBitmapImageRep* Save(NSString* state);
+
+ private:
+  NSWindow* window_;
+  NSString* prefix_;
+  raw_ptr<TangentBrowserView> view_;
+};
+}  // namespace control_test
+}  // namespace tangent
+#endif  // TANGENT_BROWSER_TEST_CHROME_CONTROL_TEST_H_

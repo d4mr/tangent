@@ -3,7 +3,7 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
-#include <dlfcn.h>
+#include "tangent/browser/test/chrome_control_test.h"
 
 #include "base/task/single_thread_task_runner.h"
 #include "tangent/browser/ui/views/tangent_keyboard_panes.h"
@@ -51,30 +51,10 @@ NSString* const kNotes = @"Tangent updated. Release notes";
 NSString* const kStaged = @"TangentStagedUpdateNotice";
 const char kUrl[] = "https://tangent.place/release-notes/";
 
-id Find(id node, NSString* label, int depth = 0) {
-  if (depth > 64 || ![node respondsToSelector:@selector(accessibilityRole)] ||
-      ![node respondsToSelector:@selector(accessibilityChildren)]) {
-    return nil;
-  }
-  if ([[node accessibilityLabel] isEqual:label] ||
-      [[node accessibilityTitle] isEqual:label]) {
-    return node;
-  }
-  for (id child in [node accessibilityChildren]) {
-    if (id match = Find(child, label, depth + 1)) {
-      return match;
-    }
-  }
-  return nil;
-}
-
-// Keep pumping AppKit and the compositor between every input edge.
-void Frames(int ms = 200) {
-  base::RunLoop loop;
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
-      FROM_HERE, loop.QuitClosure(), base::Milliseconds(ms));
-  loop.Run();
-}
+using control_test::ChromeControl;
+using control_test::Feedback;
+using control_test::Find;
+using control_test::Frames;
 
 class TangentUpdateCardTest : public TangentWorkspacePresentationTest {
  protected:
@@ -102,6 +82,11 @@ class TangentUpdateCardTest : public TangentWorkspacePresentationTest {
   }
 
   void TearDownOnMainThread() override {
+    // Leave the chrome pane before FakeNSWindowFocusDonor orders out
+    // the test window. It does not deliver AppKit's normal blur sequence.
+    if (view_->GetFocusManager()->GetFocusedView() == view_->chrome_pane()) {
+      EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FOCUS_NEXT_PANE));
+    }
     updater::SetUpdaterForTesting(Nil, nil, nil);
     if (!persist_ || HasFailure()) {
       [defaults_ removePersistentDomainForName:suite_];
@@ -129,73 +114,6 @@ class TangentUpdateCardTest : public TangentWorkspacePresentationTest {
     Frames(400);
   }
 
-  void Save(NSString* state) {
-    NSString* prefix =
-        NSProcessInfo.processInfo.environment[@"TANGENT_UPDATE_CAPTURE"];
-    if (!prefix || !state) {
-      return;
-    }
-    using Capture = CGImageRef (*)(CGRect, CGWindowListOption, CGWindowID,
-                                   CGWindowImageOption);
-    auto capture = reinterpret_cast<Capture>(
-        dlsym(RTLD_DEFAULT, "CGWindowListCreateImage"));
-    ASSERT_TRUE(capture);
-    CGImageRef image =
-        capture(CGRectNull, kCGWindowListOptionIncludingWindow,
-                window_.windowNumber, kCGWindowImageBoundsIgnoreFraming);
-    ASSERT_TRUE(image);
-    NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
-    CGImageRelease(image);
-    NSString* path = [NSString stringWithFormat:@"%@-%@.png", prefix, state];
-    EXPECT_TRUE([[rep representationUsingType:NSBitmapImageFileTypePNG
-                                   properties:@{}] writeToFile:path
-                                                    atomically:YES]);
-  }
-
-  void Click(NSString* label, NSString* shot) {
-    id control = Find(window_, label);
-    ASSERT_TRUE(control) << base::SysNSStringToUTF8(label);
-    NSRect rect = [control accessibilityFrame];
-    ASSERT_FALSE(NSIsEmptyRect(rect));
-    NSPoint screen = NSMakePoint(NSMidX(rect), NSMidY(rect));
-    if ([label isEqual:kNotes]) {
-      // Aim at the words in the lower line of the two-line link.
-      screen = NSMakePoint(NSMinX(rect) + 76, NSMinY(rect) + 17);
-    }
-    ASSERT_TRUE(NSPointInRect(screen, rect));
-    NSPoint point = [window_ convertPointFromScreen:screen];
-    NSView* hit = [window_.contentView
-        hitTest:[window_.contentView.superview convertPoint:point
-                                                   fromView:nil]];
-    ASSERT_TRUE(hit);
-    LOG(INFO) << base::SysNSStringToUTF8(
-        [NSString stringWithFormat:@"%@ %@, window point %@ hit %@", label,
-                                   NSStringFromRect(rect),
-                                   NSStringFromPoint(point), hit.className]);
-    auto event = [&](NSEventType type) {
-      return [NSEvent mouseEventWithType:type
-                                location:point
-                           modifierFlags:0
-                               timestamp:NSProcessInfo.processInfo.systemUptime
-                            windowNumber:window_.windowNumber
-                                 context:nil
-                             eventNumber:1
-                              clickCount:type == NSEventTypeMouseMoved ? 0 : 1
-                                pressure:1];
-    };
-    [hit mouseMoved:event(NSEventTypeMouseMoved)];
-    Frames();
-    EXPECT_TRUE([NSCursor.currentCursor isEqual:NSCursor.pointingHandCursor])
-        << base::SysNSStringToUTF8(label) << " cursor "
-        << base::SysNSStringToUTF8(NSCursor.currentCursor.description);
-    Save([shot stringByAppendingString:@"-hover"]);
-    [NSApp sendEvent:event(NSEventTypeLeftMouseDown)];
-    Frames();
-    Save([shot stringByAppendingString:@"-pressed"]);
-    [NSApp sendEvent:event(NSEventTypeLeftMouseUp)];
-    Frames(400);
-  }
-
   void ExpectNotes() {
     EXPECT_EQ(host_->tab_strip_model()->count(), 2);
     ASSERT_TRUE(view_->EffectiveActiveWebContents());
@@ -204,38 +122,20 @@ class TangentUpdateCardTest : public TangentWorkspacePresentationTest {
     EXPECT_TRUE([defaults_ dictionaryForKey:kStaged]);
   }
 
-  void Key(ui::KeyboardCode code) {
-    ui::KeyEvent key(ui::EventType::kKeyPressed, code, ui::EF_NONE,
-                     base::TimeTicks::Now());
-    std::ignore = view_->GetWidget()->GetInputMethod()->DispatchKeyEvent(&key);
-    Frames(60);
-  }
-
-  bool TabTo(NSString* label) {
-    view_->GetFocusManager()->SetKeyboardAccessible(true);
-    if (view_->GetFocusManager()->GetFocusedView() != view_->chrome_pane()) {
-      if (!chrome::ExecuteCommand(browser(), IDC_FOCUS_NEXT_PANE)) {
-        return false;
-      }
-      Frames();
-    }
-    for (int i = 0; i < 40; ++i) {
-      if ([Find(window_, label) isAccessibilityFocused]) {
-        return true;
-      }
-      Key(ui::VKEY_TAB);
-    }
-    return false;
+  ChromeControl Controls() {
+    return ChromeControl(
+        view_,
+        NSProcessInfo.processInfo.environment[@"TANGENT_UPDATE_CAPTURE"]);
   }
 
   void Keyboard(ui::KeyboardCode activation) {
     ASSERT_NO_FATAL_FAILURE(Start());
-    ASSERT_TRUE(TabTo(kNotes));
-    Key(activation);
+    ASSERT_TRUE(Controls().TabTo(kNotes, @"link"));
+    Controls().Key(activation);
     Frames();
     ExpectNotes();
-    ASSERT_TRUE(TabTo(kDismiss));
-    Key(activation);
+    ASSERT_TRUE(Controls().TabTo(kDismiss, @"close"));
+    Controls().Key(activation);
     Frames();
     EXPECT_FALSE(Find(window_, kDismiss));
     EXPECT_FALSE([defaults_ dictionaryForKey:kStaged]);
@@ -256,12 +156,16 @@ IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, PRE_Installed) {
   ASSERT_TRUE(
       base::test::RunUntil([&] { return Find(second, kDismiss) != nil; }));
   Frames();
-  Save(@"rest");
-  Click(kNotes, @"link");
+  auto controls = Controls();
+  NSRect heading = [Find(window_, kNotes) accessibilityFrame];
+  NSRect link = NSMakeRect(NSMinX(heading) + 40, NSMinY(heading) + 7, 91, 20);
+  controls.Click({kNotes, @"link", Feedback::kUnderline, link,
+                  NSInsetRect(heading, -3, -3)});
   ExpectNotes();
   EXPECT_TRUE(Find(second, kDismiss));
-  Click(kDismiss, @"close");
-  Save(@"closed");
+  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 20)]);
+  controls.Click({kDismiss, @"close", Feedback::kCircle});
+  EXPECT_TRUE(controls.Save(@"closed"));
   EXPECT_FALSE(Find(window_, kDismiss));
   EXPECT_FALSE(Find(second, kDismiss));
   EXPECT_FALSE([defaults_ dictionaryForKey:kStaged]);
@@ -284,8 +188,8 @@ IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Space) {
 
 IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Escape) {
   ASSERT_NO_FATAL_FAILURE(Start());
-  ASSERT_TRUE(TabTo(kNotes));
-  Key(ui::VKEY_ESCAPE);
+  ASSERT_TRUE(Controls().TabTo(kNotes, @"link"));
+  Controls().Key(ui::VKEY_ESCAPE);
   Frames();
   EXPECT_FALSE(Find(window_, kDismiss));
   EXPECT_FALSE([defaults_ dictionaryForKey:kStaged]);

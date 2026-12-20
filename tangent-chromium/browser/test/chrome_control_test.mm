@@ -1,0 +1,247 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include "tangent/browser/test/chrome_control_test.h"
+
+#include <dlfcn.h>
+
+#include <algorithm>
+#include <cmath>
+#include <tuple>
+
+#include "base/run_loop.h"
+#include "base/strings/sys_string_conversions.h"
+#include "base/task/single_thread_task_runner.h"
+#include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/ui/browser_commands.h"
+#include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_keyboard_panes.h"
+#include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/ime/input_method.h"
+#include "ui/events/event.h"
+#include "ui/views/focus/focus_manager.h"
+#include "ui/views/widget/widget.h"
+
+namespace tangent::control_test {
+namespace {
+NSEvent* Mouse(NSWindow* window, NSPoint point, NSEventType type) {
+  return [NSEvent mouseEventWithType:type
+                            location:point
+                       modifierFlags:0
+                           timestamp:NSProcessInfo.processInfo.systemUptime
+                        windowNumber:window.windowNumber
+                             context:nil
+                         eventNumber:1
+                          clickCount:type == NSEventTypeMouseMoved ? 0 : 1
+                            pressure:1];
+}
+
+NSView* Hit(NSWindow* window, NSPoint point) {
+  return [window.contentView
+      hitTest:[window.contentView.superview convertPoint:point fromView:nil]];
+}
+
+// Compare on the captured pixel grid. Require feedback across the declared
+// shape, not merely one changed pixel (or a focus ring around it). Allow a
+// two-point antialias / scale fringe and a little grain.
+void CheckPaint(NSBitmapImageRep* before,
+                NSBitmapImageRep* after,
+                NSRect frame,
+                const Target& target,
+                bool pressing) {
+  SCOPED_TRACE(pressing ? "held" : "hover");
+  ASSERT_TRUE(before && after);
+  ASSERT_EQ(before.pixelsWide, after.pixelsWide);
+  ASSERT_EQ(before.pixelsHigh, after.pixelsHigh);
+  ASSERT_EQ(before.bitsPerPixel, 32);
+  ASSERT_EQ(after.bitsPerPixel, 32);
+  double scale = before.pixelsWide / NSWidth(frame);
+  NSRect paint = target.paint;
+  NSRect guard = target.guard;
+  int changed = 0, outside = 0, inner = 0, longest = 0;
+  int first = before.pixelsWide, last = -1;
+  for (int y = std::max(0, int((NSMaxY(frame) - NSMaxY(guard)) * scale));
+       y < std::min<int>(before.pixelsHigh,
+                         (NSMaxY(frame) - NSMinY(guard)) * scale);
+       ++y) {
+    auto* a = before.bitmapData + y * before.bytesPerRow;
+    auto* b = after.bitmapData + y * after.bytesPerRow;
+    int line = 0;
+    for (int x = std::max(0, int((NSMinX(guard) - NSMinX(frame)) * scale));
+         x < std::min<int>(before.pixelsWide,
+                           (NSMaxX(guard) - NSMinX(frame)) * scale);
+         ++x) {
+      NSPoint p = NSMakePoint(NSMinX(frame) + (x + 0.5) / scale,
+                              NSMaxY(frame) - (y + 0.5) / scale);
+      int diff = 0;
+      for (int c = 0; c < 4; ++c) {
+        diff = std::max(diff, std::abs(a[x * 4 + c] - b[x * 4 + c]));
+      }
+      bool inside = NSPointInRect(p, paint);
+      if (target.feedback == Feedback::kCircle) {
+        inside = std::hypot(p.x - NSMidX(paint), p.y - NSMidY(paint)) <=
+                 NSWidth(paint) / 2;
+      }
+      inner += inside;
+      if (diff < 4) {
+        continue;
+      }
+      if (!inside) {
+        outside += !NSPointInRect(p, NSInsetRect(paint, -2, -2));
+        continue;
+      }
+      ++changed;
+      first = std::min(first, x);
+      last = std::max(last, x);
+      if (p.y < NSMinY(paint) + NSHeight(paint) * 0.4) {
+        ++line;
+      }
+    }
+    longest = std::max(longest, line);
+  }
+  ASSERT_GT(inner, 0);
+  EXPECT_LE(outside, 4 * scale * scale) << "feedback spilled outside control";
+  if (target.feedback == Feedback::kUnderline) {
+    EXPECT_LT(changed, inner * 0.55) << "rectangle over a text link";
+    EXPECT_GT(changed, inner * 0.02);
+    if (!pressing) {
+      EXPECT_GT(longest, NSWidth(paint) * scale * 0.60) << "missing underline";
+    }
+  } else {
+    EXPECT_GT(changed, inner * 0.4);
+  }
+  EXPECT_GT(last - first + 1, NSWidth(paint) * scale * 0.70)
+      << "partial feedback";
+}
+}  // namespace
+id Find(id node, NSString* label, int depth) {
+  if (depth > 64 || ![node respondsToSelector:@selector(accessibilityRole)] ||
+      ![node respondsToSelector:@selector(accessibilityChildren)]) {
+    return nil;
+  }
+  if ([[node accessibilityLabel] isEqual:label] ||
+      [[node accessibilityTitle] isEqual:label]) {
+    return node;
+  }
+  for (id child in [node accessibilityChildren]) {
+    if (id match = Find(child, label, depth + 1)) {
+      return match;
+    }
+  }
+  return nil;
+}
+
+// Keep pumping AppKit and the compositor between every input edge.
+void Frames(int ms = 200) {
+  base::RunLoop loop;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, loop.QuitClosure(), base::Milliseconds(ms));
+  loop.Run();
+}
+
+ChromeControl::ChromeControl(TangentBrowserView* view, NSString* prefix)
+    : window_(view->GetWidget()->GetNativeWindow().GetNativeNSWindow()),
+      prefix_(prefix),
+      view_(view) {}
+
+void ChromeControl::Move(NSPoint screen) {
+  NSPoint point = [window_ convertPointFromScreen:screen];
+  // A tracking area continues receiving moves over draggable background
+  // even when the click hit test returns nil. AppKit only synthesizes these
+  // moves for the hardware cursor, which an offscreen test must leave alone.
+  NSView* tracking = Hit(window_, point) ?: window_.contentView;
+  [tracking mouseMoved:Mouse(window_, point, NSEventTypeMouseMoved)];
+  Frames();
+}
+
+NSBitmapImageRep* ChromeControl::Save(NSString* state) {
+  using Capture = CGImageRef (*)(CGRect, CGWindowListOption, CGWindowID,
+                                 CGWindowImageOption);
+  auto capture =
+      reinterpret_cast<Capture>(dlsym(RTLD_DEFAULT, "CGWindowListCreateImage"));
+  if (!capture)
+    return nil;
+  CGImageRef image =
+      capture(CGRectNull, kCGWindowListOptionIncludingWindow,
+              window_.windowNumber, kCGWindowImageBoundsIgnoreFraming);
+  if (!image)
+    return nil;
+  NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
+  CGImageRelease(image);
+  if (prefix_ && state) {
+    NSString* path = [NSString stringWithFormat:@"%@-%@.png", prefix_, state];
+    EXPECT_TRUE([[rep representationUsingType:NSBitmapImageFileTypePNG
+                                   properties:@{}] writeToFile:path
+                                                    atomically:YES]);
+  }
+
+  return rep;
+}
+
+void ChromeControl::Click(Target target) {
+  SCOPED_TRACE(base::SysNSStringToUTF8(target.label));
+  id control = Find(window_, target.label);
+  ASSERT_TRUE(control);
+  NSRect rect = [control accessibilityFrame];
+  ASSERT_FALSE(NSIsEmptyRect(rect));
+  if (NSIsEmptyRect(target.paint))
+    target.paint = rect;
+  if (NSIsEmptyRect(target.guard))
+    target.guard = NSInsetRect(rect, -4, -4);
+  NSPoint screen = NSMakePoint(NSMidX(target.paint), NSMidY(target.paint));
+  ASSERT_TRUE(NSPointInRect(screen, rect));
+  NSPoint point = [window_ convertPointFromScreen:screen];
+  NSView* hit = Hit(window_, point);
+  EXPECT_TRUE(hit) << "AppKit classified the control as window background "
+                   << base::SysNSStringToUTF8(NSStringFromPoint(point));
+  auto shot = [&](NSString* suffix) {
+    return Save([target.shot stringByAppendingString:suffix]);
+  };
+  auto* rest = shot(@"-rest");
+  Move(screen);
+  EXPECT_TRUE([NSCursor.currentCursor isEqual:target.cursor])
+      << base::SysNSStringToUTF8(NSCursor.currentCursor.description);
+  auto* hover = shot(@"-hover");
+  CheckPaint(rest, hover, window_.frame, target, false);
+  auto stable = [&] {
+    id current = Find(window_, target.label);
+    EXPECT_TRUE(current && [current isEqual:control]);
+    EXPECT_TRUE(NSEqualRects(rect, [current accessibilityFrame]));
+    EXPECT_EQ(hit, Hit(window_, point));
+  };
+  stable();
+  [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
+  Frames();
+  auto* held = shot(@"-pressed");
+  CheckPaint(hover, held, window_.frame, target, true);
+  stable();
+  [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseUp)];
+  Frames(350);
+}
+void ChromeControl::Key(ui::KeyboardCode code) {
+  ui::KeyEvent key(ui::EventType::kKeyPressed, code, ui::EF_NONE,
+                   base::TimeTicks::Now());
+  std::ignore = view_->GetWidget()->GetInputMethod()->DispatchKeyEvent(&key);
+  Frames(60);
+}
+
+bool ChromeControl::TabTo(NSString* label, NSString* shot) {
+  view_->GetFocusManager()->SetKeyboardAccessible(true);
+  if (view_->GetFocusManager()->GetFocusedView() != view_->chrome_pane()) {
+    if (!chrome::ExecuteCommand(view_->browser(), IDC_FOCUS_NEXT_PANE)) {
+      return false;
+    }
+    Frames();
+  }
+  for (int i = 0; i < 40; ++i) {
+    if ([Find(window_, label) isAccessibilityFocused]) {
+      Frames();
+      EXPECT_TRUE(Save([shot stringByAppendingString:@"-focused"]));
+      return true;
+    }
+    Key(ui::VKEY_TAB);
+  }
+  return false;
+}
+
+}  // namespace tangent::control_test

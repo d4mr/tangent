@@ -19,6 +19,8 @@ source_set("browser_tests") {
     "agent_foundation_browsertest.cc",
     "agent_test_util.cc",
     "agent_test_util.h",
+    "chrome_control_test.h",
+    "chrome_control_test.mm",
     "offscreen_display.h",
     "offscreen_display.mm",
     "sheet_test_util.h",
