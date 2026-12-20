@@ -958,7 +958,7 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x3312d39b6a6fcd37ull, 0xaa6048eba93d27f2ull,
+        0x3096662b0404b269ull, 0x15255c33a7954384ull,
         0x553e852ac877e384ull, 0xef23b1c9221cf59cull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;

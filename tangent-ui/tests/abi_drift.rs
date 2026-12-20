@@ -24,8 +24,8 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x3312_d39b_6a6f_cd37;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xaa60_48eb_a93d_27f2;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x3096_662b_0404_b269;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x1525_5c33_a795_4384;
 const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x553e_852a_c877_e384;
 const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xef23_b1c9_221c_f59c;
 

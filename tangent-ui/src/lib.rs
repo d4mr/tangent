@@ -4243,8 +4243,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x3312_d39b_6a6f_cd37,
-    0xaa60_48eb_a93d_27f2,
+    0x3096_662b_0404_b269,
+    0x1525_5c33_a795_4384,
     0x553e_852a_c877_e384,
     0xef23_b1c9_221c_f59c,
 ];
