@@ -150,7 +150,11 @@ void ChromeControl::Move(NSPoint screen) {
   // even when the click hit test returns nil. AppKit only synthesizes these
   // moves for the hardware cursor, which an offscreen test must leave alone.
   NSView* tracking = Hit(window_, point) ?: window_.contentView;
-  [tracking mouseMoved:Mouse(window_, point, NSEventTypeMouseMoved)];
+  NSEvent* move = Mouse(window_, point, NSEventTypeMouseMoved);
+  [tracking mouseMoved:move];
+  // A synthetic tracking move doesn't cause AppKit to send the matching
+  // cursor update. Ask the window to install the cursor Views supplied.
+  [window_ cursorUpdate:move];
   Frames();
 }
 
