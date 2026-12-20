@@ -120,10 +120,18 @@ index 28e0843..6615325 100644
  - (TabMenuBridge*)tabMenuBridge;
  
 diff --git a/chrome/browser/app_controller_mac.mm b/chrome/browser/app_controller_mac.mm
-index 448c4bb..1b3fb36 100644
+index 448c4bb..b7ba44e 100644
 --- a/chrome/browser/app_controller_mac.mm
 +++ b/chrome/browser/app_controller_mac.mm
-@@ -83,14 +83,20 @@
+@@ -10,6 +10,7 @@
+ 
+ #include <algorithm>
+ #include <memory>
++#include <optional>
+ #include <vector>
+ 
+ #include "base/apple/bridging.h"
+@@ -83,14 +84,20 @@
  #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
  #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
  #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
@@ -146,16 +154,17 @@ index 448c4bb..1b3fb36 100644
  #import "chrome/browser/ui/cocoa/share_menu_controller.h"
  #import "chrome/browser/ui/cocoa/tab_menu_bridge.h"
  #include "chrome/browser/ui/dialogs/browser_dialogs.h"
-@@ -139,6 +145,8 @@
+@@ -139,6 +146,9 @@
  #include "extensions/buildflags/buildflags.h"
  #include "net/base/apple/url_conversions.h"
  #include "net/base/filename_util.h"
 +#include "tangent/browser/ui/tangent_commands.h"
 +#include "tangent/browser/update/tangent_updater_mac.h"
++#include "tangent/browser/workspace/windowless_open.h"
  #include "ui/base/base_window.h"
  #import "ui/base/cocoa/nsmenu_additions.h"
  #import "ui/base/cocoa/nsmenuitem_additions.h"
-@@ -209,37 +217,6 @@ void BeginHandlingWebAuthenticationSessionRequestWithProfile(
+@@ -209,37 +219,6 @@ void BeginHandlingWebAuthenticationSessionRequestWithProfile(
    return browser;
  }
  
@@ -193,7 +202,7 @@ index 448c4bb..1b3fb36 100644
  // Creates an empty browser window with the given profile and returns a pointer
  // to the new |BrowserWindowInterface|.
  BrowserWindowInterface* CreateBrowser(Profile* profile) {
-@@ -270,27 +247,6 @@ void LaunchBrowserStartup(Profile* profile) {
+@@ -270,27 +249,6 @@ void LaunchBrowserStartup(Profile* profile) {
    return CreateBrowser(profile);
  }
  
@@ -221,7 +230,61 @@ index 448c4bb..1b3fb36 100644
  // Record the location of the application bundle (containing the main framework)
  // from which Chromium was loaded. This is used by app mode shims to find
  // Chromium.
-@@ -530,7 +486,6 @@ void OpenStartupTabsInBrowser(StartupTabs tabs) {
+@@ -424,8 +382,10 @@ void FocusWindowSetOnCurrentSpace(NSSet<NSWindow*>* windows) {
+   return profile_path_info.path;
+ }
+ 
+-void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
+-                                         Profile* profile);
++void OpenStartupTabsInBrowserWithProfile(
++    StartupTabs tabs,
++    std::optional<tangent::ExternalLinkTarget> external,
++    Profile* profile);
+ 
+ void OpenStartupTabsInBrowser(StartupTabs tabs) {
+   StartupTabs regular_tabs;
+@@ -490,14 +450,14 @@ void OpenStartupTabsInBrowser(StartupTabs tabs) {
+               app_controller_mac::RunInProfileSafely(
+                   profile_path,
+                   base::BindOnce(&OpenStartupTabsInBrowserWithProfile,
+-                                 tabs_for_profile),
++                                 tabs_for_profile, std::nullopt),
+                   app_controller_mac::kShowProfilePickerOnFailure);
+             } else {
+               // If the target profile doesn't exist, fall back to the
+               // last profile.
+               app_controller_mac::RunInLastProfileSafely(
+                   base::BindOnce(&OpenStartupTabsInBrowserWithProfile,
+-                                 tabs_for_profile),
++                                 tabs_for_profile, std::nullopt),
+                   app_controller_mac::kShowProfilePickerOnFailure);
+             }
+           }
+@@ -505,9 +465,20 @@ void OpenStartupTabsInBrowser(StartupTabs tabs) {
+   }
+ 
+   if (!regular_tabs.empty()) {
+-    app_controller_mac::RunInLastProfileSafely(
+-        base::BindOnce(&OpenStartupTabsInBrowserWithProfile, regular_tabs),
+-        app_controller_mac::kShowProfilePickerOnFailure);
++    // Unlike profile-bound shortcuts, outside links belong to the window
++    // the person was using. Check policy and protocols in its space's profile.
++    const auto target = tangent::ExternalLinkTarget::MostRecent();
++    auto open = base::BindOnce(&OpenStartupTabsInBrowserWithProfile,
++                               std::move(regular_tabs), target);
++    if (!target.profile_directory.empty()) {
++      app_controller_mac::RunInProfileSafely(
++          g_browser_process->profile_manager()->user_data_dir().Append(
++              target.profile_directory),
++          std::move(open), app_controller_mac::kShowProfilePickerOnFailure);
++    } else {
++      app_controller_mac::RunInLastProfileSafely(
++          std::move(open), app_controller_mac::kShowProfilePickerOnFailure);
++    }
+   }
+ }
+ 
+@@ -530,7 +501,6 @@ void OpenStartupTabsInBrowser(StartupTabs tabs) {
  
  @interface AppController () <HandoffObserverDelegate>
  - (void)initMenuState;
@@ -229,7 +292,7 @@ index 448c4bb..1b3fb36 100644
  - (void)updateConfirmToQuitPrefMenuItem:(NSMenuItem*)item;
  - (void)cancelConfirmQuitPanel;
  - (void)registerServicesMenuTypesTo:(NSApplication*)app;
-@@ -685,21 +640,13 @@ @implementation AppController {
+@@ -685,21 +655,13 @@ @implementation AppController {
    std::unique_ptr<AppControllerProfileObserver>
        _profileAttributesStorageObserver;
  
@@ -252,7 +315,7 @@ index 448c4bb..1b3fb36 100644
  
    // Controller for the macOS system share menu.
    ShareMenuController* __strong _shareMenuController;
-@@ -916,8 +863,6 @@ - (void)mainMenuCreated {
+@@ -916,8 +878,6 @@ - (void)mainMenuCreated {
    // Set up the command updater for when there are no windows open
    [self initMenuState];
  
@@ -261,7 +324,7 @@ index 448c4bb..1b3fb36 100644
  }
  
  - (void)unregisterEventHandlers {
-@@ -1079,7 +1024,6 @@ - (void)applicationWillTerminate:(NSNotification*)aNotification {
+@@ -1079,7 +1039,6 @@ - (void)applicationWillTerminate:(NSNotification*)aNotification {
  
    _profileAttributesStorageObserver.reset();
    [self unregisterEventHandlers];
@@ -269,7 +332,7 @@ index 448c4bb..1b3fb36 100644
  }
  
  - (void)didEndMainMessageLoop {
-@@ -1156,7 +1100,8 @@ - (void)windowDidBecomeMain:(NSNotification*)notify {
+@@ -1156,7 +1115,8 @@ - (void)windowDidBecomeMain:(NSNotification*)notify {
      _tabMenuBridge->SetTabStripModel(nullptr);
    }
  
@@ -279,7 +342,7 @@ index 448c4bb..1b3fb36 100644
  
    _lastActiveBrowser = browser->GetWeakPtr();
    [self setLastProfile:profile];
-@@ -1550,16 +1495,7 @@ - (void)profileWasRemoved:(const base::FilePath&)profilePath
+@@ -1550,16 +1510,7 @@ - (void)profileWasRemoved:(const base::FilePath&)profilePath
      [self setLastProfile:last_used_profile];
    }
  
@@ -297,7 +360,7 @@ index 448c4bb..1b3fb36 100644
  }
  
  // Returns true if there is a modal window (either window- or application-
-@@ -1864,6 +1800,10 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
+@@ -1864,6 +1815,10 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
    if (browser_shutdown::IsTryingToQuit())
      return NO;
  
@@ -308,7 +371,7 @@ index 448c4bb..1b3fb36 100644
    // Bring all browser windows to the front. Specifically, this brings them in
    // front of any app windows. FocusWindowSet will also unminimize the most
    // recently minimized window if no windows in the set are visible.
-@@ -1878,11 +1818,9 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
+@@ -1878,11 +1833,9 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
      }
  
      if (ProfilePicker::IsOpen()) {
@@ -323,7 +386,7 @@ index 448c4bb..1b3fb36 100644
      }
    }
  
-@@ -1890,55 +1828,27 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
+@@ -1890,55 +1843,27 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
    CHECK_NE(lastProfilePath, ProfileManager::GetSystemProfilePath(),
             base::NotFatalUntil::M163);
  
@@ -395,7 +458,7 @@ index 448c4bb..1b3fb36 100644
    _menuState = std::make_unique<CommandUpdaterImpl>(nullptr);
    _menuState->UpdateCommandEnabled(IDC_NEW_TAB, true);
    _menuState->UpdateCommandEnabled(IDC_NEW_WINDOW, true);
-@@ -1949,9 +1859,9 @@ - (void)initMenuState {
+@@ -1949,9 +1874,9 @@ - (void)initMenuState {
    _menuState->UpdateCommandEnabled(IDC_RESTORE_TAB, false);
    _menuState->UpdateCommandEnabled(IDC_FOCUS_LOCATION, true);
    _menuState->UpdateCommandEnabled(IDC_FOCUS_SEARCH, true);
@@ -407,7 +470,7 @@ index 448c4bb..1b3fb36 100644
    _menuState->UpdateCommandEnabled(IDC_MANAGE_EXTENSIONS, true);
    _menuState->UpdateCommandEnabled(IDC_HELP_PAGE_VIA_MENU, true);
    _menuState->UpdateCommandEnabled(IDC_IMPORT_SETTINGS, true);
-@@ -1964,23 +1874,7 @@ - (void)initMenuState {
+@@ -1964,23 +1889,7 @@ - (void)initMenuState {
    _menuState->UpdateCommandEnabled(IDC_EXIT, true);
  }
  
@@ -432,7 +495,7 @@ index 448c4bb..1b3fb36 100644
  - (void)initShareMenu {
    _shareMenuController = [[ShareMenuController alloc] init];
    NSMenu* fileMenu = [self fileMenu];
-@@ -2109,8 +2003,13 @@ - (IBAction)showPreferencesForProfile:(Profile*)profile {
+@@ -2109,8 +2018,13 @@ - (IBAction)showPreferencesForProfile:(Profile*)profile {
      return;
    }
    // Re-use an existing browser, or create a new one.
@@ -447,7 +510,7 @@ index 448c4bb..1b3fb36 100644
    } else {
      chrome::OpenOptionsWindow(profile);
    }
-@@ -2131,8 +2030,13 @@ - (IBAction)orderFrontStandardAboutPanelForProfile:(Profile*)profile {
+@@ -2131,8 +2045,13 @@ - (IBAction)orderFrontStandardAboutPanelForProfile:(Profile*)profile {
      return;
    }
    // Re-use an existing browser, or create a new one.
@@ -462,7 +525,7 @@ index 448c4bb..1b3fb36 100644
    } else {
      chrome::OpenAboutWindow(profile);
    }
-@@ -2153,13 +2057,6 @@ - (void)commandFromDock:(id)sender {
+@@ -2153,13 +2072,6 @@ - (void)commandFromDock:(id)sender {
  - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
    NSMenu* dockMenu = [[NSMenu alloc] initWithTitle:@""];
  
@@ -476,7 +539,7 @@ index 448c4bb..1b3fb36 100644
    NSString* titleStr = l10n_util::GetNSStringWithFixup(IDS_NEW_WINDOW_MAC);
    NSMenuItem* item =
        [[NSMenuItem alloc] initWithTitle:titleStr
-@@ -2207,9 +2104,7 @@ - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
+@@ -2207,9 +2119,7 @@ - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
  }
  
  
@@ -487,7 +550,7 @@ index 448c4bb..1b3fb36 100644
  
  - (HistoryMenuBridge*)historyMenuBridge {
    return _historyMenuBridge.get();
-@@ -2280,55 +2175,11 @@ - (void)setLastProfile:(Profile*)profile {
+@@ -2280,55 +2190,11 @@ - (void)setLastProfile:(Profile*)profile {
      }
    }
  
@@ -543,7 +606,7 @@ index 448c4bb..1b3fb36 100644
    _historyMenuBridge = std::make_unique<HistoryMenuBridge>(_lastProfile);
    _historyMenuBridge->BuildMenu();
  
-@@ -2392,6 +2243,9 @@ - (NSWindow*)windowForPerformClose {
+@@ -2392,6 +2258,9 @@ - (NSWindow*)windowForPerformClose {
  }
  
  - (BOOL)windowHasBrowserTabs:(NSWindow*)window {
@@ -553,7 +616,20 @@ index 448c4bb..1b3fb36 100644
    if (!window) {
      return NO;
    }
-@@ -2668,44 +2522,28 @@ void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
+@@ -2659,8 +2528,10 @@ void UpdateProfileInUse(Profile* profile) {
+   [AppController.sharedController setLastProfile:profile];
+ }
+ 
+-void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
+-                                         Profile* profile) {
++void OpenStartupTabsInBrowserWithProfile(
++    StartupTabs tabs,
++    std::optional<tangent::ExternalLinkTarget> external,
++    Profile* profile) {
+   if (!profile)
+     return;  // No suitable profile to open the URLs, do nothing.
+   // Prefer a regular (non-incognito) profile
+@@ -2668,44 +2539,36 @@ void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
      profile = ProfileManager::MaybeForceOffTheRecordMode(
          profile->GetOriginalProfile());
    }
@@ -595,32 +671,40 @@ index 448c4bb..1b3fb36 100644
 -       startupContent->GetVisibleURL() == chrome::kChromeUINewTabPageURL)) {
 -    browser->GetTabStripModel()->CloseWebContentsAt(startupIndex,
 -                                                    TabCloseTypes::CLOSE_NONE);
-+  // Tangent: each URL is a windowless open of `profile` (docs/tab-model.md
-+  // "Opens that name no window"): the space a window shows for it, the
-+  // first URL in front, else one window the gateway opens for them.
-+  // As StartupBrowserCreatorImpl::OpenTabsInBrowser, a URL Chrome would
-+  // hand to an external handler is skipped (the handler could be us), and
-+  // an untrusted launch gets an opaque initiator.
++  // Skip external handlers (which could loop back to us) before choosing
++  // the last accepted link. Profile-bound shortcuts keep first-tab selection.
 +  custom_handlers::ProtocolHandlerRegistry* registry =
 +      ProtocolHandlerRegistryFactory::GetForBrowserContext(profile);
-+  bool first_tab = true;
++  std::erase_if(tabs, [registry](const StartupTab& tab) {
++    return !ProfileIOData::IsHandledURL(tab.url) &&
++           !(registry && registry->IsHandledProtocol(tab.url.GetScheme()));
++  });
 +  for (const StartupTab& tab : tabs) {
-+    if (!ProfileIOData::IsHandledURL(tab.url) &&
-+        !(registry && registry->IsHandledProtocol(tab.url.GetScheme()))) {
-+      continue;
-+    }
 +    NavigateParams params(profile, tab.url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
++    if (external && !external->viewport_id.empty()) {
++      params.browser = external->ResolveWindow(profile);
++      if (!params.browser) {
++        LOG(WARNING) << "External link destination changed during delivery";
++        return;
++      }
++      // Select the link behind the welcome panel. Dismissing it reveals
++      // the browser with its chrome reattached.
++      if (tangent::IsOnboardingWindow(params.browser)) {
++        params.window_action = NavigateParams::WindowAction::kNoAction;
++      }
++    }
 +    if (tab.is_untrusted_launch) {
 +      params.initiator_origin = url::Origin();
 +    }
-+    params.disposition = first_tab ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
-+                                   : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
++    const bool foreground = &tab == (external ? &tabs.back() : &tabs.front());
++    params.disposition = foreground
++                             ? ui::mojom::WindowOpenDisposition::kNewForegroundTab
++                             : ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
 +    Navigate(&params);
-+    first_tab = false;
    }
  }
  
-@@ -2839,19 +2677,9 @@ void AllowApplicationToTerminate() {
+@@ -2839,19 +2702,9 @@ void AllowApplicationToTerminate() {
        BrowserWindowInterface::CreationStatus::kOk) {
      return;
    }

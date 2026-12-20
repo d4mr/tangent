@@ -12,7 +12,9 @@
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_command_line.h"
+#include "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/browser/chrome_browser_main_extra_parts.h"
@@ -26,9 +28,12 @@
 #include "chrome/common/chrome_switches.h"
 #include "components/os_crypt/async/browser/keychain_key_provider.h"
 #include "components/os_crypt/common/os_crypt_switches.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
 #include "crypto/apple/fake_keychain_v2.h"
+#include "net/base/apple/url_conversions.h"
+#include "net/test/embedded_test_server/embedded_test_server.h"
 #include "tangent/browser/import/tangent_onboarding_service.h"
 #include "tangent/browser/safe_storage/safe_storage_guard.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
@@ -199,6 +204,28 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
     return TangentBrowserTestBase::SetUpUserDataDirectory();
   }
 };
+
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, LinkWaitsBehindWelcome) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  ASSERT_NO_FATAL_FAILURE(StartViewport());
+  ASSERT_EQ(VisibleWelcomes(), 1);
+  const auto id = TangentBrowserView::ForBrowser(browser())->viewport_id();
+  auto* service = TangentWorkspaceService::GetInstance();
+  const auto space = service->CommittedSpaceId(id);
+  ASSERT_FALSE(space.empty());
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  [AppController.sharedController application:NSApp
+                                     openURLs:@[ net::NSURLWithGURL(url) ]];
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    auto* page = service->DisplayedContents(id);
+    return page && page->GetVisibleURL() == url;
+  }));
+  EXPECT_EQ(service->CommittedSpaceId(id), space);
+  EXPECT_EQ(VisibleWelcomes(), 1);
+  EXPECT_FALSE(
+      browser()->GetWindow()->GetNativeWindow().GetNativeNSWindow().isVisible);
+  EXPECT_FALSE(IsOnboardingCompleted(g_browser_process->local_state()));
+}
 
 IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, ImmediateKeyPresentsOnce) {
   ASSERT_TRUE(first_run::IsChromeFirstRun());

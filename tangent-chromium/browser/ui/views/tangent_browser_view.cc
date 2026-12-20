@@ -25,6 +25,7 @@
 #include "tangent/browser/ui/views/tangent_settings_controller.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
 #include "tangent/browser/ui/views/tangent_test_input.h"
+#include "tangent/browser/ui/views/tangent_welcome_panel_mac.h"
 #include "ui/base/ime/input_method.h"
 
 namespace tangent {
@@ -563,6 +564,10 @@ void TangentBrowserView::FinishStartupInitialization() {
     }
   }
   InvalidateLayout();
+}
+
+bool IsOnboardingWindow(const BrowserWindowInterface* window) {
+  return OnboardingWindow() && OnboardingWindow()->browser() == window;
 }
 
 bool TangentBrowserView::OwnsFirstRun() const {

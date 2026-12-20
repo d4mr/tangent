@@ -4,6 +4,9 @@
 #ifndef TANGENT_BROWSER_WORKSPACE_WINDOWLESS_OPEN_H_
 #define TANGENT_BROWSER_WORKSPACE_WINDOWLESS_OPEN_H_
 
+#include <string>
+
+#include "base/files/file_path.h"
 #include "base/memory/weak_ptr.h"
 
 class BrowserWindowInterface;
@@ -25,6 +28,18 @@ bool IsViewportShell(const BrowserWindowInterface* browser);
 // (hidden, so a tab put there is never seen) or a viewport shell. The stock
 // window finders skip both while they search by Browser profile.
 bool IsNeverATabTarget(const BrowserWindowInterface* browser);
+
+// One macOS URL delivery has no originating profile. Capture the committed
+// destination before profile policy/handler checks, retaining only identities
+// across a possible profile load. Empty means use the startup profile.
+struct ExternalLinkTarget {
+  static ExternalLinkTarget MostRecent();
+  BrowserWindowInterface* ResolveWindow(Profile* profile) const;
+
+  base::FilePath profile_directory;
+  std::string viewport_id;
+  std::string space_id;
+};
 
 // The window stock code gets when it asks for `profile`'s window
 // (FindTabbedBrowser, GetLastActiveNormalBrowserWithProfile): the most

@@ -1024,7 +1024,8 @@ class TangentExternalLinkTest : public TangentWorkspacePresentationTest {
     ASSERT_TRUE(embedded_test_server()->Start());
     const GURL url = embedded_test_server()->GetURL("/title1.html");
     const auto older_space = base::Uuid::GenerateRandomV4().AsLowercaseString();
-    const auto recent_space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    const auto recent_space =
+        base::Uuid::GenerateRandomV4().AsLowercaseString();
     auto* older = AddBoundSpace(older_space);
     auto* recent = AddBoundSpaceForProfile(recent_space, recent_profile);
     ASSERT_TRUE(older);
@@ -1044,17 +1045,22 @@ class TangentExternalLinkTest : public TangentWorkspacePresentationTest {
     // which AppController remembers even when the recent space has changed.
     for (auto* window : {view_.get(), second}) {
       base::test::TestFuture<Status> focused;
-      service_->SetFocusedViewport(window->viewport_id(), focused.GetCallback());
+      service_->SetFocusedViewport(window->viewport_id(),
+                                   focused.GetCallback());
       ASSERT_EQ(focused.Get(), Status::kOk);
       base::test::TestFuture<Status> cleared;
-      service_->ClearFocusedViewport(window->viewport_id(), cleared.GetCallback());
+      service_->ClearFocusedViewport(window->viewport_id(),
+                                     cleared.GetCallback());
       ASSERT_EQ(cleared.Get(), Status::kOk);
     }
-    [AppController.sharedController setLastProfileForTesting:browser()->GetProfile()];
+    [AppController.sharedController
+        setLastProfileForTesting:browser()->GetProfile()];
     ASSERT_EQ(AppController.sharedController.lastProfileIfLoaded,
               older->GetProfile());
     ASSERT_EQ(DisplayContextRegistry::GetInstance()
-                  ->AllByFocusRecency().front().viewport_id,
+                  ->AllByFocusRecency()
+                  .front()
+                  .viewport_id,
               second->viewport_id());
     const auto windows = GetAllBrowserWindowInterfaces().size();
     const int older_tabs = older->tab_strip_model()->count();
@@ -1155,56 +1161,94 @@ IN_PROC_BROWSER_TEST_F(
   ExpectSystemInvariants();
 }
 
-// A link from another app opens for AppController's last profile, which
-// follows the profile a window shows. Once no window shows it (its windows
-// closed), links open one window on its last-used space; a second link
-// joins it.
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       LinksFromAnotherAppForAnUnshownProfileOpenOneWindow) {
-  const std::string space_id =
-      base::Uuid::GenerateRandomV4().AsLowercaseString();
-  Browser *host = AddBoundSpace(space_id);
-  ASSERT_NE(host, nullptr);
-  Profile *other = CreateProfile(u"Link Other");
-  ASSERT_NE(other, nullptr);
-  const std::string other_space =
-      base::Uuid::GenerateRandomV4().AsLowercaseString();
-  ASSERT_NE(AddBoundSpaceForProfile(other_space, other), nullptr);
-  // The window shows this profile's space, then the other profile's, and
-  // the last profile stays this one.
-  SelectSpace(space_id);
-  SelectSpace(other_space);
+// An unshown last profile creates no new window here. Even with a more recent
+// private window, the regular window takes the entire batch.
+IN_PROC_BROWSER_TEST_F(TangentExternalLinkTest, BatchSkipsIncognito) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* unused = AddBoundSpace(space);
+  ASSERT_TRUE(unused);
+  auto* other = CreateProfile(u"Link Other");
+  ASSERT_TRUE(other);
+  const auto shown = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpaceForProfile(shown, other);
+  ASSERT_TRUE(host);
+  SelectSpace(space);
+  SelectSpace(shown);
+  auto* private_window =
+      BrowserForInterface(CreateIncognitoBrowser(browser()->GetProfile()));
+  ASSERT_TRUE(private_window);
+  auto* incognito = TangentBrowserView::ForBrowser(private_window);
+  ASSERT_TRUE(incognito);
+  incognito->InitializeWorkspaceViewportForTesting();
+  base::RunLoop().RunUntilIdle();
+  ASSERT_FALSE(service_->CommittedSpaceId(incognito->viewport_id()).empty());
+  for (auto* window : {view_.get(), incognito}) {
+    base::test::TestFuture<Status> focused;
+    service_->SetFocusedViewport(window->viewport_id(), focused.GetCallback());
+    ASSERT_EQ(focused.Get(), Status::kOk);
+  }
   [AppController.sharedController
       setLastProfileForTesting:browser()->GetProfile()];
+  const auto windows = GetAllBrowserWindowInterfaces().size();
   const int shell_tabs = browser()->tab_strip_model()->count();
-  const auto windows_shown = [] {
-    return std::ranges::count_if(
-        GetAllBrowserWindowInterfaces(),
-        [](BrowserWindowInterface *b) { return !IsInternalBrowser(b); });
-  };
-  const auto windows = windows_shown();
-  ViewportRegistrar registrar;
-  ASSERT_TRUE(embedded_test_server()->Start());
+  const int unused_tabs = unused->tab_strip_model()->count();
+  const int private_tabs = private_window->tab_strip_model()->count();
+  auto* private_page = service_->DisplayedContents(incognito->viewport_id());
+  const int before = host->tab_strip_model()->count();
   const GURL first = embedded_test_server()->GetURL("/title1.html");
   const GURL second = embedded_test_server()->GetURL("/title2.html");
-
   [AppController.sharedController
-            application:NSApp
-               openURLs:@[ net::NSURLWithGURL(first), net::NSURLWithGURL(second) ]];
-  content::WebContents *opened = nullptr;
+      application:NSApp
+         openURLs:@[
+           net::NSURLWithGURL(first), net::NSURLWithGURL(second),
+           [NSURL URLWithString:@"unhandled-test://skip"]
+         ]];
   ASSERT_TRUE(base::test::RunUntil([&] {
-    opened = TabShowing(host, first);
-    return opened && TabShowing(host, second);
+    auto* last = TabShowing(host, second);
+    return last && service_->DisplayedContents(view_->viewport_id()) == last;
   }));
-  const std::string opened_viewport =
-      OtherViewportShowing(space_id, view_->viewport_id());
-  ASSERT_FALSE(opened_viewport.empty());
-  EXPECT_TRUE(base::test::RunUntil([&] {
-    return service_->DisplayedContents(opened_viewport) == opened;
-  }));
-  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), other_space);
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), shown);
+  ASSERT_EQ(host->tab_strip_model()->count(), before + 2);
+  EXPECT_EQ(host->tab_strip_model()->GetWebContentsAt(before)->GetVisibleURL(),
+            first);
+  EXPECT_EQ(
+      host->tab_strip_model()->GetWebContentsAt(before + 1)->GetVisibleURL(),
+      second);
+  EXPECT_EQ(unused->tab_strip_model()->count(), unused_tabs);
   EXPECT_EQ(browser()->tab_strip_model()->count(), shell_tabs);
-  EXPECT_EQ(windows_shown(), windows + 1);
+  EXPECT_EQ(private_window->tab_strip_model()->count(), private_tabs);
+  EXPECT_EQ(service_->DisplayedContents(incognito->viewport_id()),
+            private_page);
+  EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), windows);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentExternalLinkTest, LinkSurvivesAttachedSheet) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  SelectSpace(space);
+  const auto windows = GetAllBrowserWindowInterfaces().size();
+  const int before = host->tab_strip_model()->count();
+  const int shell_tabs = browser()->tab_strip_model()->count();
+  NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  NSAlert* alert = [[NSAlert alloc] init];
+  [alert beginSheetModalForWindow:window completionHandler:nil];
+  EXPECT_EQ(window.attachedSheet, alert.window);
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+  [AppController.sharedController application:NSApp
+                                     openURLs:@[ net::NSURLWithGURL(url) ]];
+  EXPECT_EQ(window.attachedSheet, alert.window);
+  [window endSheet:alert.window];
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    auto* page = TabShowing(host, url);
+    return page && service_->DisplayedContents(view_->viewport_id()) == page;
+  }));
+  EXPECT_EQ(host->tab_strip_model()->count(), before + 1);
+  EXPECT_EQ(browser()->tab_strip_model()->count(), shell_tabs);
+  EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), windows);
   ExpectSystemInvariants();
 }
 

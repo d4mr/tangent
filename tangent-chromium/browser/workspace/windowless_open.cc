@@ -29,6 +29,7 @@
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
+#include "tangent/browser/workspace/profile_key.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "ui/base/base_window.h"
 #include "ui/base/window_open_disposition.h"
@@ -409,6 +410,39 @@ bool IsViewportShell(const BrowserWindowInterface* browser) {
 
 bool IsNeverATabTarget(const BrowserWindowInterface* browser) {
   return IsInternalBrowser(browser) || IsViewportShell(browser);
+}
+
+ExternalLinkTarget ExternalLinkTarget::MostRecent() {
+  for (const auto& context :
+       DisplayContextRegistry::GetInstance()->AllByFocusRecency()) {
+    Browser* window = context.viewport_browser.get();
+    if (!window || IsCloseCommitted(window) ||
+        IsEphemeralViewportBrowser(window) || context.space_id.empty()) {
+      continue;
+    }
+    // A committed Landing can have no host (and hence no loaded Profile).
+    const auto key =
+        workspace::DurableProfileKey::CreateExact(context.profile_key);
+    if (key) {
+      return {key->basename().path(), context.viewport_id, context.space_id};
+    }
+  }
+  return {};
+}
+
+BrowserWindowInterface* ExternalLinkTarget::ResolveWindow(
+    Profile* profile) const {
+  Browser* window =
+      DisplayContextRegistry::GetInstance()->ViewportBrowserById(viewport_id);
+  if (!window || IsCloseCommitted(window) || !IsViewportShell(window)) {
+    return nullptr;
+  }
+  const auto context =
+      DisplayContextRegistry::GetInstance()->ForViewport(window);
+  return context.space_id == space_id &&
+                 ProfileOwnsRuntimeKey(profile, context.profile_key)
+             ? window
+             : nullptr;
 }
 
 BrowserWindowInterface* WindowShowingProfile(Profile* profile,
