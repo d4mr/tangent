@@ -169,15 +169,8 @@ impl DevModel {
             let active = browser.spaces.iter().find(|sp| Some(sp.id) == active_space_id);
             let space_name = active.map(|sp| sp.name.clone()).unwrap_or_else(|| "None".into());
             let profile_name = active
-                .map(|sp| {
-                    browser
-                        .profiles
-                        .iter()
-                        .find(|p| p.key == sp.profile_id)
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| sp.profile_id.clone())
-                })
-                .unwrap_or_else(|| "Default".into());
+                .map(|sp| super::space_ftux::profile_display_name(&browser.profiles, &sp.profile_id))
+                .unwrap_or_else(|| "Profile".into());
             let (theme_summary, appearance_label) = if let Some(sp) = active {
                 let th = &sp.theme;
                 let app = match th.appearance {

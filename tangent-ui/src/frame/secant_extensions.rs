@@ -164,15 +164,8 @@ impl ExtensionsModel {
                 .spaces
                 .iter()
                 .find(|sp| Some(sp.id) == active_space_id)
-                .map(|sp| {
-                    browser
-                        .profiles
-                        .iter()
-                        .find(|p| p.key == sp.profile_id)
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| sp.profile_id.clone())
-                })
-                .unwrap_or_else(|| "Default".to_string())
+                .map(|sp| super::space_ftux::profile_display_name(&browser.profiles, &sp.profile_id))
+                .unwrap_or_else(|| "Profile".to_string())
         });
         Self {
             island,

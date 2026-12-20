@@ -37,7 +37,12 @@ pub(crate) fn element(cx: &mut Cx, model: &OverviewProjection, host: &Rc<Host>, 
         .from_width(model.panel_width.max(0.0));
     for spec in columns.iter() {
         let theme = Theme::resolve(spec.theme);
-        let mut column = overview_column(&theme, spec.name.clone()).space_id(spec.id.to_string()).profile(spec.profile.clone()).current(spec.current).host_bound(spec.host_bound);
+        let mut column = overview_column(&theme, spec.name.clone())
+            .space_id(spec.id.to_string())
+            .profile(spec.profile_key.clone())
+            .profile_name(spec.profile_name.clone())
+            .current(spec.current)
+            .host_bound(spec.host_bound);
         if let Some(icon) = &spec.icon {
             column = column.icon(icon.clone());
         }
@@ -96,6 +101,54 @@ mod tests {
     use crate::frame::{HostBridge, behaviour_gate::sidebar_seed, test_frame};
     use crate::state::LibrarySection;
     use secant::Input;
+
+    const PERSONAL: &str = "11111111-1111-4111-8111-111111111111";
+    const CLIENT: &str = "22222222-2222-4222-8222-222222222222";
+
+    #[test]
+    fn overview_only_draws_current_profile_names() {
+        use crate::state::{BROWSER, ProfileOption};
+        let (mut frame, state) = test_frame::mount(sidebar_seed);
+        BROWSER.with_borrow_mut(|browser| {
+            browser.spaces[0].profile_id = PERSONAL.into();
+            browser.spaces[1].profile_id = CLIENT.into();
+            browser.profiles = vec![
+                ProfileOption { key: CLIENT.into(), name: "Consulting".into() },
+                ProfileOption { key: PERSONAL.into(), name: "Side projects".into() },
+            ];
+        });
+        frame.open_library(LibrarySection::Spaces);
+        let host = Host::new(state.clone(), HostBridge::for_window(state));
+        let mut ui = Ui::new(frame.spaces_overview.projection(true).unwrap().stage, move |cx| {
+            let model = cx.read::<Option<OverviewProjection>>();
+            element(cx, model.as_ref().as_ref().unwrap(), &host, 1200., 780.)
+        });
+        ui.set_reduced_motion(true);
+        let mut draw = |expected: &str| {
+            ui.provide(frame.spaces_overview.projection(true));
+            ui.frame(1200., 780., 0.016);
+            let tree = ui.tree_json();
+            let nodes = tree["nodes"].as_array().unwrap();
+            // Internal paths can contain IDs. No rendered text or accessible label may.
+            for node in nodes {
+                for field in ["text", "full_text", "label", "description"] {
+                    if let Some(s) = node[field].as_str() {
+                        assert!(!s.split_whitespace().any(|word| uuid::Uuid::parse_str(word).is_ok()), "{field}: {s}");
+                    }
+                }
+            }
+            for name in [expected, "Your Arc"] {
+                assert!(ui.find_label(name).is_some(), "missing chip {name}");
+                assert!(nodes.iter().any(|n| n["text"] == name));
+                assert!(nodes.iter().any(|n| n["text"].as_str().is_some_and(|s| s.starts_with(&format!("{name} · ")))));
+            }
+        };
+        draw("Consulting");
+        BROWSER.with_borrow_mut(|browser| browser.profiles[0].name = "Design".into());
+        draw("Design");
+        BROWSER.with_borrow_mut(|browser| { browser.profiles.remove(0); });
+        draw("Profile");
+    }
 
     #[test]
     fn overview_prepares_unbound_spaces_once_per_visit() {
@@ -161,7 +214,8 @@ mod tests {
         frame.sidebar.set_library_section(LibrarySection::Spaces);
         let mut model = frame.spaces_overview.projection(true).unwrap();
         let home = model.columns[1].id;
-        model.columns[1].profile = "Profile 1".into();
+        model.columns[1].profile_key = CLIENT.into();
+        model.columns[1].profile_name = "Consulting".into();
         let host = Host::new(state.clone(), HostBridge::for_window(state.clone()));
         let panel = host.clone();
         let mut ui = Ui::new(model.stage, move |cx| element(cx, &model, &panel, 1100., 780.));
@@ -185,7 +239,7 @@ mod tests {
             let [RootRequest::Overview(OverviewEvent::MoveTab { source, row, space, profile, .. })] = &requests[..] else {
                 panic!("unexpected drop for {name}: {requests:?}");
             };
-            assert_eq!((*source, *space, profile.as_str()), (test_frame::SPACE, home, "Profile 1"));
+            assert_eq!((*source, *space, profile.as_str()), (test_frame::SPACE, home, CLIENT));
             assert_eq!(matches!(row, TabMenuTarget::Saved { .. }), saved);
             // This fixture has no host response. Let the landing time out
             // and restore the source before pressing it again.

@@ -103,7 +103,8 @@ pub(crate) struct OverviewColumnProjection {
     pub name: String,
     /// The space's stored icon: an emoji or `phosphor:<name>`.
     pub icon: Option<String>,
-    pub profile: String,
+    pub profile_key: String,
+    pub profile_name: String,
     pub current: bool,
     pub theme: secant::theme::ThemeSpec,
     /// Favourites and saved rows (the first `saved_count`), then open tabs.
@@ -154,7 +155,10 @@ impl SpacesOverviewState {
                     id: column.space.id,
                     name: column.space.name.clone(),
                     icon,
-                    profile: column.space.profile_id.clone(),
+                    profile_name: crate::state::BROWSER.with_borrow(|browser| {
+                        super::space_ftux::profile_display_name(&browser.profiles, &column.space.profile_id)
+                    }),
+                    profile_key: column.space.profile_id,
                     current: column.current,
                     theme: super::secant_overlay::theme_spec(&opaque(&column.space.theme)),
                     saved_count: column.saved_count,

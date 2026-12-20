@@ -69,13 +69,14 @@ pub(crate) struct SpaceDraft {
     pub theme: crate::theme::SpaceTheme,
 }
 
-/// The name the draft's profile picker shows: the catalog's current name,
-/// or the key if the profile has left the catalog.
-pub(crate) fn draft_profile_name(profiles: &[crate::state::ProfileOption], key: &str) -> String {
+/// Spaces and profiles arrive separately. While a binding has no catalog
+/// entry, keep its identity for commands and use a neutral label for display.
+pub(crate) fn profile_display_name(profiles: &[crate::state::ProfileOption], key: &str) -> String {
     profiles
         .iter()
         .find(|profile| profile.key == key)
-        .map_or_else(|| key.to_string(), |profile| profile.name.clone())
+        .filter(|profile| !profile.name.trim().is_empty())
+        .map_or_else(|| "Profile".into(), |profile| profile.name.clone())
 }
 
 #[derive(Clone, Debug)]
@@ -970,7 +971,7 @@ impl BrowserFrame {
             generation,
             name: draft.name.clone(),
             icon: draft.icon.clone(),
-            profile: draft_profile_name(&profiles, &draft.profile_key),
+            profile: profile_display_name(&profiles, &draft.profile_key),
             profiles: profiles
                 .iter()
                 .map(|profile| (profile.key.clone(), profile.name.clone(), profile.key == draft.profile_key))
@@ -1042,8 +1043,8 @@ mod tests {
             key: "Default".into(),
             name: "Work".into(),
         }];
-        assert_eq!(draft_profile_name(&renamed, &draft.profile_key), "Work");
-        assert_eq!(draft_profile_name(&[], &draft.profile_key), "Default");
+        assert_eq!(profile_display_name(&renamed, &draft.profile_key), "Work");
+        assert_eq!(profile_display_name(&[], &draft.profile_key), "Profile");
     }
 
     #[test]

@@ -329,12 +329,7 @@ impl SettingsModel {
                 .spaces
                 .iter()
                 .map(|sp| {
-                    let profile_name = browser
-                        .profiles
-                        .iter()
-                        .find(|p| p.key == sp.profile_id)
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| sp.profile_id.clone());
+                    let profile_name = super::space_ftux::profile_display_name(&browser.profiles, &sp.profile_id);
                     let tab_count = state.tabs.iter().filter(|t| t.space_id == sp.id).count();
                     SettingsSpace {
                         id: sp.id,
