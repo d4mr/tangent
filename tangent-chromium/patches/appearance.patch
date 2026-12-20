@@ -120,7 +120,7 @@ index 28e0843..6615325 100644
  - (TabMenuBridge*)tabMenuBridge;
  
 diff --git a/chrome/browser/app_controller_mac.mm b/chrome/browser/app_controller_mac.mm
-index 448c4bb..b7ba44e 100644
+index 448c4bb..3567ddb 100644
 --- a/chrome/browser/app_controller_mac.mm
 +++ b/chrome/browser/app_controller_mac.mm
 @@ -10,6 +10,7 @@
@@ -683,7 +683,7 @@ index 448c4bb..b7ba44e 100644
 +    NavigateParams params(profile, tab.url, ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
 +    if (external && !external->viewport_id.empty()) {
 +      params.browser = external->ResolveWindow(profile);
-+      if (!params.browser) {
++      if (!params.browser && !external->space_id.empty()) {
 +        LOG(WARNING) << "External link destination changed during delivery";
 +        return;
 +      }

@@ -413,11 +413,20 @@ bool IsNeverATabTarget(const BrowserWindowInterface* browser) {
 }
 
 ExternalLinkTarget ExternalLinkTarget::MostRecent() {
+  ExternalLinkTarget starting;
   for (const auto& context :
        DisplayContextRegistry::GetInstance()->AllByFocusRecency()) {
     Browser* window = context.viewport_browser.get();
     if (!window || IsCloseCommitted(window) ||
-        IsEphemeralViewportBrowser(window) || context.space_id.empty()) {
+        IsEphemeralViewportBrowser(window)) {
+      continue;
+    }
+    if (context.space_id.empty()) {
+      // The welcome panel can already be up before the first commitment.
+      // This shell is only a candidate for the normal startup fallback.
+      if (starting.viewport_id.empty()) {
+        starting.viewport_id = context.viewport_id;
+      }
       continue;
     }
     // A committed Landing can have no host (and hence no loaded Profile).
@@ -427,7 +436,7 @@ ExternalLinkTarget ExternalLinkTarget::MostRecent() {
       return {key->basename().path(), context.viewport_id, context.space_id};
     }
   }
-  return {};
+  return starting;
 }
 
 BrowserWindowInterface* ExternalLinkTarget::ResolveWindow(
@@ -439,10 +448,16 @@ BrowserWindowInterface* ExternalLinkTarget::ResolveWindow(
   }
   const auto context =
       DisplayContextRegistry::GetInstance()->ForViewport(window);
-  return context.space_id == space_id &&
-                 ProfileOwnsRuntimeKey(profile, context.profile_key)
-             ? window
-             : nullptr;
+  if (space_id.empty() && context.space_id.empty()) {
+    // Navigate takes the initiating profile from a named Browser. Reuse
+    // this shell only if that preserves the startup profile decision.
+    return window->GetProfile() == profile ? window : nullptr;
+  }
+  if ((!space_id.empty() && context.space_id != space_id) ||
+      !ProfileOwnsRuntimeKey(profile, context.profile_key)) {
+    return nullptr;
+  }
+  return window;
 }
 
 BrowserWindowInterface* WindowShowingProfile(Profile* profile,

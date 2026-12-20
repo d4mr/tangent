@@ -211,7 +211,8 @@ IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, LinkWaitsBehindWelcome) {
   ASSERT_EQ(VisibleWelcomes(), 1);
   const auto id = TangentBrowserView::ForBrowser(browser())->viewport_id();
   auto* service = TangentWorkspaceService::GetInstance();
-  const auto space = service->CommittedSpaceId(id);
+  // Startup selection may still be pending while the panel is visible.
+  const auto space = service->InitialSpaceId();
   ASSERT_FALSE(space.empty());
   const GURL url = embedded_test_server()->GetURL("/title1.html");
   [AppController.sharedController application:NSApp
