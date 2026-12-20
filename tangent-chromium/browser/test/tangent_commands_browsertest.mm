@@ -1017,6 +1017,85 @@ content::WebContents *TabShowing(Browser *host, const GURL &url) {
   return nullptr;
 }
 
+class TangentExternalLinkTest : public TangentWorkspacePresentationTest {
+ protected:
+  void CheckDestination(Profile* recent_profile) {
+    ASSERT_TRUE(recent_profile);
+    ASSERT_TRUE(embedded_test_server()->Start());
+    const GURL url = embedded_test_server()->GetURL("/title1.html");
+    const auto older_space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    const auto recent_space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    auto* older = AddBoundSpace(older_space);
+    auto* recent = AddBoundSpaceForProfile(recent_space, recent_profile);
+    ASSERT_TRUE(older);
+    ASSERT_TRUE(recent);
+    const auto original = AddTab(older, true);
+    SelectSpace(older_space);
+    SelectTab(original);
+    auto* other_page = service_->DisplayedContents(view_->viewport_id());
+    ASSERT_TRUE(other_page);
+    auto* second = AddViewport();
+    base::test::TestFuture<SelectionOutcome> selected;
+    service_->SelectSpace(second->viewport_id(), recent_space,
+                          selected.GetCallback());
+    ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+
+    // The other app now has focus. Both shells belong to the older profile,
+    // which AppController remembers even when the recent space has changed.
+    for (auto* window : {view_.get(), second}) {
+      base::test::TestFuture<Status> focused;
+      service_->SetFocusedViewport(window->viewport_id(), focused.GetCallback());
+      ASSERT_EQ(focused.Get(), Status::kOk);
+      base::test::TestFuture<Status> cleared;
+      service_->ClearFocusedViewport(window->viewport_id(), cleared.GetCallback());
+      ASSERT_EQ(cleared.Get(), Status::kOk);
+    }
+    [AppController.sharedController setLastProfileForTesting:browser()->GetProfile()];
+    ASSERT_EQ(AppController.sharedController.lastProfileIfLoaded,
+              older->GetProfile());
+    ASSERT_EQ(DisplayContextRegistry::GetInstance()
+                  ->AllByFocusRecency().front().viewport_id,
+              second->viewport_id());
+    const auto windows = GetAllBrowserWindowInterfaces().size();
+    const int older_tabs = older->tab_strip_model()->count();
+    const int recent_tabs = recent->tab_strip_model()->count();
+    const int first_shell = browser()->tab_strip_model()->count();
+    const int second_shell = second->browser()->GetTabStripModel()->count();
+
+    [AppController.sharedController application:NSApp
+                                       openURLs:@[ net::NSURLWithGURL(url) ]];
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      for (auto* window : {view_.get(), second}) {
+        auto* page = service_->DisplayedContents(window->viewport_id());
+        if (page && page->GetVisibleURL() == url) {
+          return true;
+        }
+      }
+      return GetAllBrowserWindowInterfaces().size() > windows;
+    }));
+    EXPECT_EQ(older->tab_strip_model()->count(), older_tabs);
+    EXPECT_EQ(recent->tab_strip_model()->count(), recent_tabs + 1);
+    EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()), other_page);
+    EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), older_space);
+    EXPECT_EQ(service_->CommittedSpaceId(second->viewport_id()), recent_space);
+    EXPECT_EQ(browser()->tab_strip_model()->count(), first_shell);
+    EXPECT_EQ(second->browser()->GetTabStripModel()->count(), second_shell);
+    EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), windows);
+    auto* opened = TabShowing(recent, url);
+    ASSERT_TRUE(opened);
+    EXPECT_EQ(service_->DisplayedContents(second->viewport_id()), opened);
+    ExpectSystemInvariants();
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentExternalLinkTest, RecentSpaceAcrossProfiles) {
+  CheckDestination(CreateProfile(u"Recent window"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentExternalLinkTest, RecentSpaceWithinProfile) {
+  CheckDestination(browser()->GetProfile());
+}
+
 // A profile no window shows: a new window opens on the profile's last-used
 // space, not its first, and displays the open. The space's host outlives the
 // windows that showed it, so the tab is in it when Navigate() returns, as CDP
