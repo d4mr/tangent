@@ -3061,11 +3061,43 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_CookieEvents) {
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
   ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+  Browser* school = a() ? AddBoundSpace(kSchool) : nullptr;
+  ASSERT_TRUE(Until([&] { return Space(kSchool).has_value(); }));
+  // Let the catalog upload settle. An unrelated urgent write would
+  // otherwise mask the delivery time of a tab opened in an idle space.
+  Pause(base::Seconds(4));
+  Meet("ready for tab");
   if (a()) {
-    Browser* host = AddBoundSpace(kSchool);
-    ASSERT_TRUE(host);
+    ASSERT_TRUE(school);
+    const auto start = base::TimeTicks::Now().since_origin().InMicroseconds();
+    AddTab(school, true);
+    ASSERT_TRUE(content::NavigateToURL(
+        school->tab_strip_model()->GetActiveWebContents(),
+        embedded_https_test_server().GetURL("a.test", "/home")));
+    Write("opened.a", base::NumberToString(start));
+  } else {
+    ASSERT_TRUE(Until([&] {
+      NSArray* devices = ListDevices();
+      Close();
+      for (NSDictionary* device in devices) {
+        for (NSDictionary* row in device[@"tabs"]) {
+          if ([row[@"url"] hasSuffix:@"/home"])
+            return true;
+        }
+      }
+      return false;
+    }, 330));
+    const auto end = base::TimeTicks::Now().since_origin();
+    int64_t start;
+    ASSERT_TRUE(base::StringToInt64(Theirs("opened").value_or(""), &start));
+    printf("SYNC b received open tab in %.3f s\n",
+           (end - base::Microseconds(start)).InSecondsF());
+  }
+  Meet("tab delivered");
+  if (a()) {
+    Browser* host = school;
     auto* strip = host->tab_strip_model();
-    for (const auto* path : {"/home", "/login"}) {
+    for (const auto* path : {"/login"}) {
       AddTab(host, true);
       ASSERT_TRUE(content::NavigateToURL(
           strip->GetActiveWebContents(),
