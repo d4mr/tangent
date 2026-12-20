@@ -29,6 +29,7 @@ source_set("browser_tests") {
     "tangent_browser_test_base.h",
     "tangent_chrome_accessibility_browsertest.mm",
     "tangent_update_card_browsertest.mm",
+    "tangent_remote_tabs_browsertest.mm",
     "tangent_discard_identity_browsertest.mm",
     "tangent_downloads_browsertest.mm",
     "tangent_frame_clock_browsertest.mm",

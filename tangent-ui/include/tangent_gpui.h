@@ -1562,6 +1562,9 @@ const void* tangent_gpui_observed_api(void);
 /* Read the current chrome tree at a window-local point, without sending input. */
 bool tangent_gpui_window_points_at_control(void* window, double x, double y);
 
+/* Main thread, complete account projection. Null clears it on disconnect. */
+void tangent_gpui_set_remote_tabs(const uint8_t* data, size_t length);
+
 /* Every entry point above, by name without the tangent_gpui_ prefix. The
  * host builds its function table and its required-symbol list from this one
  * list, so a declaration the host does not load cannot exist
@@ -1684,7 +1687,8 @@ bool tangent_gpui_window_points_at_control(void* window, double x, double y);
   X(window_set_back_history) \
   X(window_set_saved_data) \
   X(observed_api) \
-  X(window_points_at_control)
+  X(window_points_at_control) \
+  X(set_remote_tabs)
 
 #ifdef __cplusplus
 }

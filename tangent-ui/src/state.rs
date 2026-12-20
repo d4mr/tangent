@@ -4280,7 +4280,7 @@ const PREF_SIDEBAR_URL_BAR: &str = "TangentSidebarUrlBar";
 const PREF_FAVORITES_HINT_DISMISSED: &str = "TangentFavoritesHintDismissed";
 
 #[cfg(all(target_os = "macos", not(test)))]
-mod ui_prefs {
+pub(crate) mod ui_prefs {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     use objc2_foundation::NSString;
@@ -4310,7 +4310,7 @@ mod ui_prefs {
 }
 
 #[cfg(not(all(target_os = "macos", not(test))))]
-mod ui_prefs {
+pub(crate) mod ui_prefs {
     pub(crate) fn read_bool(_key: &str) -> bool {
         false
     }

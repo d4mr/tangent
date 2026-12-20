@@ -11,6 +11,8 @@
 
 #import <Security/Security.h>
 
+#include "tangent/browser/test/chrome_control_test.h"
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -134,7 +136,11 @@ std::unique_ptr<net::test_server::HttpResponse> Site(
   auto response = std::make_unique<net::test_server::BasicHttpResponse>();
   response->set_content_type("text/html");
   const std::string path(request.GetURL().path());
-  if (path == "/login") {
+  if (path == "/notes") {
+    response->set_content("<title>Field notes</title><p>Notes</p>");
+  } else if (path == "/map") {
+    response->set_content("<title>Trail map</title><p>Map</p>");
+  } else if (path == "/login") {
     response->set_content(
         "<form method=post action=/in><input name=user autocomplete=username>"
         "<input name=secret type=password><button>Sign in</button></form>");
@@ -3063,8 +3069,20 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
   ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
   Browser* school = a() ? AddBoundSpace(kSchool) : nullptr;
   ASSERT_TRUE(Until([&] { return Space(kSchool).has_value(); }));
-  // Let the catalog upload settle. An unrelated urgent write would
-  // otherwise mask the delivery time of a tab opened in an idle space.
+  using control_test::Find;
+  NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  NSString* header = nil;
+  if (!a()) {
+    SelectSpace(kSchool);
+    for (NSDictionary* device in ListDevices()) {
+      if (![device[@"current"] boolValue])
+        header = [NSString stringWithFormat:@"On %@ · 1 tab", device[@"name"]];
+    }
+    Close();
+    ASSERT_TRUE(header);
+    ASSERT_FALSE(Find(window, header));
+  }
+  // An unrelated urgent write must not mask the time of an isolated open.
   Pause(base::Seconds(4));
   Meet("ready for tab");
   if (a()) {
@@ -3073,32 +3091,42 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
     AddTab(school, true);
     ASSERT_TRUE(content::NavigateToURL(
         school->tab_strip_model()->GetActiveWebContents(),
-        embedded_https_test_server().GetURL("a.test", "/home")));
+        embedded_https_test_server().GetURL("a.test", "/notes")));
     Write("opened.a", base::NumberToString(start));
   } else {
-    ASSERT_TRUE(Until([&] {
-      NSArray* devices = ListDevices();
-      Close();
-      for (NSDictionary* device in devices) {
-        for (NSDictionary* row in device[@"tabs"]) {
-          if ([row[@"url"] hasSuffix:@"/home"])
-            return true;
-        }
-      }
-      return false;
-    }, 330));
+    ASSERT_TRUE(Until([&] { return Find(window, header) != nil; }, 10));
     const auto end = base::TimeTicks::Now().since_origin();
     int64_t start;
     ASSERT_TRUE(base::StringToInt64(Theirs("opened").value_or(""), &start));
-    printf("SYNC b received open tab in %.3f s\n",
-           (end - base::Microseconds(start)).InSecondsF());
+    const auto elapsed = end - base::Microseconds(start);
+    printf("SYNC b received sidebar group in %.3f s\n", elapsed.InSecondsF());
+    EXPECT_LE(elapsed, base::Seconds(5));
+    control_test::ChromeControl controls(view_, nil);
+    ASSERT_TRUE(controls.TabTo(header, nil));
+    controls.Key(ui::VKEY_RETURN);
+    ASSERT_TRUE(Until([&] { return Find(window, @"Open Field notes here") != nil; }, 5));
   }
   Meet("tab delivered");
   if (a()) {
-    Browser* host = school;
-    auto* strip = host->tab_strip_model();
-    for (const auto* path : {"/login"}) {
-      AddTab(host, true);
+    ASSERT_TRUE(content::NavigateToURL(
+        school->tab_strip_model()->GetActiveWebContents(),
+        embedded_https_test_server().GetURL("a.test", "/map")));
+  } else {
+    ASSERT_TRUE(Until([&] { return Find(window, @"Open Trail map here") != nil; }, 5));
+    EXPECT_FALSE(Find(window, @"Open Field notes here"));
+  }
+  Meet("navigation delivered");
+  if (a()) {
+    school->tab_strip_model()->CloseWebContentsAt(0, TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+  } else {
+    ASSERT_TRUE(Until([&] { return !Find(window, header); }, 5));
+    EXPECT_FALSE(Find(window, @"Open Trail map here"));
+  }
+  Meet("close delivered");
+  if (a()) {
+    auto* strip = school->tab_strip_model();
+    for (const auto* path : {"/home", "/login"}) {
+      AddTab(school, true);
       ASSERT_TRUE(content::NavigateToURL(
           strip->GetActiveWebContents(),
           embedded_https_test_server().GetURL("a.test", path)));
@@ -3131,7 +3159,21 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
       return false;
     }, 20)) << first;
   }
+  if (!a()) {
+    ASSERT_TRUE(Until([&] { return Find(window, @"Open Read together here") != nil; }, 5));
+    EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FOCUS_NEXT_PANE));
+  }
   Meet("read split");
+  if (a()) {
+    Open();
+    Click(@"Sign out of this Mac");
+    Click(@"Keep data on this Mac");
+    ASSERT_TRUE(Until([&] { return SheetText().find("Signed out.") != std::string::npos; }));
+    Close();
+  } else {
+    EXPECT_TRUE(Until([&] { return !Find(window, @"Open Read together here"); }, 10));
+  }
+  Meet("device removed");
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_BookmarkMove) {

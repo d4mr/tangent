@@ -695,8 +695,9 @@ describe("the socket", { concurrency: true }, () => {
     const [mac, mobile] = [await openSocket(account), await openSocket(account, phone)];
     ok(await account.as(account.device, "POST", "/v1/devices/sign-out", { devices: [phone.id], proofs: { password: account.password.login } }));
     assert.equal(await mobile.closed(), 4001);
+    assert.equal((await mac.received(1))[0], "devices");
     mac.socket.send("ping");
-    assert.equal((await mac.received(1))[0], "pong");
+    assert.equal((await mac.received(2))[1], "pong");
     ok(await client.post("/v1/devices/sign-out", { email: account.email, devices: "all", proofs: { code: await client.code(account.email, "account") } }));
     assert.equal(await mac.closed(), 4001);
   });

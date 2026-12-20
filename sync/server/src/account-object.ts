@@ -46,7 +46,7 @@ export class AccountObject extends SyncObject {
 
   async change(...named: Named<Changes>): Promise<Reply> {
     const { letter, ...reply } = this.#run(() => this.#call(named));
-    await this.#catchUp();
+    await this.#catchUp(reply.status === 200 && (named[0] === "signOut" || named[0] === "signIn"));
     return letter ? this.afterSending(letter, reply) : reply;
   }
 
@@ -183,12 +183,13 @@ export class AccountObject extends SyncObject {
     return this.env.ADDRESSES.get(this.env.ADDRESSES.idFromName(this.secrets.addressName(email)));
   }
 
-  async #catchUp(): Promise<void> {
+  async #catchUp(devicesChanged = false): Promise<void> {
     const live = this.transaction(() => this.#rules.live(this.now()));
     for (const socket of this.ctx.getWebSockets()) {
       const { device, store } = socket.deserializeAttachment() as Socket;
       if (!live?.devices.has(device)) socket.close(SIGNED_OUT, "signed_out");
       else if (store !== live.store) socket.close(STORE_CHANGED, "store_changed");
+      else if (devicesChanged && socket.readyState === WebSocket.OPEN) socket.send("devices");
     }
     const due = Math.min(this.#rules.due(this.now()) ?? Infinity, this.#backups.due(this.now()) ?? Infinity);
     if (due < Infinity) await this.wakeBy(due);

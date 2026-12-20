@@ -43,8 +43,17 @@ pub fn name(computer: &str) -> String {
     }
 }
 
-// Read the current account records when the person opens Devices.
-pub fn list(engine: &mut Engine, mut devices: Vec<Value>) -> Result<Value, Error> {
+// Both the sheet and the sidebar read the same account records. Only the
+// sidebar needs joined local bindings. The sheet can list an unloaded space.
+pub fn list(engine: &mut Engine, mut devices: Vec<Value>, sidebar: bool) -> Result<Value, Error> {
+    let mut groups = Vec::new();
+    let places = if sidebar {
+        let device = engine.session().device.id.text();
+        let bridge = tangent_sync_chromium::Bridge::open(engine, &device, &tangent_sync_chromium::build())?;
+        bridge.tab_spaces(engine)?
+    } else {
+        Vec::new()
+    };
     for profile in engine.list("profile", "")? {
         let home = &profile.key.name;
         let records = engine.list("tabs", home)?;
@@ -63,12 +72,27 @@ pub fn list(engine: &mut Engine, mut devices: Vec<Value>) -> Result<Value, Error
                 continue;
             };
             let Some(value) = record.value else { continue };
-            append_pages(&value, &space["title"], device["tabs"].as_array_mut().unwrap());
+            if !sidebar {
+                append_pages(&value, &space["title"], device["tabs"].as_array_mut().unwrap());
+                continue;
+            }
+            let Some([_, local, profile]) = places.iter().find(|p| p[0] == record.key.part(1)) else { continue };
+            if profile.is_empty() { continue; }
+            let mut pages = Vec::new();
+            append_pages(&value, &Value::Null, &mut pages);
+            if !pages.is_empty() {
+                groups.push(json!({"device":device["id"], "name":device["name"],
+                    "space":local, "profile":profile, "pages":pages}));
+            }
         }
         engine.applied(&engine.arrived(&["tabs"], home)?)?;
     }
     engine.applied(&engine.arrived(&["device"], "")?)?;
-    Ok(json!({"devices":devices}))
+    if sidebar {
+        Ok(json!({"groups":groups}))
+    } else {
+        Ok(json!({"devices":devices}))
+    }
 }
 
 // The device list opens one URL at a time. Keep both members of a split in
@@ -81,7 +105,11 @@ fn append_pages(value: &Value, space: &Value, pages: &mut Vec<Value>) {
                 continue;
             };
             let title = page["label"].as_str().filter(|s| !s.is_empty()).or_else(|| page["title"].as_str());
-            pages.push(json!({"space":space,"title":title,"url":url}));
+            let mut row = json!({"space":space,"title":title.unwrap_or(""),"url":url});
+            if let Some(icon) = page["favicon"].as_str().filter(|s| s.len() <= 5462) {
+                row["favicon"] = json!(icon);
+            }
+            pages.push(row);
         }
     }
 }

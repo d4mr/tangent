@@ -1610,6 +1610,12 @@ impl Bridge {
         Ok(())
     }
 
+    /// Resolve account records back to this browser's profile and space.
+    /// Suppress rows during a move until both bindings agree.
+    pub fn tab_spaces(&self, engine: &Engine) -> Result<Vec<[String; 3]>, Error> {
+        Ok(self.places(engine)?.unwrap_or_default())
+    }
+
     /// The account's ID of a profile or space. What belongs to no profile belongs to `""` there, too.
     pub fn shared(&self, engine: &Engine, part: &str, local: &str) -> Result<Option<String>, Error> {
         if local.is_empty() {

@@ -102,6 +102,7 @@ pub(crate) struct SidebarModel {
     /// Empty in a sealed (Incognito) window, which has no durable rows.
     pub saved: Vec<SavedEntry>,
     pub today: Vec<Entry>,
+    pub other_macs: Vec<super::secant_sidebar::other_macs::Group>,
     /// The displayed tab order Cmd+1..9 address (`visible_tabs`).
     pub order: Vec<EntryId>,
 }
@@ -245,7 +246,8 @@ impl SidebarModel {
         };
         let today = state.today_tabs(space).map(|tab| live(&tab.key)).collect();
         let order = state.visible_tabs(space);
-        Self { presence, spaces, space: Some(space), favorites, saved: saved_rows, today, order }
+        let other_macs = super::secant_sidebar::other_macs::capture(state, space);
+        Self { presence, spaces, space: Some(space), favorites, saved: saved_rows, today, order, other_macs }
     }
 
     /// One line per fact, for logs and diffs: what changed between two

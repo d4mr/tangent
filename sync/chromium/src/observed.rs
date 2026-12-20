@@ -193,12 +193,12 @@ extern "C" fn active(channel: &Channel) -> bool { channel.port.is_open() }
 unsafe extern "C" fn release(channel: *mut Channel) { drop(unsafe { Box::from_raw(channel) }); }
 
 // A tab report is replaceable and has no incoming stream. Submit the whole
-// turn with Live's ordinary pacing and report a missing mapping separately
+// turn with Live's one-second burst window and report a missing mapping separately
 // from a write failure. The workspace sends the latest list again on join.
 unsafe extern "C" fn tabs(port: &Port, data: *const u8, size: usize, sink: Sink) -> bool {
     let Ok(mut request) = serde_json::from_slice::<Value>(unsafe { std::slice::from_raw_parts(data, size) }) else { return false };
     let gate = port.clone();
-    port.with(When::Soon, move |engine| {
+    port.with(When::AtOnce, move |engine| {
         if !gate.is_open() && !gate.draining() { return; }
         let mut run = || -> Result<bool, Error> {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Error::Broken("clock"))?.as_millis() as i64;

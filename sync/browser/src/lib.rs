@@ -18,6 +18,8 @@ use tangent_sync::{Account, Choice, Device, Engine, Error, Live, Proofs, Questio
 
 pub use tangent_sync_chromium::connection::API as CONNECTION_API;
 pub use tangent_sync_chromium::observed::API as OBSERVED_API;
+pub use tangent_sync::wire::Blob as TabIcon;
+pub use tangent_sync_chromium::tabs::shareable as shareable_tab;
 
 pub const SERVICE: &str = "https://sync.tangent.place";
 /// For tests, in builds that aren't released: a server on this computer, and
@@ -34,6 +36,7 @@ struct Running {
     live: Live,
     review: Option<(String, Question)>,
     past: account::Past,
+    roster: Option<Vec<Value>>,
 }
 
 fn field<'a>(input: &'a Value, key: &str) -> Result<&'a str, Error> {
@@ -239,16 +242,25 @@ impl Browser {
                 let count = running.live.waiting(patience)?;
                 Ok(json!({"count":count}))
             }
-            "devices" => {
-                let running = self.running.as_ref().ok_or(Error::SignedOut)?;
+            "devices" | "sidebar-tabs" => {
+                use std::sync::atomic::Ordering;
+                let sidebar = op == "sidebar-tabs";
+                let running = self.running.as_mut().ok_or(Error::SignedOut)?;
                 let session = session()?;
-                let devices=account.info(&session)?.devices.into_iter().map(|d|json!({
-                    "id":d.id.text(),"name":d.name,"current":d.id==session.device.id,"tabs":[],
-                    "since":d.established_at-devices::ESTABLISHED
-                })).collect();
+                // Membership is an account fact. A stale tabs record alone
+                // cannot put a signed-out Mac back in the sidebar.
+                let dirty = running.network.roster_dirty.swap(false, Ordering::AcqRel);
+                if !sidebar || dirty || running.roster.is_none() {
+                    running.roster = None;
+                    running.roster = Some(account.info(&session)?.devices.into_iter().map(|d|json!({
+                        "id":d.id.text(),"name":d.name,"current":d.id==session.device.id,"tabs":[],
+                        "since":d.established_at-devices::ESTABLISHED
+                    })).collect());
+                }
+                let devices = running.roster.clone().unwrap_or_default();
                 let (send, recv) = mpsc::sync_channel(1);
                 running.live.with(When::AtOnce, move |engine| {
-                    let _ = send.send(devices::list(engine, devices));
+                    let _ = send.send(devices::list(engine, devices, sidebar));
                 });
                 recv.recv_timeout(Duration::from_secs(25))
                     .map_err(|_| Error::Later(None))?
@@ -315,6 +327,7 @@ impl Browser {
                     live,
                     review: None,
                     past: account::Past::default(),
+                    roster: None,
                 });
                 Ok(json!({"cacheGuid":cache_guid}))
             }
