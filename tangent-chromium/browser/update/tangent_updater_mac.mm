@@ -112,10 +112,10 @@ void PublishNotice() {
   id<TangentSPUUpdater> _updater;
   Class _updaterClass;
   tu::Phase _phase;
-  BOOL _restartRequested;
-  void (^_retryQuit)(void);
+  // One live Sparkle action for _release, either Install or retry quit.
+  // Consume it before publishing so a second window cannot invoke it twice.
+  void (^_restartAction)(void);
   NSString* _lastResult;
-  NSString* _foundVersion;
   NSDictionary* _release;
   NSDictionary* _installed;
   NSString* _dismissedBuild;
@@ -182,7 +182,9 @@ void PublishNotice() {
                                          _phase == tu::Phase::kUpToDate);
   const bool downloading = _phase == tu::Phase::kDownloading;
   const bool offer = _phase == tu::Phase::kAvailable || downloading ||
-                     _phase == tu::Phase::kPreparing || tu::OffersRestart(_phase);
+                     _phase == tu::Phase::kPreparing ||
+                     tu::HasStagedSession(_phase) ||
+                     _phase == tu::Phase::kRestartFailed;
   NSDictionary* item = installed ? _installed : (offer ? _release : nil);
   return {installed ? "installed" : tu::PhaseName(_phase),
           base::SysNSStringToUTF8(item[@"build"] ?: @""),
@@ -205,7 +207,7 @@ void PublishNotice() {
       [self tangentToggleAutoDownload:nil];
     }
   } else if (action == "dismiss") {
-    _dismissedBuild = _foundVersion;
+    _dismissedBuild = _release[@"build"];
     PublishNotice();
   } else {
     // The same validation and Sparkle session as the application menu.
@@ -215,6 +217,9 @@ void PublishNotice() {
 
 - (void)setPhase:(tu::Phase)phase result:(NSString*)result {
   _phase = phase;
+  if (!tu::OffersRestart(phase) && phase != tu::Phase::kWaitingForQuit) {
+    _restartAction = nil;
+  }
   if (tu::OffersRestart(phase) && _release) {
     // Remember the staged target. The next launch must match it exactly.
     [NSUserDefaults.standardUserDefaults setObject:_release forKey:kStagedNotice];
@@ -297,16 +302,19 @@ void PublishNotice() {
   if (!_actionItem) {
     return;
   }
-  _actionItem.title = tu::OffersRestart(_phase) ? @"Restart to Update"
-                                                 : @"Check for Updates…";
+  if (_phase == tu::Phase::kWaitingForQuit) {
+    _actionItem.title = @"Retry Quit to Update";
+  } else {
+    _actionItem.title = tu::HasStagedSession(_phase) ? @"Restart to Update"
+                                                       : @"Check for Updates…";
+  }
   _statusItem.title = [self statusText];
 }
 
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
   if (item == _actionItem) {
     [self refreshMenu];
-    return (tu::OffersRestart(_phase) && (_retryQuit || _updater.canCheckForUpdates)) ||
-           tu::OffersCheck(_phase, _updater.canCheckForUpdates);
+    return _restartAction || tu::OffersCheck(_phase, _updater.canCheckForUpdates);
   }
   if (item == _autoCheckItem) {
     item.state = _updater.automaticallyChecksForUpdates
@@ -324,25 +332,22 @@ void PublishNotice() {
 }
 
 - (void)tangentUpdateAction:(id)sender {
-  if (tu::OffersRestart(_phase)) {
-    if (_retryQuit) {
-      // Sparkle still owns this install. Reuse its retry instead of starting
-      // a second update cycle while the first is waiting for application exit.
-      void (^retry)(void) = _retryQuit;
-      retry();
-      return;
+  if (_restartAction) {
+    void (^action)(void) = _restartAction;
+    if (_phase == tu::Phase::kWaitingForQuit) {
+      // AppInstaller retries the quit event without another stage 2 callback.
+      [self setPhase:tu::Phase::kQuitRequested
+              result:@"Quit requested again. Quit Tangent to finish updating."];
+    } else {
+      [self setPhase:tu::Phase::kRestarting result:@"Restarting to update"];
     }
-    if (!_updater.canCheckForUpdates) {
-      return;
-    }
-    // Resume the staged session; showUpdateFound... (stage Installing) then
-    // answers Install, and Sparkle asks AppKit to terminate. Chromium's quit
-    // flow may cancel; showInstallingUpdate... reports that below.
-    _restartRequested = YES;
-    [self setPhase:tu::Phase::kRestarting result:@"Restarting to update"];
-    [_updater checkForUpdates];
+    action();
     return;
   }
+  [self checkForUpdateIfAllowed];
+}
+
+- (void)checkForUpdateIfAllowed {
   if (tu::OffersCheck(_phase, _updater.canCheckForUpdates)) {
     if (_phase == tu::Phase::kAvailable) {
       // A download resumes the offer by rechecking its appcast. Keep the
@@ -376,7 +381,7 @@ void PublishNotice() {
 }
 
 - (void)showUserInitiatedUpdateCheckWithCancellation:(void (^)(void))cancellation {
-  if (_phase != tu::Phase::kDownloading && !_restartRequested) {
+  if (_phase != tu::Phase::kDownloading) {
     [self setPhase:tu::Phase::kChecking result:@"Checking…"];
   }
 }
@@ -384,35 +389,42 @@ void PublishNotice() {
 - (void)showUpdateFoundWithAppcastItem:(id<TangentSUAppcastItem>)item
                                  state:(id<TangentSPUUserUpdateState>)state
                                  reply:(void (^)(NSInteger))reply {
-  if (_restartRequested && ![_foundVersion isEqualToString:item.versionString]) {
-    _restartRequested = NO;
-  }
-  _foundVersion = [item.versionString copy];
+  NSString* build = [item.versionString copy] ?: @"";
   _release = @{
-    @"build" : _foundVersion ?: @"",
-    @"version" : item.displayVersionString ?: _foundVersion ?: @"",
+    @"build" : build,
+    @"version" : item.displayVersionString ?: build,
   };
   tu::FoundStage stage = static_cast<tu::FoundStage>(state.stage);
-  tu::Choice choice =
-      tu::ChoiceForFoundUpdate(stage, state.userInitiated, _restartRequested);
-  if (choice == tu::Choice::kInstall) {
-    if (stage != tu::FoundStage::kInstalling) {
+  switch (tu::ActionForFoundUpdate(stage, state.userInitiated)) {
+    case tu::FoundAction::kOfferRestart:
+      [self offerRestartWithReply:reply];
+      return;
+    case tu::FoundAction::kDownload:
       _receivedLength = _expectedLength = 0;
       if (stage == tu::FoundStage::kDownloaded) {
         [self setPhase:tu::Phase::kPreparing result:@"Preparing update…"];
       } else {
         [self setPhase:tu::Phase::kDownloading result:@"Downloading update…"];
       }
-    }
-  } else if (stage == tu::FoundStage::kInstalling) {
-    [self setPhase:tu::Phase::kReadyOnQuit
-            result:[NSString stringWithFormat:@"%@ installs on quit",
-                                              _foundVersion]];
-  } else {
-    [self setPhase:tu::Phase::kAvailable
-            result:[NSString stringWithFormat:@"%@ available", _foundVersion]];
+      reply(static_cast<NSInteger>(tu::Choice::kInstall));
+      return;
+    case tu::FoundAction::kDismiss:
+      [self setPhase:tu::Phase::kAvailable
+              result:[NSString stringWithFormat:@"%@ available", build]];
+      reply(static_cast<NSInteger>(tu::Choice::kDismiss));
+      return;
   }
-  reply(static_cast<NSInteger>(choice));
+}
+
+- (void)offerRestartWithReply:(void (^)(NSInteger))reply {
+  // Sparkle keeps the installer alive for normal quit while the user decides.
+  // Dismissing here would discard the install reply. A fresh check may only
+  // focus the existing session or be unavailable altogether.
+  _restartAction = ^{
+    reply(static_cast<NSInteger>(tu::Choice::kInstall));
+  };
+  [self setPhase:tu::Phase::kReadyOnQuit
+          result:[NSString stringWithFormat:@"%@ installs on quit", _release[@"build"]]];
 }
 
 - (void)showUpdateReleaseNotesWithDownloadData:(id)downloadData {
@@ -423,7 +435,6 @@ void PublishNotice() {
 
 - (void)showUpdateNotFoundWithError:(NSError*)error
                     acknowledgement:(void (^)(void))acknowledgement {
-  _restartRequested = NO;
   [self setPhase:tu::Phase::kUpToDate result:@"Up to date"];
   acknowledgement();
 }
@@ -432,9 +443,9 @@ void PublishNotice() {
          acknowledgement:(void (^)(void))acknowledgement {
   LOG(WARNING) << "tangent: update failed: "
                << base::SysNSStringToUTF8(error.localizedDescription ?: @"?");
-  _restartRequested = NO;
-  [self setPhase:tu::Phase::kError
-          result:error.localizedDescription ?: @"Update failed"];
+  const auto phase = tu::HasStagedSession(_phase) ? tu::Phase::kRestartFailed
+                                                  : tu::Phase::kError;
+  [self setPhase:phase result:error.localizedDescription ?: @"Update failed"];
   acknowledgement();
 }
 
@@ -472,27 +483,21 @@ void PublishNotice() {
 }
 
 - (void)showReadyToInstallAndRelaunch:(void (^)(NSInteger))reply {
-  tu::Choice choice = tu::ChoiceForReadyToInstall(_restartRequested);
-  if (choice == tu::Choice::kDismiss) {
-    [self setPhase:tu::Phase::kReadyOnQuit
-            result:[NSString stringWithFormat:@"%@ installs on quit",
-                                              _foundVersion ?: @"Update"]];
-  }
-  reply(static_cast<NSInteger>(choice));
+  [self offerRestartWithReply:reply];
 }
 
 - (void)showInstallingUpdateWithApplicationTerminated:(BOOL)terminated
                           retryTerminatingApplication:
                               (void (^)(void))retryTerminatingApplication {
-  _retryQuit = nil;
-  _restartRequested = NO;
-  if (!terminated) {
-    // A pending quit and a cancelled quit both report "still running".
-    // Only another explicit menu action may send a second quit request.
-    _retryQuit = [retryTerminatingApplication copy];
-    [self setPhase:tu::Phase::kReadyOnQuit
-            result:@"Waiting for Tangent to quit"];
+  if (terminated) {
+    [self setPhase:tu::Phase::kRestarting result:@"Installing update"];
+    return;
   }
+  // This callback precedes the quit event. A cancelled quit sends no
+  // further callback, so keep instructions and an explicit retry visible.
+  _restartAction = [retryTerminatingApplication copy];
+  [self setPhase:tu::Phase::kWaitingForQuit
+          result:@"Waiting for Tangent to quit. Retry if you cancelled."];
 }
 
 - (void)showUpdateInstalledAndRelaunched:(BOOL)relaunched
@@ -501,14 +506,12 @@ void PublishNotice() {
   acknowledgement();
 }
 
-- (void)showUpdateInFocus {
-}
-
 - (void)dismissUpdateInstallation {
-  _retryQuit = nil;
-  _restartRequested = NO;
-  // Sparkle ends every session here, including one that staged an update for
-  // quit. Only transient phases return to idle.
+  if (tu::HasStagedSession(_phase)) {
+    [self setPhase:tu::Phase::kRestartFailed
+            result:@"Update interrupted. Check for updates again."];
+    return;
+  }
   if (_phase == tu::Phase::kChecking || _phase == tu::Phase::kDownloading ||
       _phase == tu::Phase::kPreparing) {
     [self setPhase:tu::Phase::kIdle result:nil];
@@ -657,6 +660,22 @@ void ActOnNotice(std::string build, std::string action) {
     }
   });
 }
+
+#if defined(TANGENT_UPDATER_TEST)
+// Only compiled into the standalone test executable. Exercise the real
+// main-queue gateway without loading a framework or starting a browser.
+id SetUpdaterForTesting(Class updater_class) {
+  g_controller = nil;
+  if (updater_class) {
+    auto* controller =
+        [[TangentUpdaterController alloc] initWithUpdaterClass:updater_class];
+    if ([controller start]) {
+      g_controller = controller;
+    }
+  }
+  return g_controller;
+}
+#endif
 
 bool IsBrowserUpdaterActive() {
   return g_controller != nil;

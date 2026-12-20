@@ -141,6 +141,12 @@ def collect(rows, changed, *, require_menu=False):
                 if not required <= fallback_inputs:
                     failures.append(f"{location}: synchronous restore fallback needs the startup window source")
         if owned or added:
+            if kind == "sparkle-check" and not (
+                    path == "tangent/browser/update/tangent_updater_mac.mm" and
+                    (caller == "checkForUpdateIfAllowed" or
+                     (caller == "validateMenuItem:" and name == "canCheckForUpdates"))):
+                failures.append(f"{location}: use Sparkle checks only for checks and downloads, "
+                                "keep the staged reply for restart")
             # Registration and shell replacement share the same private ID.
             # This still rejects a new friend that reaches past the passkeys.
             if kind == "field" and (

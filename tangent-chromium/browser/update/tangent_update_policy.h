@@ -54,13 +54,10 @@ enum class Choice { kSkip = 0, kInstall = 1, kDismiss = 2 };
 // Mirrors SPUUserUpdateStage (NotDownloaded=0, Downloaded=1, Installing=2).
 enum class FoundStage { kNotDownloaded = 0, kDownloaded = 1, kInstalling = 2 };
 
-// The user driver never skips a version on its own and never restarts the
-// browser unless the person chose Restart to Update. Dismiss on a staged
-// update means "install on normal quit" in Sparkle 2.
-Choice ChoiceForFoundUpdate(FoundStage stage,
-                            bool user_initiated,
-                            bool restart_requested);
-Choice ChoiceForReadyToInstall(bool restart_requested);
+// An Installing offer is already staged. Keep its live reply for the user.
+// Only an explicit download may start downloading or extracting.
+enum class FoundAction { kDismiss, kDownload, kOfferRestart };
+FoundAction ActionForFoundUpdate(FoundStage stage, bool user_initiated);
 
 // The single state every window's menu projects.
 enum class Phase {
@@ -72,6 +69,9 @@ enum class Phase {
   kPreparing,
   kReadyOnQuit,   // Staged; installs on normal quit or Restart to Update.
   kRestarting,    // Restart requested; Chromium's quit flow may cancel it.
+  kWaitingForQuit,  // Sparkle sent stage 2. The app may delay or cancel quit.
+  kQuitRequested,   // A person explicitly requested another quit event.
+  kRestartFailed,   // The staged session ended without a successful install.
   kError,
 };
 
@@ -80,6 +80,7 @@ int DownloadPercent(uint64_t received, uint64_t expected);
 const char* PhaseName(Phase phase);
 // Restart to Update is offered only for a staged update.
 bool OffersRestart(Phase phase);
+bool HasStagedSession(Phase phase);
 // Check for Updates is offered unless a check, download or restart is live.
 bool OffersCheck(Phase phase, bool sparkle_can_check);
 

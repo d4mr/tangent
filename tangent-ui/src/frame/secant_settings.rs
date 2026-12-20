@@ -3648,6 +3648,9 @@ fn update_status(cx: &mut Cx, craft: &Craft, model: &SettingsModel, host: &Rc<Ho
         Some(Preparing) => ("Preparing update", "You can keep browsing.", None),
         Some(Ready) => ("Update ready", "Restart now or install when you quit Tangent.", Some(("Restart now", "restart"))),
         Some(Restarting) => ("Restarting to update…", "Finishing the update.", None),
+        Some(WaitingForQuit) => ("Waiting for Tangent to quit", "Finish any quit prompts. If you cancelled, you can try again.", Some(("Retry quit", "retry-quit"))),
+        Some(QuitRequested) => ("Quit requested again", "If Tangent stays open, quit with ⌘Q to finish updating.", None),
+        Some(RestartFailed) => ("Update interrupted", "Check for updates again to continue.", Some(("Check again", "check"))),
     };
     let mut info = row_text(title, detail);
     let mut trailing = row().align(Align::Center).gap(8.);
@@ -4522,7 +4525,8 @@ mod tests {
         let spec = PALETTES[0].spec(Appearance::Dark);
         for phase in [None, Some(Idle), Some(Checking), Some(UpToDate), Some(Error),
                       Some(Available), Some(Downloading(None)), Some(Downloading(Some(47))),
-                      Some(Preparing), Some(Ready), Some(Restarting), Some(Installed)] {
+                      Some(Preparing), Some(Ready), Some(Restarting), Some(WaitingForQuit),
+                      Some(QuitRequested), Some(RestartFailed), Some(Installed)] {
             let update = phase.map(|phase| UpdateNotice {
                 phase, build: "42".into(), version: "1.2.0".into(),
                 automatic_downloads: Some(true), sidebar_visible: false,
@@ -4533,7 +4537,7 @@ mod tests {
             assert!(ui.rect_of_key("brand-wordmark").is_some());
             assert!(ui.find_label("Release notes").is_some());
             assert_eq!(ui.rect_of_key("settings-update-progress").is_some(), matches!(phase, Some(Downloading(_) | Preparing)));
-            assert_eq!(ui.rect_of_key("settings-update-action").is_some(), matches!(phase, Some(Idle | Error | UpToDate | Available | Ready | Installed)));
+            assert_eq!(ui.rect_of_key("settings-update-action").is_some(), matches!(phase, Some(Idle | Error | UpToDate | Available | Ready | WaitingForQuit | RestartFailed | Installed)));
             if phase == Some(Ready) {
                 assert!(ui.find_label("Restart now").is_some());
             }
@@ -4544,7 +4548,8 @@ mod tests {
     fn about_sends_the_displayed_operation_for_the_offered_build() {
         use super::super::{HostBridge, test_frame};
         use crate::state::{UpdateNotice, UpdatePhase::*};
-        for (phase, build, action) in [(Idle, "", "check"), (Available, "12", "download"), (Ready, "12", "restart")] {
+        for (phase, build, action) in [(Idle, "", "check"), (Available, "12", "download"), (Ready, "12", "restart"),
+                                       (WaitingForQuit, "12", "retry-quit"), (RestartFailed, "12", "check")] {
             let (_, state) = test_frame::mount(|_| {});
             let host = Host::new(state.clone(), HostBridge::for_window(state));
             let update = Some(UpdateNotice { phase, build: build.into(), version: "1.2.0".into(),

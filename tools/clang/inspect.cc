@@ -146,6 +146,13 @@ class Inspector : public RecursiveASTVisitor<Inspector> {
 
   bool VisitObjCMessageExpr(ObjCMessageExpr* msg) {
     auto selector = msg->getSelector().getAsString();
+    if (selector == "checkForUpdates" || selector == "canCheckForUpdates") {
+      if (auto* method = msg->getMethodDecl()) {
+        auto* protocol = dyn_cast<ObjCProtocolDecl>(method->getDeclContext());
+        if (protocol && protocol->getName() == "TangentSPUUpdater")
+          emit(msg->getExprLoc(), "sparkle-check", selector);
+      }
+    }
     if (selector == "popUpContextMenu:withEvent:forView:" ||
         selector == "popUpContextMenu:withEvent:forView:withFont:" ||
         selector == "popUpMenuPositioningItem:atLocation:inView:") {

@@ -153,23 +153,27 @@ TEST(TangentUpdatePolicyTest, EveryVerificationKeyIsRequired) {
 }
 
 TEST(TangentUpdatePolicyTest, ScheduledFindNeverDownloadsOrSkips) {
-  EXPECT_EQ(Choice::kDismiss,
-            ChoiceForFoundUpdate(FoundStage::kNotDownloaded, false, false));
-  EXPECT_EQ(Choice::kDismiss,
-            ChoiceForFoundUpdate(FoundStage::kDownloaded, false, false));
-  EXPECT_EQ(Choice::kInstall,
-            ChoiceForFoundUpdate(FoundStage::kNotDownloaded, true, false));
+  for (auto stage : {FoundStage::kNotDownloaded, FoundStage::kDownloaded}) {
+    EXPECT_EQ(FoundAction::kDismiss, ActionForFoundUpdate(stage, false));
+    EXPECT_EQ(FoundAction::kDownload, ActionForFoundUpdate(stage, true));
+  }
 }
 
-// A staged update is resumed by a manual check; it relaunches only when the
-// person asked for Restart to Update, never because the check was manual.
-TEST(TangentUpdatePolicyTest, StagedUpdateRelaunchesOnlyOnRestartRequest) {
-  EXPECT_EQ(Choice::kDismiss,
-            ChoiceForFoundUpdate(FoundStage::kInstalling, true, false));
-  EXPECT_EQ(Choice::kInstall,
-            ChoiceForFoundUpdate(FoundStage::kInstalling, false, true));
-  EXPECT_EQ(Choice::kDismiss, ChoiceForReadyToInstall(false));
-  EXPECT_EQ(Choice::kInstall, ChoiceForReadyToInstall(true));
+TEST(TangentUpdatePolicyTest, StagedOfferWaitsForExplicitChoice) {
+  for (bool manual : {true, false}) {
+    EXPECT_EQ(FoundAction::kOfferRestart,
+              ActionForFoundUpdate(FoundStage::kInstalling, manual));
+  }
+  for (auto phase : {Phase::kReadyOnQuit, Phase::kRestarting,
+                     Phase::kWaitingForQuit, Phase::kQuitRequested}) {
+    EXPECT_TRUE(HasStagedSession(phase));
+    EXPECT_FALSE(OffersCheck(phase, true));
+    EXPECT_EQ(phase == Phase::kWaitingForQuit,
+              MatchesNoticeAction(PhaseName(phase), "12", "12", "retry-quit"));
+    EXPECT_EQ(phase == Phase::kReadyOnQuit,
+              MatchesNoticeAction(PhaseName(phase), "12", "12", "restart"));
+    EXPECT_FALSE(MatchesNoticeAction(PhaseName(phase), "12", "11", "retry-quit"));
+  }
 }
 
 TEST(TangentUpdatePolicyTest, MenuOffersFollowOnePhase) {

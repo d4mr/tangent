@@ -5937,6 +5937,9 @@ pub enum UpdatePhase {
     Downloading(Option<u8>),
     Preparing,
     Restarting,
+    WaitingForQuit,
+    QuitRequested,
+    RestartFailed,
     Ready,
     Installed,
 }

@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,150 @@ if (is_android) {
+@@ -1228,6 +1228,168 @@ if (is_android) {
    }
  }
  
@@ -190,6 +190,24 @@ index 6f6d03b..4001121 100644
 +    }
 +  }
 +  if (is_mac) {
++    test("tangent_update_unittests") {
++      sources = [
++        "//tangent/browser/safe_storage/test_main.cc",
++        "//tangent/browser/tangent_switches.cc",
++        "//tangent/browser/update/tangent_updater_mac.mm",
++        "//tangent/browser/update/tangent_updater_mac_unittest.mm",
++      ]
++      defines = [ "TANGENT_UPDATER_TEST" ]
++      deps = [
++        "//base",
++        "//base/test:test_support",
++        "//mojo/core/embedder",
++        "//tangent/browser/update:policy",
++        "//tangent/browser/update:unit_tests",
++        "//testing/gtest",
++      ]
++      frameworks = [ "AppKit.framework" ]
++    }
 +    test("tangent_safe_storage_unittests") {
 +      sources = [ "//tangent/browser/safe_storage/test_main.cc" ]
 +      deps = [
@@ -203,7 +221,7 @@ index 6f6d03b..4001121 100644
 +  }
 +  test("tangent_browser_tests") {
 +    if (is_mac) {
-+      data_deps = [ ":tangent_safe_storage_unittests" ]
++      data_deps = [ ":tangent_safe_storage_unittests", ":tangent_update_unittests" ]
 +    }
 +    use_xvfb = use_xvfb_in_this_config
 +    configs += [ ":disable_thinlto_cache_flags" ]
@@ -222,7 +240,7 @@ index 6f6d03b..4001121 100644
  if (!is_android) {
    test("browser_tests") {
      use_xvfb = use_xvfb_in_this_config
-@@ -3021,6 +3165,18 @@ test("unit_tests") {
+@@ -3021,6 +3183,18 @@ test("unit_tests") {
        "//chrome/browser/device_identity:unit_tests",
        "//chrome/browser/device_notifications:unit_tests",
        "//chrome/browser/diagnostics:unit_tests",

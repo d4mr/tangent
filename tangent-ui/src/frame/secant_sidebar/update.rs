@@ -265,6 +265,55 @@ fn transfer_header(cx: &mut Cx, title: &str, percent: Option<u8>, remaining: f32
 }
 
 pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<Host>) -> El {
+    // Sparkle reports that the process is still running before sending quit.
+    // The same message must remain useful if the person cancels a quit prompt.
+    let status = match notice.phase {
+        UpdatePhase::Restarting => Some(("Restarting…", "Finishing update")),
+        UpdatePhase::WaitingForQuit => Some(("Waiting for quit", "Quit with ⌘Q")),
+        UpdatePhase::QuitRequested => Some(("Quit requested", "Use ⌘Q to finish")),
+        UpdatePhase::RestartFailed => Some(("Update stopped", "Settings → About")),
+        _ => None,
+    };
+    if let Some((title, detail)) = status {
+        let theme = cx.theme();
+        let mut card = row()
+            .key("update-card")
+            .fill_width()
+            .height(COMPACT)
+            .padding_xy(7., 0.)
+            .align(Align::Center)
+            .gap(4.)
+            .radius(13.)
+            .squircle()
+            .fill(background(theme.spec.seed, theme.dark))
+            .child(
+                column()
+                    .grow()
+                    .min_width(0.)
+                    .gap(2.)
+                    .child(text(title).weight(620.).font_size(12.).ink(Ink::Primary).truncate())
+                    .child(text(detail).font_size(11.).ink(Ink::Quiet).truncate()),
+            );
+        if notice.phase == UpdatePhase::WaitingForQuit {
+            card = card.child(
+                row()
+                    .key("update-retry")
+                    .height(30.)
+                    .padding_xy(7., 0.)
+                    .radius(8.)
+                    .shrink(0.)
+                    .fill(Tok::Hover)
+                    .role(Role::Button)
+                    .label("Retry quit")
+                    .focusable()
+                    .cursor(Cursor::Pointer)
+                    .align(Align::Center)
+                    .child(text("Retry").weight(600.).font_size(12.).ink(Ink::Primary))
+                    .on_press(action(host, notice, "retry-quit")),
+            );
+        }
+        return card.child(dismiss(host, notice));
+    }
     let installed = notice.phase == UpdatePhase::Installed;
     // A recheck, unknown length, byte samples and extraction are one
     // continuous presentation of this offer, never a new card per sample.
@@ -801,6 +850,58 @@ mod tests {
                     r#"{{"type":"update_notice","build":"123","action":"{action}"}}"#
                 )]
             );
+        }
+    }
+
+    #[test]
+    fn product_sidebar_sends_the_build_instead_of_the_display_version() {
+        use crate::frame::behaviour_gate::{SecantDriver, sidebar_seed};
+
+        let mut driver = SecantDriver::mount_product(|state| {
+            sidebar_seed(state);
+            state.sidebar_width = 300.0.into();
+            state.update_notice = Some(UpdateNotice {
+                phase: UpdatePhase::Ready,
+                build: "202612200655".into(),
+                version: "1.2.0".into(),
+                automatic_downloads: Some(true),
+                sidebar_visible: true,
+            });
+        });
+        let [x, y, w, h] = driver.rect_of_key("update-heading").unwrap();
+        driver.mouse(2, x + w / 2., y + h / 2., 0, 0, 0);
+        driver.dwell(500);
+        let [x, y, w, h] = driver.rect_of_key("update-action").unwrap();
+        test_frame::take_events();
+        for kind in [2, 0, 1] {
+            driver.mouse(kind, x + w / 2., y + h / 2., 0, 0, 1);
+        }
+        let events = test_frame::take_events();
+        let updates: Vec<_> = events.iter().filter(|e| e.contains("update_notice")).collect();
+        assert_eq!(updates, [r#"{"type":"update_notice","build":"202612200655","action":"restart"}"#]);
+    }
+
+    #[test]
+    fn restart_keeps_status_and_retry_is_a_distinct_press() {
+        for width in [200., 300.] {
+            let mut ready = scene(UpdatePhase::Ready, Appearance::Dark, width);
+            hover(&mut ready, width);
+            for t in [0.3, 0.4, 0.6] {
+                ready.frame_at(width, 160., t);
+            }
+            click(&mut ready, "update-action");
+            assert_eq!(test_frame::take_events(), [r#"{"type":"update_notice","build":"123","action":"restart"}"#]);
+            for phase in [UpdatePhase::Restarting, UpdatePhase::WaitingForQuit,
+                          UpdatePhase::QuitRequested, UpdatePhase::RestartFailed] {
+                let mut ui = scene(phase, Appearance::Dark, width);
+                assert!(ui.rect_of_key("update-action").is_none());
+                assert_eq!(ui.rect_of_key("update-card").unwrap()[3], COMPACT);
+                assert_eq!(ui.rect_of_key("update-retry").is_some(), phase == UpdatePhase::WaitingForQuit);
+                if phase == UpdatePhase::WaitingForQuit {
+                    click(&mut ui, "update-retry");
+                    assert_eq!(test_frame::take_events(), [r#"{"type":"update_notice","build":"123","action":"retry-quit"}"#]);
+                }
+            }
         }
     }
 

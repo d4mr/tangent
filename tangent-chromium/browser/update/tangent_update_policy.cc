@@ -80,25 +80,15 @@ const char* RefusalName(Refusal refusal) {
   return "unknown";
 }
 
-Choice ChoiceForFoundUpdate(FoundStage stage,
-                            bool user_initiated,
-                            bool restart_requested) {
+FoundAction ActionForFoundUpdate(FoundStage stage, bool user_initiated) {
   switch (stage) {
     case FoundStage::kNotDownloaded:
     case FoundStage::kDownloaded:
-      // A person asked: download and stage. A scheduled check with automatic
-      // downloads off only records availability.
-      return user_initiated ? Choice::kInstall : Choice::kDismiss;
+      return user_initiated ? FoundAction::kDownload : FoundAction::kDismiss;
     case FoundStage::kInstalling:
-      // Already staged: relaunch now only on an explicit restart request;
-      // otherwise keep it staged for normal quit.
-      return restart_requested ? Choice::kInstall : Choice::kDismiss;
+      return FoundAction::kOfferRestart;
   }
-  return Choice::kDismiss;
-}
-
-Choice ChoiceForReadyToInstall(bool restart_requested) {
-  return restart_requested ? Choice::kInstall : Choice::kDismiss;
+  return FoundAction::kDismiss;
 }
 
 int DownloadPercent(uint64_t received, uint64_t expected) {
@@ -129,6 +119,12 @@ const char* PhaseName(Phase phase) {
       return "ready-on-quit";
     case Phase::kRestarting:
       return "restarting";
+    case Phase::kWaitingForQuit:
+      return "waiting-for-quit";
+    case Phase::kQuitRequested:
+      return "quit-requested";
+    case Phase::kRestartFailed:
+      return "restart-failed";
     case Phase::kError:
       return "error";
   }
@@ -137,6 +133,11 @@ const char* PhaseName(Phase phase) {
 
 bool OffersRestart(Phase phase) {
   return phase == Phase::kReadyOnQuit;
+}
+
+bool HasStagedSession(Phase phase) {
+  return OffersRestart(phase) || phase == Phase::kRestarting ||
+         phase == Phase::kWaitingForQuit || phase == Phase::kQuitRequested;
 }
 
 bool OffersCheck(Phase phase, bool sparkle_can_check) {
@@ -149,7 +150,10 @@ bool OffersCheck(Phase phase, bool sparkle_can_check) {
     case Phase::kRestarting:
     case Phase::kPreparing:
     case Phase::kReadyOnQuit:
+    case Phase::kWaitingForQuit:
+    case Phase::kQuitRequested:
       return false;
+    case Phase::kRestartFailed:
     case Phase::kIdle:
     case Phase::kAvailable:
     case Phase::kUpToDate:
@@ -169,12 +173,17 @@ bool MatchesNoticeAction(std::string_view phase,
   if (action == "check") {
     return build == expected_build &&
            (phase == "idle" || phase == "up-to-date" || phase == "error" ||
-            phase == "installed");
+            phase == "restart-failed" || phase == "installed");
   }
   if (build.empty() || build != expected_build) {
     return false;
   }
-  if (phase == "downloading" || phase == "preparing") {
+  if (phase == "waiting-for-quit") {
+    return action == "retry-quit" || action == "dismiss";
+  }
+  if (phase == "downloading" || phase == "preparing" ||
+      phase == "restarting" || phase == "quit-requested" ||
+      phase == "restart-failed") {
     return action == "dismiss";
   }
   if (phase == "installed") {
