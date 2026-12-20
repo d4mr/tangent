@@ -132,7 +132,7 @@ id Find(id node, NSString* label, int depth) {
 }
 
 // Keep pumping AppKit and the compositor between every input edge.
-void Frames(int ms = 200) {
+void Frames(int ms) {
   base::RunLoop loop;
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE, loop.QuitClosure(), base::Milliseconds(ms));
