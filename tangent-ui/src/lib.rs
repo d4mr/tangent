@@ -4030,20 +4030,7 @@ ffi_window_setter! {
         let Some(target) = parse_saved_target(profile_key, space_id, uuid) else {
             return false;
         };
-        let Some(row) = state.visible_saved_rows(space_id).into_iter()
-            .map(|row| &state.saved_tabs[row.index])
-            .find(|row| row.target == target && row.is_folder)
-        else { return false };
-        if state.active_space_id != Some(space_id) {
-            return false;
-        }
-        let seed = row.title.clone();
-        state.saved_section_collapsed = false;
-        state.begin_rename(crate::state::Rename {
-            target: crate::state::RenameTarget::Saved { target, is_folder: true },
-            seed,
-        });
-        true
+        state.begin_saved_rename(target, true)
     }
 }
 
@@ -4064,20 +4051,7 @@ ffi_window_setter! {
         let Some(target) = parse_saved_target(profile_key, space_id, uuid) else {
             return false;
         };
-        let Some(row) = state.visible_saved_rows(space_id).into_iter()
-            .map(|row| &state.saved_tabs[row.index])
-            .find(|row| row.target == target && !row.is_folder)
-        else { return false };
-        if state.active_space_id != Some(space_id) {
-            return false;
-        }
-        let seed = row.title.clone();
-        state.saved_section_collapsed = false;
-        state.begin_rename(crate::state::Rename {
-            target: crate::state::RenameTarget::Saved { target, is_folder: false },
-            seed,
-        });
-        true
+        state.begin_saved_rename(target, false)
     }
 }
 

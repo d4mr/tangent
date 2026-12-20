@@ -2419,6 +2419,22 @@ impl WindowState {
             .find(|row| row.target.matches_key(key))
     }
 
+    /// A new folder can arrive while the whole section is folded. Reveal
+    /// the section only for a row shown by the current folder projection.
+    pub(crate) fn begin_saved_rename(&mut self, target: SavedTarget, is_folder: bool) -> bool {
+        if self.seal.refuses_durable() || self.active_space_id != Some(target.space_uuid()) {
+            return false;
+        }
+        let Some(row) = self.visible_saved_rows(target.space_uuid()).into_iter()
+            .map(|row| &self.saved_tabs[row.index])
+            .find(|row| row.target == target && row.is_folder == is_folder)
+        else { return false };
+        let seed = row.title.clone();
+        self.saved_section_collapsed = false;
+        self.begin_rename(Rename { target: RenameTarget::Saved { target, is_folder }, seed });
+        true
+    }
+
     pub(crate) fn prune_saved_rename(&mut self) {
         if let Some(Rename { target: RenameTarget::Saved { target, is_folder }, .. }) = self.rename()
             && !self.visible_saved_row(&target.key()).is_some_and(|row| row.target == *target && row.is_folder == *is_folder)
@@ -2517,18 +2533,7 @@ impl WindowState {
             .into_iter()
             .map(VisibleTab::from)
             .collect();
-        if !self.seal.refuses_durable() && !self.saved_section_collapsed {
-            // A closed saved split has no visible pane rows.
-            visible.extend(self.visible_saved_rows(id).into_iter().flat_map(|row| {
-                let rows = match (row.split, row.is_folder) {
-                    (Some(split), _) if !row.collapsed => split.panes,
-                    (Some(_), _) => Vec::new(),
-                    (None, true) => Vec::new(),
-                    (None, false) => vec![row.index],
-                };
-                rows.into_iter().map(|index| VisibleTab::Saved(self.saved_tabs[index].key()))
-            }));
-        }
+        visible.extend(self.visible_saved_tabs(id));
         visible.extend(
             self.today_tabs(id)
                 .map(|tab| VisibleTab::Live(tab.key.clone())),
@@ -2536,10 +2541,8 @@ impl WindowState {
         visible
     }
 
-    /// Selectable rows, in sidebar order. Split headers and folders are controls;
-    /// only their visible tab rows participate in a range.
-    fn selection_sections(&self, space: Uuid) -> [Vec<VisibleTab>; 3] {
-        let favorites = self.favorite_tiles(space).into_iter().map(VisibleTab::from).collect();
+    /// Keyboard navigation and range selection address the same Saved rows.
+    fn visible_saved_tabs(&self, space: Uuid) -> Vec<VisibleTab> {
         let mut rows = Vec::new();
         if !self.seal.refuses_durable() && !self.saved_section_collapsed {
             for row in self.visible_saved_rows(space) {
@@ -2552,6 +2555,14 @@ impl WindowState {
                 }
             }
         }
+        rows
+    }
+
+    /// Selectable rows, in sidebar order. Split headers and folders are controls;
+    /// only their visible tab rows participate in a range.
+    fn selection_sections(&self, space: Uuid) -> [Vec<VisibleTab>; 3] {
+        let favorites = self.favorite_tiles(space).into_iter().map(VisibleTab::from).collect();
+        let rows = self.visible_saved_tabs(space);
         let today = self.today_tabs(space).filter(|tab| {
             tab.split_group == 0 || !self.collapsed_today_splits.contains(&tab.split_group)
         }).map(|tab| VisibleTab::Live(tab.key.clone())).collect();
@@ -2723,9 +2734,11 @@ impl WindowState {
             .filter(|row| row.space_id() == space && row.is_favorite)
             .collect();
         rows.sort_by_key(|row| row.favorite_index);
-        rows.extend(self.visible_saved_rows(space).into_iter()
-            .filter(|row| !row.is_folder && row.split.is_none())
-            .map(|row| &self.saved_tabs[row.index]));
+        if !self.saved_section_collapsed {
+            rows.extend(self.visible_saved_rows(space).into_iter()
+                .filter(|row| !row.is_folder && row.split.is_none())
+                .map(|row| &self.saved_tabs[row.index]));
+        }
         rows.retain(|row| !self.saved_is_active(row));
         rows
     }

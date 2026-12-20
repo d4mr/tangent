@@ -70,7 +70,9 @@ impl PaneDrag {
                 });
             }
             Self::Saved { folder, pane, peer } => {
-                let Some(target) = host.saved_target(&folder) else { return };
+                let target = host.state.borrow().visible_saved_row(&folder)
+                    .filter(|row| row.folder_open).map(|row| row.target());
+                let Some(target) = target else { return };
                 let (folder_id, before_saved_id) = match drop {
                     PaneDrop::Today(_) => return,
                     PaneDrop::Swap => (String::new(), InsertBefore::APPEND),
@@ -358,7 +360,7 @@ impl Host {
         }
     }
 
-    /// The saved row `key` names, as the host addresses it.
+    /// Wait for the native preference projection before changing the drawer.
     fn toggle_saved_folder(&self, key: &SavedKey) {
         let target = self.state.borrow().visible_saved_row(key).filter(|row| row.is_folder).map(|row| row.target());
         if let Some(target) = target {
@@ -380,6 +382,19 @@ impl Host {
         let state = self.state.borrow();
         let space = state.active_space_id?;
         state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key)?.tab_key.clone()
+    }
+
+    /// A second window can close a parent during a gesture. Recheck the
+    /// source at release. Favourites live outside the Saved drawer and split
+    /// panes have their own PaneDrag payload.
+    fn drag_row<'a>(state: &'a WindowState, key: &SavedKey) -> Option<&'a crate::state::SavedTab> {
+        let space = state.active_space_id?;
+        if state.seal.refuses_durable() {
+            return None;
+        }
+        state.saved_tabs.iter()
+            .find(|row| row.space_id() == space && row.is_favorite && row.target.matches_key(key))
+            .or_else(|| state.visible_saved_row(key))
     }
 
     /// A row dropped at insertion `slot` of the Today list: a Today tab
@@ -411,23 +426,18 @@ impl Host {
                 }
             }
             EntryId::Saved(key) => {
-                // A saved split leaves Saved whole: a live split in Today.
-                let unsave = {
+                let (target, loaded, split) = {
                     let state = self.state.borrow();
-                    state.active_space_id.filter(|space| state.saved_split(*space, key).is_some()).and_then(|_| self.saved_target_in(&state, key))
+                    let Some(row) = Self::drag_row(&state, key) else { return };
+                    if row.is_folder && state.saved_split(row.space_id(), key).is_none() {
+                        return;
+                    }
+                    (row.target(), state.saved_is_loaded(row), row.is_folder)
                 };
-                if let Some(target) = unsave {
+                if split {
                     self.emit(HostEvent::SavedSplitUnsaved { target });
                     return;
                 }
-                let found = {
-                    let state = self.state.borrow();
-                    state.active_space_id.and_then(|space| {
-                        let row = state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key && !row.is_folder)?;
-                        Some((row.target(), state.saved_is_loaded(row)))
-                    })
-                };
-                let Some((target, loaded)) = found else { return };
                 if !loaded {
                     self.emit(HostEvent::SavedTabActivated { target: target.clone() });
                 }
@@ -443,7 +453,13 @@ impl Host {
             crate::host_event::SplitSide::Left => (dragged, onto),
             crate::host_event::SplitSide::Right => (onto, dragged),
         };
-        let event = self.state.borrow().sidebar_split_event(left, right);
+        let event = {
+            let state = self.state.borrow();
+            if let EntryId::Saved(key) = dragged && Self::drag_row(&state, key).is_none() {
+                return;
+            }
+            state.sidebar_split_event(left, right)
+        };
         if let Some(event) = event {
             self.emit(event);
         }
@@ -505,13 +521,10 @@ impl Host {
                     let state = self.state.borrow();
                     let Some(space) = state.active_space_id else { return };
                     // A saved split moves as one item; other folders do not drag.
-                    let Some(row) = state
-                        .saved_tabs
-                        .iter()
-                        .find(|row| row.space_id() == space && &row.key() == key && (!row.is_folder || state.saved_split(space, key).is_some()))
-                    else {
+                    let Some(row) = Self::drag_row(&state, key) else { return };
+                    if row.is_folder && state.saved_split(space, key).is_none() {
                         return;
-                    };
+                    }
                     let drop_target = state.saved_slot_target(space, slot);
                     if !row.is_favorite && state.saved_drop_is_noop(space, key, &drop_target) {
                         return;
@@ -531,6 +544,9 @@ impl Host {
     /// `onto`: the two become a saved split in the row's place and the
     /// tab on the half the slot held.
     fn saved_split_dropped(&self, dragged: &EntryId, onto: &SavedKey, side: secant_kit::chrome::OntoSide) {
+        if Self::drag_row(&self.state.borrow(), onto).is_none() {
+            return;
+        }
         let EntryId::Live(key) = dragged else {
             self.split_pair(dragged, &EntryId::Saved(onto.clone()), drop_side(side));
             return;
@@ -550,6 +566,9 @@ impl Host {
     /// row moves into that folder at its end, and a Today tab is saved directly
     /// into that folder.
     fn saved_dropped_into_folder(&self, dragged: &EntryId, folder_key: &SavedKey) {
+        if !self.state.borrow().visible_saved_row(folder_key).is_some_and(|row| row.is_folder) {
+            return;
+        }
         match dragged {
             EntryId::Live(key) => {
                 let split = self.state.borrow().tabs.iter().any(|tab| &tab.key == key && tab.split_group != 0);
@@ -570,7 +589,7 @@ impl Host {
                 let target = {
                     let state = self.state.borrow();
                     let Some(space) = state.active_space_id else { return };
-                    let Some(row) = state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key && !row.is_folder) else { return };
+                    let Some(row) = Self::drag_row(&state, key).filter(|row| !row.is_folder) else { return };
                     let drop_target = crate::state::SavedDropTarget { parent_folder: Some(folder_key.clone()), before: None };
                     if !row.is_favorite && state.saved_drop_is_noop(space, key, &drop_target) {
                         return;
@@ -601,7 +620,7 @@ impl Host {
                         before_saved_id: favorite_drop_anchor(&tiles, None, slot)?,
                     }),
                     EntryId::Saved(key) => {
-                        let row = state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key && !row.is_folder)?;
+                        let row = Self::drag_row(&state, key).filter(|row| !row.is_folder)?;
                         let target = row.target();
                         let before_saved_id = favorite_drop_anchor(&tiles, row.is_favorite.then_some(key), slot)?;
                         Some(if row.is_favorite {
@@ -3581,6 +3600,37 @@ mod drag_drop_tests {
             samples.sort_unstable();
             eprintln!("{count} rows, first {first:?}, scroll p50 {} us, p95 {} us", samples[120], samples[228]);
         }
+    }
+
+    #[test]
+    fn closing_a_parent_in_another_window_retires_pending_row_actions() {
+        let space = uuid::Uuid::from_u128(0x5ace);
+        let mut parent = saved_item(space, 1, false, false, true);
+        parent.0.folder_open = true;
+        let mut child = saved_item(space, 2, false, false, true);
+        child.0.depth = 1;
+        let mut link = saved_item(space, 3, false, false, false);
+        link.0.depth = 1;
+        let favorite = saved_item(space, 4, true, false, false);
+        let (folder, source, tile) = (child.0.target(), EntryId::Saved(link.0.key()), EntryId::Saved(favorite.0.key()));
+        let (host, _) = setup_host(vec![parent, child, link, favorite]);
+        {
+            let mut state = host.state.borrow_mut();
+            state.saved_section_collapsed = true;
+            assert!(state.begin_saved_rename(folder.clone(), true));
+            assert!(!state.saved_section_collapsed);
+            assert!(state.rename().is_some());
+            state.saved_tabs[0].folder_open = false;
+            state.prune_saved_rename();
+            assert!(state.rename().is_none());
+            assert!(!state.begin_saved_rename(folder.clone(), true));
+        }
+        host.toggle_saved_folder(&folder.key());
+        host.saved_dropped_into_folder(&tile, &folder.key());
+        host.saved_dropped(&source, 0);
+        host.favorite_dropped(&source, 0);
+        host.today_dropped(&source, &[], &[], 0);
+        assert_eq!(test_frame::take_events(), Vec::<String>::new());
     }
 
     #[test]

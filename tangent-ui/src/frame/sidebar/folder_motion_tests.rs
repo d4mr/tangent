@@ -114,7 +114,10 @@ fn narrow_folder_arrow_row_and_keyboard_request_the_same_change() {
         assert!(arrow.0 < 160.0);
         for (open, point) in [(false, arrow), (true, cx.a11y().centre(Role::Button, "Saved 100").unwrap())] {
             cx.mouse(2, point.0, point.1, u32::MAX, 0, 0);
-            cx.motion_frame(0.016, |_, ui| assert_eq!(ui.cursor(), secant::Cursor::Pointer));
+            cx.motion_frame(0.016, |_, ui| {
+                assert_eq!(ui.theme().dark, !light);
+                assert_eq!(ui.cursor(), secant::Cursor::Pointer);
+            });
             take_events();
             cx.mouse(0, point.0, point.1, 0, 0, 1);
             cx.mouse(1, point.0, point.1, 0, 0, 1);
