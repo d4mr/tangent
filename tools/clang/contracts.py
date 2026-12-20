@@ -60,6 +60,12 @@ RegisterWillBecomeHidden RegisterWillDeactivate WillBecomeHidden
 HOST_BINDING_FILES = (
     "chrome/browser/ui/views/frame/browser_view.cc",
 )
+# Keep inspecting both files even if an upgrade drops the patch.
+SESSION_RESTORE_INFOBAR_FILES = (
+    "chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_controller.cc",
+    "chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_manager.cc",
+)
+RESTORE_NOTICE = "session_restore_infobar::SessionRestoreInfoBarManager::"
 HOST_BINDING_CALLS = {
     "ContentsWebView::SetWebContents",
     "infobars::InfoBarContainer::ChangeInfoBarManager",
@@ -128,6 +134,14 @@ def collect(rows, changed, *, require_menu=False):
         owned = path.startswith("tangent/browser/")
         added = line in changed.get(path, ())
         location = f"{path}:{line}"
+        # The legacy notice starts tracking tabs. The new framework shows
+        # it globally. Neither should consume a profile impression.
+        if kind == "call" and (
+                name == "session_restore_infobar::IncrementInfoBarShownCount" or
+                name == RESTORE_NOTICE + "InitTabStripTracker" or
+                (caller == RESTORE_NOTICE + "ShowInfoBar" and
+                 name == "infobars::BrowserInfoBarManager::ShowGlobally")):
+            failures.append(f"{location}: do not show or count the session restore infobar")
         # The WAAP metric survives removal of the startup source. Check even
         # pristine Chromium lines so dropping the patch cannot drop the check.
         if (path == "chrome/browser/sessions/session_restore.cc" and

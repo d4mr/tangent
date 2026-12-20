@@ -38,6 +38,32 @@ class CompilerTest(unittest.TestCase):
         edges = contracts.collect(rows, {})[0]
         self.assertEqual(set(edges["writers"]), {"Violation -> TabStripModel::ActivateTabAt"})
 
+    def test_restore_notice_delivery_and_count(self):
+        source = """
+            namespace infobars {
+            struct BrowserInfoBarManager { void ShowGlobally(); };
+            }
+            namespace session_restore_infobar {
+            void IncrementInfoBarShownCount();
+            struct SessionRestoreInfoBarManager {
+              void InitTabStripTracker();
+              void ShowInfoBar(infobars::BrowserInfoBarManager& bars) {
+                ACTION
+              }
+            };
+            }
+            void OtherPrompt(infobars::BrowserInfoBarManager& bars) {
+              bars.ShowGlobally();
+            }
+        """
+        for action in ("", "InitTabStripTracker();", "bars.ShowGlobally();",
+                       "IncrementInfoBarShownCount();"):
+            with self.subTest(action=action):
+                rows = self.compile(contracts.SESSION_RESTORE_INFOBAR_FILES[1],
+                                    source.replace("ACTION", action))
+                failures = contracts.collect(rows, {})[-1]
+                self.assertEqual(len(failures), 1 if action else 0)
+
     def test_restore_fallback_metric_is_not_the_window_source(self):
         source = """
             namespace waap {

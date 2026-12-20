@@ -71,6 +71,7 @@ source_set("browser_tests") {
     "//chrome/browser/ui/exclusive_access",
     "//chrome/browser/ui/passwords",
     "//chrome/browser/ui/tab_sharing:test_support",
+    "//chrome/browser/ui/views/session_restore_infobar",
     "//chrome/browser/ui/web_modal:browser_window_modal_dialog_delegate",
     "//chrome/browser/webauthn",
     "//chrome/test:test_support",

@@ -354,6 +354,60 @@ index 359b914..a6e1f6c 100644
    glic::RestoreGlicStateFromExtraData(web_contents.get(), extra_data);
    contextual_tasks::ContextualTasksTabRestoreData::RestoreFromExtraData(
        web_contents.get(), extra_data);
+diff --git a/chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_controller.cc b/chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_controller.cc
+index 6e2bd9e..ca9919d 100644
+--- a/chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_controller.cc
++++ b/chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_controller.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ 
+ #include "base/notreached.h"
++#include "build/build_config.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/prefs/session_startup_pref.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -63,7 +64,11 @@ void SessionRestoreInfobarController::MaybeShowInfoBar(
+ 
+   SessionRestoreInfoBarManager::GetInstance()->ShowInfoBar(
+       profile, GetInfobarMessageType());
++  // Tangent's manager declines both prompts. Do not charge the profile
++  // for an impression that never happened.
++#if !BUILDFLAG(IS_MAC)
+   IncrementInfoBarShownCount(profile.GetPrefs());
++#endif
+ }
+ 
+ SessionRestoreInfobarController* SessionRestoreInfobarController::From(
+diff --git a/chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_manager.cc b/chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_manager.cc
+index ee60935..2e58fe0 100644
+--- a/chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_manager.cc
++++ b/chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_manager.cc
+@@ -17,6 +17,7 @@
+ #include "base/memory/singleton.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notreached.h"
++#include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/infobars/browser_infobar_manager.h"
+ #include "chrome/browser/infobars/infobar_features.h"
+@@ -133,6 +134,9 @@ void SessionRestoreInfoBarManager::OnInfoBarResult(
+ void SessionRestoreInfoBarManager::ShowInfoBar(
+     Profile& profile,
+     InfobarMessageType message_type) {
++  // Tangent always restores. Neither settings prompt applies, including
++  // direct requests from infobar internals. Start neither delivery path.
++#if !BUILDFLAG(IS_MAC)
+   if (infobars::IsInfoBarMigrated(
+           infobars::InfoBarDelegate::SESSION_RESTORE_INFOBAR_DELEGATE)) {
+     if (profile_) {
+@@ -192,6 +196,7 @@ void SessionRestoreInfoBarManager::ShowInfoBar(
+           base::Unretained(this)));
+ 
+   InitTabStripTracker();
++#endif
+ }
+ 
+ void SessionRestoreInfoBarManager::CloseAllInfoBars() {
 diff --git a/components/sessions/core/session_service_commands.cc b/components/sessions/core/session_service_commands.cc
 index 059810b..d827e49 100644
 --- a/components/sessions/core/session_service_commands.cc

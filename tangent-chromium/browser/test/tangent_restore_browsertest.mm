@@ -46,10 +46,15 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_controller.h"
+#include "chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_manager.h"
 #include "chrome/common/chrome_paths.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
+#include "components/infobars/content/content_infobar_manager.h"
+#include "components/infobars/core/infobar.h"
 #include "components/sessions/core/session_id.h"
 #include "components/sessions/core/tab_restore_service.h"
 #include "components/sessions/core/tab_restore_types.h"
@@ -1674,6 +1679,59 @@ std::vector<std::pair<SessionID, TangentBrowserView*>> VisibleViewports() {
     }
   }
   return views;
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       PRE_RestoresWithoutStartupInfoBar) {
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  Browser* host = CreateAndBindHost(kFirstSpaceId);
+  ASSERT_NE(host, nullptr);
+  AddTab(host, embedded_test_server()->GetURL("/continued"), /*foreground=*/true);
+  SelectSpace(kFirstSpaceId);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       RestoresWithoutStartupInfoBar) {
+  Profile* profile = browser()->GetProfile();
+  ASSERT_TRUE(profile->restored_last_session());
+  Browser* host = service_->SpaceHostBrowser(kFirstSpaceId);
+  ASSERT_NE(host, nullptr);
+  ASSERT_EQ(TabPaths(host), std::vector<std::string>{"/continued"});
+
+  // --test-type skips startup infobars. Exercise the normal clean-launch
+  // decision with an untouched startup preference and no previous impressions.
+  PrefService* profile_prefs = profile->GetPrefs();
+  ASSERT_TRUE(profile_prefs->FindPreference(prefs::kRestoreOnStartup)
+                  ->IsDefaultValue());
+  ASSERT_EQ(profile_prefs->GetInteger(prefs::kSessionRestoreInfoBarTimesShown),
+            0);
+  auto* controller =
+      session_restore_infobar::SessionRestoreInfobarController::From(browser());
+  ASSERT_NE(controller, nullptr);
+  controller->MaybeShowInfoBar(*profile, /*is_post_crash_launch=*/false);
+
+  auto* manager =
+      session_restore_infobar::SessionRestoreInfoBarManager::GetInstance();
+  auto* bars = infobars::ContentInfoBarManager::FromWebContents(
+      host->tab_strip_model()->GetWebContentsAt(0));
+  ASSERT_NE(bars, nullptr);
+  const auto expect_no_notice = [&] {
+    EXPECT_TRUE(manager->GetMessageText().empty()) << manager->GetMessageText();
+    for (infobars::InfoBar* bar : bars->infobars()) {
+      EXPECT_NE(bar->delegate()->GetIdentifier(),
+                infobars::InfoBarDelegate::SESSION_RESTORE_INFOBAR_DELEGATE);
+    }
+  };
+  expect_no_notice();
+  EXPECT_EQ(profile_prefs->GetInteger(prefs::kSessionRestoreInfoBarTimesShown),
+            0);
+
+  // The new-tab default that selects the other message is unreachable in
+  // Tangent. Request it directly, as a caller bypassing startup could do.
+  manager->ShowInfoBar(
+      *profile, session_restore_infobar::InfobarMessageType::kTurnOnSessionRestore);
+  expect_no_notice();
+  EXPECT_EQ(TabPaths(host), std::vector<std::string>{"/continued"});
 }
 
 // Two windows, each on its own space. The session must carry each window's

@@ -62,7 +62,7 @@ def production(path):
 def candidates():
     # This only schedules compiler work. All decisions use resolved AST nodes.
     files = (set(patches.targets(ROOT)) | set(contracts.DIALOG_LIFECYCLE) |
-             set(contracts.HOST_BINDING_FILES))
+             set(contracts.HOST_BINDING_FILES) | set(contracts.SESSION_RESTORE_INFOBAR_FILES))
     dirs = ["tangent/browser", *EXT[:3], "chrome/browser/ui"]
     ui_view_markers = (
         b"LocationBarBubbleDelegateView",
