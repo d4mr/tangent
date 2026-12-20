@@ -262,26 +262,34 @@ pub(crate) fn progress(cx: &mut Cx, key: &'static str, percent: Option<u8>, labe
     track
 }
 
-fn transfer_header(cx: &mut Cx, title: &str, percent: Option<u8>, remaining: f32) -> El {
-    let dark = cx.theme().dark;
-    let mut line = row().fill_width().align(Align::Center).gap(4.).child(
+fn transfer_header(cx: &mut Cx, title: &str, percent: Option<u8>, remaining: f32, width: f32) -> El {
+    // Leave room for “Downloading” and a three-digit percentage beside ×.
+    let narrow = width < 210.;
+    let brand = mark(false, remaining, cx.theme().spec.seed, cx.theme().dark);
+    let brand = if narrow {
+        stack().size(24., 34.).shrink(0.).child(brand.left(-5.).scale(0.7))
+    } else {
+        brand
+    };
+    let mut line = row().fill_width().align(Align::Center).justify(Justify::Between).gap(4.).child(
         text(title)
-            .grow()
-            .min_width(0.)
-            .font_size(12.)
+            .key("transfer-title")
+            .shrink(0.)
+            .font_size(if narrow { 11.5 } else { 12. })
             .weight(620.)
-            .ink(Ink::Primary)
-            .truncate(),
+            .ink(Ink::Primary),
     );
     if let Some(value) = percent {
-        line = line.child(text(format!("{value}%")).font_size(11.5).weight(560.).ink(Ink::Quiet));
+        line = line.child(
+            text(format!("{value}%")).key("transfer-percent").shrink(0.).font_size(11.5).weight(560.).ink(Ink::Quiet),
+        );
     }
     row()
         .grow()
         .min_width(0.)
         .gap(6.)
         .align(Align::Center)
-        .child(mark(false, remaining, cx.theme().spec.seed, dark))
+        .child(brand)
         .child(
             column()
                 .grow()
@@ -480,8 +488,8 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         let link = row()
             .key("update-notes")
             .left(40.)
-            .top(25.)
-            .height(20.)
+            .top(27.)
+            .height(18.)
             .align(Align::Center)
             .gap(2.)
             .radius(4.)
@@ -507,7 +515,7 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
     if let Some((status, percent)) = transfer {
         // Retire the controls immediately, keeping their geometry just long
         // enough to fade into the live header. The bottom edge stays put.
-        header = transfer_header(cx, status, percent, reveal);
+        header = transfer_header(cx, status, percent, reveal, width);
     }
     let close = dismiss(host, notice, cx.theme());
     let header = row()
@@ -810,6 +818,17 @@ mod tests {
         assert_eq!(ui.rect_of_key("update-card").unwrap()[3], COMPACT);
         assert!(partial > 0. && partial < ui.rect_of_key("measured-fill").unwrap()[2]);
         assert!(!ui.animating());
+    }
+
+    #[test]
+    fn a_full_percentage_fits_beside_the_title_and_close_button() {
+        for mode in [Appearance::Light, Appearance::Dark] {
+            let ui = scene(UpdatePhase::Downloading(Some(100)), mode, 200.);
+            let [x, _, w, _] = ui.rect_of_key("transfer-title").unwrap();
+            let [p, _, pw, _] = ui.rect_of_key("transfer-percent").unwrap();
+            let [close, _, _, _] = ui.rect_of_key("update-dismiss").unwrap();
+            assert!(x + w < p && p + pw <= close, "{x} + {w}, {p} + {pw}, {close}");
+        }
     }
 
     #[test]
