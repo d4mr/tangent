@@ -264,6 +264,14 @@ void ChromeControl::Key(ui::KeyboardCode code) {
 }
 
 bool ChromeControl::TabTo(NSString* label, NSString* shot) {
+  // Creating another viewport makes it key. Chromium's test focus donor
+  // changes the key window on makeKeyWindow, never on orderFront alone.
+  if (!window_.isKeyWindow) {
+    [window_ makeKeyWindow];
+    Frames();
+    if (!window_.isKeyWindow)
+      return false;
+  }
   view_->GetFocusManager()->SetKeyboardAccessible(true);
   if (view_->GetFocusManager()->GetFocusedView() != view_->chrome_pane()) {
     if (!chrome::ExecuteCommand(view_->browser(), IDC_FOCUS_NEXT_PANE)) {
