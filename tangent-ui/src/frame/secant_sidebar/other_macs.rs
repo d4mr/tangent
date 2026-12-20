@@ -264,9 +264,12 @@ pub(super) fn below(
                     None => icon(&glyph(Glyph::Globe)).ink(Ink::Quiet),
                 };
                 let (host, report) = (host.clone(), r.clone());
+                // Secant separates identity components with '/'. A raw URL
+                // would alias every other page ending in the same component.
+                let address = page.url.replace('%', "%25").replace('/', "%2F");
                 let row = control(
                     cx,
-                    format!("{key}/{i}/{}", page.url),
+                    format!("{key}.{i}.{address}"),
                     format!("Open {title} here"),
                 )
                 .child(el().width(10.).decorative())
@@ -322,7 +325,10 @@ mod tests {
         let mut two = one.clone();
         two["name"] = json!("Studio");
         two["device"] = json!("second");
-        two["pages"][0]["title"] = json!("News");
+        two["pages"] = json!([
+            {"title":"News","url":"https://one.test/"},
+            {"title":"Map","url":"https://two.test/"}
+        ]);
         let heading = "On MacBook · 1 tab";
         let link = format!("Open {page} here");
         for appearance in [Appearance::Light, Appearance::Dark] {
@@ -356,13 +362,21 @@ mod tests {
             assert!(
                 driver
                     .a11y()
-                    .centre(Ax::Button, "On Studio · 1 tab")
+                    .centre(Ax::Button, "On Studio · 2 tabs")
                     .is_some()
             );
             assert!(driver.a11y().centre(Ax::Button, "Open News here").is_none());
-            driver.a11y_click(Ax::Button, "On Studio · 1 tab");
+            driver.a11y_click(Ax::Button, "On Studio · 2 tabs");
             driver.host(|_| {});
             assert!(driver.a11y().centre(Ax::Button, "Open News here").is_some());
+            // URLs ending with the same path component must still yield
+            // distinct siblings when AccessKit updates the open group.
+            let mut seen = std::collections::HashSet::new();
+            for (_, node) in driver.tree().nodes {
+                for child in node.children() {
+                    assert!(seen.insert(*child), "duplicate child {child:?}");
+                }
+            }
             replace(json!([two]).to_string().as_bytes());
             driver.host(|_| {});
             assert!(driver.a11y().centre(Ax::Button, heading).is_none());

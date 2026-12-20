@@ -47,6 +47,7 @@ class TangentRemoteTabsTest : public TangentWorkspacePresentationTest {
     service_->SelectTab(other_->viewport_id(), TabTarget(second),
                         shown.GetCallback());
     ASSERT_EQ(shown.Get(), TabSelectionOutcome::kSelected);
+    peer_tab_ = other_->EffectiveActiveWebContents();
     window_ = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
     peer_ = other_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
     level_ = window_.level;
@@ -60,6 +61,7 @@ class TangentRemoteTabsTest : public TangentWorkspacePresentationTest {
     if (view_->GetFocusManager()->GetFocusedView() == view_->chrome_pane())
       EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FOCUS_NEXT_PANE));
     window_.level = level_;
+    peer_tab_ = nullptr;
     strip_ = nullptr;
     other_ = nullptr;
     TangentWorkspacePresentationTest::TearDownOnMainThread();
@@ -134,8 +136,7 @@ class TangentRemoteTabsTest : public TangentWorkspacePresentationTest {
     ASSERT_TRUE(copy);
     EXPECT_EQ(copy->GetVisibleURL(), GURL("https://notes.test/"));
     EXPECT_EQ(copy, strip_->GetActiveWebContents());
-    EXPECT_EQ(other_->EffectiveActiveWebContents(),
-              strip_->GetWebContentsAt(1));
+    EXPECT_EQ(other_->EffectiveActiveWebContents(), peer_tab_);
     EXPECT_TRUE(Find(window_, kLink));
     EXPECT_TRUE(Find(peer_, kLink));
     ASSERT_TRUE(service_->CloseTab(
@@ -147,6 +148,7 @@ class TangentRemoteTabsTest : public TangentWorkspacePresentationTest {
   }
 
   std::string space_;
+  raw_ptr<content::WebContents> peer_tab_ = nullptr;
   raw_ptr<TabStripModel> strip_ = nullptr;
   raw_ptr<TangentBrowserView> other_ = nullptr;
   NSWindow* window_ = nil;
