@@ -416,6 +416,17 @@ pub struct ContentChip {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct AddressSave {
+    pub address: String,
+    pub phone: String,
+    pub email: String,
+    pub update: bool,
+    pub account: bool,
+    pub migration: bool,
+    pub previous: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceFacts {
     Permission(PermissionPrompt),
     ExtensionInstall(ExtensionInstall),
@@ -429,6 +440,7 @@ pub enum SurfaceFacts {
     DownloadWarning(DownloadWarning),
     InfoBar(InfoBar),
     Find(Find),
+    AddressSave(AddressSave),
     PasswordSave(PasswordSave),
     SadTab(SadTab),
     ContentChip(ContentChip),

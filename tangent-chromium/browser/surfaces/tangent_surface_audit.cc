@@ -20,10 +20,10 @@
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/location_bar/location_bar_bubble_delegate_view.h"
 #include "components/infobars/core/infobar_delegate.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
+#include "tangent/browser/surfaces/tangent_unowned_presentation.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_browser_for_interface.h"
@@ -146,6 +146,7 @@ std::string_view KindName(const SurfaceFacts& facts) {
           [](const DownloadWarningFacts&) { return "download-warning"; },
           [](const InfoBarFacts&) { return "infobar"; },
           [](const FindFacts&) { return "find"; },
+          [](const AddressSaveFacts&) { return "address-save"; },
           [](const PasswordSaveFacts&) { return "password-save"; },
           [](const SadTabFacts&) { return "sad-tab"; },
           [](const ContentChipFacts&) { return "content-chip"; },
@@ -202,9 +203,8 @@ SurfaceAudit::SurfaceAudit() : observer_(views::AnyWidgetPasskey()) {
   observer_.set_initialized_callback(base::BindRepeating(
       [](SurfaceAudit* audit, views::Widget* widget) {
         if (IsDialog(widget)) {
-          if (auto* bubble = views::AsViewClass<LocationBarBubbleDelegateView>(
-                  widget->widget_delegate()->GetContentsView())) {
-            TrackPageWidget(widget, bubble->web_contents());
+          if (auto* page = StockSurfaceTab(widget->widget_delegate())) {
+            TrackPageWidget(widget, page);
           }
           audit->Judge(widget);
         }

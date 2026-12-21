@@ -7,6 +7,7 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/location_bar/location_bar_bubble_delegate_view.h"
+#include "chrome/browser/ui/views/page_info/page_info_bubble_view_base.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/tabs/display_context.h"
@@ -37,20 +38,24 @@ views::BubbleBorder::Arrow Hanging(views::BubbleBorder::Arrow arrow) {
                                                : BubbleBorder::TOP_RIGHT;
 }
 
+}  // namespace
+
 // The tab a surface was raised for, where Chromium records it. A
-// location-bar bubble (page info, QR code, translate, cookie controls,
+// location-bar bubble (QR code, translate, cookie controls,
 // permission chips, save card, ...) is constructed with its tab's
 // WebContents and observes it. Null when the surface names no tab.
-content::WebContents* SurfaceTab(views::WidgetDelegate* delegate) {
+content::WebContents* StockSurfaceTab(views::WidgetDelegate* delegate) {
   if (auto* const location_bar_bubble =
           views::AsViewClass<LocationBarBubbleDelegateView>(
               delegate->GetContentsView())) {
     return location_bar_bubble->web_contents();
   }
+  if (auto* info = views::AsViewClass<PageInfoBubbleViewBase>(
+          delegate->GetContentsView())) {
+    return info->web_contents();
+  }
   return nullptr;
 }
-
-}  // namespace
 
 void PresentUnownedSurface(views::Widget::InitParams* params) {
   // Only a dialog or bubble is a surface; the host's own child widgets
@@ -65,17 +70,20 @@ void PresentUnownedSurface(views::Widget::InitParams* params) {
       parent ? BrowserView::GetBrowserViewForNativeWindow(
                    parent->GetNativeWindow())
              : nullptr;
-  if (!owner_view || !IsInternalBrowser(owner_view->browser())) {
+  // A visible viewport can be the correct parent and still supply a
+  // zero-sized stock toolbar. Resolve the requesting pane in both cases.
+  if (!owner_view || (!IsInternalBrowser(owner_view->browser()) &&
+                      !views::AsViewClass<TangentBrowserView>(owner_view))) {
     return;
   }
-  content::WebContents* contents = SurfaceTab(params->delegate);
+  content::WebContents* contents = StockSurfaceTab(params->delegate);
   if (!contents) {
     // A single attached pane still cannot identify a dialog's requesting
     // tab. Leave it on the host for the audit instead of guessing.
     return;
   }
   tabs::TabInterface* const tab =
-      contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+      tabs::TabInterface::MaybeGetFromContents(contents);
   TangentBrowserView* const viewport =
       tab ? TangentBrowserView::ForBrowser(PresentationWindowForTab(tab))
           : nullptr;
@@ -86,13 +94,20 @@ void PresentUnownedSurface(views::Widget::InitParams* params) {
   if (!anchor || !anchor->GetWidget()) {
     // The documented fallback: unpresented, the surface's window is the tab's
     // owner. The audit reports it as hidden-host.
-    VLOG(1) << "tangent-unowned-surface: no viewport presents the tab; the "
-               "surface stays on its hidden host";
+    VLOG(1) << "tangent-unowned-surface: no verified pane anchor";
+    return;
+  }
+  // Keep an intentional screen anchor (the GPUI site-info button) or a
+  // drawn control in its own viewport. IsDrawn alone admits the parked
+  // toolbar, whose whole subtree has zero bounds.
+  auto* bubble = params->delegate->AsBubbleDialogDelegate();
+  if (parent == anchor->GetWidget() && bubble &&
+      !bubble->GetAnchorRect().IsEmpty() &&
+      (!bubble->GetAnchorView() || bubble->GetAnchorView()->IsDrawn())) {
     return;
   }
   params->parent = anchor->GetWidget()->GetNativeView();
-  if (views::BubbleDialogDelegate* const bubble =
-          params->delegate->AsBubbleDialogDelegate()) {
+  if (bubble) {
     // The bubble's widget does not exist yet, so neither call lays it out;
     // its first SizeToContents reads the new anchor.
     bubble->SetAnchorView(anchor);

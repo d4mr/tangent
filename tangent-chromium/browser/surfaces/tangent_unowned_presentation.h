@@ -6,7 +6,14 @@
 
 #include "ui/views/widget/widget.h"
 
+namespace content {
+class WebContents;
+}
+
 namespace tangent::surfaces {
+
+// The same explicit page identity drives placement and the viewport audit.
+content::WebContents* StockSurfaceTab(views::WidgetDelegate* delegate);
 
 // The one seam where an unowned Chromium dialog or bubble finds the window it
 // shows on. The Chromium patch calls it first in
@@ -16,8 +23,8 @@ namespace tangent::surfaces {
 // chosen here).
 //
 // Chromium resolves a surface's window through the tab's Browser, which in
-// Tangent is a hidden space host nobody sees. A dialog or bubble whose
-// parent is a hidden host's window is moved, before its native window
+// Tangent can be a hidden space host or an already visible viewport with
+// a zero-sized toolbar. A named bubble is moved, before its native window
 // exists, to the viewport presenting the surface's tab
 // (PresentationWindowForTab). The tab is the one the surface names where
 // Chromium records it (a location-bar bubble's WebContents). A surface

@@ -6,6 +6,14 @@
 // STATE(production phase, picture, setup, controls and their receipts...)
 // Keep names unique across journeys. scripts/rare_states.py checks these
 // against the product enums and the results of the linked browser tests.
+JOURNEY(ShippingAddress)
+STATE("SurfaceFacts.AddressSave", AddressSave, NewAddress, &TangentRareStateTest::AcceptAddress)
+STATE("SurfaceFacts.AddressSave", AddressUpdate, ChangedAddress, &TangentRareStateTest::AcceptAddressUpdate)
+
+JOURNEY(AddressDismissal)
+STATE("SurfaceFacts.AddressSave", AddressDecline, NewAddress, &TangentRareStateTest::DeclineAddress)
+STATE("SurfaceFacts.AddressSave", AddressNarrow, LongAddress, &TangentRareStateTest::CloseAddress)
+
 JOURNEY(Installed)
 STATE("installed", Installed, Install, &TangentRareStateTest::OpenNotes, &TangentRareStateTest::Acknowledge)
 

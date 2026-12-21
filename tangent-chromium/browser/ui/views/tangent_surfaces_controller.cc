@@ -190,6 +190,19 @@ void Project(const surfaces::FindFacts& facts, GpuiSurfaceInfo& row) {
   row.flags = facts.final_update ? kGpuiSurfaceFindFinal : 0u;
 }
 
+void Project(const surfaces::AddressSaveFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kAddressSave;
+  row.title = facts.address;
+  row.primary_label = facts.phone;
+  row.secondary_label = facts.email;
+  row.flags = (facts.update ? TANGENT_SURFACE_FLAG_ADDRESS_UPDATE : 0u) |
+              (facts.account ? TANGENT_SURFACE_FLAG_ADDRESS_ACCOUNT : 0u) |
+              (facts.migration ? TANGENT_SURFACE_FLAG_ADDRESS_MIGRATION : 0u);
+  for (const auto& previous : facts.previous) {
+    AddText(row, 0, previous);
+  }
+}
+
 void Project(const surfaces::PasswordSaveFacts& facts, GpuiSurfaceInfo& row) {
   row.kind = GpuiSurfaceKind::kPasswordSave;
   row.title = facts.title;

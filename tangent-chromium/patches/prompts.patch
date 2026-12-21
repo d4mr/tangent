@@ -1,3 +1,60 @@
+diff --git a/chrome/browser/ui/views/autofill/autofill_ai/autofill_ai_import_data_bubble_view.h b/chrome/browser/ui/views/autofill/autofill_ai/autofill_ai_import_data_bubble_view.h
+--- a/chrome/browser/ui/views/autofill/autofill_ai/autofill_ai_import_data_bubble_view.h
++++ b/chrome/browser/ui/views/autofill/autofill_ai/autofill_ai_import_data_bubble_view.h
+@@ -28,7 +28,7 @@
+ // This class displays a bubble to prompt the user whether they want to save or
+ // update or migrate an AutofillAi entity.
+ class AutofillAiImportDataBubbleView : public AutofillLocationBarBubble {
+-  METADATA_HEADER(AutofillAiImportDataBubbleView, views::View)
++  METADATA_HEADER(AutofillAiImportDataBubbleView, AutofillLocationBarBubble)
+ 
+  public:
+   AutofillAiImportDataBubbleView(views::BubbleAnchor anchor_view,
+diff --git a/chrome/browser/ui/views/autofill/autofill_ai/autofill_ai_local_save_notification_view.h b/chrome/browser/ui/views/autofill/autofill_ai/autofill_ai_local_save_notification_view.h
+--- a/chrome/browser/ui/views/autofill/autofill_ai/autofill_ai_local_save_notification_view.h
++++ b/chrome/browser/ui/views/autofill/autofill_ai/autofill_ai_local_save_notification_view.h
+@@ -20,7 +20,7 @@
+ // A bubble that informs the user that their data was saved locally because
+ // an upload request to the server was unsuccessful.
+ class AutofillAiLocalSaveNotificationView : public AutofillLocationBarBubble {
+-  METADATA_HEADER(AutofillAiLocalSaveNotificationView, views::View)
++  METADATA_HEADER(AutofillAiLocalSaveNotificationView, AutofillLocationBarBubble)
+ 
+  public:
+   AutofillAiLocalSaveNotificationView(
+diff --git a/chrome/browser/ui/views/autofill/autofill_bubble_handler_impl.cc b/chrome/browser/ui/views/autofill/autofill_bubble_handler_impl.cc
+--- a/chrome/browser/ui/views/autofill/autofill_bubble_handler_impl.cc
++++ b/chrome/browser/ui/views/autofill/autofill_bubble_handler_impl.cc
+@@ -42,6 +42,7 @@
+ #include "components/autofill/core/browser/payments/virtual_card_enrollment_manager.h"
+ #include "components/autofill/core/browser/ui/payments/virtual_card_enroll_bubble_controller.h"
+ #include "components/constrained_window/constrained_window_views.h"
++#include "tangent/browser/surfaces/tangent_address_save.h"
+ #include "ui/base/interaction/element_identifier.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+ 
+@@ -171,9 +172,7 @@
+     content::WebContents* web_contents,
+     std::unique_ptr<SaveAddressBubbleController> controller,
+     bool is_user_gesture) {
+-  return ShowAddressProfileBubble<SaveAddressProfileView>(
+-      toolbar_button_provider_, is_user_gesture, std::move(controller),
+-      web_contents);
++  return tangent::surfaces::ShowAddressCard(web_contents, std::move(controller));
+ }
+ 
+ #if BUILDFLAG(ENABLE_DICE_SUPPORT)
+@@ -210,9 +209,7 @@
+     content::WebContents* web_contents,
+     std::unique_ptr<UpdateAddressBubbleController> controller,
+     bool is_user_gesture) {
+-  return ShowAddressProfileBubble<UpdateAddressProfileView>(
+-      toolbar_button_provider_, is_user_gesture, std::move(controller),
+-      web_contents);
++  return tangent::surfaces::ShowAddressCard(web_contents, std::move(controller));
+ }
+ 
+ AutofillBubbleBase* AutofillBubbleHandlerImpl::ShowFilledCardInformationBubble(
 diff --git a/chrome/browser/download/bubble/download_bubble_prefs.cc b/chrome/browser/download/bubble/download_bubble_prefs.cc
 index e1ad7a5..177c4b9 100644
 --- a/chrome/browser/download/bubble/download_bubble_prefs.cc

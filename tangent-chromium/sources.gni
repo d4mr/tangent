@@ -88,6 +88,8 @@ tangent_ui_sources = [
   "//tangent/browser/surfaces/tangent_javascript_dialog.h",
   "//tangent/browser/surfaces/tangent_login_handler.cc",
   "//tangent/browser/surfaces/tangent_login_handler.h",
+  "//tangent/browser/surfaces/tangent_address_save.cc",
+  "//tangent/browser/surfaces/tangent_address_save.h",
   "//tangent/browser/surfaces/tangent_password_save.cc",
   "//tangent/browser/surfaces/tangent_password_save.h",
   "//tangent/browser/surfaces/tangent_permission_prompt.cc",

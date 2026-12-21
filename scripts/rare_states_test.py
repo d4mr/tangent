@@ -50,6 +50,11 @@ class RegistryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SyncNotNow"):
             gate.registry(broken, self.source)
 
+    def test_address_update_cannot_pass_with_save_alone(self):
+        broken = self.registry.replace("::AcceptAddressUpdate", "::AcceptAddress")
+        with self.assertRaisesRegex(ValueError, "AcceptAddressUpdate"):
+            gate.registry(broken, self.source)
+
     def test_removed_effect(self):
         broken = self.registry.replace(", &TangentRareStateTest::DisableAuto", "")
         with self.assertRaisesRegex(ValueError, "DisableAuto"):

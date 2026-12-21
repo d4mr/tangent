@@ -148,6 +148,9 @@ def registry(text, state_source):
     if required_media - effects:
         raise ValueError(f"FairPlay lacks {sorted(required_media - effects)}")
     same("rare states", phases | pending, set(ffi) | families | singletons)
+    address_effects = {"AcceptAddress", "AcceptAddressUpdate", "DeclineAddress", "CloseAddress"}
+    if address_effects - effects:
+        raise ValueError(f"Address card lacks {sorted(address_effects - effects)}")
     if phases & pending:
         raise ValueError(f"registered and pending: {sorted(phases & pending)}")
 

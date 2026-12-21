@@ -405,6 +405,10 @@ typedef struct {
 
 /* FedCM uses title, origin (message) and keyed action labels (kind 0). */
 #define TANGENT_SURFACE_KIND_FEDCM 11u
+#define TANGENT_SURFACE_KIND_ADDRESS_SAVE 12u
+#define TANGENT_SURFACE_FLAG_ADDRESS_UPDATE 1u
+#define TANGENT_SURFACE_FLAG_ADDRESS_ACCOUNT 2u
+#define TANGENT_SURFACE_FLAG_ADDRESS_MIGRATION 4u
 
 /* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_EXTENSION_INSTALL. */
 #define TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION 0u
@@ -564,6 +568,11 @@ typedef struct {
  *               changes, and focuses it when ITEM_FIND_FOCUS's key rises.
  *               Answers: "find" (with the typed text), "find_next",
  *               "find_previous", "dismiss". flags = TANGENT_SURFACE_FLAG_FIND_*.
+ *   ADDRESS_SAVE
+ *               title = formatted address, primary_label = phone,
+ *               secondary_label = email. Items (kind 0) are previous values.
+ *               FLAG_ADDRESS_* describes the offer. Allow accepts, deny
+ *               declines, dismiss closes without deciding.
  *   PASSWORD_SAVE
  *               the password manager's save / update prompt. title =
  *               Chromium's title; origin = the site, security-formatted;

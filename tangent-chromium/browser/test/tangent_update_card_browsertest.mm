@@ -24,6 +24,9 @@
 #include "extensions/test/test_extension_dir.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "tangent/browser/surfaces/tangent_protected_media.h"
+#include "tangent/browser/surfaces/tangent_surface_audit.h"
+#include "tangent/browser/test/address_form.h"
+#include "tangent/browser/ui/views/tangent_saved_data_controller.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/protected_media_test.h"
 #include "tangent/browser/webkit/tangent_content_engine.h"
@@ -974,6 +977,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
 
 #include "tangent/browser/test/fairplay_controls.inc"
+
+#include "tangent/browser/test/address_controls.inc"
 
   void Ask(permissions::RequestType type) {
     ASSERT_NO_FATAL_FAILURE(TestPage());

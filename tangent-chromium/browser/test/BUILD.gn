@@ -35,6 +35,8 @@ source_set("browser_tests") {
     "tangent_frame_clock_browsertest.mm",
     "tangent_print_browsertest.cc",
     "tangent_onboarding_browsertest.mm",
+    "address_form.h",
+    "tangent_address_browsertest.mm",
     "tangent_owned_surfaces_browsertest.mm",
     "tangent_web_store_browsertest.cc",
     "tangent_webkit_tab_browsertest.mm",

@@ -821,6 +821,41 @@ fn download_card(cx: &Cx, wire: &Wire, id: SurfaceId, warning: &DownloadWarning)
         .child(chromium_buttons(cx, wire, id, &warning.actions, secant_kit::chrome::PressOn::Release))
 }
 
+fn address_card(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &crate::surfaces::AddressSave) -> El {
+    let craft = Craft::of(cx.theme());
+    let heading = match (prompt.update, prompt.account || prompt.migration) {
+        (true, true) => "Update address in your account?",
+        (true, false) => "Update address?",
+        (false, true) => "Save address in your account?",
+        (false, false) => "Save address?",
+    };
+    // Only the address scrolls. Even a long unbroken line must leave both
+    // answers and the close button visible.
+    let lines = prompt.address.lines().chain([prompt.phone.as_str(), prompt.email.as_str()]);
+    let mut details = column().key(format!("address-{}", id.0)).fill_width().min_width(0.0)
+        .max_height(190.0).scroll().padding_xy(11.0, 10.0).gap(3.0);
+    for line in lines.filter(|line| !line.is_empty()) {
+        details = details.child(text(line.to_owned()).fill_width().font_size(13.0).ink(Ink::Primary).wrap());
+    }
+    if !prompt.previous.is_empty() {
+        details = details.child(note(format!("Previously saved\n{}", prompt.previous.join("\n"))));
+    }
+    let button = |label: &str, look, action| Answer {
+        letters: label.len(),
+        el: answer_face(cx.theme(), label, look).on_press(answer(wire, id, action, Vec::new())),
+    };
+    let primary = button(if prompt.update { "Update" } else { "Save" }, Look::Filled, SurfaceAction::Allow);
+    let decline = button(if prompt.migration { "Never" } else { "No thanks" }, Look::Ghost, SurfaceAction::Deny);
+    let close = mark_button(&craft, mark(Mark::Close, 12.0, Ink::Quiet), 24.0, 12.0, "Dismiss", true)
+        .margin_sides([0.0, 2.0, -4.0, 0.0])
+        .on_press(answer(wire, id, SurfaceAction::Dismiss, Vec::new()));
+    shell(cx, id, heading)
+        .shortcut("escape", answer(wire, id, SurfaceAction::Dismiss, Vec::new()))
+        .child(header(medallion(&craft, Sign::Info, Tone::Plain), title(heading), None, Some(close)))
+        .child(well(&craft).child(details))
+        .child(answer_stack(vec![primary, decline], Vec::new()))
+}
+
 fn password_card(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &PasswordSave) -> El {
     let craft = Craft::of(cx.theme());
     let site = well_row().child(line(Glyph::Globe, 14.0, Ink::Faint)).child(text(prompt.origin.clone()).font_size(12.5).ink(Ink::Quiet).wrap().grow());
@@ -1249,6 +1284,7 @@ fn card_element(cx: &mut Cx, wire: &Wire, surface: &Surface, facts: &PromptFacts
         SurfaceFacts::DeviceChooser(chooser) => chooser_card(cx, wire, id, chooser, facts),
         SurfaceFacts::DownloadWarning(warning) => download_card(cx, wire, id, warning),
         SurfaceFacts::InfoBar(infobar) => infobar_card(cx, wire, id, infobar),
+        SurfaceFacts::AddressSave(prompt) => address_card(cx, wire, id, prompt),
         SurfaceFacts::PasswordSave(prompt) => password_card(cx, wire, id, prompt),
         SurfaceFacts::SadTab(sad) => sad_tab_card(cx, wire, id, sad),
         SurfaceFacts::ContentChip(chip) => chip_card(cx, wire, id, chip),
@@ -1394,7 +1430,7 @@ impl GalleryPage {
             Sample::Feedback(_) => Self::Downloads,
             Sample::Card(surface) => match &surface.facts {
                 SurfaceFacts::Permission(_) => Self::Permissions,
-                SurfaceFacts::PasswordSave(_) | SurfaceFacts::HttpAuth(_) => Self::Passwords,
+                SurfaceFacts::AddressSave(_) | SurfaceFacts::PasswordSave(_) | SurfaceFacts::HttpAuth(_) => Self::Passwords,
                 SurfaceFacts::FedCm { .. } => Self::Passwords,
                 SurfaceFacts::DeviceChooser(_) => Self::Choosers,
                 SurfaceFacts::DownloadWarning(_) | SurfaceFacts::ExtensionInstall(_) => Self::Downloads,
@@ -1808,6 +1844,7 @@ fn sample_height(sample: &Sample, facts: &PromptFacts) -> f32 {
             SurfaceFacts::DownloadWarning(_) => 170.0,
             SurfaceFacts::InfoBar(infobar) => if infobar.title.is_some() { 150.0 } else { 130.0 },
             SurfaceFacts::Find(_) => 40.0,
+            SurfaceFacts::AddressSave(_) => 300.0,
             SurfaceFacts::PasswordSave(prompt) => 170.0 + if prompt.actions.len() > 2 { 26.0 } else { 0.0 },
             SurfaceFacts::SadTab(sad) => 190.0 + 18.0 * sad.advice.len() as f32,
             SurfaceFacts::ContentChip(chip) => chip.bubble.as_ref().map_or(36.0, |bubble| 190.0 + 36.0 * bubble.entries.len() as f32),

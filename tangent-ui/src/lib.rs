@@ -970,6 +970,10 @@ const SURFACE_KIND_PERMISSION: u32 = 1;
 /// `TANGENT_SURFACE_KIND_EXTENSION_INSTALL`.
 const SURFACE_KIND_EXTENSION_INSTALL: u32 = 2;
 const SURFACE_KIND_FEDCM: u32 = 11;
+const SURFACE_KIND_ADDRESS_SAVE: u32 = 12;
+const SURFACE_FLAG_ADDRESS_UPDATE: u32 = 1;
+const SURFACE_FLAG_ADDRESS_ACCOUNT: u32 = 2;
+const SURFACE_FLAG_ADDRESS_MIGRATION: u32 = 4;
 /// `TANGENT_SURFACE_KIND_DEVICE_CHOOSER`.
 const SURFACE_KIND_DEVICE_CHOOSER: u32 = 3;
 /// `TANGENT_SURFACE_KIND_HTTP_AUTH`.
@@ -1504,6 +1508,21 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
         }
         SURFACE_KIND_INFOBAR => SurfaceFacts::InfoBar(unsafe { infobar_from_ffi(info) }?),
         SURFACE_KIND_FIND => SurfaceFacts::Find(unsafe { find_from_ffi(info) }?),
+        SURFACE_KIND_ADDRESS_SAVE => {
+            let items = unsafe { surface_items(info) }?;
+            if items.iter().any(|item| item.kind != 0) {
+                return None;
+            }
+            SurfaceFacts::AddressSave(surfaces::AddressSave {
+                address: unsafe { c_str_to_string(info.title) },
+                phone: unsafe { c_str_to_string(info.primary_label) },
+                email: unsafe { c_str_to_string(info.secondary_label) },
+                update: info.flags & SURFACE_FLAG_ADDRESS_UPDATE != 0,
+                account: info.flags & SURFACE_FLAG_ADDRESS_ACCOUNT != 0,
+                migration: info.flags & SURFACE_FLAG_ADDRESS_MIGRATION != 0,
+                previous: items.into_iter().map(|item| item.text).collect(),
+            })
+        }
         SURFACE_KIND_PASSWORD_SAVE => {
             SurfaceFacts::PasswordSave(unsafe { password_save_from_ffi(info) }?)
         }

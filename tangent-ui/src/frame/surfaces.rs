@@ -484,6 +484,9 @@ fn key_stops(surface: &Surface, ui: &SurfacesUi) -> Vec<KeyStop> {
             }
             stops
         }
+        SurfaceFacts::AddressSave(_) => {
+            vec![dismiss, answer(SurfaceAction::Deny), answer(SurfaceAction::Allow)]
+        }
         SurfaceFacts::PasswordSave(prompt) => {
             prompt.actions.iter().map(|action| choose(action.key)).chain([dismiss]).collect()
         }

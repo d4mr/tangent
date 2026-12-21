@@ -293,6 +293,18 @@ struct FindFacts {
   bool final_update = false;
 };
 
+// The locale-formatted proposal and any values it would replace. The
+// profile itself and its identity stay in the stock controller.
+struct AddressSaveFacts {
+  std::string address;
+  std::string phone;
+  std::string email;
+  bool update = false;
+  bool account = false;
+  bool migration = false;
+  std::vector<std::string> previous;
+};
+
 // Facts of one pending password save or update (the password manager's
 // SaveUpdateBubbleController, as the stock bubble shows it). The password
 // never crosses: GPUI shows that there is one, not what it is.
@@ -379,6 +391,7 @@ using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   DownloadWarningFacts,
                                   InfoBarFacts,
                                   FindFacts,
+                                  AddressSaveFacts,
                                   PasswordSaveFacts,
                                   SadTabFacts,
                                   ContentChipFacts>;

@@ -55,6 +55,25 @@ class WiringCompletenessTest(unittest.TestCase):
             capture_output=True,
         )
 
+    def test_unlisted_autofill_bubble_fails_replay(self) -> None:
+        root = self.make_fixture()
+        src = root / "chromium/src"
+        header = src / "chrome/browser/ui/autofill/autofill_bubble_handler.h"
+        header.parent.mkdir()
+        header.write_text("virtual AutofillBubbleBase* ShowNewOffer();\n")
+        subprocess.run(["git", "add", str(header)], cwd=src, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "commit", "-qm", "upstream offer"], cwd=src, check=True)
+        inventory = root / "docs/surfaces.md"
+        inventory.parent.mkdir()
+        inventory.write_text("| Old | Owned | `ShowOldOffer` |\n")
+        cmd = ["python3", str(root / "scripts" / CHECKER.name), "--replay-only"]
+        result = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ShowNewOffer", result.stderr)
+        inventory.write_text("| New | Stock, pane | `ShowNewOffer` |\n")
+        subprocess.run(cmd, cwd=root, check=True)
+
     def test_new_pair_assertion_in_shared_split_path_fails(self) -> None:
         root = self.make_fixture()
         src = root / "chromium/src"

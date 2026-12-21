@@ -193,7 +193,13 @@ def replay_wiring(root: Path,
     """Applies the patch series over pristine HEAD files in a temp tree."""
     replay = Path(tempfile.mkdtemp(prefix="tangent-wiring-replay-"))
     try:
-        for path, contents in pristine_files(chromium_src, wired, ref).items():
+        inventory = root / "docs/surfaces.md"
+        handler = "chrome/browser/ui/autofill/autofill_bubble_handler.h"
+        files = pristine_files(chromium_src, wired | ({handler} if inventory.exists() else set()), ref)
+        if inventory.exists():
+            check_autofill_inventory(files.get(handler, b"").decode(), inventory.read_text())
+        for path in wired & files.keys():
+            contents = files[path]
             target = replay / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(contents)
@@ -208,6 +214,15 @@ def replay_wiring(root: Path,
     except Exception:
         shutil.rmtree(replay, ignore_errors=True)
         raise
+
+
+def check_autofill_inventory(header: str, inventory: str) -> None:
+    """Every desktop handler introduced by a Chromium roll needs a placement decision."""
+    offers = set(re.findall(r"\bvirtual\s+AutofillBubbleBase\s*\*\s*(Show\w+)\s*\(", header))
+    listed = set(re.findall(r"^\|[^\n]*?\|[^\n]*?\| `(Show\w+)`", inventory, re.M))
+    if not offers or offers != listed:
+        raise ValueError(f"Autofill inventory: missing {sorted(offers - listed)}, "
+                         f"stale {sorted(listed - offers)}")
 
 
 def split_pair_assertions(src: Path) -> list[str]:
