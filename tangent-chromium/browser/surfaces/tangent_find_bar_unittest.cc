@@ -8,14 +8,17 @@
 #include <vector>
 
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/browser/ui/find_bar/find_bar.h"
 #include "chrome/browser/ui/find_bar/find_bar_controller.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/browser_with_test_window_test.h"
 #include "chrome/test/base/test_browser_window.h"
 #include "components/find_in_page/find_notification_details.h"
 #include "components/find_in_page/find_tab_helper.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/test/web_contents_tester.h"
 #include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -36,15 +39,37 @@ class FindBarWindow : public TestBrowserWindow {
 
 class TangentFindBarTest : public BrowserWithTestWindowTest {
  protected:
-  std::unique_ptr<BrowserWindow> CreateBrowserWindow() override {
-    return std::make_unique<FindBarWindow>();
-  }
-
   void SetUp() override {
     BrowserWithTestWindowTest::SetUp();
+    BrowserWindowCreateParams params(BrowserWindowInterface::TYPE_NORMAL,
+                                     *profile(), /*from_user_gesture=*/false);
+    params.window = new FindBarWindow();
+    browser_ = DeprecatedCreateOwnedBrowserWindowForTesting(std::move(params));
     AddTab(browser(), GURL("http://b.test/"));
     AddTab(browser(), GURL("http://a.test/"));  // Index 0, active.
   }
+
+  void TearDown() override {
+    if (browser_) {
+      browser_->GetTabStripModel()->CloseAllTabs();
+      browser_.reset();
+    }
+    BrowserWithTestWindowTest::TearDown();
+  }
+
+  BrowserWindowInterface* browser() { return browser_.get(); }
+
+  void AddTab(BrowserWindowInterface* b, const GURL& url) {
+    auto wc =
+        content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
+    content::WebContents* raw = wc.get();
+    find_in_page::FindTabHelper::CreateForWebContents(raw);
+    b->GetTabStripModel()->InsertWebContentsAt(
+        0, std::move(wc), AddTabTypes::ADD_ACTIVE);
+    NavigateAndCommit(raw, url);
+  }
+
+  std::unique_ptr<BrowserWindowInterface> browser_;
 
   FindBarController* controller() {
     return FindBarController::From(browser());
