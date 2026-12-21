@@ -15,9 +15,12 @@ source_set("onboarding") {
 }
 
 source_set("import") {
+  libs = [ "compression" ]
   sources = [
     "onboarding_sources.cc",
     "onboarding_sources.h",
+    "onboarding_tabs.cc",
+    "onboarding_tabs.h",
     "tangent_import_coordinator.cc",
     "tangent_import_coordinator.h",
   ]
@@ -25,6 +28,7 @@ source_set("import") {
   deps = [
     "//base",
     "//components/history/core/browser",
+    "//components/sessions",
     "//components/user_data_importer/common",
     "//crypto",
     "//net",
