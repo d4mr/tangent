@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Validate the browser registry and require fresh results for every parameter."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+BROWSER = ROOT / "tangent-chromium/browser"
+UI = ROOT / "tangent-ui/src"
+REGISTRY = BROWSER / "test/rare_states.inc"
+PREFIX = "Tangent/TangentRareStateTest.Controls/"
+APPEARANCES = ("Dark", "Light")
+
+
+def same(what, actual, expected):
+    if actual != expected:
+        raise ValueError(f"{what}: missing {sorted(expected - actual)}, "
+                         f"unexpected {sorted(actual - expected)}")
+
+
+def variants(source, name):
+    body = re.search(rf"enum (?:class )?{name}\s*\{{(.*?)^\}}", source, re.M | re.S)
+    if not body:
+        raise ValueError(f"missing production enum {name}")
+    # Split only at top-level commas. Payloads can contain other types,
+    # nested structs, or generics. Comments and attributes are not variants.
+    members = re.sub(r"//[^\n]*|/\*.*?\*/|#\[[^]]*\]", "", body[1], flags=re.S)
+    while True:
+        flat = re.sub(r"\([^()]*\)|\{[^{}]*\}|<[^<>]*>", "", members)
+        if flat == members:
+            break
+        members = flat
+    return {entry.strip().split()[0] for entry in members.split(",") if entry.strip()}
+
+
+def registry(text, state_source):
+    groups, pictures, phases, effects = set(), set(), set(), set()
+    populated = True
+    for line in text.splitlines():
+        if not line or line.startswith("//"):
+            continue
+        group = re.fullmatch(r"JOURNEY\((\w+)\)", line)
+        if group:
+            if not populated or group[1] in groups:
+                raise ValueError(f"empty or duplicate journey before or at {line}")
+            groups.add(group[1])
+            populated = False
+            continue
+        state = re.fullmatch(r'STATE\("([\w-]+)", (\w+), (\w+), '
+                             r'(&TangentRareStateTest::\w+(?:, &TangentRareStateTest::\w+)*)\)', line)
+        if not state or not groups or state[2] in pictures:
+            raise ValueError(f"invalid or duplicate rare state, setup or effect: {line}")
+        phases.add(state[1])
+        pictures.add(state[2])
+        effects.update(re.findall(r"::(\w+)", state[4]))
+        populated = True
+    if not populated or not pictures:
+        raise ValueError("empty rare state registry or journey")
+
+    ffi = dict(re.findall(r'"([\w-]+)" => UpdatePhase::(\w+)', (UI / "lib.rs").read_text()))
+    same("UpdatePhase wire mapping", set(ffi.values()), variants(state_source, "UpdatePhase"))
+    policy = (BROWSER / "update/tangent_update_policy.h").read_text()
+    names = (BROWSER / "update/tangent_update_policy.cc").read_text()
+    wire = dict(re.findall(r'case Phase::(\w+):\s*return "([\w-]+)";', names))
+    same("updater phase names", set(wire), variants(policy, "Phase"))
+    same("update phases", set(wire.values()) | {"installed"}, set(ffi))
+    same("rare update states", phases, set(ffi))
+
+    # Couple the action list to the actual keyed controls. A new control
+    # cannot silently inherit coverage from a different one in its phase.
+    update = (UI / "frame/secant_sidebar/update.rs").read_text().split("#[cfg(test)]")[0]
+    keys = set(re.findall(r'\.key\("(update-[\w-]+)"\)', update))
+    controls = {
+        "update-notes": {"OpenNotes"}, "update-heading": {"Expand"},
+        "update-dismiss": {"Acknowledge", "Dismiss"},
+        "update-automatic": {"EnableAuto", "DisableAuto", "DisabledAuto"},
+        "update-action": {"Download", "Restart", "DisabledDownload"},
+        "update-retry": {"RetryQuit"},
+    }
+    same("update controls", keys - {"update-card", "update-action-label"}, set(controls))
+    for key, required in controls.items():
+        if required - effects:
+            raise ValueError(f"{key} lacks {sorted(required - effects)}")
+    return ({PREFIX + g + a for g in groups for a in APPEARANCES},
+            {f"{a}-{p}.png" for p in pictures for a in APPEARANCES})
+
+
+def verify(summary, directory, tests, pictures):
+    runs = json.loads(summary.read_text())["per_iteration_data"]
+    if len(runs) != 1:
+        raise ValueError("expected one rare state run")
+    # Chromium folds a failed PRE_ into its paired result.
+    actual = {n for n in runs[0] if ".PRE_" not in n}
+    same("rare browser results", actual, tests)
+    for name, records in runs[0].items():
+        if [r["status"] for r in records] != ["SUCCESS"]:
+            raise ValueError(f"missing or unsuccessful rare state test: {name}")
+    same("rare pictures", {p.name for p in directory.glob("*.png") if p.stat().st_size},
+         pictures)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--snapshot", type=Path)
+    parser.add_argument("--verify", nargs=2, type=Path, metavar=("SUMMARY", "PICTURES"))
+    args = parser.parse_args()
+    tests, pictures = registry(REGISTRY.read_text(), (UI / "state.rs").read_text())
+    if args.verify:
+        verify(*args.verify, tests, pictures)
+    if args.snapshot:
+        start = time.monotonic()
+        snapshot = Path(subprocess.check_output([
+            sys.executable, ROOT / "scripts/lib/build_snapshot.py", "resolve",
+            "--checkout", ROOT, args.snapshot], text=True).strip())
+        directory = Path(tempfile.mkdtemp(prefix="rare-", dir=snapshot))
+        summary = directory / "results.json"
+        print(f"Rare state evidence in {directory}", flush=True)
+        subprocess.run([ROOT / "scripts/test-browser.sh", args.snapshot,
+                        f"--gtest_filter={PREFIX}*", "--test-launcher-jobs=1",
+                        "--test-launcher-retry-limit=0", f"--test-launcher-summary-output={summary}"],
+                       check=True, env=dict(os.environ, TANGENT_TEST_DISPLAY="offscreen",
+                                            TANGENT_RARE_CAPTURE=str(directory)))
+        verify(summary, directory, tests, pictures)
+        print(f"Rare state gate took {time.monotonic() - start:.1f}s")
+    print(f"Registered {len(tests)} rare browser pairs and {len(pictures)} pictures")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

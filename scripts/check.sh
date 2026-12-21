@@ -21,6 +21,8 @@ python3 scripts/patch_series_test.py
 python3 scripts/check_wiring_complete_test.py
 python3 scripts/point_chromium_tree_test.py
 python3 scripts/check_test_filter_test.py
+python3 scripts/rare_states.py
+python3 scripts/rare_states_test.py
 python3 scripts/check_menu_input_test.py
 python3 scripts/profile_upgrade_test.py
 python3 scripts/check_profile_deletion_test.py

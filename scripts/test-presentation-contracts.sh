@@ -8,12 +8,6 @@ python3 scripts/fuzz_tangent_test.py
 
 tests=(
     TangentWorkspacePresentationTest.ChromeCursors
-    Tangent/TangentRareStateTest.Controls/InstalledDark
-    Tangent/TangentRareStateTest.Controls/AvailableDark
-    Tangent/TangentRareStateTest.Controls/RestartDark
-    Tangent/TangentRareStateTest.Controls/DownloadDark
-    Tangent/TangentRareStateTest.Controls/DisabledDark
-    Tangent/TangentRareStateTest.Controls/TransferDark
     TangentExternalLinkTest.RecentSpaceAcrossProfiles
     TangentExternalLinkTest.RecentSpaceWithinProfile
     TangentExternalLinkTest.BatchSkipsIncognito
@@ -87,3 +81,6 @@ for name in sys.argv[2:]:
                        for run in runs):
         sys.exit(f"Missing or unsuccessful presentation regression: {name}")
 PY
+
+# Includes the update card drag and relaunch regressions in both appearances.
+python3 scripts/rare_states.py --snapshot "$snapshot"

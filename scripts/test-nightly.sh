@@ -28,5 +28,6 @@ rm -f "$record"
 [ -n "$snapshot" ] || { echo "ERROR: the build named no snapshot" >&2; exit 1; }
 
 "$SCRIPT_DIR/test-snapshot.sh" "$snapshot" tangent_sync_unittests
+# Also runs the registered rare states offscreen and verifies every result and picture.
 "$SCRIPT_DIR/test-presentation-contracts.sh" "$snapshot"
 echo "PASS: Nightly test gate ($snapshot)"
