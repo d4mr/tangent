@@ -407,14 +407,23 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
   void Interrupt() {
     ASSERT_EQ(notice_.phase, "checking");
-    NSString* busy = [driver_ statusText];
-    ASSERT_TRUE([busy containsString:@"Checking"]);
-    [driver_ dismissUpdateInstallation];
-    EXPECT_EQ(notice_.phase, "idle");
-    EXPECT_FALSE([[driver_ statusText] isEqual:busy])
-        << "menu still reports a running check after dismissal";
-    EXPECT_EQ(sparkle.checks, 0);
-    EXPECT_EQ(sparkle.installs, 0);
+    for (NSString* status in @[@"Checking", @"Downloading", @"Preparing"]) {
+      if ([status isEqual:@"Downloading"])
+        BeginDownload();
+      if ([status isEqual:@"Preparing"]) {
+        BeginDownload();
+        Extract();
+      }
+      ASSERT_TRUE([[driver_ statusText] containsString:status]);
+      [driver_ dismissUpdateInstallation];
+      Frames();
+      EXPECT_EQ(notice_.phase, "idle");
+      EXPECT_FALSE([[driver_ statusText] containsString:status])
+          << "menu still reports a running operation after dismissal";
+      NoCard();
+      EXPECT_EQ(sparkle.checks, 0);
+      EXPECT_EQ(sparkle.installs, 0);
+    }
   }
   void NoUpdate() {
     Check();

@@ -582,7 +582,9 @@ void PublishNotice() {
   }
   if (_phase == tu::Phase::kChecking || _phase == tu::Phase::kDownloading ||
       _phase == tu::Phase::kPreparing) {
-    [self setPhase:tu::Phase::kIdle result:nil];
+    // Idle has no running operation. Retiring the phase must also
+    // retire the progress message used by the application menu.
+    [self setPhase:tu::Phase::kIdle result:@"Update interrupted"];
   }
 }
 
