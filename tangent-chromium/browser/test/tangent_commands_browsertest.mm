@@ -1572,7 +1572,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   controls.Save(@"empty-about");
   ASSERT_TRUE(shown(@"About Tangent"));
   press(@"About Tangent", @"empty-about-row");
-  EXPECT_TRUE(shown(@"Close About Tangent"));
+  ASSERT_TRUE(shown(@"Close About Tangent"));
+  // The field lets the keyboard go before the sheet takes it, a frame later.
+  Frames(500);
+  controls.Save(@"empty-about-open");
   controls.Key(ui::VKEY_ESCAPE);
   EXPECT_TRUE(gone(@"Close About Tangent"));
   window.level = level;
