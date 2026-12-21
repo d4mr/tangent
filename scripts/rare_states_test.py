@@ -11,8 +11,14 @@ class RegistryTest(unittest.TestCase):
     registry = gate.REGISTRY.read_text()
 
     def test_crash_metadata_on_screen(self):
+        renderer = (gate.UI / "frame/secant_surfaces.rs").read_text()
+        marker = "fn sad_tab_card("
+        self.assertIn(marker, renderer)
+        header, body = renderer.split(marker, 1)
+        broken = header + marker + body.replace(
+            "{", "{\n    let code = text(sad.error_code.clone());", 1)
         with self.assertRaisesRegex(ValueError, "error_code"):
-            gate.check_crash_copy("let code = text(sad.error_code.clone());")
+            gate.check_crash_copy(broken)
 
     def test_unregistered_producer(self):
         with self.assertRaisesRegex(ValueError, "TransferNotice"):

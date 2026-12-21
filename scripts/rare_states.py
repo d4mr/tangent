@@ -60,7 +60,7 @@ def variants(source, name):
 def check_crash_copy(source):
     # Static text can be drawn without an AX name. The crash metadata
     # stays available to the owner, but never belongs on the card.
-    if re.search(r"\.\s*error_code\b", source.split("#[cfg(test)]")[0]):
+    if re.search(r"\.\s*error_code\b", source):
         raise ValueError("raw crash error_code in the prompt renderer")
 
 
