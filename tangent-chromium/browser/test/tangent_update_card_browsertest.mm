@@ -576,12 +576,10 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
       ASSERT_TRUE(sheet.TabTo(label, nil));
       sheet.Key(ui::VKEY_SPACE);
     } else {
-      sheet.Click({label, nil});
+      ASSERT_NO_FATAL_FAILURE(sheet.Click({label, nil}));
     }
-    ASSERT_TRUE(
-        base::test::RunUntil([&] { return window_.attachedSheet == nil; }));
-    Frames();
-    EXPECT_FALSE(window_.attachedSheet);
+    Frames(500);
+    ASSERT_FALSE(window_.attachedSheet);
     EXPECT_FALSE(second_.attachedSheet);
   }
   void AccountDone() { EndAccount(@"Done"); }

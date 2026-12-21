@@ -219,14 +219,21 @@ ChromeControl::ChromeControl(NSWindow* sheet, NSString* prefix)
 // there, after taking the held sample. Posting it from the outer loop
 // would deadlock. Do not use performClick or change system input settings.
 void ChromeControl::ClickSheetButton(Target target) {
-  NSButton* button = Find(window_, target.label);
-  ASSERT_TRUE([button isKindOfClass:NSButton.class]);
-  ASSERT_TRUE(button.enabled);
+  // AppKit can expose the button cell as the AX element. Use that
+  // element's screen point to find the view that will take the press.
+  id element = Find(window_, target.label);
+  ASSERT_TRUE(element);
   NSRect frame = window_.frame;
-  NSRect rect = button.accessibilityFrame;
+  NSRect rect = [element accessibilityFrame];
+  ASSERT_FALSE(NSIsEmptyRect(rect));
   NSPoint point =
       [window_ convertPointFromScreen:NSMakePoint(NSMidX(rect), NSMidY(rect))];
-  ASSERT_EQ(Hit(window_, point), button);
+  NSView* hit = Hit(window_, point);
+  ASSERT_TRUE([hit isKindOfClass:NSButton.class]);
+  NSButton* button = (NSButton*)hit;
+  ASSERT_TRUE(button.enabled);
+  ASSERT_TRUE([button.title isEqual:target.label] ||
+              [button.accessibilityLabel isEqual:target.label]);
   target.guard = NSInsetRect(rect, -4, -4);
   target.paint = [window_
       convertRectToScreen:[button convertRect:button.focusRingMaskBounds
@@ -419,10 +426,16 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
   if (!initial || ![initial isAccessibilityEnabled])
     return false;
   if (!view_) {
+    NSRect rect = [initial accessibilityFrame];
+    NSView* button = Hit(
+        window_, [window_ convertPointFromScreen:NSMakePoint(NSMidX(rect),
+                                                             NSMidY(rect))]);
+    if (![button isKindOfClass:NSButton.class])
+      return false;
     for (int i = 0; i < 8; ++i) {
-      Key(ui::VKEY_TAB);
-      if (window_.firstResponder == initial)
+      if (window_.firstResponder == button)
         return true;
+      Key(ui::VKEY_TAB);
     }
     return false;
   }
