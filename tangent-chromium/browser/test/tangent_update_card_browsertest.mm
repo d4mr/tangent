@@ -17,6 +17,10 @@ id SetUpdaterForTesting(Class updater_class,
 }
 
 @protocol CardDriver <NSObject>
+- (void)showUserInitiatedUpdateCheckWithCancellation:(void (^)(void))cancel;
+- (void)showUpdateNotFoundWithError:(NSError*)error
+                    acknowledgement:(void (^)(void))ack;
+- (void)showDownloadInitiatedWithCancellation:(void (^)(void))cancel;
 - (void)showUpdateFoundWithAppcastItem:(id)item
                                  state:(id)state
                                  reply:(void (^)(NSInteger))reply;
@@ -91,7 +95,25 @@ using control_test::Feedback;
 using control_test::Find;
 using control_test::Frames;
 
-class TangentUpdateCardTest : public TangentWorkspacePresentationTest {
+struct Scenario {
+  std::string name;
+  bool light;
+};
+
+std::vector<Scenario> Scenarios() {
+  std::vector<Scenario> result;
+#define JOURNEY(name)               \
+  result.push_back({#name, false}); \
+  result.push_back({#name, true});
+#define STATE(...)
+#include "tangent/browser/test/rare_states.inc"
+#undef STATE
+#undef JOURNEY
+  return result;
+}
+
+class TangentRareStateTest : public TangentWorkspacePresentationTest,
+                             public testing::WithParamInterface<Scenario> {
  protected:
   void SetUpOnMainThread() override {
     TangentWorkspacePresentationTest::SetUpOnMainThread();
@@ -99,7 +121,7 @@ class TangentUpdateCardTest : public TangentWorkspacePresentationTest {
     const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
     host_ = AddBoundSpace(space);
     ASSERT_TRUE(host_);
-    if (getenv("TANGENT_UPDATE_LIGHT")) {
+    if (GetParam().light) {
       base::test::TestFuture<Status> changed;
       service_->SetSpaceTheme(space, {"#b2bef5"}, 0, 1, 0,
                               changed.GetCallback());
@@ -135,11 +157,12 @@ class TangentUpdateCardTest : public TangentWorkspacePresentationTest {
     }
     [defaults_ synchronize];
     window_.level = level_;
+    other_ = nullptr;
     host_ = nullptr;
     TangentWorkspacePresentationTest::TearDownOnMainThread();
   }
 
-  enum class Phase { kInstalled, kAvailable, kReady };
+  enum class Phase { kInstalled, kAvailable, kReady, kIdle };
 
   void Start(bool relaunch = false, Phase phase = Phase::kInstalled) {
     if (!relaunch) {
@@ -155,7 +178,7 @@ class TangentUpdateCardTest : public TangentWorkspacePresentationTest {
     driver_ =
         updater::SetUpdaterForTesting(CardSparkle.class, @"123", defaults_);
     ASSERT_TRUE(driver_);
-    if (phase != Phase::kInstalled) {
+    if (phase == Phase::kAvailable || phase == Phase::kReady) {
       sparkle.stage = phase == Phase::kReady ? 2 : 0;
       [driver_ showUpdateFoundWithAppcastItem:sparkle
                                         state:sparkle
@@ -168,36 +191,16 @@ class TangentUpdateCardTest : public TangentWorkspacePresentationTest {
                                         }];
     }
     ASSERT_TRUE(base::test::RunUntil([&] {
-      return Find(window_, relaunch ? @"Address" : kDismiss) != nil;
+      return Find(window_, relaunch || phase == Phase::kIdle ? @"Address"
+                                                             : kDismiss) != nil;
     }));
     Frames(400);
-  }
-
-  void ExpectNotes() {
-    EXPECT_EQ(host_->tab_strip_model()->count(), 2);
-    ASSERT_TRUE(view_->EffectiveActiveWebContents());
-    EXPECT_EQ(view_->EffectiveActiveWebContents()->GetVisibleURL(), GURL(kUrl));
-    EXPECT_TRUE(Find(window_, kDismiss));
-    EXPECT_TRUE([defaults_ dictionaryForKey:kStaged]);
   }
 
   ChromeControl Controls() {
     return ChromeControl(
         view_,
         NSProcessInfo.processInfo.environment[@"TANGENT_UPDATE_CAPTURE"]);
-  }
-
-  void Keyboard(ui::KeyboardCode activation) {
-    ASSERT_NO_FATAL_FAILURE(Start());
-    ASSERT_TRUE(Controls().TabTo(kNotes, @"link"));
-    Controls().Key(activation);
-    Frames();
-    ExpectNotes();
-    ASSERT_TRUE(Controls().TabTo(kDismiss, @"close"));
-    Controls().Key(activation);
-    Frames();
-    EXPECT_FALSE(Find(window_, kDismiss));
-    EXPECT_FALSE([defaults_ dictionaryForKey:kStaged]);
   }
 
   // Check both the Views result and AppKit's native window-drag handoff.
@@ -221,207 +224,353 @@ class TangentUpdateCardTest : public TangentWorkspacePresentationTest {
     }
   }
 
+  void Press(control_test::Target target) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(target.label));
+    if (keyboard_) {
+      ASSERT_TRUE(Controls().TabTo(target.label, target.shot));
+      Controls().Key(key_);
+      Frames(400);
+    } else {
+      Controls().Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);
+      Controls().Click(target);
+    }
+  }
+
+  void Expand() {
+    ASSERT_NO_FATAL_FAILURE(
+        Press({.label = ready_ ? @"Update ready 1.3" : @"Update available 1.3",
+               .shot = ready_ ? @"ready" : @"available",
+               .feedback = Feedback::kInk,
+               .hover_ms = 100}));
+    NSString* action = ready_ ? @"Restart and update" : @"Download update";
+    ASSERT_TRUE(Find(window_, action));
+    EXPECT_FALSE(Find(second_, action));
+  }
+
+  void OpenNotes() {
+    const bool installed = Find(window_, kNotes) != nil;
+    NSString* label = installed ? kNotes : @"Release notes";
+    NSRect link = [Find(window_, label) accessibilityFrame];
+    ASSERT_FALSE(NSIsEmptyRect(link));
+    NSRect guard = installed ? NSMakeRect(NSMinX(link) - 50, NSMinY(link) - 10,
+                                          NSWidth(link) + 95, 58)
+                             : NSZeroRect;
+    int count = host_->tab_strip_model()->count();
+    ASSERT_NO_FATAL_FAILURE(Press({.label = label,
+                                   .shot = @"link",
+                                   .feedback = Feedback::kUnderline,
+                                   .paint = link,
+                                   .guard = guard,
+                                   .cursor = NSCursor.pointingHandCursor}));
+    EXPECT_EQ(host_->tab_strip_model()->count(), count + 1);
+    ASSERT_TRUE(view_->EffectiveActiveWebContents());
+    EXPECT_EQ(view_->EffectiveActiveWebContents()->GetVisibleURL(), GURL(kUrl));
+    EXPECT_TRUE(Find(window_, kDismiss));
+    EXPECT_TRUE(Find(second_, kDismiss));
+    if (installed)
+      EXPECT_TRUE([defaults_ dictionaryForKey:kStaged]);
+  }
+
+  void Automatic(bool enable) {
+    EXPECT_NE(sparkle.automaticallyDownloadsUpdates, enable);
+    Press({@"Automatically download updates", @"automatic"});
+    EXPECT_EQ(sparkle.automaticallyDownloadsUpdates, enable);
+    EXPECT_EQ(sparkle.installs, 0);
+    EXPECT_EQ(sparkle.checks, 0);
+  }
+  void EnableAuto() { Automatic(true); }
+  void DisableAuto() { Automatic(false); }
+
+  void Download() {
+    Press({@"Download update", @"download", Feedback::kOutline});
+    EXPECT_EQ(sparkle.checks, 1);
+    EXPECT_EQ(sparkle.installs, 0);
+  }
+  void Restart() {
+    Press({@"Restart and update", @"restart", Feedback::kOutline});
+    EXPECT_EQ(sparkle.installs, 1);
+    EXPECT_EQ(sparkle.checks, 0);
+    EXPECT_FALSE(Find(window_, @"Restart and update"));
+  }
+  void RetryQuit() {
+    EXPECT_TRUE(Find(second_, @"Retry quit"));
+    Press({@"Retry quit", @"retry"});
+    EXPECT_EQ(sparkle.retries, 1);
+    EXPECT_EQ(sparkle.installs, 1);
+    EXPECT_FALSE(Find(second_, @"Retry quit"));
+  }
+
+  void Disabled(NSString* label, NSString* shot) {
+    id node = Find(window_, label);
+    ASSERT_TRUE(node);
+    EXPECT_FALSE([node isAccessibilityEnabled]);
+    if (!keyboard_)
+      Controls().Click({label, shot, Feedback::kDisabled});
+    EXPECT_FALSE(sparkle.automaticallyDownloadsUpdates);
+    EXPECT_EQ(sparkle.checks, 0);
+    EXPECT_EQ(sparkle.installs, 0);
+    EXPECT_TRUE(Find(window_, kDismiss));
+    EXPECT_TRUE(Find(second_, kDismiss));
+  }
+  void DisabledAuto() {
+    Disabled(
+        @"Enable automatic checks in Update Settings to download automatically",
+        @"disabled-automatic");
+  }
+  void DisabledDownload() {
+    Disabled(@"Download update", @"disabled-download");
+  }
+
+  void NoCard() {
+    EXPECT_FALSE(Find(window_, kDismiss));
+    EXPECT_FALSE(Find(second_, kDismiss));
+    EXPECT_FALSE(Find(window_, kNotes));
+    EXPECT_FALSE(notice_.sidebar_visible);
+  }
+
+  void Close(bool installed, bool escape = false) {
+    NSInteger checks = sparkle.checks, installs = sparkle.installs,
+              retries = sparkle.retries;
+    if (escape) {
+      ASSERT_TRUE(Controls().TabTo(installed ? kNotes : kDismiss, nil));
+      Controls().Key(ui::VKEY_ESCAPE);
+      Frames();
+    } else {
+      ASSERT_NO_FATAL_FAILURE(Press({kDismiss, @"close", Feedback::kCircle}));
+    }
+    ASSERT_TRUE(Controls().Save(@"closed"));
+    NoCard();
+    if (installed) {
+      EXPECT_FALSE([defaults_ dictionaryForKey:kStaged]);
+    } else {
+      EXPECT_TRUE([[defaults_ stringForKey:@"TangentDismissedUpdateBuild"]
+          isEqual:@"456"]);
+    }
+    EXPECT_EQ(sparkle.checks, checks);
+    EXPECT_EQ(sparkle.installs, installs);
+    EXPECT_EQ(sparkle.retries, retries);
+    // A fresh publish of the same cause must not resurrect the notice.
+    sparkle.canCheckForUpdates = !sparkle.canCheckForUpdates;
+    Frames();
+    NoCard();
+  }
+  void Acknowledge() { Close(true); }
+  void Dismiss() { Close(false); }
+  void ShowRestart() { EXPECT_TRUE(Find(window_, @"Restarting…")); }
+  void ShowProgress() { EXPECT_TRUE(Find(window_, @"Downloading")); }
+
+  void Install() { Start(); }
+  void Offer() {
+    ready_ = false;
+    Start(false, Phase::kAvailable);
+  }
+  void Stage() {
+    ready_ = true;
+    Start(false, Phase::kReady);
+  }
+  void Launch() { Start(false, Phase::kIdle); }
+  void Continue() {}
+  void Check() {
+    [driver_ showUserInitiatedUpdateCheckWithCancellation:^{
+    }];
+  }
+  void NoUpdate() {
+    [driver_ showUpdateNotFoundWithError:nil
+                         acknowledgement:^{
+                         }];
+  }
+  void FailCheck() {
+    [driver_ showUpdaterError:[NSError errorWithDomain:@"test"
+                                                  code:1
+                                              userInfo:nil]
+              acknowledgement:^{
+              }];
+  }
+  void FailRestart() {
+    Stage();
+    FailCheck();
+  }
+  void WaitForQuit() {
+    [driver_ showInstallingUpdateWithApplicationTerminated:NO
+                               retryTerminatingApplication:^{
+                                 ++sparkle.retries;
+                               }];
+  }
+  void DelayQuit() {
+    Stage();
+    WaitForQuit();
+  }
+  void BeginDownload() {
+    Offer();
+    [driver_ showDownloadInitiatedWithCancellation:^{
+    }];
+  }
+  void DownloadBytes() {
+    BeginDownload();
+    ReceiveBytes();
+  }
+  void ReceiveBytes() {
+    [driver_ showDownloadDidReceiveExpectedContentLength:100];
+    [driver_ showDownloadDidReceiveDataOfLength:42];
+    EXPECT_EQ(notice_.percent, 42);
+  }
+  void Extract() { [driver_ showDownloadDidStartExtractingUpdate]; }
+  void Block(bool staged) {
+    staged ? Stage() : Offer();
+    sparkle.automaticallyChecksForUpdates = NO;
+    sparkle.canCheckForUpdates = NO;
+    Frames();
+    // Mixed input: keyboard disclosure followed by a disabled mouse press must
+    // leave the focus ring intact.
+    NSString* label = staged ? @"Update ready 1.3" : @"Update available 1.3";
+    ASSERT_TRUE(Controls().TabTo(label, @"available"));
+    Controls().Key(ui::VKEY_RETURN);
+    Frames(600);
+    EXPECT_FALSE(
+        Find(second_, staged ? @"Restart and update" : @"Download update"));
+  }
+  void BlockChecks() { Block(false); }
+  void BlockStagedChecks() { Block(true); }
+
+  void Footer(bool media, bool file) {
+    Install();
+    // Only the neighbors' geometry is under test here. They carry no
+    // live player or download authority and must never be activated.
+    std::array<uint8_t, 16> id{1};
+    WindowSetMediaGpuiMac(view_->gpui_handle(), media ? &id : nullptr,
+                          profile_key_, "Song", true, false, false, {}, false,
+                          false);
+    std::vector<GpuiDownloadRowInfo> rows;
+    if (file)
+      rows.push_back({.filename = "File.pdf",
+                      .id = 1,
+                      .received_bytes = 50,
+                      .total_bytes = 100});
+    SetActiveDownloadsGpuiMac(view_->gpui_handle(), rows);
+    Frames(400);
+    EXPECT_EQ(Find(window_, @"Go to Song") != nil, media);
+    EXPECT_EQ(Find(window_, @"File.pdf · Downloading · 50%") != nil, file);
+  }
+  void Both() { Footer(true, true); }
+  void File() { Footer(false, true); }
+  void Media() { Footer(true, false); }
+  void Neither() { Footer(false, false); }
+
+  using Step = void (TangentRareStateTest::*)();
+  void State(const char* phase,
+             NSString* name,
+             Step setup,
+             std::initializer_list<Step> actions) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(name));
+    ASSERT_NO_FATAL_FAILURE((this->*setup)());
+    Frames(350);
+    EXPECT_EQ(notice_.phase, phase);
+    if (notice_.sidebar_visible) {
+      ASSERT_TRUE(Find(window_, kDismiss));
+      ASSERT_TRUE(Find(second_, kDismiss));
+    }
+    if (notice_.phase == "preparing") {
+      EXPECT_TRUE(Find(window_, @"Preparing…"));
+      EXPECT_EQ(sparkle.checks, 1);
+    }
+    if (notice_.phase == "restart-failed") {
+      EXPECT_TRUE(Find(window_, @"Update stopped"));
+      EXPECT_TRUE(Find(second_, @"Update stopped"));
+      EXPECT_EQ(sparkle.installs, 0);
+    }
+    if (!keyboard_) {
+      NSString* dir =
+          NSProcessInfo.processInfo.environment[@"TANGENT_RARE_CAPTURE"];
+      NSString* prefix = [dir
+          stringByAppendingPathComponent:GetParam().light ? @"Light" : @"Dark"];
+      ASSERT_TRUE(ChromeControl(view_, prefix).Save(name));
+    }
+    for (Step action : actions) {
+      ASSERT_NO_FATAL_FAILURE((this->*action)());
+    }
+  }
+
+  void RunJourney(bool keyboard) {
+    keyboard_ = keyboard;
+    auto subscription = updater::ObserveNotice(base::BindLambdaForTesting(
+        [&](const updater::Notice& notice) { notice_ = notice; }));
+    const auto& name = GetParam().name;
+    bool installed = name == "Installed";
+    bool persistent = installed || name == "Available";
+    if (keyboard && persistent) {
+      Start(true, installed ? Phase::kInstalled : Phase::kAvailable);
+      EXPECT_FALSE(Find(window_, kDismiss));
+      if (installed)
+        EXPECT_FALSE([defaults_ dictionaryForKey:kStaged]);
+      else
+        EXPECT_TRUE([[defaults_ stringForKey:@"TangentDismissedUpdateBuild"]
+            isEqual:@"456"]);
+    }
+    other_ = AddViewport();
+    second_ = other_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+    Find(second_, @"Address");
+    Frames();
+    if (installed) {
+      CheckBoth(other_, false);
+      if (keyboard) {
+        Start();
+        Close(true, true);
+      }
+    }
+    bool active = false;
+#define JOURNEY(group) active = name == #group;
+#define STATE(phase, picture, setup, ...)                                 \
+  if (active) {                                                           \
+    ASSERT_NO_FATAL_FAILURE(State(                                        \
+        phase, @ #picture, &TangentRareStateTest::setup, {__VA_ARGS__})); \
+  }
+#include "tangent/browser/test/rare_states.inc"
+#undef STATE
+#undef JOURNEY
+    if (installed) {
+      CheckBoth(other_, true);
+      if (keyboard) {
+        key_ = ui::VKEY_SPACE;
+        Start();
+        OpenNotes();
+        Acknowledge();
+      }
+    }
+    if (name == "Available")
+      EXPECT_EQ(sparkle.checks, 0);
+    persist_ = persistent && !keyboard;
+  }
+
   id<CardDriver> driver_ = nil;
   NSWindow* window_ = nil;
+  NSWindow* second_ = nil;
   NSWindowLevel level_ = NSNormalWindowLevel;
   NSString* suite_ = nil;
   NSUserDefaults* defaults_ = nil;
   bool persist_ = false;
+  bool keyboard_ = false;
+  bool ready_ = false;
+  ui::KeyboardCode key_ = ui::VKEY_RETURN;
+  updater::Notice notice_;
   raw_ptr<Browser> host_ = nullptr;
+  raw_ptr<TangentBrowserView> other_ = nullptr;
 };
 
-IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, PRE_Installed) {
-  ASSERT_NO_FATAL_FAILURE(Start());
-  auto* other = AddViewport();
-  NSWindow* second = other->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-  ASSERT_TRUE(
-      base::test::RunUntil([&] { return Find(second, kDismiss) != nil; }));
-  Frames();
-  auto controls = Controls();
-  CheckBoth(other, false);
-  NSRect link = [Find(window_, kNotes) accessibilityFrame];
-  ASSERT_FALSE(NSIsEmptyRect(link));
-  NSRect guard =
-      NSMakeRect(NSMinX(link) - 50, NSMinY(link) - 10, NSWidth(link) + 95, 58);
-  controls.Click({.label = kNotes,
-                  .shot = @"link",
-                  .feedback = Feedback::kUnderline,
-                  .paint = link,
-                  .guard = guard,
-                  .cursor = NSCursor.pointingHandCursor});
-  ExpectNotes();
-  EXPECT_TRUE(Find(second, kDismiss));
-  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);
-  controls.Click({kDismiss, @"close", Feedback::kCircle});
-  EXPECT_TRUE(controls.Save(@"closed"));
-  EXPECT_FALSE(Find(window_, kDismiss));
-  EXPECT_FALSE(Find(second, kDismiss));
-  EXPECT_FALSE([defaults_ dictionaryForKey:kStaged]);
-  CheckBoth(other, true);
-  persist_ = true;
+IN_PROC_BROWSER_TEST_P(TangentRareStateTest, PRE_Controls) {
+  RunJourney(false);
 }
 
-IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Installed) {
-  ASSERT_NO_FATAL_FAILURE(Start(true));
-  EXPECT_FALSE([defaults_ dictionaryForKey:kStaged]);
-  EXPECT_FALSE(Find(window_, kDismiss));
+IN_PROC_BROWSER_TEST_P(TangentRareStateTest, Controls) {
+  RunJourney(true);
 }
 
-IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, PRE_Available) {
-  ASSERT_NO_FATAL_FAILURE(Start(false, Phase::kAvailable));
-  auto* other = AddViewport();
-  NSWindow* second = other->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-  ASSERT_TRUE(
-      base::test::RunUntil([&] { return Find(second, kDismiss) != nil; }));
-  Controls().Click({kDismiss, @"available-close", Feedback::kCircle});
-  EXPECT_FALSE(Find(window_, kDismiss));
-  EXPECT_FALSE(Find(second, kDismiss));
-  EXPECT_TRUE(
-      [[defaults_ stringForKey:@"TangentDismissedUpdateBuild"] isEqual:@"456"]);
-  EXPECT_EQ(sparkle.checks, 0);
-  persist_ = true;
-}
+INSTANTIATE_TEST_SUITE_P(Tangent,
+                         TangentRareStateTest,
+                         testing::ValuesIn(Scenarios()),
+                         [](const testing::TestParamInfo<Scenario>& info) {
+                           return info.param.name +
+                                  (info.param.light ? "Light" : "Dark");
+                         });
 
-IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Available) {
-  ASSERT_NO_FATAL_FAILURE(Start(true, Phase::kAvailable));
-  EXPECT_TRUE(
-      [[defaults_ stringForKey:@"TangentDismissedUpdateBuild"] isEqual:@"456"]);
-  EXPECT_FALSE(Find(window_, kDismiss));
-}
-
-IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Ready) {
-  ASSERT_NO_FATAL_FAILURE(Start(false, Phase::kReady));
-  auto* other = AddViewport();
-  NSWindow* second = other->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-  ASSERT_TRUE(
-      base::test::RunUntil([&] { return Find(second, kDismiss) != nil; }));
-  auto controls = Controls();
-  controls.Click({.label = @"Update ready 1.3",
-                  .shot = @"ready",
-                  .feedback = Feedback::kInk,
-                  .hover_ms = 100});
-  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);
-  ASSERT_TRUE(Find(window_, @"Restart and update"));
-  EXPECT_FALSE(Find(second, @"Restart and update"));
-  controls.Click({@"Automatically download updates", @"automatic"});
-  EXPECT_TRUE(sparkle.automaticallyDownloadsUpdates);
-  EXPECT_EQ(sparkle.installs, 0);
-  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);
-  controls.Click({@"Restart and update", @"restart", Feedback::kOutline});
-  EXPECT_EQ(sparkle.installs, 1);
-  EXPECT_EQ(sparkle.checks, 0);
-  EXPECT_FALSE(Find(window_, @"Restart and update"));
-  // Restart and Retry overlap. Sample Retry from a real resting state.
-  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);
-  [driver_ showInstallingUpdateWithApplicationTerminated:NO
-                             retryTerminatingApplication:^{
-                               ++sparkle.retries;
-                             }];
-  Frames();
-  EXPECT_TRUE(Find(second, @"Retry quit"));
-  controls.Click({@"Retry quit", @"retry"});
-  EXPECT_EQ(sparkle.retries, 1);
-  EXPECT_EQ(sparkle.installs, 1);
-  EXPECT_FALSE(Find(second, @"Retry quit"));
-  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);
-  controls.Click({kDismiss, @"quit-close", Feedback::kCircle});
-  EXPECT_FALSE(Find(second, kDismiss));
-}
-
-IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Download) {
-  ASSERT_NO_FATAL_FAILURE(Start(false, Phase::kAvailable));
-  auto* other = AddViewport();
-  NSWindow* second = other->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-  ASSERT_TRUE(
-      base::test::RunUntil([&] { return Find(second, kDismiss) != nil; }));
-  auto controls = Controls();
-  controls.Click({.label = @"Update available 1.3",
-                  .shot = @"available",
-                  .feedback = Feedback::kInk,
-                  .hover_ms = 100});
-  controls.Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);
-  controls.Click({@"Download update", @"download", Feedback::kOutline});
-  EXPECT_EQ(sparkle.checks, 1);
-  EXPECT_EQ(sparkle.installs, 0);
-  [driver_ showDownloadDidReceiveExpectedContentLength:100];
-  [driver_ showDownloadDidReceiveDataOfLength:42];
-  Frames(350);
-  EXPECT_TRUE(Find(window_, @"Downloading"));
-  EXPECT_TRUE(controls.Save(@"downloading"));
-  [driver_ showDownloadDidStartExtractingUpdate];
-  Frames();
-  EXPECT_TRUE(Find(window_, @"Preparing…"));
-  EXPECT_TRUE(controls.Save(@"preparing"));
-  controls.Click({kDismiss, @"preparing-close", Feedback::kCircle});
-  EXPECT_EQ(sparkle.checks, 1);
-  EXPECT_FALSE(Find(second, kDismiss));
-}
-
-IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Disabled) {
-  ASSERT_NO_FATAL_FAILURE(Start(false, Phase::kAvailable));
-  auto* other = AddViewport();
-  NSWindow* second = other->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-  ASSERT_TRUE(
-      base::test::RunUntil([&] { return Find(second, kDismiss) != nil; }));
-  sparkle.automaticallyChecksForUpdates = NO;
-  sparkle.canCheckForUpdates = NO;
-  Frames();
-  auto controls = Controls();
-  ASSERT_TRUE(controls.TabTo(@"Update available 1.3", @"available"));
-  controls.Key(ui::VKEY_RETURN);
-  Frames(600);
-  EXPECT_FALSE(Find(second, @"Download update"));
-  controls.Click({.label = @"Enable automatic checks in Update Settings to "
-                           @"download automatically",
-                  .shot = @"disabled-automatic",
-                  .feedback = Feedback::kDisabled,
-                  .cursor = NSCursor.arrowCursor});
-  controls.Click({.label = @"Download update",
-                  .shot = @"disabled-download",
-                  .feedback = Feedback::kDisabled,
-                  .cursor = NSCursor.arrowCursor});
-  EXPECT_FALSE(sparkle.automaticallyDownloadsUpdates);
-  EXPECT_EQ(sparkle.checks, 0);
-  EXPECT_EQ(sparkle.installs, 0);
-  EXPECT_TRUE(Find(window_, kDismiss));
-  EXPECT_TRUE(Find(second, kDismiss));
-}
-
-IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Stopped) {
-  ASSERT_NO_FATAL_FAILURE(Start(false, Phase::kReady));
-  auto* other = AddViewport();
-  NSWindow* second = other->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-  ASSERT_TRUE(
-      base::test::RunUntil([&] { return Find(second, kDismiss) != nil; }));
-  [driver_ showUpdaterError:[NSError errorWithDomain:@"test"
-                                                code:1
-                                            userInfo:nil]
-            acknowledgement:^{
-            }];
-  Frames();
-  EXPECT_TRUE(Find(window_, @"Update stopped"));
-  EXPECT_TRUE(Find(second, @"Update stopped"));
-  Controls().Click({kDismiss, @"stopped-close", Feedback::kCircle});
-  EXPECT_FALSE(Find(second, kDismiss));
-  EXPECT_FALSE(Find(window_, kDismiss));
-  EXPECT_EQ(sparkle.installs, 0);
-}
-
-IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Return) {
-  Keyboard(ui::VKEY_RETURN);
-}
-
-IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Space) {
-  Keyboard(ui::VKEY_SPACE);
-}
-
-IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, Escape) {
-  ASSERT_NO_FATAL_FAILURE(Start());
-  ASSERT_TRUE(Controls().TabTo(kNotes, @"link"));
-  Controls().Key(ui::VKEY_ESCAPE);
-  Frames();
-  EXPECT_FALSE(Find(window_, kDismiss));
-  EXPECT_FALSE([defaults_ dictionaryForKey:kStaged]);
-}
 }  // namespace
 }  // namespace tangent::presentation_test

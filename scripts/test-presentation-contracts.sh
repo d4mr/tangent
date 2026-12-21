@@ -8,15 +8,12 @@ python3 scripts/fuzz_tangent_test.py
 
 tests=(
     TangentWorkspacePresentationTest.ChromeCursors
-    TangentUpdateCardTest.Installed
-    TangentUpdateCardTest.Available
-    TangentUpdateCardTest.Ready
-    TangentUpdateCardTest.Download
-    TangentUpdateCardTest.Disabled
-    TangentUpdateCardTest.Stopped
-    TangentUpdateCardTest.Return
-    TangentUpdateCardTest.Space
-    TangentUpdateCardTest.Escape
+    Tangent/TangentRareStateTest.Controls/InstalledDark
+    Tangent/TangentRareStateTest.Controls/AvailableDark
+    Tangent/TangentRareStateTest.Controls/RestartDark
+    Tangent/TangentRareStateTest.Controls/DownloadDark
+    Tangent/TangentRareStateTest.Controls/DisabledDark
+    Tangent/TangentRareStateTest.Controls/TransferDark
     TangentExternalLinkTest.RecentSpaceAcrossProfiles
     TangentExternalLinkTest.RecentSpaceWithinProfile
     TangentExternalLinkTest.BatchSkipsIncognito

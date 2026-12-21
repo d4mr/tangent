@@ -1,0 +1,54 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+// Each journey runs first with the mouse, then after relaunch with the
+// keyboard. Steps share the live owner until a new setup is requested.
+// STATE(production phase, picture, setup, controls and their receipts...)
+// Keep names unique across journeys. scripts/rare_states.py checks these
+// against the product enums and the results of the linked browser tests.
+JOURNEY(Installed)
+STATE("installed", Installed, Install, &TangentRareStateTest::OpenNotes, &TangentRareStateTest::Acknowledge)
+
+JOURNEY(Available)
+STATE("available", Available, Offer, &TangentRareStateTest::Dismiss)
+
+JOURNEY(Download)
+STATE("available", Offer, Offer, &TangentRareStateTest::Expand)
+STATE("available", OfferOpen, Continue, &TangentRareStateTest::OpenNotes, &TangentRareStateTest::EnableAuto, &TangentRareStateTest::DisableAuto, &TangentRareStateTest::Download)
+STATE("downloading", UnknownLength, Continue, &TangentRareStateTest::ShowProgress)
+STATE("downloading", Percent, ReceiveBytes, &TangentRareStateTest::ShowProgress)
+STATE("preparing", Preparing, Extract, &TangentRareStateTest::Dismiss)
+
+JOURNEY(Restart)
+STATE("ready-on-quit", Ready, Stage, &TangentRareStateTest::Expand)
+STATE("ready-on-quit", ReadyOpen, Continue, &TangentRareStateTest::OpenNotes, &TangentRareStateTest::EnableAuto, &TangentRareStateTest::Restart)
+STATE("restarting", Restarting, Continue, &TangentRareStateTest::ShowRestart)
+STATE("waiting-for-quit", Waiting, WaitForQuit, &TangentRareStateTest::RetryQuit)
+STATE("quit-requested", QuitRequested, Continue, &TangentRareStateTest::Dismiss)
+
+JOURNEY(Disabled)
+STATE("available", Disabled, BlockChecks, &TangentRareStateTest::DisabledAuto, &TangentRareStateTest::DisabledDownload, &TangentRareStateTest::Dismiss)
+STATE("ready-on-quit", ReadyBusy, BlockStagedChecks, &TangentRareStateTest::DisabledAuto, &TangentRareStateTest::Restart)
+STATE("restarting", RestartBusy, Continue, &TangentRareStateTest::Dismiss)
+
+JOURNEY(Transfer)
+STATE("downloading", UnknownClose, BeginDownload, &TangentRareStateTest::Dismiss)
+STATE("downloading", PercentClose, DownloadBytes, &TangentRareStateTest::Dismiss)
+STATE("waiting-for-quit", WaitingClose, DelayQuit, &TangentRareStateTest::Dismiss)
+STATE("restart-failed", Stopped, FailRestart, &TangentRareStateTest::Dismiss)
+
+JOURNEY(Background)
+STATE("idle", Idle, Launch, &TangentRareStateTest::NoCard)
+STATE("checking", Checking, Check, &TangentRareStateTest::NoCard)
+STATE("up-to-date", UpToDate, NoUpdate, &TangentRareStateTest::NoCard)
+STATE("error", Error, FailCheck, &TangentRareStateTest::NoCard)
+
+JOURNEY(Footer)
+STATE("installed", UpdateBoth, Both, &TangentRareStateTest::Acknowledge)
+STATE("idle", Both, Continue, &TangentRareStateTest::NoCard)
+STATE("installed", UpdateMedia, Media, &TangentRareStateTest::Acknowledge)
+STATE("idle", Media, Continue, &TangentRareStateTest::NoCard)
+STATE("installed", UpdateFile, File, &TangentRareStateTest::Acknowledge)
+STATE("idle", File, Continue, &TangentRareStateTest::NoCard)
+STATE("installed", UpdateOnly, Neither, &TangentRareStateTest::Acknowledge)
+STATE("idle", Empty, Continue, &TangentRareStateTest::NoCard)
