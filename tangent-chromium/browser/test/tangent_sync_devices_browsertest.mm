@@ -3076,6 +3076,22 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
   NSString* header = nil;
   if (!a()) {
     SelectSpace(kSchool);
+    // Keep a real page selected throughout all the remote changes. The
+    // empty space's Landing editor otherwise owns text input while the
+    // test focus donor switches from keyboard traversal to the sheet.
+    base::test::TestFuture<std::optional<workspace::TabTarget>> opened;
+    service_->OpenTabInSpace(
+        kSchool, embedded_https_test_server().GetURL("a.test", "/guide"),
+        opened.GetCallback());
+    ASSERT_TRUE(opened.Get());
+    base::test::TestFuture<TabSelectionOutcome> selected;
+    service_->SelectTab(view_->viewport_id(), *opened.Get(),
+                        selected.GetCallback());
+    ASSERT_EQ(selected.Get(), TabSelectionOutcome::kSelected);
+    auto* local = view_->EffectiveActiveWebContents();
+    ASSERT_TRUE(local);
+    ASSERT_TRUE(content::WaitForLoadStop(local));
+    ASSERT_EQ(local->GetLastCommittedURL().path(), "/guide");
     for (NSDictionary* device in ListDevices()) {
       if (![device[@"current"] boolValue])
         header = [NSString stringWithFormat:@"On %@ · 1 tab", device[@"name"]];
@@ -3202,17 +3218,7 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
         [&] { return Find(window, @"Open Read together here") != nil; }, 5));
   }
   Meet("read split");
-  if (!a()) {
-    base::test::TestFuture<std::optional<workspace::TabTarget>> opened;
-    service_->OpenTabInSpace(
-        kSchool, embedded_https_test_server().GetURL("a.test", "/guide"),
-        opened.GetCallback());
-    ASSERT_TRUE(opened.Get());
-    base::test::TestFuture<TabSelectionOutcome> selected;
-    service_->SelectTab(view_->viewport_id(), *opened.Get(),
-                        selected.GetCallback());
-    ASSERT_EQ(selected.Get(), TabSelectionOutcome::kSelected);
-  } else {
+  if (a()) {
     SelectSpace(kSchool);
     for (NSDictionary* device in ListDevices()) {
       if (![device[@"current"] boolValue])
