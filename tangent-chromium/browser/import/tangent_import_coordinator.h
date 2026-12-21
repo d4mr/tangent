@@ -94,8 +94,7 @@ std::optional<ValidatedMigrationPlan> ParseMigrationPlanJson(
 // `ImportedBookmarkEntry` list so all bookmark imports flow exclusively through
 // Tangent's existing `PlanBookmarkImport` / `TangentBookmarkImportWriter`.
 std::vector<user_data_importer::ImportedBookmarkEntry>
-ParseChromiumBookmarksJson(std::string_view json,
-                           bool* valid = nullptr);
+ParseChromiumBookmarksJson(std::string_view json);
 
 // Extracts Arc spaces, saved folders/tabs, and Top Apps favorites belonging to
 // `profile_dir_name` (e.g. "Default", "Profile 1") from `StorableSidebar.json`.

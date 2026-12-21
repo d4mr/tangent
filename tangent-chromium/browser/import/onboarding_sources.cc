@@ -220,34 +220,18 @@ void Add(Preview& preview, std::string title, std::vector<Entry> entries) {
         {std::move(title), std::move(entries), std::nullopt});
 }
 
-// SQLite must never open a live source. The shared memory file is a
-// transient index, rebuilt from the WAL in our private directory.
-bool SnapshotDatabase(const Path& path, base::ScopedTempDir& temp,
-                      sql::Database& db) {
-  if (!Regular(path) || !temp.CreateUniqueTempDir())
-    return false;
-  const Path dest = temp.GetPath().Append(path.BaseName());
-  for (const char* suffix : {"", "-wal", "-journal"}) {
-    const Path src(path.value() + suffix);
-    if (base::IsLink(src))
-      return false;
-    if (*suffix && !base::PathExists(src))
-      continue;
-    const auto size = base::GetFileSize(src);
-    if (!size || *size > 512 * 1024 * 1024 ||
-        !base::CopyFile(src, Path(dest.value() + suffix)) ||
-        base::GetFileSize(src) != size)
-      return false;
-  }
-  return db.Open(dest);
+sql::DatabaseOptions ReadOptions() {
+  return sql::DatabaseOptions()
+      .set_read_only(true)
+      .set_exclusive_locking(false)
+      .set_mmap_enabled(false);
 }
 
 // Firefox exposes a tree of folders and links. Reconstruct paths without
 // recursive SQL, bound both depth and nodes, and ignore the Tags subtree.
 bool Firefox(const Path& path, Preview& preview) {
-  base::ScopedTempDir temp;
-  sql::Database db(SnapshotOptions(), sql::Database::Tag{"FirefoxImporter"});
-  if (!SnapshotDatabase(path, temp, db))
+  sql::Database db(ReadOptions(), sql::Database::Tag{"FirefoxImporter"});
+  if (!Regular(path) || !db.Open(path))
     return false;
   sql::Statement rows(db.GetUniqueStatement(
       "SELECT b.id,b.parent,b.type,b.title,b.guid,p.url,p.title "
@@ -365,7 +349,8 @@ Preview ReadCollections(const Source& source) {
   const auto& path = source.path;
   if (source.browser == "Firefox" || source.browser == "Zen") {
     if (!Firefox(path.Append("places.sqlite"), result))
-      result.warning = source.browser + " bookmarks couldn’t be read. ";
+      result.warning = "Close " + source.browser +
+                       " and try again. Its bookmarks couldn’t be read.";
     return result;
   }
   if (source.browser == "Arc") {
@@ -374,7 +359,7 @@ Preview ReadCollections(const Source& source) {
     auto arc =
         ParseArcSidebarSpacesJson(Read(sidebar, 32), path.BaseName().value());
     if (arc.spaces.empty() && arc.favorites.empty())
-      result.warning = "No readable Arc sidebar for this profile. ";
+      result.warning = "No readable Arc sidebar for this profile.";
     for (auto& space : arc.spaces) {
       for (auto& tab : space.open_entries) {
         tab.path.insert(tab.path.begin(), u"Open tabs");
@@ -392,20 +377,12 @@ Preview ReadCollections(const Source& source) {
                                     std::nullopt, /*favorite_tiles=*/true});
     }
   }
-  for (const char* name : {"Bookmarks", "AccountBookmarks"}) {
-    const auto bookmarks = path.Append(name);
-    if (!Regular(bookmarks)) {
-      if (Regular(path.Append(std::string("Encrypted") + name + "2")))
-        result.warning += "Protected bookmarks couldn’t be read. ";
-      continue;
-    }
-    bool valid = false;
-    auto entries = ParseChromiumBookmarksJson(Read(bookmarks, 32), &valid);
-    if (!valid)
-      result.warning += "A bookmarks file couldn’t be read. ";
-    Add(result, std::string_view(name) == "Bookmarks" ? "Bookmarks"
-                                                      : "Account bookmarks",
-        std::move(entries));
+  const auto bookmarks = path.Append("Bookmarks");
+  if (Regular(bookmarks)) {
+    const auto data = Read(bookmarks, 32);
+    if (data.empty())
+      result.warning = "Couldn’t read the bookmarks file (32 MB limit).";
+    Add(result, "Bookmarks", ParseChromiumBookmarksJson(data));
   }
   return result;
 }
@@ -417,9 +394,16 @@ std::vector<CachedIcon> ReadCachedIcons(const Source& source,
   // copy the source's history, and never mix icons across source profiles.
   const auto path = source.path.Append("Favicons");
   base::ScopedTempDir temp;
-  sql::Database db(SnapshotOptions(), sql::Database::Tag{"History"});
-  if (pages.empty() || !SnapshotDatabase(path, temp, db))
+  if (pages.empty() || !Regular(path) ||
+      base::GetFileSize(path).value_or(0) > 128 * 1024 * 1024 ||
+      !temp.CreateUniqueTempDir()) {
     return {};
+  }
+  const auto copy = temp.GetPath().Append("Favicons");
+  sql::Database db(ReadOptions(), sql::Database::Tag{"History"});
+  if (!base::CopyFile(path, copy) || !db.Open(copy)) {
+    return {};
+  }
   // A saved URL often differs from the URL that populated the source
   // cache. Use the indexed page_url range for just this origin, preferring
   // the exact page and then a high-resolution bitmap.
@@ -468,9 +452,8 @@ std::vector<CachedIcon> ReadCachedIcons(const Source& source,
 std::optional<history::URLRows> ReadHistory(const Source& source) {
   const bool gecko = source.browser == "Firefox" || source.browser == "Zen";
   auto path = source.path.Append(gecko ? "places.sqlite" : "History");
-  base::ScopedTempDir temp;
-  sql::Database db(SnapshotOptions(), sql::Database::Tag{"History"});
-  if (!SnapshotDatabase(path, temp, db))
+  sql::Database db(ReadOptions(), sql::Database::Tag{"History"});
+  if (!Regular(path) || !db.Open(path))
     return std::nullopt;
   sql::Statement rows(
       gecko ? db.GetUniqueStatement(

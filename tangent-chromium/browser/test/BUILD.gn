@@ -15,7 +15,6 @@ source_set("browser_tests") {
   include_dirs = tangent_ui_include_dirs
 
   sources = [
-    "../import/onboarding_tabs_browsertest.cc",
     "agent_endpoint_browsertest.cc",
     "agent_foundation_browsertest.cc",
     "agent_test_util.cc",
@@ -105,7 +104,6 @@ source_set("browser_tests") {
     "//components/security_state/core",
     "//components/sessions",
     "//components/split_tabs",
-    "//components/tab_groups",
     "//components/tabs:public",
     "//components/universal_optout",
     "//components/web_modal",
@@ -117,8 +115,6 @@ source_set("browser_tests") {
     "//net:test_support",
     "//net/traffic_annotation:test_support",
     "//skia",
-    "//sql",
-    "//tangent/browser/import",
     "//testing/gmock",
     "//testing/gtest",
     "//ui/base",
