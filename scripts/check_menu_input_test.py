@@ -75,8 +75,11 @@ class InputTest(unittest.TestCase):
         self.assertIn("ReleaseCapture", prepare)
         self.assertNotIn("ForwardMouseEventGpuiMac", prepare)
         bridge = list(tokens((VIEWS / "tangent_browser_view_mac.mm").read_text()))
-        for route in ("HostViewForwardMouse", "ForwardMouseEventGpuiMac", "ForwardScrollEventGpuiMac"):
-            require_order(bridge, route, "trackingContextMenu", "window_handle_mouse")
+        require_order(bridge, "HostViewForwardMouse", "trackingContextMenu", "window_handle_mouse")
+        # The window's own routes ask one place whether a menu has the pointer.
+        self.assertIn("trackingContextMenu", body(bridge, "WindowPointerIsTheSurfaces"))
+        for route in ("ForwardMouseEventGpuiMac", "ForwardScrollEventGpuiMac"):
+            require_order(bridge, route, "WindowPointerIsTheSurfaces", "window_handle_mouse")
         commands = list(tokens((VIEWS / "tangent_browser_view_commands.cc").read_text()))
         for claim in ("gpui_transient_ui_open_", "gpui_captures_page_pointer_"):
             require_order(commands, "NonClientHitTest", claim, "HTCLIENT", "HTCAPTION")
