@@ -127,6 +127,9 @@ def collect(rows, changed, *, require_menu=False):
     host_bind_calls = []
     fallback_inputs = set()
     extension_permissions = defaultdict(set)
+    profile_factories = {}
+    registrations = set()
+    factory_calls = defaultdict(set)
     for path, line, caller, kind, name, detail in rows:
         path = path.removeprefix("../../")
         caller = caller.replace("(anonymous namespace)::", "")
@@ -135,6 +138,17 @@ def collect(rows, changed, *, require_menu=False):
         owned = path.startswith("tangent/browser/")
         added = line in changed.get(path, ())
         location = f"{path}:{line}"
+        # Chromium seals this list before the first profile. A lazy service
+        # lookup is too late to construct its factory. Accept a direct call
+        # or a module hook (for a factory private to its implementation).
+        if (owned and kind == "override" and symbol in {
+                "BuildServiceInstanceForBrowserContext", "BuildServiceInstanceFor"}):
+            profile_factories[caller.rsplit("::", 1)[0]] = location
+        if kind == "call":
+            if caller == "ChromeBrowserMainExtraPartsProfiles::EnsureBrowserContextKeyedServiceFactoriesBuilt":
+                registrations.add(name)
+            if owned and symbol == "GetInstance":
+                factory_calls[name].add(caller)
         # The legacy notice starts tracking tabs. The new framework shows
         # it globally. Neither should consume a profile impression.
         if kind == "call" and (
@@ -357,6 +371,10 @@ def collect(rows, changed, *, require_menu=False):
     for caller, reads in extension_permissions.items():
         if "UserMayModifySettings" in reads and "MustRemainInstalled" not in reads:
             failures.append(f"{caller}: extension cards need separate removal policy")
+    for factory, location in profile_factories.items():
+        getter = factory + "::GetInstance"
+        if getter not in registrations and registrations.isdisjoint(factory_calls[getter]):
+            failures.append(f"{location}: register {factory} before profile creation")
     for caller, target, location in host_bind_calls:
         if caller not in host_bind_guards:
             edges["host-binding"][f"{caller} -> {target}"] = location

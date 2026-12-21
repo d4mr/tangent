@@ -83,6 +83,36 @@ class CompilerTest(unittest.TestCase):
                 self.assertEqual(sorted(f.rsplit("::", 1)[-1] for f in failures
                                         if "ExternalLinkTarget::" in f), missing)
 
+    def test_lazy_service_still_requires_early_factory(self):
+        factory = self.compile("tangent/browser/lazy.cc", """
+            struct ProfileKeyedServiceFactory {
+              virtual void BuildServiceInstanceForBrowserContext() = 0;
+            };
+            namespace tangent {
+            using Base = ProfileKeyedServiceFactory;
+            namespace {
+            struct LazyFactory : Base {
+              static LazyFactory* GetInstance() { return nullptr; }
+              void BuildServiceInstanceForBrowserContext() override {}
+            };
+            }
+            void EnsureLazyFactoryBuilt() { LazyFactory::GetInstance(); }
+            void GetForProfile() { LazyFactory::GetInstance(); }
+            }
+        """)
+        for call in ["", "tangent::EnsureLazyFactoryBuilt();"]:
+            startup = self.compile("chrome/browser/profiles/startup.cc", """
+                namespace tangent { void EnsureLazyFactoryBuilt(); }
+                struct ChromeBrowserMainExtraPartsProfiles {
+                  static void EnsureBrowserContextKeyedServiceFactoriesBuilt() { CALL }
+                  void PostProfileInit() { tangent::EnsureLazyFactoryBuilt(); }
+                };
+            """.replace("CALL", call))
+            failures = contracts.collect(factory + startup, {})[-1]
+            self.assertEqual(len(failures), 0 if call else 1, failures)
+            if not call:
+                self.assertIn("register tangent::LazyFactory", failures[0])
+
     def test_bundled_defaults_and_extension_card_permissions(self):
         rows = self.compile("tangent/browser/extensions/bundled_extensions.cc", """
             struct ToolbarActionsModel { void SetActionVisibility(); };
