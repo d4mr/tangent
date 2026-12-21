@@ -21,8 +21,8 @@ use super::secant_top_bar::kit_marker;
 use super::top_bar::{NavVerb, TopBarSource, nav_event, project_top_bar, url_run_padding};
 use super::{PEEK_CONTROL_SIZE, PEEK_PILL_INSET, PEEK_SNAPSHOT_DIM, PageCardSurface};
 use crate::host_event::HostEvent;
-use crate::state::{PEEK_BAR_HEIGHT, PEEK_FIND_ROW_HEIGHT, PeekSnapshot, Png, WindowState};
-use crate::surfaces::{Find, SurfaceId};
+use crate::state::{PEEK_BAR_HEIGHT, PEEK_FIND_ROW_HEIGHT, PEEK_NOTICE_HEIGHT, PeekSnapshot, Png, WindowState};
+use crate::surfaces::{Find, InfoBar, SurfaceId};
 use crate::theme::Theme as WindowTheme;
 
 /// The card's key.
@@ -129,6 +129,7 @@ pub(crate) struct PeekModel {
     bar: Option<BarFacts>,
     motion_bar: MotionBar,
     find: Option<(SurfaceId, Find)>,
+    notice: Option<(SurfaceId, InfoBar)>,
     find_fill: Hsla,
     /// The opaque page-area plate, while nothing native is attached yet.
     placeholder: Option<Hsla>,
@@ -207,6 +208,7 @@ impl PeekModel {
             bar,
             motion_bar,
             find: state.peek_find().filter(|_| card_settled).map(|(id, find)| (id, find.clone())),
+            notice: state.peek_notice().filter(|_| card_settled).map(|(id, info)| (id, info.clone())),
             find_fill: theme.palette_bg,
             placeholder: peek.is_opening.then_some(frame.plate),
             favicon: peek.favicon_png.clone().filter(|_| peek.is_opening && !has_link_image),
@@ -437,6 +439,18 @@ pub(crate) fn element(cx: &mut Cx, model: &PeekModel, host: &Rc<Host>) -> El {
                 .height(PEEK_FIND_ROW_HEIGHT)
                 .child(press_catcher("peek-find-plate").fill(paint(model.find_fill)))
                 .child(row().key("peek-find-controls").fill_width().fill_height().padding_xy(8.0, 0.0).align(Align::Center).child(controls)),
+        );
+    }
+    if let Some((id, notice)) = &model.notice {
+        let card = super::secant_surfaces::peek_notice(cx, host, *id, notice);
+        layer = layer.child(
+            stack()
+                .key("peek-notice")
+                .left(x)
+                .top(y + model.chrome_height - PEEK_NOTICE_HEIGHT)
+                .size(width, PEEK_NOTICE_HEIGHT)
+                .child(press_catcher("peek-notice-plate").fill(paint(model.find_fill)))
+                .child(row().fill_width().fill_height().align(Align::Center).child(card)),
         );
     }
     if let Some((pill, hover, ink)) = model.pill {

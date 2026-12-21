@@ -24,14 +24,12 @@ namespace tangent::surfaces {
 // a card offering to play it in this tab through Apple's WebKit and FairPlay
 // (TangentContentEngine), rather than a blank player.
 //
-// A refused key system alone proves little: many players probe for DRM and
-// then play clear media. So the card waits kProtectedMediaPlaybackGrace after
-// the refusal and shows only if nothing in the tab started playing, and it goes
-// away if something starts later. It shows at most once per page, and not
-// again on an origin the user dismissed it for in this tab. An origin the user
-// chose to always open in WebKit skips the card and switches on the refusal.
-inline constexpr base::TimeDelta kProtectedMediaPlaybackGrace =
-    base::Seconds(4);
+// A request is scoped to a document, with no element or player identity.
+// Even a playing video in that document cannot settle the refusal. Allow
+// transient documents to navigate away, then keep one notice until the user
+// answers or the primary page changes. Dismissal is per top-level site in
+// this tab. A remembered site switches immediately on refusal.
+inline constexpr base::TimeDelta kProtectedMediaNoticeDelay = base::Seconds(4);
 
 // Registers the renderer's report (protected_media.mojom) for a frame.
 void AddProtectedMediaBinder(
@@ -45,9 +43,6 @@ bool IsProtectedKeySystem(std::string_view key_system);
 void ReportKeySystemRefused(content::WebContents* contents,
                             const url::Origin& origin,
                             std::string_view key_system);
-
-// What MediaStartedPlaying does: a harness WebContents has no media players.
-void SimulatePlaybackStartedForTesting(content::WebContents* contents);
 
 }  // namespace tangent::surfaces
 

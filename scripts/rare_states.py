@@ -142,6 +142,11 @@ def registry(text, state_source):
     singletons = {"Account.Welcome", "Account.Password", "Account.SigningIn", "Account.Refused",
                   "Account.Unavailable", "Hint.Favorites",
                   "Media.Playing", "Media.Muted", "Media.Paused"}
+    singletons.update({"FairPlay.Remember", "FairPlay.Dismiss", "FairPlay.Private",
+                       "FairPlay.Insecure", "FairPlay.Peek"})
+    required_media = {"PlayWebKit", "AlwaysWebKit", "CloseFairPlay", "ClosePeekNotice"}
+    if required_media - effects:
+        raise ValueError(f"FairPlay lacks {sorted(required_media - effects)}")
     same("rare states", phases | pending, set(ffi) | families | singletons)
     if phases & pending:
         raise ValueError(f"registered and pending: {sorted(phases & pending)}")

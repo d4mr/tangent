@@ -261,6 +261,8 @@ struct InfoBarFacts {
   // SurfaceAction::kDeny.
   std::string cancel_label;
   // SurfaceAction::kDismiss.
+  // Only a compact informational notice can occupy the Peek chrome.
+  bool allow_in_peek = false;
   bool closeable = true;
 };
 

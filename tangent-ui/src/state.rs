@@ -3639,7 +3639,15 @@ impl WindowState {
     /// page starts below it.
     pub fn peek_chrome_height(&self) -> i32 {
         let find_row = if self.peek_find().is_some() { PEEK_FIND_ROW_HEIGHT } else { 0.0 };
-        (PEEK_BAR_HEIGHT + find_row) as i32
+        let notice = if self.peek_notice().is_some() { PEEK_NOTICE_HEIGHT } else { 0.0 };
+        (PEEK_BAR_HEIGHT + find_row + notice) as i32
+    }
+
+    pub fn peek_notice(&self) -> Option<(crate::surfaces::SurfaceId, &crate::surfaces::InfoBar)> {
+        self.surfaces.iter().find_map(|surface| match &surface.facts {
+            crate::surfaces::SurfaceFacts::InfoBar(info) if surface.pane == crate::surfaces::Pane::Peek => Some((surface.id, info)),
+            _ => None,
+        })
     }
 
     /// The attached Peek page's find surface, while it has one.
@@ -4353,6 +4361,7 @@ pub(crate) const PEEK_BAR_HEIGHT: f32 = TOP_BAR_HEIGHT;
 /// is live ([`WindowState::peek_chrome_height`]): a find card's controls
 /// (30px) with 5px above and below.
 pub(crate) const PEEK_FIND_ROW_HEIGHT: f32 = 40.0;
+pub(crate) const PEEK_NOTICE_HEIGHT: f32 = 108.0;
 
 /// True when `url` is Tangent's own Secant-rendered Settings tab
 /// (`tangent://settings` or `chrome://settings`, with no subpath or query).

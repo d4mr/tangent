@@ -324,6 +324,17 @@ class TangentWorkspacePresentationTest : public TangentBrowserTestBase {
 protected:
   void SetUpOnMainThread() override;
 
+  struct AttachedPeek {
+    raw_ptr<content::WebContents> anchor = nullptr;
+    raw_ptr<content::WebContents> peek = nullptr;
+    workspace::PeekCommandTarget target;
+  };
+
+  // Displays a favourite at anchor.test and opens a Live Peek of peek.test
+  // over it, attached in this window.
+  void AttachPeek(AttachedPeek *out, std::string *prior_tab = nullptr);
+  void DismissPeek(const AttachedPeek &peek);
+
   Browser *AddBoundSpace(const std::string &space_id) {
     return AddBoundSpaceForProfile(space_id, browser()->GetProfile());
   }

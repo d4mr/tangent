@@ -41,7 +41,10 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/referrer.h"
+#include "content/public/test/test_navigation_observer.h"
+#include "tangent/browser/test/protected_media_test.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
@@ -239,6 +242,145 @@ class TangentWebKitTabTest : public TangentBrowserTestBase {
   std::string profile_key_;
   std::unique_ptr<net::EmbeddedTestServer> https_;
 };
+
+// Refusal belongs to a document. A second player can start before, during
+// or after the delay, without ever obtaining the refused key system.
+class TangentProtectedMediaBrowserTest : public TangentWebKitTabTest,
+                                         public content::WebContentsObserver {
+ protected:
+  void SetUpOnMainThread() override {
+    TangentWebKitTabTest::SetUpOnMainThread();
+    Observe(ShowTab(PageUrl("/empty.html")));
+    ASSERT_TRUE(web_contents());
+  }
+
+  void MediaStartedPlaying(const MediaPlayerInfo& info,
+                           const content::MediaPlayerId&) override {
+    started_ = info;
+  }
+
+  void StartSibling(bool video) {
+    started_.reset();
+    ASSERT_EQ(true, content::EvalJs(web_contents(), content::JsReplace(R"JS(
+      window.sibling = document.body.appendChild(
+          document.createElement($1 ? 'video' : 'audio'));
+      sibling.src = $1 ? '/media/bigbuck.webm' : '/media/pink_noise_140ms.wav';
+      sibling.loop = true;
+      sibling.muted = $1;
+      sibling.volume = 0.00001;
+      sibling.play().then(() => true)
+    )JS",
+                                                                       video)));
+    ASSERT_TRUE(base::test::RunUntil([&] { return started_.has_value(); }));
+    EXPECT_EQ(started_->has_video, video);
+    if (!video)
+      EXPECT_TRUE(started_->has_audio);
+    EXPECT_EQ(video, content::EvalJs(web_contents(), "sibling.muted"));
+  }
+
+  void Refuse() { media_test::Refuse(web_contents()->GetPrimaryMainFrame()); }
+
+  void ExpectNotice() {
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return media_test::Notice(web_contents()).has_value(); }));
+  }
+
+  void ExpectSameNotice(uint64_t id) {
+    auto notice = media_test::Notice(web_contents());
+    ASSERT_TRUE(notice) << "unrelated playback withdrew the registered card";
+    EXPECT_EQ(id, notice->id.value());
+  }
+
+  std::optional<MediaPlayerInfo> started_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentProtectedMediaBrowserTest,
+                       MutedPreviewAfterCard) {
+  Refuse();
+  ASSERT_NO_FATAL_FAILURE(ExpectNotice());
+  const auto id = media_test::Notice(web_contents())->id.value();
+  ASSERT_NO_FATAL_FAILURE(StartSibling(true));
+  ExpectSameNotice(id);
+  EXPECT_EQ(true, content::EvalJs(web_contents(), "!sibling.paused"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentProtectedMediaBrowserTest, AudioAfterCard) {
+  Refuse();
+  ASSERT_NO_FATAL_FAILURE(ExpectNotice());
+  const auto id = media_test::Notice(web_contents())->id.value();
+  ASSERT_NO_FATAL_FAILURE(StartSibling(false));
+  ExpectSameNotice(id);
+  EXPECT_EQ(true, content::EvalJs(web_contents(), "!sibling.paused"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentProtectedMediaBrowserTest, PreviewDuringDelay) {
+  Refuse();
+  ASSERT_NO_FATAL_FAILURE(StartSibling(true));
+  EXPECT_FALSE(media_test::Notice(web_contents()));
+  ExpectNotice();
+  EXPECT_EQ(true, content::EvalJs(web_contents(), "!sibling.paused"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentProtectedMediaBrowserTest,
+                       PreviewAlreadyPlaying) {
+  ASSERT_NO_FATAL_FAILURE(StartSibling(true));
+  ASSERT_GT(web_contents()->GetCurrentlyPlayingVideoCount(), 0);
+  Refuse();
+  ExpectNotice();
+  EXPECT_EQ(true, content::EvalJs(web_contents(), "!sibling.paused"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentProtectedMediaBrowserTest, RepeatedAndSamePage) {
+  Refuse();
+  Refuse();
+  ASSERT_NO_FATAL_FAILURE(ExpectNotice());
+  const auto id = media_test::Notice(web_contents())->id.value();
+  ASSERT_TRUE(
+      content::ExecJs(web_contents(), "history.pushState({}, '', '#next')"));
+  Refuse();
+  ExpectSameNotice(id);
+
+  content::TestNavigationObserver reload(web_contents());
+  web_contents()->GetController().Reload(content::ReloadType::NORMAL, false);
+  reload.Wait();
+  ASSERT_TRUE(reload.last_navigation_succeeded());
+  EXPECT_FALSE(media_test::Notice(web_contents()));
+  // The observer already exists on this second page. Even a short-lived
+  // clear player before the first refusal must not settle that page.
+  ASSERT_NO_FATAL_FAILURE(StartSibling(true));
+  ASSERT_TRUE(content::ExecJs(web_contents(), "sibling.pause()"));
+  Refuse();
+  ExpectNotice();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentProtectedMediaBrowserTest, EmbeddedPlayer) {
+  net::EmbeddedTestServer child(net::EmbeddedTestServer::TYPE_HTTPS);
+  child.ServeFilesFromSourceDirectory("chrome/test/data");
+  ASSERT_TRUE(child.Start());
+  ASSERT_TRUE(content::ExecJs(web_contents(),
+                              content::JsReplace(R"JS(
+    new Promise(resolve => {
+      const f = document.createElement('iframe');
+      f.allow = 'encrypted-media';
+      f.onload = () => resolve(true);
+      f.src = $1;
+      document.body.appendChild(f);
+    })
+  )JS",
+                                                 child.GetURL("/empty.html"))));
+  auto* frame = content::ChildFrameAt(web_contents()->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(frame);
+  ASSERT_NE(frame->GetLastCommittedOrigin(),
+            web_contents()->GetPrimaryMainFrame()->GetLastCommittedOrigin());
+  ASSERT_NO_FATAL_FAILURE(media_test::Refuse(frame));
+  ASSERT_NO_FATAL_FAILURE(ExpectNotice());
+  auto notice = media_test::Notice(web_contents());
+  EXPECT_EQ("Always use WebKit for " + std::string(PageUrl().host()) + ":" +
+                std::string(PageUrl().port()),
+            std::get<surfaces::InfoBarFacts>(notice->facts).link_text);
+  ASSERT_NO_FATAL_FAILURE(StartSibling(true));
+  ExpectSameNotice(notice->id.value());
+}
 
 // --- Lifecycle ---
 

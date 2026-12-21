@@ -4,6 +4,8 @@
 #include "tangent/browser/test/workspace_presentation_test.h"
 
 #include "base/auto_reset.h"
+#include "tangent/browser/test/chrome_control_test.h"
+#include "tangent/browser/test/protected_media_test.h"
 #include "base/no_destructor.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 
@@ -16,115 +18,6 @@ namespace tangent::presentation_test {
 // are on different hosts so per-host zoom tells them apart.
 class TangentPeekPageCommandTest : public TangentPeekNavigationBrowserTest {
 protected:
-  struct AttachedPeek {
-    raw_ptr<content::WebContents> anchor = nullptr;
-    raw_ptr<content::WebContents> peek = nullptr;
-    workspace::PeekCommandTarget target;
-  };
-
-  // Displays a favourite at anchor.test and opens a Live Peek of peek.test
-  // over it, attached in this window.
-  void AttachPeek(AttachedPeek *out, std::string *prior_tab = nullptr) {
-    const std::string space_id =
-        base::Uuid::GenerateRandomV4().AsLowercaseString();
-    Browser *space_host = AddBoundSpace(space_id);
-    ASSERT_NE(space_host, nullptr);
-    const GURL anchor_url =
-        embedded_test_server()->GetURL("anchor.test", "/anchor");
-    const std::string anchor_tab =
-        AddTab(space_host, /*foreground=*/true, anchor_url);
-    content::WebContents *anchor = TangentTabId::FindInModel(
-        space_host->tab_strip_model(), base::Uuid::ParseLowercase(anchor_tab));
-    ASSERT_NE(anchor, nullptr);
-    ASSERT_TRUE(content::WaitForLoadStop(anchor));
-    ASSERT_EQ(anchor->GetLastCommittedURL(), anchor_url);
-    SelectSpace(space_id);
-    SelectTab(anchor_tab);
-
-    TangentSavedTabBridge *bridge =
-        TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
-    ASSERT_NE(bridge, nullptr);
-    const base::Uuid saved_id =
-        bridge
-            ->AddRow(base::Uuid::ParseLowercase(space_id), "Test space",
-                     anchor_url, u"Peek anchor", std::nullopt,
-                     base::Uuid::ParseLowercase(anchor_tab))
-            .value();
-    base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
-    service_->SetFavorite(SavedTarget(space_id, saved_id.AsLowercaseString()),
-                          anchor_tab, /*favorite=*/true,
-                          favorited.GetCallback());
-    ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
-    if (prior_tab) {
-      *prior_tab = AddTab(space_host, true);
-      SelectTab(*prior_tab);
-    }
-    SelectTab(anchor_tab);
-
-    // Where GPUI would lay the Peek card; the native attach needs it.
-    view_->peek_presentation().SetBounds(gfx::Rect(40, 40, 640, 480),
-                                         /*corner_radius=*/12);
-    workspace::PeekOpenIntent intent;
-    intent.source_viewport_id = workspace::ViewportId(view_->viewport_id());
-    intent.profile_key = workspace::ProfileKey(profile_key_);
-    intent.anchor_saved_id = workspace::SavedId(saved_id.AsLowercaseString());
-    intent.anchor_tab_id = workspace::TabId(anchor_tab);
-    intent.trigger.favorite_row_url = anchor_url;
-    intent.trigger.source_last_committed_url = anchor->GetLastCommittedURL();
-    intent.trigger.destination_url =
-        embedded_test_server()->GetURL("peek.test", "/peek");
-    intent.trigger.disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
-    intent.trigger.source_is_primary_main_frame = true;
-    intent.trigger.source_is_exact_displayed_favorite = true;
-    intent.trigger.renderer_initiated = true;
-    intent.trigger.initiated_by_link_click = true;
-    intent.trigger.has_transient_user_activation = true;
-    base::test::TestFuture<workspace::PeekOpenOutcome> opened;
-    service_->OpenPeek(std::move(intent), opened.GetCallback());
-    ASSERT_EQ(opened.Get(), workspace::PeekOpenOutcome::kOpened);
-    const workspace::WorkspaceSnapshot snapshot = service_->CatalogSnapshot();
-    ASSERT_EQ(snapshot.peeks.size(), 1u);
-    const workspace::PeekRecord opening = snapshot.peeks.front();
-    service_->CompletePeekOpening(opening.target(),
-                                  PeekResponseDecision::kCommitLive);
-    const workspace::PeekRecord *live =
-        service_->state().FindPeek(opening.target());
-    ASSERT_NE(live, nullptr);
-    ASSERT_EQ(live->phase, workspace::PeekPhase::kLive);
-    Browser *peek_host =
-        TangentPresenterManager::GetInstance()->ResolvePeekHost(
-            opening.peek_host_incarnation);
-    ASSERT_NE(peek_host, nullptr);
-    content::WebContents *peek = TangentTabId::FindInModel(
-        peek_host->tab_strip_model(),
-        base::Uuid::ParseLowercase(opening.peek_tab_id.value()));
-    ASSERT_NE(peek, nullptr);
-    ASSERT_TRUE(content::WaitForLoadStop(peek));
-    ASSERT_EQ(peek->GetLastCommittedURL().host(), "peek.test");
-    PeekOverlayPresenter *presenter =
-        view_->transplant_controller()->peek_presenter();
-    ASSERT_NE(presenter, nullptr);
-    ASSERT_TRUE(base::test::RunUntil([&] {
-      return presenter->is_attached() &&
-             presenter->target().contents == peek;
-    })) << "the Peek must be attached in this window";
-    ASSERT_EQ(service_->DisplayedContents(view_->viewport_id()), anchor);
-    out->anchor = anchor;
-    out->peek = peek;
-    out->target = workspace::PeekCommandTarget{
-        workspace::ViewportId(view_->viewport_id()), opening.anchor.profile_key,
-        opening.anchor.anchor_tab_id, opening.generation, opening.peek_tab_id};
-  }
-
-  void DismissPeek(const AttachedPeek &peek) {
-    base::test::TestFuture<workspace::PeekCommandOutcome> dismissed;
-    service_->DismissPeek(peek.target, dismissed.GetCallback());
-    ASSERT_EQ(dismissed.Get(), workspace::PeekCommandOutcome::kCommitted);
-    ASSERT_TRUE(service_->CatalogSnapshot().peeks.empty());
-    ASSERT_FALSE(view_->transplant_controller()->peek_presenter()->is_attached());
-    ASSERT_EQ(service_->DisplayedContents(view_->viewport_id()), peek.anchor);
-  }
-
   void RunFromPalette(int command) {
     base::DictValue palette;
     palette.Set("type", "browser_command");
@@ -245,6 +138,64 @@ protected:
 
   std::vector<PushedSurface> pushed_surfaces_;
 };
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       FairPlayFollowsPinnedTabAndFavoriteAcrossWindows) {
+  ASSERT_TRUE(embedded_https_test_server().Start());
+  const auto url = embedded_https_test_server().GetURL("/title2.html");
+  const auto space = base::Uuid::GenerateRandomV4();
+  const auto space_id = space.AsLowercaseString();
+  Browser* host = AddBoundSpace(space_id);
+  ASSERT_TRUE(host);
+  auto tab = AddTab(host, true, url);
+  SelectSpace(space_id);
+  SelectTab(tab);
+  auto* page = view_->EffectiveActiveWebContents();
+  ASSERT_TRUE(page && content::WaitForLoadStop(page));
+  auto* bridge = TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_TRUE(bridge);
+  auto saved = bridge->AddRow(space, "Test", url, u"Player", std::nullopt,
+                              base::Uuid::ParseLowercase(tab));
+  ASSERT_TRUE(saved);
+  auto sibling = AddTab(host, false);
+  auto* second = AddViewport();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(second->viewport_id(), space_id, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  base::test::TestFuture<TabSelectionOutcome> other;
+  service_->SelectTab(second->viewport_id(), TabTarget(sibling), other.GetCallback());
+  ASSERT_EQ(other.Get(), TabSelectionOutcome::kSelected);
+  SelectTab(tab);
+  auto* untouched = second->EffectiveActiveWebContents();
+  ASSERT_TRUE(untouched && untouched != page);
+  NSWindow* first_window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  NSWindow* second_window = second->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  NSString* title = @"This video needs Apple FairPlay";
+  ASSERT_NO_FATAL_FAILURE(media_test::Refuse(page->GetPrimaryMainFrame()));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return control_test::Find(first_window, title) != nil; }));
+  EXPECT_FALSE(control_test::Find(second_window, title));
+  ASSERT_TRUE(media_test::Notice(page));
+  auto id = media_test::Notice(page)->id;
+  base::test::TestFuture<workspace::FavoriteMutationOutcome> favorite;
+  service_->SetFavorite(SavedTarget(space_id, saved->AsLowercaseString()), tab,
+                        true, favorite.GetCallback());
+  ASSERT_EQ(favorite.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+  SelectTab(tab);
+  EXPECT_EQ(second->EffectiveActiveWebContents(), untouched);
+  EXPECT_FALSE(media_test::Notice(untouched));
+  base::test::TestFuture<TabSelectionOutcome> moved;
+  service_->SelectTab(second->viewport_id(), TabTarget(tab), moved.GetCallback());
+  ASSERT_EQ(moved.Get(), TabSelectionOutcome::kSelected);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return control_test::Find(second_window, title) &&
+           !control_test::Find(first_window, title);
+  }));
+  ASSERT_EQ(second->EffectiveActiveWebContents(), page);
+  ASSERT_TRUE(media_test::Notice(page));
+  EXPECT_EQ(id, media_test::Notice(page)->id);
+  EXPECT_FALSE(media_test::Notice(untouched));
+}
 
 IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
                        DeleteProfileKeepsFavoriteAndLivePeekInWindow) {

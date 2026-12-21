@@ -68,8 +68,8 @@ class TangentProtectedMediaTest : public ChromeRenderViewHostTestHarness {
     ReportKeySystemRefused(web_contents(), SiteOrigin(), key_system);
   }
 
-  void PassGrace() {
-    task_environment()->FastForwardBy(kProtectedMediaPlaybackGrace +
+  void PassDelay() {
+    task_environment()->FastForwardBy(kProtectedMediaNoticeDelay +
                                       base::Milliseconds(1));
   }
 
@@ -78,13 +78,13 @@ class TangentProtectedMediaTest : public ChromeRenderViewHostTestHarness {
   }
 };
 
-TEST_F(TangentProtectedMediaTest, RefusalShowsAnHonestCardAfterTheGrace) {
+TEST_F(TangentProtectedMediaTest, RefusalShowsAnHonestCardAfterTheDelay) {
   Refuse();
-  task_environment()->FastForwardBy(kProtectedMediaPlaybackGrace -
+  task_environment()->FastForwardBy(kProtectedMediaNoticeDelay -
                                     base::Milliseconds(1));
-  EXPECT_TRUE(Cards().empty()) << "a probe gets time to play clear media";
+  EXPECT_TRUE(Cards().empty());
 
-  PassGrace();
+  PassDelay();
 
   ASSERT_EQ(Cards().size(), 1u);
   const InfoBarFacts card = std::get<InfoBarFacts>(Cards().front().facts);
@@ -105,7 +105,7 @@ TEST_F(TangentProtectedMediaTest, AnInsecurePageIsToldAndOfferedNothing) {
   ReportKeySystemRefused(web_contents(),
                          url::Origin::Create(GURL("http://video.test/")),
                          kWidevine);
-  PassGrace();
+  PassDelay();
   ASSERT_EQ(Cards().size(), 1u);
   const InfoBarFacts card = std::get<InfoBarFacts>(Cards().front().facts);
   EXPECT_EQ(card.title, "This video needs Apple FairPlay");
@@ -126,7 +126,7 @@ TEST_F(TangentProtectedMediaTest, IncognitoIsNotOfferedTheRememberLink) {
   content::WebContentsTester::For(contents.get())
       ->NavigateAndCommit(GURL("https://video.test/watch"));
   ReportKeySystemRefused(contents.get(), SiteOrigin(), kWidevine);
-  PassGrace();
+  PassDelay();
   const std::vector<Surface> cards =
       TangentTabSurfaces::SurfacesOf(contents.get());
   ASSERT_EQ(cards.size(), 1u);
@@ -142,20 +142,20 @@ TEST_F(TangentProtectedMediaTest, IncognitoIsNotOfferedTheRememberLink) {
 // still settles the card, and the failure is the alert (suppressed here).
 TEST_F(TangentProtectedMediaTest, PlayWithWebKitSettlesTheCard) {
   Refuse();
-  PassGrace();
+  PassDelay();
   ASSERT_EQ(Cards().size(), 1u);
   EXPECT_TRUE(TangentTabSurfaces::Dispatch(web_contents(), Cards().front().id,
                                            SurfaceAction::kAllow));
   EXPECT_TRUE(Cards().empty());
   EXPECT_FALSE(TangentContentEngine::IsOriginRemembered(web_contents()));
   Refuse();
-  PassGrace();
+  PassDelay();
   EXPECT_TRUE(Cards().empty()) << "this page was answered";
 }
 
 TEST_F(TangentProtectedMediaTest, TheLinkRemembersTheOrigin) {
   Refuse();
-  PassGrace();
+  PassDelay();
   ASSERT_EQ(Cards().size(), 1u);
   EXPECT_TRUE(TangentTabSurfaces::Dispatch(web_contents(), Cards().front().id,
                                            SurfaceAction::kFollowLink));
@@ -168,57 +168,54 @@ TEST_F(TangentProtectedMediaTest, TheLinkRemembersTheOrigin) {
 TEST_F(TangentProtectedMediaTest, ARememberedOriginThatCannotSwitchGetsTheCard) {
   ASSERT_TRUE(TangentContentEngine::SetOriginRemembered(web_contents(), true));
   Refuse();
-  PassGrace();
+  PassDelay();
   EXPECT_EQ(Cards().size(), 1u);
 }
 
 TEST_F(TangentProtectedMediaTest, ClearKeyAndInventedNamesShowNothing) {
   Refuse("org.w3.clearkey");
   Refuse("made.up.system");
-  PassGrace();
+  PassDelay();
   EXPECT_TRUE(Cards().empty());
 }
 
 TEST_F(TangentProtectedMediaTest, OpaqueOriginShowsNothing) {
   ReportKeySystemRefused(web_contents(), url::Origin(), kWidevine);
-  PassGrace();
+  PassDelay();
   EXPECT_TRUE(Cards().empty());
 }
 
-TEST_F(TangentProtectedMediaTest, PlaybackDuringTheGraceCancelsTheCard) {
-  Refuse();
-  SimulatePlaybackStartedForTesting(web_contents());
-  PassGrace();
-  EXPECT_TRUE(Cards().empty());
-
-  // That page has shown it can play: a later probe on it stays quiet.
-  Refuse();
-  PassGrace();
-  EXPECT_TRUE(Cards().empty());
-}
-
-TEST_F(TangentProtectedMediaTest, PlaybackAfterTheCardRemovesIt) {
-  Refuse();
-  PassGrace();
+TEST_F(TangentProtectedMediaTest, EmbeddedRefusalUsesTheSiteBeingSwitched) {
+  const auto embedded = url::Origin::Create(GURL("https://embed.test/"));
+  ReportKeySystemRefused(web_contents(), embedded, kWidevine);
+  PassDelay();
   ASSERT_EQ(Cards().size(), 1u);
-
-  SimulatePlaybackStartedForTesting(web_contents());
-
+  EXPECT_EQ(std::get<InfoBarFacts>(Cards().front().facts).link_text,
+            "Always use WebKit for video.test");
+  ASSERT_TRUE(TangentTabSurfaces::Dispatch(web_contents(), Cards().front().id,
+                                           SurfaceAction::kDismiss));
+  NavigateAndCommit(GURL("https://video.test/next"));
+  Refuse();
+  PassDelay();
   EXPECT_TRUE(Cards().empty());
+  NavigateAndCommit(GURL("https://other.test/"));
+  ReportKeySystemRefused(web_contents(), embedded, kWidevine);
+  PassDelay();
+  EXPECT_EQ(Cards().size(), 1u);
 }
 
 TEST_F(TangentProtectedMediaTest, RepeatedRefusalsShowOneCard) {
   Refuse();
   Refuse("com.microsoft.playready");
-  PassGrace();
+  PassDelay();
   Refuse();
-  PassGrace();
+  PassDelay();
   EXPECT_EQ(Cards().size(), 1u);
 }
 
 TEST_F(TangentProtectedMediaTest, DismissIsRememberedForThatOriginInTheTab) {
   Refuse();
-  PassGrace();
+  PassDelay();
   ASSERT_EQ(Cards().size(), 1u);
   ASSERT_TRUE(TangentTabSurfaces::Dispatch(
       web_contents(), Cards().front().id, SurfaceAction::kDismiss));
@@ -226,27 +223,27 @@ TEST_F(TangentProtectedMediaTest, DismissIsRememberedForThatOriginInTheTab) {
 
   NavigateAndCommit(GURL("https://video.test/next"));
   Refuse();
-  PassGrace();
+  PassDelay();
   EXPECT_TRUE(Cards().empty());
 
   NavigateAndCommit(GURL("https://other.test/watch"));
   ReportKeySystemRefused(web_contents(),
                          url::Origin::Create(GURL("https://other.test/")),
                          kWidevine);
-  PassGrace();
+  PassDelay();
   EXPECT_EQ(Cards().size(), 1u);
 }
 
 TEST_F(TangentProtectedMediaTest, NavigationClearsTheCardAndThePendingTimer) {
   Refuse();
-  PassGrace();
+  PassDelay();
   ASSERT_EQ(Cards().size(), 1u);
   NavigateAndCommit(GURL("https://video.test/next"));
   EXPECT_TRUE(Cards().empty());
 
   Refuse();
   NavigateAndCommit(GURL("https://video.test/third"));
-  PassGrace();
+  PassDelay();
   EXPECT_TRUE(Cards().empty());
 }
 

@@ -25,6 +25,25 @@ class CompilerTest(unittest.TestCase):
                  "-std=c++20", "-Wno-objc-root-class", path], cwd=tmp, text=True)
             return [json.loads(line) for line in output.splitlines()]
 
+    def test_unrelated_playback_does_not_resolve_refusal(self):
+        rows = self.compile("tangent/browser/surfaces/tangent_protected_media.cc", """
+            namespace content {
+            struct WebContentsObserver { virtual void MediaStartedPlaying(); };
+            struct WebContents {
+              bool IsCurrentlyAudible();
+              int GetCurrentlyPlayingVideoCount();
+            };
+            }
+            struct Notice : content::WebContentsObserver {
+              void MediaStartedPlaying() override {}
+              bool Suppress(content::WebContents& page) {
+                return page.IsCurrentlyAudible() || page.GetCurrentlyPlayingVideoCount();
+              }
+            };
+        """)
+        failures = contracts.collect(rows, {})[-1]
+        self.assertEqual(sum("tab playback" in f for f in failures), 3, failures)
+
     def test_resolved_owner_through_alias_and_macro(self):
         rows = self.compile("tangent/browser/example.cc", r"""
             struct TabStripModel { void ActivateTabAt(int); };

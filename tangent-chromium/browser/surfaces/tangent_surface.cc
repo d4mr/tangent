@@ -19,6 +19,9 @@ SurfaceAnswer& SurfaceAnswer::operator=(const SurfaceAnswer&) = default;
 SurfaceAnswer::~SurfaceAnswer() = default;
 
 bool RendersOverPeek(const SurfaceFacts& facts) {
+  if (const auto* bar = std::get_if<InfoBarFacts>(&facts)) {
+    return bar->allow_in_peek;
+  }
   return std::holds_alternative<FindFacts>(facts);
 }
 

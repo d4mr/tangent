@@ -138,6 +138,13 @@ def collect(rows, changed, *, require_menu=False):
         owned = path.startswith("tangent/browser/")
         added = line in changed.get(path, ())
         location = f"{path}:{line}"
+        # A refused key-system request identifies a document, never a player.
+        if path == "tangent/browser/surfaces/tangent_protected_media.cc" and (
+                (kind == "override" and name == "content::WebContentsObserver::MediaStartedPlaying")
+                or (kind == "call" and name in {
+                    "content::WebContents::GetCurrentlyPlayingVideoCount",
+                    "content::WebContents::IsCurrentlyAudible"})):
+            failures.append(f"{location}: tab playback cannot resolve a key-system refusal")
         # Chromium seals this list before the first profile. A lazy service
         # lookup is too late to construct its factory. Accept a direct call
         # or a module hook (for a factory private to its implementation).

@@ -956,6 +956,10 @@ fn chip_card(cx: &Cx, wire: &Wire, id: SurfaceId, chip: &ContentChip) -> El {
     card.child(inside.child(surface_buttons(cx, wire, id, answers)))
 }
 
+pub(super) fn peek_notice(cx: &Cx, host: &Rc<Host>, id: SurfaceId, notice: &InfoBar) -> El {
+    infobar_card(cx, &Wire::Root(host.clone()), id, notice)
+}
+
 fn infobar_card(cx: &Cx, wire: &Wire, id: SurfaceId, infobar: &InfoBar) -> El {
     let craft = Craft::of(cx.theme());
     let name = infobar.title.clone().unwrap_or_else(|| infobar.message.clone());
@@ -971,6 +975,9 @@ fn infobar_card(cx: &Cx, wire: &Wire, id: SurfaceId, infobar: &InfoBar) -> El {
     let under = (infobar.title.is_some() || infobar.link.is_some()).then_some(under.margin_sides([0.0, 2.0, 0.0, 0.0]));
     let close = infobar.closeable.then(|| dismiss(&craft, wire, id));
     let mut card = shell(cx, id, &name).child(header(medallion(&craft, Sign::Info, Tone::Plain), heading, under, close));
+    if infobar.closeable {
+        card = card.shortcut("escape", answer(wire, id, SurfaceAction::Dismiss, Vec::new()));
+    }
     let buttons = infobar.buttons();
     if !buttons.is_empty() {
         card = card.child(surface_buttons(cx, wire, id, buttons));

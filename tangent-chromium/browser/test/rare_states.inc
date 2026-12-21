@@ -98,6 +98,27 @@ STATE("SurfaceFacts.Permission", MidiDeny, Midi, &TangentRareStateTest::Deny)
 STATE("SurfaceFacts.Permission", MidiCancel, Midi, &TangentRareStateTest::Cancel)
 STATE("PermissionKind.Geolocation", LocationOnce, Location, &TangentRareStateTest::Once)
 
+JOURNEY(FairPlay)
+STATE("SurfaceFacts.InfoBar", FairPlay, FairPlay, &TangentRareStateTest::PlayWebKit)
+
+JOURNEY(FairPlayAlways)
+STATE("FairPlay.Remember", FairPlayNarrow, NarrowFairPlay, &TangentRareStateTest::AlwaysWebKit)
+
+JOURNEY(FairPlayClose)
+STATE("FairPlay.Dismiss", FairPlayClose, FairPlay, &TangentRareStateTest::CloseFairPlay)
+
+JOURNEY(FairPlayPrivate)
+STATE("FairPlay.Private", FairPlayPrivate, FairPlay, &TangentRareStateTest::PlayWebKit)
+
+JOURNEY(FairPlayPrivateClose)
+STATE("FairPlay.Private", FairPlayPrivateClose, FairPlay, &TangentRareStateTest::CloseFairPlay)
+
+JOURNEY(FairPlayPeek)
+STATE("FairPlay.Peek", FairPlayPeek, FairPlayPeek, &TangentRareStateTest::ClosePeekNotice)
+
+JOURNEY(FairPlayInsecure)
+STATE("FairPlay.Insecure", FairPlayInsecure, InsecureFairPlay, &TangentRareStateTest::CloseFairPlay)
+
 JOURNEY(CrashReload)
 STATE("SurfaceFacts.SadTab", CrashReload, Crash, &TangentRareStateTest::Reload)
 

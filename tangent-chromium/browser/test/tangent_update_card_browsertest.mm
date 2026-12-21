@@ -23,7 +23,10 @@
 #include "extensions/common/extension_builder.h"
 #include "extensions/test/test_extension_dir.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
+#include "tangent/browser/surfaces/tangent_protected_media.h"
 #include "tangent/browser/test/chrome_control_test.h"
+#include "tangent/browser/test/protected_media_test.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
 
@@ -185,6 +188,24 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
         AddTab(host_, true, GURL("data:text/html,<title>Welcome</title>"));
     SelectSpace(space);
     SelectTab(tab);
+    if (GetParam().name.starts_with("FairPlayPrivate")) {
+      auto* private_browser =
+          BrowserForInterface(CreateIncognitoBrowser(browser()->GetProfile()));
+      ASSERT_TRUE(private_browser);
+      view_ = views::AsViewClass<TangentBrowserView>(
+          BrowserView::GetBrowserViewForBrowser(private_browser));
+      view_->InitializeWorkspaceViewportForTesting();
+      base::RunLoop().RunUntilIdle();
+      const auto private_tab = AddTab(private_browser, true);
+      base::test::TestFuture<TabSelectionOutcome> selected;
+      service_->SelectTab(view_->viewport_id(),
+                          workspace::TabTarget{ProfileKey(ProfileRuntimeKey(
+                              private_browser->GetProfile())), TabId(private_tab)},
+                          selected.GetCallback());
+      ASSERT_EQ(selected.Get(), TabSelectionOutcome::kSelected);
+      ASSERT_TRUE(view_->EffectiveActiveWebContents()
+                      ->GetBrowserContext()->IsOffTheRecord());
+    }
     window_ = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
     // Like the owned-surfaces test, permit the first click while our
     // offscreen application is inactive. Never move the hardware cursor.
@@ -199,10 +220,12 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
 
   void TearDownOnMainThread() override {
+    if (GetParam().name.starts_with("FairPlay"))
+      webkit::TangentWebKitSurface::SetTrustLoopbackCertsForTesting(false);
     // Leave the chrome pane before FakeNSWindowFocusDonor orders out
     // the test window. It does not deliver AppKit's normal blur sequence.
     if (view_->GetFocusManager()->GetFocusedView() == view_->chrome_pane()) {
-      EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FOCUS_NEXT_PANE));
+      EXPECT_TRUE(chrome::ExecuteCommand(view_->browser(), IDC_FOCUS_NEXT_PANE));
     }
     if (window_.attachedSheet)
       [window_.attachedSheet cancelOperation:nil];
@@ -949,6 +972,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
         page, embedded_test_server()->GetURL("/empty.html")));
     ASSERT_TRUE(Requests::SurfacesOf(page).empty());
   }
+
+#include "tangent/browser/test/fairplay_controls.inc"
 
   void Ask(permissions::RequestType type) {
     ASSERT_NO_FATAL_FAILURE(TestPage());

@@ -24,6 +24,7 @@ source_set("browser_tests") {
     "chrome_control_test.mm",
     "offscreen_display.h",
     "offscreen_display.mm",
+    "protected_media_test.h",
     "sheet_test_util.h",
     "sheet_test_util.mm",
     "tangent_browser_test_base.mm",

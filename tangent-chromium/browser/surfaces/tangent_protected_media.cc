@@ -61,29 +61,21 @@ class ProtectedMediaNotice
       phase_ = Phase::kSettled;
       return;
     }
-    // The user chose WebKit for this site: no card, and no wait for a grace
-    // period whose only purpose is deciding whether to ask.
+    // The user already chose WebKit for this site.
     if (TangentContentEngine::IsOriginRemembered(&GetWebContents()) &&
         TangentContentEngine::RequestWebKit(&GetWebContents())) {
       phase_ = Phase::kSettled;
       return;
     }
-    phase_ = Phase::kWaitingForPlayback;
+    phase_ = Phase::kPending;
     origin_ = origin;
-    grace_.Start(FROM_HERE, kProtectedMediaPlaybackGrace,
+    delay_.Start(FROM_HERE, kProtectedMediaNoticeDelay,
                  base::BindOnce(&ProtectedMediaNotice::ShowCard,
                                 base::Unretained(this)));
   }
 
   // content::WebContentsObserver:
   void PrimaryPageChanged(content::Page&) override { Reset(Phase::kWatching); }
-  void MediaStartedPlaying(const MediaPlayerInfo&,
-                           const content::MediaPlayerId&) override {
-    OnPlaybackStarted();
-  }
-
-  // Whatever the page probed for, it can play.
-  void OnPlaybackStarted() { Reset(Phase::kSettled); }
 
   // SurfaceClient: play it in WebKit, always do so for this site, or close.
   bool OnSurfaceAction(const SurfaceAnswer& answer) override {
@@ -115,20 +107,13 @@ class ProtectedMediaNotice
   friend class content::WebContentsUserData<ProtectedMediaNotice>;
 
   // One page's progress; a new primary page starts again at kWatching.
-  enum class Phase { kWatching, kWaitingForPlayback, kShown, kSettled };
+  enum class Phase { kWatching, kPending, kShown, kSettled };
 
   explicit ProtectedMediaNotice(content::WebContents* contents)
       : content::WebContentsUserData<ProtectedMediaNotice>(*contents),
         content::WebContentsObserver(contents) {}
 
   void ShowCard() {
-    // This object exists only since the first refusal, so playback that began
-    // before it never reached MediaStartedPlaying. Ask the tab.
-    if (GetWebContents().GetCurrentlyPlayingVideoCount() > 0 ||
-        GetWebContents().IsCurrentlyAudible()) {
-      phase_ = Phase::kSettled;
-      return;
-    }
     phase_ = Phase::kShown;
     InfoBarFacts facts;
     facts.title = "This video needs Apple FairPlay";
@@ -147,7 +132,8 @@ class ProtectedMediaNotice
                  origin_, url_formatter::SchemeDisplay::OMIT_CRYPTOGRAPHIC))});
       }
     } else {
-      // A Peek, or a page WebKit can't hold: say so, and offer nothing.
+      // A Peek can render this explanation in its chrome above the page.
+      facts.allow_in_peek = true;
       facts.message =
           "Tangent can play it using Apple's WebKit once it's open as a "
           "secure page in its own tab.";
@@ -171,7 +157,7 @@ class ProtectedMediaNotice
   }
 
   void Reset(Phase phase) {
-    grace_.Stop();
+    delay_.Stop();
     surface_ = ScopedSurface();
     phase_ = phase;
   }
@@ -182,7 +168,7 @@ class ProtectedMediaNotice
   bool can_play_ = false;
   bool offers_remember_ = false;
   std::set<url::Origin> dismissed_;
-  base::OneShotTimer grace_;
+  base::OneShotTimer delay_;
   ScopedSurface surface_;
 
   WEB_CONTENTS_USER_DATA_KEY_DECL();
@@ -250,14 +236,14 @@ void ReportKeySystemRefused(content::WebContents* contents,
   if (!contents || origin.opaque() || !IsProtectedKeySystem(key_system)) {
     return;
   }
-  ProtectedMediaNotice::CreateForWebContents(contents);
-  ProtectedMediaNotice::FromWebContents(contents)->OnRefused(origin);
-}
-
-void SimulatePlaybackStartedForTesting(content::WebContents* contents) {
-  if (auto* notice = ProtectedMediaNotice::FromWebContents(contents)) {
-    notice->OnPlaybackStarted();
+  // The embedded document reports its refusal. The site being switched,
+  // remembered or dismissed is the top-level document in this tab.
+  const auto& site = contents->GetPrimaryMainFrame()->GetLastCommittedOrigin();
+  if (site.opaque()) {
+    return;
   }
+  ProtectedMediaNotice::CreateForWebContents(contents);
+  ProtectedMediaNotice::FromWebContents(contents)->OnRefused(site);
 }
 
 }  // namespace tangent::surfaces
