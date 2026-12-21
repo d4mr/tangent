@@ -83,6 +83,9 @@ class TangentGpuiKeyHost : public views::View {
   TangentGpuiKeyHost& operator=(const TangentGpuiKeyHost&) = delete;
   ~TangentGpuiKeyHost() override;
 
+  // views::View:
+  bool SkipDefaultKeyEventProcessing(const ui::KeyEvent& event) override;
+
  protected:
   // views::View:
   void OnFocus() override;

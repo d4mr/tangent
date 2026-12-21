@@ -17,6 +17,25 @@
 
 namespace tangent {
 
+namespace {
+
+// Whether GPUI answers this key while it holds the keyboard. Tab and
+// Shift+Tab move between its controls. Escape closes what is open, or hands
+// the keyboard back to the page. The FocusManager sees keys before any view
+// on macOS: left to it, Tab would move views focus away, and while a page
+// loads Escape would run Stop and the open sheet or field would stay.
+bool IsChromeKey(const ui::KeyEvent& event) {
+  constexpr int kChordFlags =
+      ui::EF_CONTROL_DOWN | ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN;
+  if (event.flags() & kChordFlags) {
+    return false;
+  }
+  return event.key_code() == ui::VKEY_TAB ||
+         (event.key_code() == ui::VKEY_ESCAPE && !event.IsShiftDown());
+}
+
+}  // namespace
+
 TangentChromePane::TangentChromePane(
     base::RepeatingCallback<void(bool held)> on_keyboard)
     : on_keyboard_(std::move(on_keyboard)) {
@@ -46,17 +65,7 @@ void TangentChromePane::RequestFocus() {
 
 bool TangentChromePane::SkipDefaultKeyEventProcessing(
     const ui::KeyEvent& event) {
-  // Inside the chrome, Tab and Shift+Tab move between its controls and
-  // Escape hands the keyboard back to the page (GPUI's bindings). The
-  // FocusManager sees keys before any view on macOS: left to it, Tab would
-  // move views focus off the chrome and Escape would run Stop.
-  constexpr int kChordFlags =
-      ui::EF_CONTROL_DOWN | ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN;
-  if (event.flags() & kChordFlags) {
-    return false;
-  }
-  return event.key_code() == ui::VKEY_TAB ||
-         (event.key_code() == ui::VKEY_ESCAPE && !event.IsShiftDown());
+  return IsChromeKey(event);
 }
 
 gfx::NativeViewAccessible TangentChromePane::GetNativeViewAccessible() {
@@ -90,6 +99,11 @@ TangentGpuiKeyHost::TangentGpuiKeyHost(
     : on_focus_(std::move(on_focus)) {}
 
 TangentGpuiKeyHost::~TangentGpuiKeyHost() = default;
+
+bool TangentGpuiKeyHost::SkipDefaultKeyEventProcessing(
+    const ui::KeyEvent& event) {
+  return IsChromeKey(event);
+}
 
 void TangentGpuiKeyHost::OnFocus() {
   views::View::OnFocus();

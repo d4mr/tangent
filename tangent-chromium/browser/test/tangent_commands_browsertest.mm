@@ -5,7 +5,7 @@
 
 #include "chrome/browser/ui/view_ids.h"
 #include "tangent/browser/test/chrome_control_test.h"
-#include "base/strings/strcat.h"
+#include "chrome/browser/ui/browser_command_controller.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
@@ -1540,6 +1540,24 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   controls.Key(ui::VKEY_ESCAPE);
   ASSERT_TRUE(gone(@"Search or enter address"));
 
+  // While a page loads Escape is also the browser's Stop. What is open closes.
+  const auto loading = [&](bool on) {
+    chrome::BrowserCommandController::From(view_->browser())
+        ->LoadingStateChanged(on, true);
+    ASSERT_EQ(chrome::IsCommandEnabled(view_->browser(), IDC_STOP), on);
+  };
+  open(u"addr");
+  loading(true);
+  controls.Key(ui::VKEY_ESCAPE);
+  EXPECT_TRUE(gone(@"Search or enter address"));
+  open(u"about");
+  controls.Key(ui::VKEY_RETURN);
+  ASSERT_TRUE(shown(@"Close About Tangent"));
+  loading(true);
+  controls.Key(ui::VKEY_ESCAPE);
+  EXPECT_TRUE(gone(@"Close About Tangent"));
+  loading(false);
+
   for (const auto& [typed, label] :
        {std::pair(u"ad blocker", @"Ad Blocker"),
         // Settings is open by now and turns to the page asked for.
@@ -1578,19 +1596,14 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   // The field lets the keyboard go before the sheet takes it, a frame later.
   Frames(500);
   controls.Save(@"empty-about-open");
-  const auto keyboard = [&] {
-    auto* focused = view_->GetFocusManager()->GetFocusedView();
-    return base::StrCat(
-        {"focused ", focused ? focused->GetClassName() : "nothing", ", first responder ",
-         base::SysNSStringToUTF8(NSStringFromClass(window.firstResponder.class)),
-         ", Stop ",
-         chrome::IsCommandEnabled(view_->browser(), IDC_STOP) ? "on" : "off"});
-  };
-  const std::string before = keyboard();
+  // Tab stays inside the sheet.
+  const auto* keyboard = view_->GetFocusManager()->GetFocusedView();
+  controls.Key(ui::VKEY_TAB);
+  EXPECT_EQ(view_->GetFocusManager()->GetFocusedView(), keyboard);
+  loading(true);
   controls.Key(ui::VKEY_ESCAPE);
-  Frames(400);
-  EXPECT_FALSE(Find(window, @"Close About Tangent"))
-      << "before " << before << "; after " << keyboard();
+  EXPECT_TRUE(gone(@"Close About Tangent"));
+  loading(false);
   window.level = level;
 }
 
