@@ -10,6 +10,10 @@ class RegistryTest(unittest.TestCase):
     source = (gate.UI / "state.rs").read_text()
     registry = gate.REGISTRY.read_text()
 
+    def test_crash_metadata_on_screen(self):
+        with self.assertRaisesRegex(ValueError, "error_code"):
+            gate.check_crash_copy("let code = text(sad.error_code.clone());")
+
     def test_unregistered_producer(self):
         with self.assertRaisesRegex(ValueError, "TransferNotice"):
             gate.check_producers([("frame/transfer.rs", "pub(crate) enum TransferNotice { Lost }")])

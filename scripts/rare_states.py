@@ -57,6 +57,13 @@ def variants(source, name):
     return {entry.strip().split()[0] for entry in members.split(",") if entry.strip()}
 
 
+def check_crash_copy(source):
+    # Static text can be drawn without an AX name. The crash metadata
+    # stays available to the owner, but never belongs on the card.
+    if re.search(r"\.\s*error_code\b", source.split("#[cfg(test)]")[0]):
+        raise ValueError("raw crash error_code in the prompt renderer")
+
+
 def check_producers(sources):
     # Only UI declarations. Exclude gesture lifecycles and rendering material.
     # Key exclusions by file too, so a new Surface in another view cannot hide
@@ -160,6 +167,7 @@ def main():
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--verify", nargs=2, type=Path, metavar=("SUMMARY", "PICTURES"))
     args = parser.parse_args()
+    check_crash_copy((UI / "frame/secant_surfaces.rs").read_text())
     files = [*UI.glob("*.rs"), *(UI / "frame").rglob("*.rs"), *(UI / "onboarding").rglob("*.rs")]
     check_producers((str(path.relative_to(UI)), path.read_text()) for path in files)
     tests, pictures = registry(REGISTRY.read_text(), (UI / "state.rs").read_text())

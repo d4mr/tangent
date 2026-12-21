@@ -846,14 +846,11 @@ fn sad_tab_card(cx: &Cx, wire: &Wire, id: SurfaceId, sad: &SadTab) -> El {
         });
         words = words.child(column().fill_width().gap(3.0).children(advice));
     }
-    // Plain quiet monospace metadata directly in the card (no inset well).
-    let code = text(sad.error_code.clone()).font(Font::Mono).font_size(11.0).ink(Ink::Faint);
     let answers = vec![(SurfaceAction::Allow, sad.button_label.clone()), (SurfaceAction::FollowLink, sad.link.clone())];
     // No corner X: it goes when the renderer comes back.
     shell(cx, id, &sad.message)
         .child(header(medallion(&craft, Sign::Frown, Tone::Plain), title(sad.title.clone()), None, None))
         .child(words)
-        .child(code)
         .child(surface_buttons(cx, wire, id, answers))
 }
 
