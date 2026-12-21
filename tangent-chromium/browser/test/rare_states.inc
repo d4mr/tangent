@@ -53,3 +53,4 @@ STATE("installed", UpdateFile, File, &TangentRareStateTest::Acknowledge)
 STATE("idle", File, Continue, &TangentRareStateTest::NoCard)
 STATE("installed", UpdateOnly, Neither, &TangentRareStateTest::Acknowledge)
 STATE("idle", Empty, Continue, &TangentRareStateTest::NoCard)
+

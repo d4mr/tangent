@@ -17,6 +17,21 @@ UI = ROOT / "tangent-ui/src"
 REGISTRY = BROWSER / "test/rare_states.inc"
 PREFIX = "Tangent/TangentRareStateTest.Controls/"
 APPEARANCES = ("Dark", "Light")
+# Existing gaps are named in the registry. An added enum member needs a
+# live STATE entry. Deleting a variant also removes its stale obligation.
+FAMILIES = {
+    "SurfaceFacts": "surfaces.rs",
+    "InstallPhase": "surfaces.rs",
+    "PermissionKind": "surfaces.rs",
+    "AlertPhase": "extension_refusals.rs",
+    "OnboardingBeat": "onboarding/mod.rs",
+    "ImportRunState": "onboarding/mod.rs",
+    "DiscoveryState": "onboarding/mod.rs",
+    "AccessState": "onboarding/mod.rs",
+    "Page": "onboarding/transfer.rs",
+    "DownloadState": "state.rs",
+    "Stage": "frame/translation.rs",
+}
 
 
 def same(what, actual, expected):
@@ -42,8 +57,13 @@ def variants(source, name):
 
 def registry(text, state_source):
     groups, pictures, phases, effects = set(), set(), set(), set()
+    pending = set()
     populated = True
     for line in text.splitlines():
+        if line.startswith("// Pending "):
+            family, members = line.removeprefix("// Pending ").split(": ")
+            pending.update(f"{family}.{member}" for member in members.split())
+            continue
         if not line or line.startswith("//"):
             continue
         group = re.fullmatch(r"JOURNEY\((\w+)\)", line)
@@ -53,7 +73,7 @@ def registry(text, state_source):
             groups.add(group[1])
             populated = False
             continue
-        state = re.fullmatch(r'STATE\("([\w-]+)", (\w+), (\w+), '
+        state = re.fullmatch(r'STATE\("([.\w-]+)", (\w+), (\w+), '
                              r'(&TangentRareStateTest::\w+(?:, &TangentRareStateTest::\w+)*)\)', line)
         if not state or not groups or state[2] in pictures:
             raise ValueError(f"invalid or duplicate rare state, setup or effect: {line}")
@@ -71,7 +91,11 @@ def registry(text, state_source):
     wire = dict(re.findall(r'case Phase::(\w+):\s*return "([\w-]+)";', names))
     same("updater phase names", set(wire), variants(policy, "Phase"))
     same("update phases", set(wire.values()) | {"installed"}, set(ffi))
-    same("rare update states", phases, set(ffi))
+    families = {f"{family}.{v}" for family, path in FAMILIES.items()
+                for v in variants((UI / path).read_text(), family)}
+    same("rare states", phases | pending, set(ffi) | families)
+    if phases & pending:
+        raise ValueError(f"registered and pending: {sorted(phases & pending)}")
 
     # Couple the action list to the actual keyed controls. A new control
     # cannot silently inherit coverage from a different one in its phase.
