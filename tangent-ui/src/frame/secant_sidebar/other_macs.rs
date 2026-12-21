@@ -163,7 +163,6 @@ fn control(cx: &Cx, key: String, label: String) -> El {
         .role(Role::Button)
         .label(label)
         .focusable()
-        .cursor(Cursor::Pointer)
         .hover(move |s| s.fill(wash.rest))
         .pressed(move |s| s.fill(wash.hover))
         .animate_look(secant::motion::SNAPPY)

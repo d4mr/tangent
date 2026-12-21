@@ -175,27 +175,31 @@ IN_PROC_BROWSER_TEST_F(TangentRemoteTabsTest, Pointer) {
   ASSERT_TRUE(peer_.isKeyWindow);
   ASSERT_TRUE(Record());
   ASSERT_FALSE(Record()->focused);
-  const auto* focused = service_->state().FindViewport(
-      ViewportId(other_->viewport_id()));
+  const auto* focused =
+      service_->state().FindViewport(ViewportId(other_->viewport_id()));
   ASSERT_TRUE(focused && focused->focused);
   ASSERT_EQ(peer_tab_, strip_->GetActiveWebContents());
-  ASSERT_NE(view_->EffectiveActiveWebContents(), strip_->GetActiveWebContents());
+  ASSERT_NE(view_->EffectiveActiveWebContents(),
+            strip_->GetActiveWebContents());
 
   [window_ makeKeyWindow];
   Frames();
   ASSERT_TRUE(window_.isKeyWindow);
   ASSERT_TRUE(Record()->focused);
-  ASSERT_EQ(view_->EffectiveActiveWebContents(), strip_->GetActiveWebContents());
+  ASSERT_EQ(view_->EffectiveActiveWebContents(),
+            strip_->GetActiveWebContents());
   auto controls = Controls();
   Reports();
   ASSERT_TRUE(Find(peer_, kHeader));
   EXPECT_FALSE(Find(window_, kLink));
   CheckHit(kHeader);
-  controls.Click({kHeader, @"header"});
+  controls.Click(
+      {.label = kHeader, .shot = @"header", .cursor = NSCursor.arrowCursor});
   ASSERT_TRUE(Find(peer_, kLink));
   CheckHit(kLink);
   controls.Move(NSMakePoint(NSMidX(window_.frame), NSMidY(window_.frame)));
-  controls.Click({kLink, @"row"});
+  controls.Click(
+      {.label = kLink, .shot = @"row", .cursor = NSCursor.arrowCursor});
   ExpectCopy();
 }
 
@@ -226,7 +230,9 @@ IN_PROC_BROWSER_TEST_F(TangentRemoteTabsTest, ReportsLeaveLocalStateAlone) {
   };
   Reports();
   unchanged();
-  Controls().Click({kHeader, @"disclosure"});
+  Controls().Click({.label = kHeader,
+                    .shot = @"disclosure",
+                    .cursor = NSCursor.arrowCursor});
   ASSERT_TRUE(Find(window_, kLink));
   NSRect before = [Find(window_, kLink) accessibilityFrame];
   Reports(true);
