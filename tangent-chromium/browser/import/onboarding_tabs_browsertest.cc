@@ -10,12 +10,14 @@
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_helpers.h"
+#include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/pickle.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/timer/elapsed_timer.h"
 #include "components/sessions/core/command_storage_backend.h"
 #include "components/sessions/core/session_command.h"
 #include "components/sessions/core/session_service_commands.h"
@@ -31,6 +33,8 @@ namespace tangent::onboarding {
 namespace {
 using import_test::Contents;
 using import_test::MozLz4;
+using import_test::ReadBrowserPreview;
+using import_test::ReadProtected;
 using import_test::Tab;
 using Path = std::vector<std::u16string>;
 
@@ -156,7 +160,10 @@ IN_PROC_BROWSER_TEST_F(TangentImportTabsTest, ThousandsOfTabs) {
   for (int i = 0; i < 5000; ++i)
     tabs.push_back({"https://tab.test/" + base::NumberToString(i), u"Tab"});
   import_test::WriteSession(profile_, tabs, true);
-  const auto opened = ReadProtected(From("Edge"), Protected::kTabs, Key());
+  auto files = ReadProtectedFiles(From("Edge"), Protected::kTabs, Key());
+  const base::ElapsedTimer timer;
+  const auto opened = FinishProtected(From("Edge"), std::move(files));
+  LOG(WARNING) << "main thread: " << timer.Elapsed();
   ASSERT_EQ(opened.collections.size(), 1u);
   EXPECT_EQ(opened.collections[0].entries.size(), tabs.size());
 }

@@ -2,6 +2,7 @@
 #include "tangent/browser/import/onboarding_tabs.h"
 
 #include <iterator>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -58,31 +59,8 @@ Collection LockedTabs(const Source& source) {
   out.locked = Protected::kTabs;
   return out;
 }
-}  // namespace
 
-ProtectedResult::ProtectedResult() = default;
-ProtectedResult::ProtectedResult(ProtectedStatus status) : status(status) {}
-ProtectedResult::ProtectedResult(ProtectedResult&&) = default;
-ProtectedResult& ProtectedResult::operator=(ProtectedResult&&) = default;
-ProtectedResult::~ProtectedResult() = default;
-
-Preview ReadBrowserPreview(const Source& source) {
-  auto preview = ReadCollections(source);
-  if (source.browser == "Arc")
-    return preview;
-  if (source.browser == "Dia") {
-    // Dia's own sidebar has its tabs. Its session files, if any, repeat them.
-    if (HasDiaSidebar(source)) {
-      std::vector<Collection> locked;
-      locked.push_back(LockedTabs(source));
-      AddTabs(std::move(locked), preview);
-    }
-    return preview;
-  }
-  auto tabs = Gecko(source)
-                  ? ReadGeckoTabs(source.path, source.browser == "Zen")
-                  : ReadChromiumTabs(source.path, source.browser == "Vivaldi",
-                                     nullptr);
+void AddFound(const Source& source, ImportedTabs tabs, Preview& preview) {
   switch (tabs.status) {
     case TabStatus::kOk:
       AddTabs(Arrange(source, std::move(tabs)), preview);
@@ -100,12 +78,75 @@ Preview ReadBrowserPreview(const Source& source) {
       preview.warning += source.browser + "’s tabs couldn’t be read. ";
       break;
   }
-  return preview;
+}
+}  // namespace
+
+ProtectedResult::ProtectedResult() = default;
+ProtectedResult::ProtectedResult(ProtectedStatus status) : status(status) {}
+ProtectedResult::ProtectedResult(ProtectedResult&&) = default;
+ProtectedResult& ProtectedResult::operator=(ProtectedResult&&) = default;
+ProtectedResult::~ProtectedResult() = default;
+
+PreviewFiles::PreviewFiles(Source source) : source(std::move(source)) {}
+PreviewFiles::PreviewFiles(PreviewFiles&&) = default;
+PreviewFiles& PreviewFiles::operator=(PreviewFiles&&) = default;
+PreviewFiles::~PreviewFiles() = default;
+
+PreviewFiles ReadPreviewFiles(const Source& source) {
+  PreviewFiles out(source);
+  out.preview = ReadCollections(source);
+  if (source.browser == "Arc")
+    return out;
+  if (source.browser == "Dia") {
+    // Dia's own sidebar has its tabs. Its session files, if any, repeat them.
+    if (HasDiaSidebar(source)) {
+      std::vector<Collection> locked;
+      locked.push_back(LockedTabs(source));
+      AddTabs(std::move(locked), out.preview);
+    }
+    return out;
+  }
+  if (Gecko(source)) {
+    AddFound(source, ReadGeckoTabs(source.path, source.browser == "Zen"),
+             out.preview);
+    return out;
+  }
+  out.session = std::make_unique<ChromiumSession>(ReadChromiumSession(
+      source.path, source.browser == "Vivaldi", nullptr));
+  return out;
 }
 
-ProtectedResult ReadProtected(const Source& source,
-                              Protected what,
-                              const SafeStorageKey& key) {
+Preview FinishPreview(PreviewFiles files) {
+  if (files.session) {
+    AddFound(files.source, ReplayChromiumSession(std::move(*files.session)),
+             files.preview);
+  }
+  return std::move(files.preview);
+}
+
+ProtectedResult FinishProtected(const Source& source, ProtectedResult files) {
+  if (!files.session)
+    return files;
+  auto tabs = ReplayChromiumSession(std::move(*files.session));
+  switch (tabs.status) {
+    case TabStatus::kOk: {
+      ProtectedResult out;
+      out.collections = Arrange(source, std::move(tabs));
+      return out;
+    }
+    case TabStatus::kNone:
+      return ProtectedResult(ProtectedStatus::kNone);
+    case TabStatus::kWrongKey:
+      return ProtectedResult(ProtectedStatus::kWrongKey);
+    case TabStatus::kProtected:
+    case TabStatus::kUnreadable:
+      return ProtectedResult(ProtectedStatus::kUnreadable);
+  }
+}
+
+ProtectedResult ReadProtectedFiles(const Source& source,
+                                   Protected what,
+                                   const SafeStorageKey& key) {
   if (what == Protected::kTabs && source.browser == "Dia") {
     auto dia = ReadDiaSidebar(source, key);
     ProtectedResult out;
@@ -126,22 +167,10 @@ ProtectedResult ReadProtected(const Source& source,
     return out;
   }
   if (what == Protected::kTabs) {
-    auto tabs =
-        ReadChromiumTabs(source.path, source.browser == "Vivaldi", &key);
-    switch (tabs.status) {
-      case TabStatus::kOk: {
-        ProtectedResult out;
-        out.collections = Arrange(source, std::move(tabs));
-        return out;
-      }
-      case TabStatus::kNone:
-        return ProtectedResult(ProtectedStatus::kNone);
-      case TabStatus::kWrongKey:
-        return ProtectedResult(ProtectedStatus::kWrongKey);
-      case TabStatus::kProtected:
-      case TabStatus::kUnreadable:
-        return ProtectedResult(ProtectedStatus::kUnreadable);
-    }
+    ProtectedResult out;
+    out.session = std::make_unique<ChromiumSession>(
+        ReadChromiumSession(source.path, source.browser == "Vivaldi", &key));
+    return out;
   }
   ProtectedResult out(ProtectedStatus::kNone);
   for (const char* name : {"Bookmarks", "AccountBookmarks"}) {

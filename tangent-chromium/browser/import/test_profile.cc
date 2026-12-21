@@ -4,6 +4,7 @@
 #include <compression.h>
 #include <signal.h>
 
+#include <functional>
 #include <optional>
 #include <utility>
 
@@ -15,9 +16,12 @@
 #include "base/numerics/byte_conversions.h"
 #include "base/path_service.h"
 #include "base/process/launch.h"
+#include "base/run_loop.h"
 #include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool.h"
+#include "base/test/bind.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "base/values.h"
@@ -28,10 +32,12 @@
 #include "components/sessions/core/command_storage_backend.h"
 #include "components/sessions/core/session_command.h"
 #include "components/sessions/core/session_service_commands.h"
+#include "components/sessions/core/session_id.h"
 #include "crypto/hash.h"
 #include "sql/database.h"
 #include "sql/statement.h"
 #include "sql/transaction.h"
+#include "tangent/browser/import/chromium_secrets.h"
 #include "tangent/browser/import/onboarding_sources.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -319,4 +325,35 @@ void WriteGeckoStores(const base::FilePath& profile,
     ASSERT_TRUE(add.Run());
   }
 }
+namespace {
+template <typename T>
+T InBackground(base::OnceCallback<T()> read) {
+  const auto before = SessionID::NewUnique();
+  std::optional<T> out;
+  base::RunLoop loop;
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock()}, std::move(read),
+      base::OnceCallback<void(T)>(base::BindLambdaForTesting([&](T result) {
+        out.emplace(std::move(result));
+        loop.Quit();
+      })));
+  loop.Run();
+  EXPECT_EQ(SessionID::NewUnique().id(), before.id() + 1);
+  return std::move(*out);
+}
+}  // namespace
+
+onboarding::Preview ReadBrowserPreview(const onboarding::Source& source) {
+  return onboarding::FinishPreview(InBackground(
+      base::BindOnce(&onboarding::ReadPreviewFiles, source)));
+}
+onboarding::ProtectedResult ReadProtected(
+    const onboarding::Source& source,
+    onboarding::Protected what,
+    const onboarding::SafeStorageKey& key) {
+  return onboarding::FinishProtected(
+      source, InBackground(base::BindOnce(&onboarding::ReadProtectedFiles,
+                                          source, what, std::cref(key))));
+}
+
 }  // namespace tangent::import_test

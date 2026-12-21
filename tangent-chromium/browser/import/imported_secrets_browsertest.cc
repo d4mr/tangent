@@ -36,6 +36,8 @@
 namespace tangent::onboarding {
 namespace {
 using import_test::Contents;
+using import_test::ReadBrowserPreview;
+using import_test::ReadProtected;
 
 class TangentImportSecretsTest : public TangentBrowserTestBase {
  protected:

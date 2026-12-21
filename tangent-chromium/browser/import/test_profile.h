@@ -11,6 +11,8 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/process/process.h"
+#include "tangent/browser/import/onboarding_sources.h"
+#include "tangent/browser/import/onboarding_tabs.h"
 
 namespace os_crypt_async {
 class Encryptor;
@@ -87,6 +89,13 @@ class DatabaseLock {
 std::string BookmarksJson(const std::vector<Tab>& links);
 void WriteEncryptedBookmarks(const base::FilePath& path,
                              const std::string& json);
+
+// Both halves of each read, the first one on a background thread as in the
+// product. That half must not make session ids, which belong to the main one.
+onboarding::Preview ReadBrowserPreview(const onboarding::Source& source);
+onboarding::ProtectedResult ReadProtected(const onboarding::Source& source,
+                                          onboarding::Protected what,
+                                          const onboarding::SafeStorageKey& key);
 
 // Firefox's and Zen's container for JSON.
 std::string MozLz4(std::string_view json);

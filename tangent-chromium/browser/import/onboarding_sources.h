@@ -37,7 +37,7 @@ struct Collection {
   // Arc's Top Apps, Dia's favorites and Zen's essentials. They belong to the
   // profile, not to a space.
   bool favorite_tiles = false;
-  // Has no entries yet. See ReadProtected.
+  // Has no entries yet. See ReadProtectedFiles.
   Protected locked = Protected::kNo;
 };
 struct CachedIcon {
@@ -81,6 +81,7 @@ std::optional<std::array<uint8_t, 16>> DeriveChromiumMacCookieKey(
     std::string_view keychain_password);
 // Blocking work only. No path supplied by the UI is ever opened.
 std::vector<Source> Discover(const base::FilePath& support);
+// Bookmarks, and Arc's sidebar. ReadPreviewFiles adds the tabs.
 Preview ReadCollections(const Source& source);
 std::vector<CachedIcon> ReadCachedIcons(const Source& source,
                                         const std::vector<GURL>& pages);

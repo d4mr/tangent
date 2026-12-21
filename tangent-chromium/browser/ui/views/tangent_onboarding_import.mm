@@ -147,7 +147,7 @@ Secrets ReadSecrets(onboarding::Source source,
   for (Protected what : locked) {
     if (key)
       out.locked.emplace_back(what,
-                              onboarding::ReadProtected(source, what, *key));
+                              onboarding::ReadProtectedFiles(source, what, *key));
   }
   return out;
 }
@@ -251,7 +251,7 @@ class TangentOnboardingImport {
       });
       base::ThreadPool::PostTaskAndReplyWithResult(
           FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-          base::BindOnce(&onboarding::ReadBrowserPreview, sources_[source_]),
+          base::BindOnce(&onboarding::ReadPreviewFiles, sources_[source_]),
           base::BindOnce(&TangentOnboardingImport::Prepared,
                          weak_.GetWeakPtr()));
       return;
@@ -405,8 +405,9 @@ class TangentOnboardingImport {
     reply.Set("sources", std::move(list));
     Send(std::move(reply));
   }
-  void Prepared(onboarding::Preview preview) {
-    previews_.insert_or_assign(source_, std::move(preview));
+  void Prepared(onboarding::PreviewFiles files) {
+    previews_.insert_or_assign(source_,
+                               onboarding::FinishPreview(std::move(files)));
     busy_ = false;
     List collections, targets;
     for (const auto& group : previews_.at(source_).collections) {
@@ -670,7 +671,9 @@ class TangentOnboardingImport {
           break;
       }
     }
-    for (auto& [what, result] : secrets.locked) {
+    for (auto& [what, files] : secrets.locked) {
+      auto result =
+          onboarding::FinishProtected(sources_[source_], std::move(files));
       parts_.locked.erase(what);
       switch (result.status) {
         case onboarding::ProtectedStatus::kOk:

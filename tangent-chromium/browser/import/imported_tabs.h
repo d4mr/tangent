@@ -3,12 +3,18 @@
 #define TANGENT_BROWSER_IMPORT_IMPORTED_TABS_H_
 
 #include <cstddef>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "base/files/file_path.h"
 #include "tangent/browser/import/onboarding_sources.h"
 #include "url/gurl.h"
+
+namespace sessions {
+class SessionCommand;
+}
 
 namespace tangent::onboarding {
 class SafeStorageKey;
@@ -48,11 +54,36 @@ struct ImportedTabs {
 inline constexpr char16_t kOpenTabsFolder[] = u"Open tabs";
 inline constexpr char16_t kUnnamedGroup[] = u"Tab group";
 
+// What Vivaldi adds about one tab.
+struct VivaldiTab {
+  std::string stack;
+  std::string stack_name;
+  std::string workspace;
+};
+
+// A session file as Chromium's commands.
+struct ChromiumSession {
+  ChromiumSession();
+  ChromiumSession(ChromiumSession&&);
+  ChromiumSession& operator=(ChromiumSession&&);
+  ~ChromiumSession();
+
+  TabStatus status = TabStatus::kOk;
+  std::vector<std::unique_ptr<sessions::SessionCommand>> commands;
+  // Vivaldi only: by tab, by stack and by workspace.
+  std::map<int, VivaldiTab> tabs;
+  std::map<std::string, std::string> stack_names;
+  std::map<std::string, std::string> workspace_names;
+};
+
 // Blocking. The session is read into memory. Nothing is copied to a file, so
 // a decrypted one never reaches the disk. `key` may be null.
-ImportedTabs ReadChromiumTabs(const base::FilePath& profile,
-                              bool vivaldi,
-                              const SafeStorageKey* key);
+ChromiumSession ReadChromiumSession(const base::FilePath& profile,
+                                    bool vivaldi,
+                                    const SafeStorageKey* key);
+// Main thread only. Chromium's replay makes session ids, and the last one is
+// kept in a preference.
+ImportedTabs ReplayChromiumSession(ChromiumSession session);
 ImportedTabs ReadGeckoTabs(const base::FilePath& profile, bool zen);
 
 }  // namespace tangent::onboarding

@@ -71,17 +71,7 @@ int FromVivaldi(uint8_t id) {
   }
 }
 
-struct VivaldiTab {
-  std::string stack;
-  std::string stack_name;
-  std::string workspace;
-};
-struct VivaldiData {
-  std::map<int, VivaldiTab> tabs;
-  std::map<std::string, std::string> stack_names;
-};
-
-void ReadVivaldiData(const Command& command, VivaldiData& out) {
+void ReadVivaldiData(const Command& command, ChromiumSession& out) {
   auto iter = command.ContentsAsPickle();
   int id = 0;
   std::string json;
@@ -217,6 +207,11 @@ ImportedTabs::ImportedTabs(ImportedTabs&&) = default;
 ImportedTabs& ImportedTabs::operator=(ImportedTabs&&) = default;
 ImportedTabs::~ImportedTabs() = default;
 
+ChromiumSession::ChromiumSession() = default;
+ChromiumSession::ChromiumSession(ChromiumSession&&) = default;
+ChromiumSession& ChromiumSession::operator=(ChromiumSession&&) = default;
+ChromiumSession::~ChromiumSession() = default;
+
 bool ImportedTabs::Add(Collection& where,
                        const GURL& url,
                        std::u16string title,
@@ -236,10 +231,10 @@ bool ImportedTabs::Add(Collection& where,
   return true;
 }
 
-ImportedTabs ReadChromiumTabs(const base::FilePath& profile,
-                              bool vivaldi,
-                              const SafeStorageKey* key) {
-  ImportedTabs out;
+ChromiumSession ReadChromiumSession(const base::FilePath& profile,
+                                    bool vivaldi,
+                                    const SafeStorageKey* key) {
+  ChromiumSession out;
   std::vector<SessionFile> files;
   for (bool protected_dir : {false, true}) {
     const auto dir =
@@ -291,33 +286,38 @@ ImportedTabs ReadChromiumTabs(const base::FilePath& profile,
     return out;
   }
 
-  VivaldiData extra;
-  Commands commands;
   for (auto& command : read.commands) {
     if (vivaldi && (command->id() == kVivaldiTabData ||
                     command->id() == kVivaldiWindowData)) {
-      ReadVivaldiData(*command, extra);
+      ReadVivaldiData(*command, out);
       continue;
     }
     const int id = vivaldi ? FromVivaldi(command->id()) : command->id();
     if (id >= 0 && Needed(static_cast<uint8_t>(id)))
-      commands.push_back(
+      out.commands.push_back(
           WithId(std::move(command), static_cast<uint8_t>(id)));
   }
+  if (vivaldi)
+    out.workspace_names = VivaldiWorkspaces(profile);
+  return out;
+}
+
+ImportedTabs ReplayChromiumSession(ChromiumSession session) {
+  ImportedTabs out;
+  out.status = session.status;
+  if (out.status != TabStatus::kOk)
+    return out;
   std::vector<std::unique_ptr<sessions::SessionWindow>> windows;
   auto active = SessionID::InvalidValue();
   std::string platform;
   std::set<SessionID> discarded;
-  if (sessions::RestoreSessionFromCommands(commands, &windows, &active,
+  if (sessions::RestoreSessionFromCommands(session.commands, &windows, &active,
                                            &platform, &discarded) ==
       sessions::SessionReplayResult::kCorruptedCommand) {
     out.status = TabStatus::kUnreadable;
     return out;
   }
 
-  const auto workspace_names =
-      vivaldi ? VivaldiWorkspaces(profile)
-              : std::map<std::string, std::string>();
   std::map<std::string, size_t> workspaces;
   struct Found {
     size_t space;  // 0 is no space, otherwise its position plus one.
@@ -344,13 +344,13 @@ ImportedTabs ReadChromiumTabs(const base::FilePath& profile,
                                                          : it->second;
       }
       size_t space = 0;
-      if (const auto it = extra.tabs.find(tab->tab_id.id());
-          it != extra.tabs.end()) {
+      if (const auto it = session.tabs.find(tab->tab_id.id());
+          it != session.tabs.end()) {
         const auto& data = it->second;
         if (!data.stack.empty() && group.empty()) {
-          const auto name = extra.stack_names.find(data.stack);
+          const auto name = session.stack_names.find(data.stack);
           group = base::UTF8ToUTF16(
-              name != extra.stack_names.end() && !name->second.empty()
+              name != session.stack_names.end() && !name->second.empty()
                   ? name->second
                   : data.stack_name);
           if (group.empty())
@@ -360,9 +360,9 @@ ImportedTabs ReadChromiumTabs(const base::FilePath& profile,
           auto [at, added] =
               workspaces.try_emplace(data.workspace, out.spaces.size());
           if (added) {
-            const auto name = workspace_names.find(data.workspace);
+            const auto name = session.workspace_names.find(data.workspace);
             out.spaces.push_back(
-                {name != workspace_names.end() && !name->second.empty()
+                {name != session.workspace_names.end() && !name->second.empty()
                      ? name->second
                      : "Workspace " +
                            base::NumberToString(out.spaces.size() + 1),
