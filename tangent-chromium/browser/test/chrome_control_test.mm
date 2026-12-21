@@ -370,6 +370,10 @@ void ChromeControl::Click(Target target) {
   stable();
   [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
   Frames();
+  // A crash card retires when navigation takes over. Keep the mouse
+  // down while the replacement renderer starts. Never resend the press.
+  if (target.ends_on_down && Locate(target.label))
+    Frames(700);
   auto* held = Save(nil);
   if (target.ends_on_down) {
     EXPECT_FALSE(Locate(target.label));
