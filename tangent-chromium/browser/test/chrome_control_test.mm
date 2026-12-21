@@ -442,7 +442,7 @@ void ChromeControl::Click(Target target) {
     // pointer left whenever it likes. That is not setup's pointer.
     ui::MouseEvent exited(ui::EventType::kMouseExited, gfx::Point(),
                           gfx::Point(), base::TimeTicks::Now(), 0, 0);
-    view_->OnMouseEvent(&exited);
+    static_cast<ui::EventHandler*>(view_)->OnMouseEvent(&exited);
   }
   Frames(target.hover_ms - 32);
   EXPECT_TRUE([NSCursor.currentCursor isEqual:target.cursor])
