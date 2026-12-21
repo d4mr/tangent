@@ -37,13 +37,13 @@ TEST(TangentOutboundDefaultsTest, NoGoogleApiKeyIsBuiltIn) {
 }
 
 TEST(TangentOutboundDefaultsTest, GooglesTimeServiceIsNotQueried) {
-  EXPECT_EQ(network_time::kNetworkTimeServiceQuerying.default_state,
+  EXPECT_EQ(network_time::kNetworkTimeServiceQuerying.GetDefaultState(),
             base::FEATURE_DISABLED_BY_DEFAULT);
 }
 
 TEST(TangentOutboundDefaultsTest, FormsAreNotSentToGooglesAutofillServer) {
   EXPECT_EQ(autofill::features::debug::kAutofillServerCommunication
-                .default_state,
+                .GetDefaultState(),
             base::FEATURE_DISABLED_BY_DEFAULT);
 }
 
