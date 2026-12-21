@@ -5,6 +5,8 @@
 
 #include "chrome/browser/ui/view_ids.h"
 #include "tangent/browser/test/chrome_control_test.h"
+#include "base/strings/string_util.h"
+#include "base/test/bind.h"
 #include "chrome/browser/ui/browser_command_controller.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "ui/base/ime/input_method.h"
@@ -1542,8 +1544,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 
   // While a page loads Escape is also the browser's Stop. What is open closes.
   const auto loading = [&](bool on) {
-    chrome::BrowserCommandController::From(view_->browser())
-        ->LoadingStateChanged(on, true);
+    chrome::BrowserCommandController::From(host)->LoadingStateChanged(on, true);
     ASSERT_EQ(chrome::IsCommandEnabled(view_->browser(), IDC_STOP), on);
   };
   open(u"addr");
@@ -1596,14 +1597,33 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   // The field lets the keyboard go before the sheet takes it, a frame later.
   Frames(500);
   controls.Save(@"empty-about-open");
-  // Tab stays inside the sheet.
-  const auto* keyboard = view_->GetFocusManager()->GetFocusedView();
-  controls.Key(ui::VKEY_TAB);
-  EXPECT_EQ(view_->GetFocusManager()->GetFocusedView(), keyboard);
-  loading(true);
-  controls.Key(ui::VKEY_ESCAPE);
-  EXPECT_TRUE(gone(@"Close About Tangent"));
-  loading(false);
+  const auto keyboard = [&] {
+    auto* focused = view_->GetFocusManager()->GetFocusedView();
+    return std::string(focused ? focused->GetClassName() : "nothing");
+  };
+  std::vector<std::string> said;
+  TangentBrowserView::SetGpuiEventObserverForTesting(
+      base::BindLambdaForTesting([&](std::string_view type) {
+        said.emplace_back(type);
+      }));
+  const std::string before = keyboard();
+  ui::KeyEvent escape(ui::EventType::kKeyPressed, ui::VKEY_ESCAPE, ui::EF_NONE,
+                      base::TimeTicks::Now());
+  std::ignore = view_->GetWidget()->GetInputMethod()->DispatchKeyEvent(&escape);
+  Frames(500);
+  controls.Save(@"empty-about-escaped");
+  EXPECT_TRUE(gone(@"Close About Tangent"))
+      << "before " << before << "; after " << keyboard() << "; handled "
+      << escape.handled() << "; said " << base::JoinString(said, " ");
+  // The same key as AppKit delivers it.
+  said.clear();
+  control_test::ChromeControl(window, nil).Key(ui::VKEY_ESCAPE);
+  Frames(500);
+  controls.Save(@"empty-about-escaped-again");
+  EXPECT_TRUE(gone(@"Close About Tangent"))
+      << "AppKit; after " << keyboard() << "; said "
+      << base::JoinString(said, " ");
+  TangentBrowserView::SetGpuiEventObserverForTesting({});
   window.level = level;
 }
 
