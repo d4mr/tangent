@@ -37,7 +37,9 @@ struct Target {
 
 class ChromeControl {
  public:
-  ChromeControl(TangentBrowserView* view, NSString* prefix);
+  ChromeControl(TangentBrowserView* view,
+                NSString* prefix,
+                NSString* scope = nil);
   ChromeControl(NSWindow* sheet, NSString* prefix);
   void Click(Target target);
   void Move(NSPoint screen, int settle_ms = 200);
@@ -49,7 +51,9 @@ class ChromeControl {
   void ClickSheetButton(Target target);
   void Write(NSBitmapImageRep* rep, NSString* state);
 
+  id Locate(NSString* label);
   NSWindow* window_;
+  NSString* scope_ = nil;
   NSString* prefix_;
   raw_ptr<TangentBrowserView> view_;
 };

@@ -207,13 +207,20 @@ void Frames(int ms) {
   loop.Run();
 }
 
-ChromeControl::ChromeControl(TangentBrowserView* view, NSString* prefix)
+ChromeControl::ChromeControl(TangentBrowserView* view,
+                             NSString* prefix,
+                             NSString* scope)
     : window_(view->GetWidget()->GetNativeWindow().GetNativeNSWindow()),
+      scope_(scope),
       prefix_(prefix),
       view_(view) {}
 
 ChromeControl::ChromeControl(NSWindow* sheet, NSString* prefix)
     : window_(sheet), prefix_(prefix), view_(nullptr) {}
+
+id ChromeControl::Locate(NSString* label) {
+  return Find(scope_ ? Find(window_, scope_) : window_, label);
+}
 
 // NSButton enters AppKit's nested tracking loop on down. Queue the up
 // there, after taking the held sample. Posting it from the outer loop
@@ -221,7 +228,7 @@ ChromeControl::ChromeControl(NSWindow* sheet, NSString* prefix)
 void ChromeControl::ClickSheetButton(Target target) {
   // AppKit can expose the button cell as the AX element. Use that
   // element's screen point to find the view that will take the press.
-  id element = Find(window_, target.label);
+  id element = Locate(target.label);
   ASSERT_TRUE(element);
   NSRect frame = window_.frame;
   NSRect rect = [element accessibilityFrame];
@@ -322,7 +329,7 @@ void ChromeControl::Click(Target target) {
     ClickSheetButton(target);
     return;
   }
-  id control = Find(window_, target.label);
+  id control = Locate(target.label);
   ASSERT_TRUE(control);
   EXPECT_EQ(bool([control isAccessibilityEnabled]),
             target.feedback != Feedback::kDisabled);
@@ -350,7 +357,7 @@ void ChromeControl::Click(Target target) {
       << base::SysNSStringToUTF8(NSCursor.currentCursor.description);
   auto* hover = Save(nil);
   auto stable = [&] {
-    id current = Find(window_, target.label);
+    id current = Locate(target.label);
     EXPECT_TRUE(current && [current isEqual:control]);
     EXPECT_TRUE(NSEqualRects(rect, [current accessibilityFrame]));
     EXPECT_EQ(hit, Hit(window_, point));
@@ -360,7 +367,7 @@ void ChromeControl::Click(Target target) {
   Frames();
   auto* held = Save(nil);
   if (target.ends_on_down) {
-    EXPECT_FALSE(Find(window_, target.label));
+    EXPECT_FALSE(Locate(target.label));
   } else {
     stable();
   }
@@ -422,7 +429,7 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
       return false;
   }
   SCOPED_TRACE(base::SysNSStringToUTF8(label));
-  id initial = Find(window_, label);
+  id initial = Locate(label);
   if (!initial || ![initial isAccessibilityEnabled])
     return false;
   if (!view_) {
@@ -449,13 +456,13 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
     Frames();
   }
   for (int i = 0; i < 40; ++i) {
-    if ([Find(window_, label) isAccessibilityFocused]) {
+    if ([Locate(label) isAccessibilityFocused]) {
       Frames();
       auto* after = Save([shot stringByAppendingString:@"-focused"]);
       EXPECT_TRUE(after);
       if (!already_focused)
         CheckFocus(before, after, window_.frame,
-                   [Find(window_, label) accessibilityFrame]);
+                   [Locate(label) accessibilityFrame]);
       return true;
     }
     Key(ui::VKEY_TAB);

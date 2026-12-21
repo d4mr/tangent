@@ -13,6 +13,8 @@
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/request_type.h"
 #include "components/permissions/test/mock_permission_request.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "extensions/browser/active_install_data.h"
 #include "extensions/browser/install_prompt_data.h"
 #include "extensions/browser/install_tracker.h"
@@ -232,8 +234,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
 
   ChromeControl Controls() {
     return ChromeControl(
-        view_,
-        NSProcessInfo.processInfo.environment[@"TANGENT_UPDATE_CAPTURE"]);
+        view_, NSProcessInfo.processInfo.environment[@"TANGENT_UPDATE_CAPTURE"],
+        crash_scope_);
   }
 
   // Check both the Views result and AppKit's native window-drag handoff.
@@ -692,10 +694,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   void Location() { Ask(permissions::RequestType::kGeolocation); }
   void Decide(NSString* label, bool granted, bool cancelled) {
     ASSERT_NO_FATAL_FAILURE(
-        Press({.label = label,
-               .shot = @"permission",
-               .feedback = cancelled ? Feedback::kCircle : Feedback::kFill,
-               .ends_on_down = true}));
+        Press({.label = label, .shot = @"permission", .ends_on_down = true}));
     EXPECT_TRUE(request_->finished);
     EXPECT_EQ(request_->granted, granted);
     EXPECT_EQ(request_->cancelled, cancelled);
@@ -706,7 +705,17 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
   void Grant() { Decide(@"Allow", true, false); }
   void Deny() { Decide(@"Don't allow", false, false); }
-  void Cancel() { Decide(@"Dismiss", false, true); }
+  void Cancel() {
+    Decide(@"Dismiss", false, true);
+    if (keyboard_) {
+      ASSERT_NO_FATAL_FAILURE(Midi());
+      ASSERT_TRUE(Controls().TabTo(@"Allow", nil));
+      Controls().Key(ui::VKEY_ESCAPE);
+      Frames();
+      EXPECT_TRUE(request_->finished && request_->cancelled);
+      EXPECT_FALSE(Find(window_, @"Don't allow"));
+    }
+  }
   void Once() { Decide(@"Allow this time", true, false); }
 
   void Crash() {
@@ -722,7 +731,9 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     crash_button_ = base::SysUTF8ToNSString(facts->button_label);
     crash_help_ = base::SysUTF8ToNSString(facts->link_text);
     Frames(600);
-    ASSERT_TRUE(Find(window_, crash_button_));
+    // The toolbar also has a Reload. Require the button in this dialog.
+    crash_scope_ = base::SysUTF8ToNSString(facts->message);
+    ASSERT_TRUE(Find(Find(window_, crash_scope_), crash_button_));
     ASSERT_TRUE(Find(window_, crash_help_));
     EXPECT_FALSE(Find(second_, crash_help_));
     ASSERT_FALSE(facts->error_code.empty());
@@ -740,10 +751,22 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
   void Help() {
     auto* page = view_->EffectiveActiveWebContents();
+    // The external destination resolves to loopback. Observe what the
+    // action actually requested, independently of the failed load.
+    struct Navigation : content::WebContentsObserver {
+      explicit Navigation(content::WebContents* contents)
+          : content::WebContentsObserver(contents) {}
+      void DidStartNavigation(content::NavigationHandle* handle) override {
+        if (handle->IsInPrimaryMainFrame())
+          urls.push_back(handle->GetURL());
+      }
+      std::vector<GURL> urls;
+    } navigation(page);
     ASSERT_NO_FATAL_FAILURE(
         Press({.label = crash_help_, .shot = @"help", .ends_on_down = true}));
     EXPECT_EQ(page, view_->EffectiveActiveWebContents());
-    EXPECT_EQ(page->GetVisibleURL(), GURL(chrome::kCrashReasonURL));
+    EXPECT_TRUE(
+        std::ranges::contains(navigation.urls, GURL(chrome::kCrashReasonURL)));
     EXPECT_TRUE(Requests::SurfacesOf(page).empty());
     EXPECT_FALSE(Find(window_, crash_help_));
   }
@@ -796,6 +819,15 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_FALSE(Find(window_, accept_));
   }
   void CancelInstall() {
+    if (keyboard_) {
+      ASSERT_TRUE(Controls().TabTo(reject_, nil));
+      Controls().Key(ui::VKEY_ESCAPE);
+      Frames();
+      ASSERT_TRUE(reply_->IsReady());
+      EXPECT_TRUE(
+          Requests::SurfacesOf(view_->EffectiveActiveWebContents()).empty());
+      ASSERT_NO_FATAL_FAILURE(ExtensionPrompt());
+    }
     ASSERT_NO_FATAL_FAILURE(Press({reject_, @"cancel-install"}));
     ASSERT_TRUE(reply_->IsReady());
     EXPECT_EQ(reply_->Get().result,
@@ -822,7 +854,6 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   void DismissInstall() {
     ASSERT_NO_FATAL_FAILURE(Press({.label = @"Dismiss",
                                    .shot = @"dismiss-install",
-                                   .feedback = Feedback::kCircle,
                                    .ends_on_down = true}));
     EXPECT_TRUE(
         Requests::SurfacesOf(view_->EffectiveActiveWebContents()).empty());
@@ -909,6 +940,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
 
   id previous_hint_ = nil;
   NSString* file_label_ = nil;
+  NSString* crash_scope_ = nil;
   NSString* crash_button_ = nil;
   NSString* crash_help_ = nil;
   std::unique_ptr<Request::MockPermissionRequestState> request_;
