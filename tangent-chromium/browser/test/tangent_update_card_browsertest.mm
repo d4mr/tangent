@@ -3,7 +3,12 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include <fcntl.h>
+#include <sys/file.h>
+
 #include "base/base_paths.h"
+#include "base/files/scoped_file.h"
+#include "base/posix/eintr_wrapper.h"
 #include "base/test/scoped_path_override.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/extension_install_prompt.h"
@@ -173,7 +178,13 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
 
   void SetUpOnMainThread() override {
     if (GetParam().name == "FavoritesHint") {
-      // Browser tests have their own application defaults domain.
+      // Browser tests have their own application defaults domain, one for all
+      // of them. The product keeps this setting there, so journeys that run at
+      // the same time take turns.
+      hint_turn_.reset(open("/tmp/tangent-favorites-hint-test.lock",
+                            O_CREAT | O_RDWR | O_CLOEXEC, 0600));
+      ASSERT_TRUE(hint_turn_.is_valid());
+      ASSERT_EQ(HANDLE_EINTR(flock(hint_turn_.get(), LOCK_EX)), 0);
       previous_hint_ = [NSUserDefaults.standardUserDefaults objectForKey:kHint];
       [NSUserDefaults.standardUserDefaults setBool:NO forKey:kHint];
     }
@@ -216,7 +227,10 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     level_ = window_.level;
     window_.level = NSFloatingWindowLevel;
     [window_ orderFront:nil];
-    auto dir = browser()->GetProfile()->GetPath().DirName().BaseName();
+    // The launcher names every journey's data folder "user_data"; the folder
+    // around it is the journey's own and stays the same after a relaunch.
+    auto dir =
+        browser()->GetProfile()->GetPath().DirName().DirName().BaseName();
     suite_ = [@"tangent_browser_tests.update."
         stringByAppendingString:base::SysUTF8ToNSString(dir.AsUTF8Unsafe())];
     defaults_ = [[NSUserDefaults alloc] initWithSuiteName:suite_];
@@ -239,6 +253,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
                                                 forKey:kHint];
       else
         [NSUserDefaults.standardUserDefaults removeObjectForKey:kHint];
+      [NSUserDefaults.standardUserDefaults synchronize];
+      hint_turn_.reset();
     }
     if (keychain_)
       keychain_->Release();
@@ -1475,6 +1491,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   std::optional<import_test::SourceKeychain> keychain_;
   NSWindowLevel level_ = NSNormalWindowLevel;
   NSString* suite_ = nil;
+  base::ScopedFD hint_turn_;
   NSUserDefaults* defaults_ = nil;
   bool persist_ = false;
   bool keyboard_ = false;
