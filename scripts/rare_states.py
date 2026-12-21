@@ -167,7 +167,8 @@ def registry(text, state_source):
         if required - effects:
             raise ValueError(f"{key} lacks {sorted(required - effects)}")
     welcome = (UI / "frame/secant_onboarding.rs").read_text()
-    choices = set(re.findall(r'choice\("(onboarding-[\w-]+)"', welcome))
+    offer = welcome.split("if model.beat == Beat::Sync {")[1].split("if model.beat == Beat::Tone {")[0]
+    choices = set(re.findall(r'button\("(onboarding-[\w-]+)"', offer))
     same("onboarding sync choices", choices, {"onboarding-next", "onboarding-account"})
     required = {"SyncOpen", "SyncNotNow", "SyncSkip", "SyncBackAndForward",
                 "SyncSound", "SyncPassword", "SubmitPassword", "RefusePassword", "CloseSync"}
