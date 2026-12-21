@@ -11,6 +11,7 @@
 #include <tuple>
 #include <utility>
 
+#include "base/check.h"
 #include "base/logging.h"
 #include "base/run_loop.h"
 #include "base/strings/sys_string_conversions.h"
@@ -393,6 +394,9 @@ NSBitmapImageRep* ChromeControl::Save(NSString* state) {
   if (!image)
     return nil;
   NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
+  // The pixels are fetched when they are first read, and by then a still
+  // window may already show the next state. Fetch them now.
+  CHECK([rep bitmapData]);
   CGImageRelease(image);
   Write(rep, state);
   return rep;
