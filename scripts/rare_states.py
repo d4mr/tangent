@@ -31,6 +31,8 @@ FAMILIES = {
     "Page": "onboarding/transfer.rs",
     "DownloadState": "state.rs",
     "Stage": "frame/translation.rs",
+    "SpaceDraftState": "frame/space_ftux.rs",
+    "ProfileCreationState": "frame/space_ftux.rs",
 }
 
 
@@ -55,6 +57,24 @@ def variants(source, name):
     return {entry.strip().split()[0] for entry in members.split(",") if entry.strip()}
 
 
+def check_producers(sources):
+    # Only UI declarations. Exclude gesture lifecycles and rendering material.
+    # Key exclusions by file too, so a new Surface in another view cannot hide
+    # behind an existing name.
+    known = {(file, family) for family, file in FAMILIES.items()} | {
+        ("state.rs", "UpdatePhase"), ("ui_types.rs", "TouchPhase"),
+        ("frame/swipe.rs", "SwipePhase"), ("frame.rs", "PageCardSurface"),
+        ("state.rs", "SpaceSlideSurface"),
+    }
+    pattern = re.compile(r"^(?:pub(?:\([^)]+\))?\s+)?enum\s+"
+                         r"(\w*(?:Phase|Notice|Prompt|Beat|Alert|Error|Surface|Status|Stage|State)|Page)\b",
+                         re.M)
+    for path, source in sources:
+        for family in pattern.findall(source):
+            if (path, family) not in known:
+                raise ValueError(f"unregistered UI state enum {family} in {path}")
+
+
 def registry(text, state_source):
     groups, pictures, phases, effects = set(), set(), set(), set()
     pending = set()
@@ -62,6 +82,8 @@ def registry(text, state_source):
     for line in text.splitlines():
         if line.startswith("// Pending "):
             family, members = line.removeprefix("// Pending ").split(": ")
+            if family not in FAMILIES:
+                raise ValueError(f"unknown pending family: {family}")
             pending.update(f"{family}.{member}" for member in members.split())
             continue
         if not line or line.startswith("//"):
@@ -135,6 +157,8 @@ def main():
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--verify", nargs=2, type=Path, metavar=("SUMMARY", "PICTURES"))
     args = parser.parse_args()
+    files = [*UI.glob("*.rs"), *(UI / "frame").rglob("*.rs"), *(UI / "onboarding").rglob("*.rs")]
+    check_producers((str(path.relative_to(UI)), path.read_text()) for path in files)
     tests, pictures = registry(REGISTRY.read_text(), (UI / "state.rs").read_text())
     if args.verify:
         verify(*args.verify, tests, pictures)

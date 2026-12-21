@@ -10,6 +10,10 @@ class RegistryTest(unittest.TestCase):
     source = (gate.UI / "state.rs").read_text()
     registry = gate.REGISTRY.read_text()
 
+    def test_unregistered_producer(self):
+        with self.assertRaisesRegex(ValueError, "TransferNotice"):
+            gate.check_producers([("frame/transfer.rs", "pub(crate) enum TransferNotice { Lost }")])
+
     def test_new_phase(self):
         broken = self.source.replace("enum UpdatePhase {", "enum UpdatePhase {\n    Suspended,")
         with self.assertRaisesRegex(ValueError, "Suspended"):
