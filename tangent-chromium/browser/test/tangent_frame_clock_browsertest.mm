@@ -154,6 +154,7 @@ IN_PROC_BROWSER_TEST_F(TangentFrameClockTest,
   ASSERT_NE(fresh, nullptr);
   auto* fresh_view = TangentBrowserView::ForBrowser(fresh);
   ASSERT_NE(fresh_view, nullptr);
+  fresh_view->InitializeWorkspaceViewportForTesting();
   ASSERT_TRUE(fresh_view->has_gpui_bridge());
   ASSERT_NE(fresh_view->frame_clock_for_testing(), nullptr);
 
