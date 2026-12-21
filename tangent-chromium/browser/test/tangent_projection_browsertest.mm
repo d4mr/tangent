@@ -1052,10 +1052,10 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
     ASSERT_EQ(sel.Get(), SelectionOutcome::kCommitted);
   }
   {
-    base::test::TestFuture<SelectionOutcome> sel;
+    base::test::TestFuture<TabSelectionOutcome> sel;
     service_->SelectTab(view2->viewport_id(), TabTarget(tab2_id),
                         sel.GetCallback());
-    ASSERT_EQ(sel.Get(), SelectionOutcome::kCommitted);
+    ASSERT_EQ(sel.Get(), TabSelectionOutcome::kSelected);
   }
   content::WebContents* page2 =
       service_->DisplayedContents(view2->viewport_id());
