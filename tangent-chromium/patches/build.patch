@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,168 @@ if (is_android) {
+@@ -1228,6 +1228,197 @@ if (is_android) {
    }
  }
  
@@ -235,12 +235,41 @@ index 6f6d03b..4001121 100644
 +      "//tangent/browser/test:browser_tests",
 +    ]
 +  }
++  test("tangent_unittests") {
++    use_xvfb = use_xvfb_in_this_config
++    configs += [ ":disable_thinlto_cache_flags" ]
++    data_deps = [ "//components:components_tests_pak" ]
++    if (is_mac) {
++      data_deps += [ "//chrome:chrome_framework" ]
++    }
++    deps = [
++      ":test_support_unit",
++      "//chrome:packed_resources",
++      "//chrome:resources",
++      "//chrome:strings",
++      "//tangent/browser/extensions:unit_tests",
++      "//tangent/browser/import:unit_tests",
++      "//tangent/browser/privacy:unit_tests",
++      "//tangent/browser/safe_browsing:unit_tests",
++      "//tangent/browser/safe_storage:unit_tests",
++      "//tangent/browser/saved_tabs:unit_tests",
++      "//tangent/browser/session:unit_tests",
++      "//tangent/browser/spaces:unit_tests",
++      "//tangent/browser/surfaces:unit_tests",
++      "//tangent/browser/ui/views:unit_tests",
++      "//tangent/browser/update:unit_tests",
++      "//tangent/browser/workspace:unit_tests",
++    ]
++    if (is_mac) {
++      frameworks = [ "AppKit.framework" ]
++    }
++  }
 +}
 +
  if (!is_android) {
    test("browser_tests") {
      use_xvfb = use_xvfb_in_this_config
-@@ -3021,6 +3183,18 @@ test("unit_tests") {
+@@ -3021,6 +3212,18 @@ test("unit_tests") {
        "//chrome/browser/device_identity:unit_tests",
        "//chrome/browser/device_notifications:unit_tests",
        "//chrome/browser/diagnostics:unit_tests",
