@@ -610,14 +610,19 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
 
   // The transfer chip only opens the library. A projected row is enough
   // here. No file commands are sent to the profile's real download manager.
-  void FileStatus(GpuiDownloadState state, NSString* detail) {
+  void FileStatus(GpuiDownloadState state,
+                  NSString* detail,
+                  int64_t total = 100) {
     file_label_ = [@"File.pdf · " stringByAppendingString:detail];
     GpuiDownloadRowInfo file{.filename = "File.pdf",
                              .id = 1,
                              .received_bytes = 50,
-                             .total_bytes = 100,
+                             .total_bytes = total,
                              .state = state};
-    SetActiveDownloadsGpuiMac(view_->gpui_handle(), {file});
+    if (state == GpuiDownloadState::kComplete)
+      SetRecentDownloadsGpuiMac(view_->gpui_handle(), {file}, file.id);
+    else
+      SetActiveDownloadsGpuiMac(view_->gpui_handle(), {file});
     Frames();
     ASSERT_TRUE(Find(window_, file_label_));
     EXPECT_FALSE(Find(second_, file_label_));
@@ -625,20 +630,27 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   void InProgress() {
     FileStatus(GpuiDownloadState::kInProgress, @"Downloading · 50%");
   }
+  void UnknownFile() {
+    FileStatus(GpuiDownloadState::kInProgress, @"Downloading · 50 B", 0);
+  }
+  void CompletedFile() {
+    FileStatus(GpuiDownloadState::kComplete, @"Downloaded", 50);
+  }
   void Paused() {
     FileStatus(GpuiDownloadState::kPaused, @"Paused · 50 B of 100 B");
   }
   void Held() { FileStatus(GpuiDownloadState::kHeld, @"Waiting for approval"); }
   void OpenDownloads() {
-    ASSERT_FALSE(Find(window_, @"Filter downloads"));
+    ASSERT_FALSE(Find(window_, @"Back to tabs"));
     ASSERT_NO_FATAL_FAILURE(Press({file_label_, @"open-downloads"}));
-    EXPECT_TRUE(Find(window_, @"Filter downloads"));
-    EXPECT_FALSE(Find(second_, @"Filter downloads"));
+    EXPECT_TRUE(Find(window_, @"Back to tabs"));
+    EXPECT_TRUE(Find(window_, @"Downloads"));
+    EXPECT_FALSE(Find(second_, @"Back to tabs"));
     EXPECT_FALSE(Find(window_, file_label_));
     Controls().Key(ui::VKEY_ESCAPE);
     Frames(400);
-    EXPECT_FALSE(Find(window_, @"Filter downloads"));
-    EXPECT_FALSE(Find(second_, @"Filter downloads"));
+    EXPECT_FALSE(Find(window_, @"Back to tabs"));
+    EXPECT_FALSE(Find(second_, @"Back to tabs"));
     SetActiveDownloadsGpuiMac(view_->gpui_handle(), {});
     Frames();
   }

@@ -63,8 +63,10 @@ STATE("Hint.Favorites", Favorites, Hint, &TangentRareStateTest::HideHint)
 
 JOURNEY(Downloads)
 STATE("DownloadState.InProgress", DownloadingFile, InProgress, &TangentRareStateTest::OpenDownloads)
+STATE("DownloadState.InProgress", UnknownFile, UnknownFile, &TangentRareStateTest::OpenDownloads)
 STATE("DownloadState.Paused", PausedFile, Paused, &TangentRareStateTest::OpenDownloads)
 STATE("DownloadState.Held", HeldFile, Held, &TangentRareStateTest::OpenDownloads)
+STATE("DownloadState.Complete", FinishedFile, CompletedFile, &TangentRareStateTest::OpenDownloads)
 
 JOURNEY(Extension)
 STATE("InstallPhase.Prompt", InstallPrompt, ExtensionPrompt, &TangentRareStateTest::CancelInstall)
