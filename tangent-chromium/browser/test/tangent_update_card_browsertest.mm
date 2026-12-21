@@ -749,11 +749,14 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
   void Reload() {
     auto* page = view_->EffectiveActiveWebContents();
-    ASSERT_NO_FATAL_FAILURE(Press(
-        {.label = crash_button_, .shot = @"reload", .ends_on_down = true}));
+    ASSERT_NO_FATAL_FAILURE(
+        Press({.label = crash_button_, .shot = @"reload", .navigates = true}));
     ASSERT_TRUE(content::WaitForLoadStop(page));
     EXPECT_EQ(page, view_->EffectiveActiveWebContents());
     EXPECT_FALSE(page->IsCrashed());
+    EXPECT_EQ(page->GetLastCommittedURL(),
+              embedded_test_server()->GetURL("/empty.html"));
+    EXPECT_FALSE(Find(window_, crash_scope_));
     EXPECT_TRUE(Requests::SurfacesOf(page).empty());
     EXPECT_FALSE(Find(window_, crash_help_));
   }
@@ -771,7 +774,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
       std::vector<GURL> urls;
     } navigation(page);
     ASSERT_NO_FATAL_FAILURE(
-        Press({.label = crash_help_, .shot = @"help", .ends_on_down = true}));
+        Press({.label = crash_help_, .shot = @"help", .navigates = true}));
     EXPECT_EQ(page, view_->EffectiveActiveWebContents());
     EXPECT_TRUE(
         std::ranges::contains(navigation.urls, GURL(chrome::kCrashReasonURL)));

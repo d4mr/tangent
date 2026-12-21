@@ -370,14 +370,10 @@ void ChromeControl::Click(Target target) {
   stable();
   [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
   Frames();
-  // A crash card retires when navigation takes over. Keep the mouse
-  // down while the replacement renderer starts. Never resend the press.
-  if (target.ends_on_down && Locate(target.label))
-    Frames(700);
   auto* held = Save(nil);
   if (target.ends_on_down) {
     EXPECT_FALSE(Locate(target.label));
-  } else {
+  } else if (!target.navigates) {
     stable();
   }
   [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseUp)];
@@ -386,9 +382,9 @@ void ChromeControl::Click(Target target) {
   Write(hover, [target.shot stringByAppendingString:@"-hover"]);
   Write(held, [target.shot stringByAppendingString:@"-pressed"]);
   CheckPaint(rest, hover, window_.frame, target, false);
-  if (target.ends_on_down) {
-    // The old control must actually have left the screen. Do not
-    // interpret removal of the rest of the card as a hover spill.
+  if (target.ends_on_down || target.navigates) {
+    // Still require visible change across the target. Do not interpret
+    // removal of the rest of the card as a hover spill.
     target.feedback = Feedback::kFill;
     target.guard = target.paint;
   }

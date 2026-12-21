@@ -33,6 +33,9 @@ struct Target {
   NSRect moving_sibling = NSZeroRect;
   // Some prompt answers remove the whole card on primary down.
   bool ends_on_down = false;
+  // The renderer can commit while held or after release. The caller
+  // verifies the navigation and card retirement at load stop.
+  bool navigates = false;
 };
 
 class ChromeControl {
