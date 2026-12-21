@@ -219,7 +219,19 @@ ChromeControl::ChromeControl(TangentBrowserView* view,
 ChromeControl::ChromeControl(NSWindow* sheet, NSString* prefix)
     : window_(sheet), prefix_(prefix), view_(nullptr) {}
 
+ChromeControl ChromeControl::Welcome(TangentBrowserView* view,
+                                     NSWindow* panel,
+                                     NSString* prefix) {
+  ChromeControl result(view, prefix);
+  result.window_ = panel;
+  result.welcome_ = true;
+  return result;
+}
+
 id ChromeControl::Locate(NSString* label) {
+  // A native form can have the same title as its submit button.
+  if (!view_ && [window_.title isEqual:label])
+    return Find(window_.contentView, label);
   return Find(scope_ ? Find(window_, scope_) : window_, label);
 }
 
@@ -231,7 +243,6 @@ void ChromeControl::ClickSheetButton(Target target) {
   // element's screen point to find the view that will take the press.
   id element = Locate(target.label);
   ASSERT_TRUE(element);
-  NSRect frame = window_.frame;
   NSRect rect = [element accessibilityFrame];
   ASSERT_FALSE(NSIsEmptyRect(rect));
   NSPoint point =
@@ -246,7 +257,19 @@ void ChromeControl::ClickSheetButton(Target target) {
   target.paint = [window_
       convertRectToScreen:[button convertRect:button.focusRingMaskBounds
                                        toView:nil]];
-  auto* rest = Save(nil);
+  // WindowServer can retain the pre-press backing store throughout
+  // AppKit's nested tracking loop. Sample the sheet's actual drawing
+  // in all three states, without setting its focus or highlight.
+  NSView* content = window_.contentView;
+  NSRect frame = [window_
+      convertRectToScreen:[content convertRect:content.bounds toView:nil]];
+  auto sample = ^{
+    NSBitmapImageRep* rep =
+        [content bitmapImageRepForCachingDisplayInRect:content.bounds];
+    [content cacheDisplayInRect:content.bounds toBitmapImageRep:rep];
+    return rep;
+  };
+  auto* rest = sample();
   NSEvent* enter =
       [NSEvent enterExitEventWithType:NSEventTypeMouseEntered
                              location:point
@@ -258,32 +281,51 @@ void ChromeControl::ClickSheetButton(Target target) {
                        trackingNumber:0
                              userData:nullptr];
   [button mouseEntered:enter];
-  [window_ cursorUpdate:Mouse(window_, point, NSEventTypeMouseMoved)];
+  [button cursorUpdate:Mouse(window_, point, NSEventTypeMouseMoved)];
   Frames(300);
   EXPECT_TRUE([NSCursor.currentCursor isEqual:target.cursor]);
-  auto* hover = Save(nil);
+  auto* hover = sample();
   __block NSBitmapImageRep* held = nil;
   NSEvent* up = Mouse(window_, point, NSEventTypeLeftMouseUp);
-  NSTimer* release = [NSTimer timerWithTimeInterval:0.20
-                                            repeats:NO
-                                              block:^(NSTimer*) {
-                                                held = Save(nil);
-                                                [NSApp postEvent:up
-                                                         atStart:YES];
-                                              }];
+  // Keep the pointer on the button during tracking. No hardware mouse
+  // events arrive on a virtual display.
+  NSTimer* motion = [NSTimer
+      timerWithTimeInterval:0.04
+                    repeats:NO
+                      block:^(NSTimer*) {
+                        [NSApp postEvent:Mouse(window_, point,
+                                               NSEventTypeLeftMouseDragged)
+                                 atStart:YES];
+                      }];
+  [NSRunLoop.currentRunLoop addTimer:motion forMode:NSEventTrackingRunLoopMode];
+  NSTimer* release =
+      [NSTimer timerWithTimeInterval:0.20
+                             repeats:NO
+                               block:^(NSTimer*) {
+                                 EXPECT_TRUE(button.cell.isHighlighted);
+                                 held = sample();
+                                 [NSApp postEvent:up atStart:YES];
+                               }];
   [NSRunLoop.currentRunLoop addTimer:release
                              forMode:NSEventTrackingRunLoopMode];
   [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
+  [motion invalidate];
   [release invalidate];
   if (!held) {
-    // Newer AppKit versions can track asynchronously without entering
-    // NSEventTrackingRunLoopMode. Still capture before sending the up.
+    // Newer AppKit versions can track asynchronously.
+    [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDragged)];
     Frames();
-    held = Save(nil);
+    EXPECT_TRUE(button.cell.isHighlighted);
+    held = sample();
     [NSApp sendEvent:up];
   }
   Frames(350);
   ASSERT_TRUE(held);
+  if (target.shot) {
+    Write(rest, [target.shot stringByAppendingString:@"-rest"]);
+    Write(hover, [target.shot stringByAppendingString:@"-hover"]);
+    Write(held, [target.shot stringByAppendingString:@"-pressed"]);
+  }
   CheckPaint(rest, hover, frame, target, false);
   CheckPaint(hover, held, frame, target, true);
 }
@@ -399,7 +441,7 @@ void ChromeControl::Click(Target target) {
   CheckPaint(hover, held, window_.frame, target, true);
 }
 void ChromeControl::Key(ui::KeyboardCode code) {
-  if (!view_) {
+  if (!view_ || welcome_) {
     NSString* key = code == ui::VKEY_TAB      ? @"\t"
                     : code == ui::VKEY_ESCAPE ? @"\x1b"
                     : code == ui::VKEY_RETURN ? @"\r"
@@ -467,8 +509,10 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
   }
   bool already_focused = [initial isAccessibilityFocused];
   auto* before = Save(nil);
-  view_->GetFocusManager()->SetKeyboardAccessible(true);
-  if (view_->GetFocusManager()->GetFocusedView() != view_->chrome_pane()) {
+  if (!welcome_)
+    view_->GetFocusManager()->SetKeyboardAccessible(true);
+  if (!welcome_ &&
+      view_->GetFocusManager()->GetFocusedView() != view_->chrome_pane()) {
     if (!chrome::ExecuteCommand(view_->browser(), IDC_FOCUS_NEXT_PANE)) {
       return false;
     }

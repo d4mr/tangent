@@ -17,6 +17,9 @@
 #include "base/apple/foundation_util.h"
 #include "base/apple/scoped_cftyperef.h"
 #include "base/barrier_closure.h"
+#include "base/base_paths.h"
+#include "base/path_service.h"
+#include "tangent/browser/sync/tangent_account_mac.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/bind_post_task.h"
@@ -182,7 +185,11 @@ std::string SiteKeyForCookieDomain(std::string_view domain) {
 // disposes this request handler on dismissal, invalidating outstanding work.
 class TangentOnboardingImport {
  public:
-  explicit TangentOnboardingImport(TangentBrowserView* view) : view_(view) {}
+  explicit TangentOnboardingImport(TangentBrowserView* view) : view_(view) {
+    account_subscription_ = account::ObserveAccountSheet(
+        base::BindPostTaskToCurrentDefault(base::BindRepeating(
+            &TangentOnboardingImport::PublishAccount, weak_.GetWeakPtr())));
+  }
   ~TangentOnboardingImport() {
     for (auto& [_, key] : keychain_keys_) {
       OPENSSL_cleanse(key.data(), key.size());
@@ -192,6 +199,14 @@ class TangentOnboardingImport {
   void Handle(const Dict& event) {
     const auto* request = event.FindDict("request");
     const auto* action = request ? request->FindString("action") : nullptr;
+    // Start fresh can leave discovery running. Its busy bit owns only import.
+    if (action && *action == "open_account") {
+      auto* host = gpui_bridge_internal::HostViewFor(view_->gpui_handle_);
+      if (host.welcomePanel)
+        account::Present(gfx::NativeWindow(host.welcomePanel), /*onboarding=*/true);
+      PublishAccount();
+      return;
+    }
     if (!action || busy_)
       return;
     if (*action == "open_storage" && view_->OwnsFirstRun() && awaiting_consent_) {
@@ -213,12 +228,15 @@ class TangentOnboardingImport {
       return;
     }
     if (*action == "discover") {
+      PublishAccount();
       busy_ = true;
       base::ThreadPool::PostTaskAndReplyWithResult(
           FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
           base::BindOnce([] {
-            return onboarding::Discover(
-                base::GetHomeDir().Append("Library/Application Support"));
+            base::FilePath home;
+            if (!base::PathService::Get(base::DIR_HOME, &home))
+              return std::vector<onboarding::Source>();
+            return onboarding::Discover(home.Append("Library/Application Support"));
           }),
           base::BindOnce(&TangentOnboardingImport::Discovered,
                          weak_.GetWeakPtr()));
@@ -339,6 +357,18 @@ class TangentOnboardingImport {
     busy_ = false;
     Dict reply;
     reply.Set("kind", "storage_ready");
+    Send(std::move(reply));
+  }
+
+  void PublishAccount() {
+    auto* host = gpui_bridge_internal::HostViewFor(view_->gpui_handle_);
+    // The attached sheet owns all interaction, including code challenges.
+    // Re-read after dismissal, even when the request is still in flight.
+    if (!host.welcomePanel || host.welcomePanel.attachedSheet)
+      return;
+    Dict reply;
+    reply.Set("kind", "account");
+    reply.Set("available", account::CanOfferSignIn());
     Send(std::move(reply));
   }
 
@@ -980,6 +1010,7 @@ class TangentOnboardingImport {
   std::unique_ptr<ScopedProfileKeepAlive> keep_;
   std::unique_ptr<password_manager::SavedPasswordsPresenter> presenter_;
   std::unique_ptr<password_manager::PasswordImporter> importer_;
+  base::CallbackListSubscription account_subscription_;
   base::WeakPtrFactory<TangentOnboardingImport> weak_{this};
 };
 

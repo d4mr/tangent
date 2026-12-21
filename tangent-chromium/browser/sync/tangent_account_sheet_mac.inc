@@ -396,7 +396,31 @@ struct AccountSpring {
 }
 @end
 
-@interface TangentAccountButton : NSButton
+@protocol AccountPresentation <NSObject>
+@property(nonatomic) BOOL onboarding;
+@end
+
+@interface TangentAccountControl : NSButton
+@end
+
+@implementation TangentAccountControl
+- (BOOL)acceptsFirstResponder {
+  if (![(id<AccountPresentation>)self.window onboarding] &&
+      ![NSApp isFullKeyboardAccessEnabled])
+    return [super acceptsFirstResponder];
+  return self.enabled && !self.hiddenOrHasHiddenAncestor;
+}
+- (BOOL)canBecomeKeyView {
+  // A borderless button can accept first responder and still be skipped
+  // by Tab. Only opt visible buttons into the keyboard navigation loop.
+  if (![(id<AccountPresentation>)self.window onboarding] &&
+      ![NSApp isFullKeyboardAccessEnabled])
+    return [super canBecomeKeyView];
+  return self.window && self.acceptsFirstResponder;
+}
+@end
+
+@interface TangentAccountButton : TangentAccountControl
 // Text only, for what isn't the main way on.
 @property(nonatomic) BOOL link;
 // The same, at the end of a field's name.
@@ -437,30 +461,28 @@ struct AccountSpring {
 @synthesize row = _row;
 @synthesize bare = _bare;
 @synthesize icon = _icon;
-- (BOOL)acceptsFirstResponder {
-  if (![NSApp isFullKeyboardAccessEnabled])
-    return [super acceptsFirstResponder];
-  return self.enabled && !self.hiddenOrHasHiddenAncestor;
-}
-- (BOOL)canBecomeKeyView {
-  // A borderless button can accept first responder and still be skipped
-  // by Tab. Only opt visible buttons into the keyboard navigation loop.
-  if (![NSApp isFullKeyboardAccessEnabled])
-    return [super canBecomeKeyView];
-  return self.window && self.acceptsFirstResponder;
-}
 - (instancetype)initWithFrame:(NSRect)frame {
   self = [super initWithFrame:frame];
   if (self) {
     [self addTrackingArea:[[NSTrackingArea alloc]
                               initWithRect:NSZeroRect
                                    options:NSTrackingMouseEnteredAndExited |
+                                           NSTrackingCursorUpdate |
                                            NSTrackingActiveInKeyWindow |
                                            NSTrackingInVisibleRect
                                      owner:self
                                   userInfo:nil]];
   }
   return self;
+}
+- (void)cursorUpdate:(NSEvent*)event {
+  if ([(id<AccountPresentation>)self.window onboarding]) {
+    NSCursor* cursor = self.enabled && (self.link || self.aside)
+                           ? NSCursor.pointingHandCursor : NSCursor.arrowCursor;
+    [cursor set];
+  } else {
+    [super cursorUpdate:event];
+  }
 }
 - (void)mouseEntered:(NSEvent*)event {
   _hover = YES;
@@ -726,7 +748,7 @@ struct AccountSpring {
 
 // The panel owns only the draft. The coordinator owns the session, the one
 // in-flight activation and the checked Keychain write.
-@interface TangentAccountSheet : NSPanel <NSTextFieldDelegate>
+@interface TangentAccountSheet : NSPanel <NSTextFieldDelegate, AccountPresentation>
 - (instancetype)initWithActions:(id<TangentAccountActions>)actions
                             lab:(BOOL)lab;
 @property(nonatomic, readonly) BOOL showingStatus;
@@ -788,6 +810,7 @@ struct AccountSpring {
   // Changes that haven't been sent, when signing out. Nil: nobody knows.
   NSNumber* _unsent;
 }
+@synthesize onboarding = _onboarding;
 
 - (instancetype)initWithActions:(id<TangentAccountActions>)actions
                             lab:(BOOL)lab {
@@ -879,9 +902,17 @@ struct AccountSpring {
 }
 
 - (NSButton*)check:(NSString*)title on:(BOOL)on action:(SEL)action {
-  NSButton* check = [NSButton checkboxWithTitle:title
-                                         target:self
-                                         action:action];
+  NSButton* check;
+  if (self.onboarding) {
+    // A stock check box can accept focus but still be skipped by Tab.
+    check = [[TangentAccountControl alloc] initWithFrame:NSZeroRect];
+    [check setButtonType:NSButtonTypeSwitch];
+    check.title = title;
+    check.target = self;
+    check.action = action;
+  } else {
+    check = [NSButton checkboxWithTitle:title target:self action:action];
+  }
   check.state = on ? NSControlStateValueOn : NSControlStateValueOff;
   check.frame = NSMakeRect(kInset, _y, kColumn, 24);
   [self.contentView addSubview:check];
@@ -1273,12 +1304,24 @@ struct AccountSpring {
        }];
 }
 
+// Only the welcome can leave authentication running. Other commits, such
+// as replacing a recovery key, retain their non-dismissible progress page.
+- (void)waitForAccount:(NSString*)title {
+  if (self.onboarding)
+    [self waitWithTitle:@"Signing in… You can close this window." committing:NO];
+  else
+    [self hold:title];
+}
+
 - (void)login:(id)sender {
-  if (!_first.stringValue.length)
+  if (!_first.stringValue.length) {
+    if (self.onboarding)
+      [self showError:@"Enter your password to sign in."];
     return;
+  }
   _password = [_first.stringValue copy];
   _first.stringValue = @"";
-  [self hold:@"Signing in…"];
+  [self waitForAccount:@"Signing in…"];
   [_actions login:_email password:_password code:nil];
 }
 
@@ -2438,7 +2481,7 @@ struct AccountSpring {
   } else if (_password) {
     NSString* password = _password;
     [self clearDraft];
-    [self hold:@"Signing in…"];
+    [self waitForAccount:@"Signing in…"];
     [_actions login:_email password:password code:code];
   } else {
     [self showPassword];
@@ -2471,7 +2514,10 @@ struct AccountSpring {
          }];
     return;
   }
-  [self hold:proofs ? @"Resetting…" : @"Turning on sync…"];
+  if (proofs)
+    [self hold:@"Resetting…"];
+  else
+    [self waitForAccount:@"Turning on sync…"];
   NSString* code = _code;
   [self clearDraft];
   if (proofs)

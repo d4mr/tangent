@@ -29,6 +29,7 @@ thread_local! {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OnboardingAction {
+    OpenAccount,
     ToggleSound,
     Skip,
     Advance,
@@ -417,6 +418,8 @@ fn search(model: &OnboardingViewModel, w: f32, h: f32, sink: &ActionSink) -> El 
         .child(footer)
 }
 
+const SYNC_COPY: &str = "Sign in or create a Tangent account\nto sync tabs, passwords and more.\nYou choose whether to sync cookies.";
+
 fn setup(cx: &mut Cx, model: &OnboardingViewModel, w: f32, h: f32, sink: &ActionSink) -> El {
     if let Beat::Storage { skip } = model.beat {
         return import::storage_explanation(&model.storage_item, w, h, skip, sink);
@@ -436,6 +439,23 @@ fn setup(cx: &mut Cx, model: &OnboardingViewModel, w: f32, h: f32, sink: &Action
         .justify(Justify::Center)
         .padding_xy(16., 0.)
         .gap(gap);
+    if model.beat == Beat::Sync {
+        let choice = |key: &str, label: &str, action| {
+            glass(button(key, label, action, sink), 14.)
+                .fill(Paint::rgba8(23, 28, 61, 186))
+                .hover(|s| s.fill(Paint::rgba8(55, 62, 101, 230)))
+                .pressed(|s| s.fill(Paint::rgba8(12, 16, 38, 235)))
+                .size(((w - 48.) / 2.).min(164.), 44.)
+                .child(text(label).font_size(14.).weight(590.).ink(WHITE))
+        };
+        return body
+            .child(heading("Sync your devices", size))
+            .child(caption(SYNC_COPY).fill_width())
+            .child(row().gap(12.)
+                .child(choice("onboarding-next", "Not now", OnboardingAction::Advance))
+                .child(choice("onboarding-account", "Sign in", OnboardingAction::OpenAccount)))
+            .child(caption("You can always sign in later in Settings.").font_size(13.));
+    }
     if model.beat == Beat::Tone {
         let selected = model.preset.unwrap_or(0);
         let side = ((w - 64.) / 6.).clamp(32., 52.);
@@ -590,7 +610,7 @@ pub fn element(
                     .enter(|s| s.opacity(0.))
                     .animate_look(motion::SMOOTH),
             );
-        if matches!(model.beat, Beat::Home | Beat::Tone | Beat::Search)
+        if matches!(model.beat, Beat::Home | Beat::Sync | Beat::Tone | Beat::Search)
             || (model.beat == Beat::Import
                 && matches!(
                     model.transfer.page,
@@ -856,7 +876,7 @@ mod tests {
             (360., 640.),
             (480., 360.),
         ] {
-            for beat in [Beat::Arrival, Beat::Search, Beat::Tone, Beat::Home] {
+            for beat in [Beat::Arrival, Beat::Search, Beat::Tone, Beat::Sync, Beat::Home] {
                 let mut ui = screen(w, h, beat, Rc::new(|_| {}));
                 ui.set_reduced_motion(true);
                 ui.frame_at(w, h, 0.);
@@ -880,8 +900,25 @@ mod tests {
     }
 
     #[test]
+    fn sync_explanation_fits_without_clipping_line_ends() {
+        for (w, h) in [(360., 640.), (480., 360.), (1040., 660.)] {
+            let mut ui = screen(w, h, Beat::Sync, Rc::new(|_| {}));
+            ui.set_reduced_motion(true);
+            ui.frame_at(w, h, 0.);
+            let copy = ui.scene().texts().find(|t| t.shaped.shown == SYNC_COPY).unwrap();
+            assert_eq!(copy.shaped.lines.len(), 3);
+            let [x, y] = copy.origin;
+            let [left, _, width, _] = copy.clip.as_ref().map_or([0., 0., w, h], |c| c.rect);
+            for edge in &copy.shaped.edges {
+                assert!((left - 1. ..=left + width + 1.).contains(&(x + edge.x)));
+            }
+            assert!(y + copy.shaped.height <= ui.rect_of_key("onboarding-account").unwrap()[1]);
+        }
+    }
+
+    #[test]
     fn keyboard_and_reduced_motion() {
-        for beat in [Beat::Arrival, Beat::Search, Beat::Tone, Beat::Home] {
+        for beat in [Beat::Arrival, Beat::Search, Beat::Tone, Beat::Sync, Beat::Home] {
             let sent = Rc::new(RefCell::new(Vec::new()));
             let record = sent.clone();
             let mut ui = screen(
@@ -928,11 +965,15 @@ mod tests {
             frame.handle_onboarding_action(OnboardingAction::SelectEngine(2));
             frame.handle_onboarding_action(OnboardingAction::ToggleSuggestions);
             frame.handle_onboarding_action(OnboardingAction::Advance);
+            frame.onboarding_import_reply(crate::onboarding::transfer::Reply::Account { available: true });
             frame.handle_onboarding_action(OnboardingAction::SelectPreset(2));
             frame.handle_onboarding_action(OnboardingAction::Advance);
             frame.handle_onboarding_action(OnboardingAction::Back);
             assert_eq!(frame.onboarding_projection().unwrap().preset, Some(2));
             frame.handle_onboarding_action(OnboardingAction::Advance);
+            assert_eq!(frame.onboarding_projection().unwrap().beat, Beat::Sync);
+            frame.handle_onboarding_action(OnboardingAction::Skip);
+            assert_eq!(frame.onboarding_projection().unwrap().beat, Beat::Home);
             if skip {
                 frame.handle_onboarding_action(OnboardingAction::Skip);
             } else {

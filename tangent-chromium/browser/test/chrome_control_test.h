@@ -44,6 +44,9 @@ class ChromeControl {
                 NSString* prefix,
                 NSString* scope = nil);
   ChromeControl(NSWindow* sheet, NSString* prefix);
+  // Secant controls live in a separate AppKit panel during setup.
+  static ChromeControl Welcome(TangentBrowserView* view, NSWindow* panel,
+                               NSString* prefix = nil);
   void Click(Target target);
   void Move(NSPoint screen, int settle_ms = 200);
   void Key(ui::KeyboardCode code);
@@ -55,6 +58,7 @@ class ChromeControl {
   void Write(NSBitmapImageRep* rep, NSString* state);
 
   id Locate(NSString* label);
+  bool welcome_ = false;
   NSWindow* window_;
   NSString* scope_ = nil;
   NSString* prefix_;

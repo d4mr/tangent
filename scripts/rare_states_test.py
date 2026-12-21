@@ -35,6 +35,21 @@ class RegistryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "preparing"):
             gate.registry(broken, self.source)
 
+    def test_hidden_browser_cannot_supply_welcome_focus(self):
+        views = gate.BROWSER / "ui/views"
+        panel = (views / "tangent_browser_view_mac.mm").read_text()
+        bridge = (views / "tangent_browser_view_mac_window.mm").read_text()
+        sheet = (gate.BROWSER / "sync/tangent_account_sheet_mac.inc").read_text()
+        with self.assertRaisesRegex(ValueError, "welcome focus"):
+            gate.check_welcome_focus(panel, bridge.replace("panel.isKeyWindow", "active"), sheet)
+        with self.assertRaisesRegex(ValueError, "cookie choice"):
+            gate.check_welcome_focus(panel, bridge, sheet.replace("TangentAccountControl alloc", "NSButton alloc"))
+
+    def test_missing_sync_exit(self):
+        broken = self.registry.replace("::SyncNotNow", "::SyncOpen")
+        with self.assertRaisesRegex(ValueError, "SyncNotNow"):
+            gate.registry(broken, self.source)
+
     def test_removed_effect(self):
         broken = self.registry.replace(", &TangentRareStateTest::DisableAuto", "")
         with self.assertRaisesRegex(ValueError, "DisableAuto"):

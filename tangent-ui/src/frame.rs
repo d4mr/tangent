@@ -1078,6 +1078,13 @@ impl BrowserFrame {
         let Some(ctrl) = &mut self.onboarding else {
             return;
         };
+        if let crate::onboarding::transfer::Reply::Account { available } = reply {
+            ctrl.can_sign_in = available;
+            if !available && ctrl.beat == crate::onboarding::OnboardingBeat::Sync {
+                ctrl.advance();
+            }
+            return;
+        }
         if let crate::onboarding::transfer::Reply::Activity { active } = reply {
             if active {
                 if let Some(paused) = ctrl.paused_at.take() {
@@ -1129,6 +1136,10 @@ impl BrowserFrame {
             return;
         }
         let mut discover = false;
+        let action = match action {
+            Action::Skip | Action::Later if ctrl.beat == OnboardingBeat::Sync => Action::Advance,
+            other => other,
+        };
         let skipped = action == Action::Skip;
         match action {
             Action::ToggleSound => ctrl.sound_muted = !ctrl.sound_muted,
@@ -1149,6 +1160,12 @@ impl BrowserFrame {
                 ctrl.beat = OnboardingBeat::CheckingStorage { skip: skipped };
                 self.onboarding_audio.sync_cue(ctrl.audio_cue(), ctrl.sound_muted);
                 self.emit(HostEvent::OnboardingImport { request: Request::CheckStorage });
+                return;
+            }
+            Action::OpenAccount => {
+                if ctrl.beat == OnboardingBeat::Sync && ctrl.can_sign_in {
+                    self.emit(HostEvent::OnboardingImport { request: Request::OpenAccount });
+                }
                 return;
             }
             Action::Skip => (),

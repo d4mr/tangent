@@ -819,15 +819,23 @@ enum class Leaving { kSignedOutElsewhere, kKeepData, kRemoveData };
 @interface TangentAccount : NSObject <TangentAccountActions>
 @property(nonatomic, strong) TangentAccountSheet* sheet;
 @property(nonatomic) BOOL lab;
+- (BOOL)canOfferSignIn;
 - (void)refreshStatus;
 - (void)restore:(NSString*)directory;
-- (void)presentIn:(NSWindow*)parent unavailable:(NSString*)reason;
+- (void)presentIn:(NSWindow*)parent
+      unavailable:(NSString*)reason
+       onboarding:(BOOL)onboarding;
 - (void)wake:(NSNotification*)event;
 - (void)person:(Profile*)profile signedInTo:(const GURL&)url;
 @end
 
 namespace {
 TangentAccount* coordinator;
+
+base::RepeatingClosureList& SheetChanges() {
+  static base::NoDestructor<base::RepeatingClosureList> changes;
+  return *changes;
+}
 
 void StatusChanged() {
   dispatch_async(dispatch_get_main_queue(), ^{
@@ -873,13 +881,20 @@ class AccountNetworkObserver final
 @synthesize sheet = _sheet;
 @synthesize lab = _lab;
 
+- (BOOL)canOfferSignIn {
+  return _phase == Phase::kIdle && !_record[@"session"] && !self.sheet;
+}
+
 // Capture the parent once. A reply must never follow the key window to
 // another browser or populate a subsequently opened draft.
-- (void)presentIn:(NSWindow*)parent unavailable:(NSString*)reason {
+- (void)presentIn:(NSWindow*)parent
+      unavailable:(NSString*)reason
+       onboarding:(BOOL)onboarding {
   if (!parent || parent.attachedSheet || parent.sheetParent || self.sheet)
     return;
   TangentAccountSheet* sheet =
       [[TangentAccountSheet alloc] initWithActions:self lab:self.lab];
+  sheet.onboarding = onboarding;
   self.sheet = sheet;
   if (_record[@"protected"]) {
     sheet.cookies = [_record[@"protected"][@"cookies"] boolValue];
@@ -903,8 +918,10 @@ class AccountNetworkObserver final
                       name:NSWindowWillCloseNotification
                     object:owner];
         [sheet clearDraft];
-        if (self.sheet == sheet)
+        if (self.sheet == sheet) {
           self.sheet = nil;
+          SheetChanges().Notify();
+        }
       }];
 }
 
@@ -917,7 +934,7 @@ class AccountNetworkObserver final
   NSWindow* window =
       view ? view->GetWidget()->GetNativeWindow().GetNativeNSWindow() : nil;
   if (window.visible)
-    [self presentIn:window unavailable:nil];
+    [self presentIn:window unavailable:nil onboarding:NO];
   if (!self.sheet)
     [self performSelector:_cmd withObject:nil afterDelay:1];
 }
@@ -936,6 +953,7 @@ class AccountNetworkObserver final
 }
 
 - (void)showStatus {
+  SheetChanges().Notify();
   if (_recovery) {
     // This page doesn't follow the status. It only says what stopped sync.
     const bool stopped = _phase == Phase::kIdle || _phase == Phase::kPaused;
@@ -1616,10 +1634,20 @@ void SignedInTo(content::WebContents* page, const GURL& form) {
   [coordinator person:profile signedInTo:page->GetLastCommittedURL()];
 }
 
-void Present(gfx::NativeWindow owner) {
+bool CanOfferSignIn() {
+  return [coordinator canOfferSignIn];
+}
+
+base::CallbackListSubscription ObserveAccountSheet(base::RepeatingClosure changed) {
+  return SheetChanges().Add(std::move(changed));
+}
+
+void Present(gfx::NativeWindow owner, bool onboarding) {
   NSWindow* parent = owner.GetNativeNSWindow();
   if (coordinator) {
-    [coordinator presentIn:parent unavailable:nil];
+    if (onboarding && !CanOfferSignIn())
+      return;
+    [coordinator presentIn:parent unavailable:nil onboarding:onboarding];
     return;
   }
   // Settings always has an account entry. A disabled service must not
@@ -1631,6 +1659,6 @@ void Present(gfx::NativeWindow owner) {
           ? @"Sync is disabled for this session. Your data stays on this Mac."
           : @"Sync isn’t configured in this build. Your profiles, spaces and "
             @"bookmarks stay on this Mac.";
-  [[TangentAccount new] presentIn:parent unavailable:reason];
+  [[TangentAccount new] presentIn:parent unavailable:reason onboarding:onboarding];
 }
 }  // namespace tangent::account

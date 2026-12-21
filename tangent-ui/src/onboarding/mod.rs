@@ -692,6 +692,7 @@ pub enum OnboardingBeat {
     Import,
     Search,
     Tone,
+    Sync,
     Home,
     Completed,
 }
@@ -748,13 +749,15 @@ pub struct OnboardingController {
     pub preset: Option<usize>,
     pub search_engine: Option<String>,
     pub suggest: bool,
+    /// Disposable availability from the native account sheet. Never a session.
+    pub can_sign_in: bool,
     pub first_run: bool,
     pub transfer: transfer::Transfer,
 }
 
 impl OnboardingController {
     pub fn new(first_run: bool, started_at: f64) -> Self {
-        Self { started_at, paused_at: None, beat: OnboardingBeat::Arrival, storage_item: String::new(), sound_muted: false, preset: None, search_engine: None, suggest: false, first_run, transfer: Default::default() }
+        Self { started_at, paused_at: None, beat: OnboardingBeat::Arrival, storage_item: String::new(), sound_muted: false, preset: None, search_engine: None, suggest: false, can_sign_in: false, first_run, transfer: Default::default() }
     }
 
     pub fn advance(&mut self) {
@@ -765,14 +768,16 @@ impl OnboardingController {
             | OnboardingBeat::WaitingForStorage { .. } => return,
             OnboardingBeat::Import => OnboardingBeat::Search,
             OnboardingBeat::Search => OnboardingBeat::Tone,
-            OnboardingBeat::Tone => OnboardingBeat::Home,
+            OnboardingBeat::Tone if self.can_sign_in => OnboardingBeat::Sync,
+            OnboardingBeat::Tone | OnboardingBeat::Sync => OnboardingBeat::Home,
             OnboardingBeat::Home | OnboardingBeat::Completed => OnboardingBeat::Completed,
         };
     }
 
     pub fn go_back(&mut self) {
         match self.beat {
-            OnboardingBeat::Home => self.beat = OnboardingBeat::Tone,
+            OnboardingBeat::Home if self.can_sign_in => self.beat = OnboardingBeat::Sync,
+            OnboardingBeat::Home | OnboardingBeat::Sync => self.beat = OnboardingBeat::Tone,
             OnboardingBeat::Tone => self.beat = OnboardingBeat::Search,
             OnboardingBeat::Search => self.beat = OnboardingBeat::Import,
             OnboardingBeat::Import => self.transfer.back(),
@@ -785,7 +790,7 @@ impl OnboardingController {
             OnboardingBeat::Arrival => AudioStemCue::Hero,
             OnboardingBeat::CheckingStorage { .. } | OnboardingBeat::Storage { .. } | OnboardingBeat::OpeningStorage { .. }
             | OnboardingBeat::WaitingForStorage { .. }
-            | OnboardingBeat::Import | OnboardingBeat::Search | OnboardingBeat::Tone | OnboardingBeat::Home => AudioStemCue::Loop,
+            | OnboardingBeat::Import | OnboardingBeat::Search | OnboardingBeat::Tone | OnboardingBeat::Sync | OnboardingBeat::Home => AudioStemCue::Loop,
             OnboardingBeat::Completed if self.sound_muted => AudioStemCue::Silent,
             OnboardingBeat::Completed => AudioStemCue::Handoff,
         }

@@ -4,16 +4,21 @@
 
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 
+#include "base/base_paths.h"
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
+#include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_command_line.h"
+#include "base/test/scoped_path_override.h"
+#include "base/threading/thread_restrictions.h"
 #include "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/chrome_browser_main.h"
@@ -28,6 +33,7 @@
 #include "chrome/common/chrome_switches.h"
 #include "components/os_crypt/async/browser/keychain_key_provider.h"
 #include "components/os_crypt/common/os_crypt_switches.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
@@ -36,8 +42,12 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "tangent/browser/import/tangent_onboarding_service.h"
 #include "tangent/browser/safe_storage/safe_storage_guard.h"
+#include "tangent/browser/sync/tangent_account_mac.h"
+#include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
+#import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "ui/gfx/native_ui_types.h"
 
@@ -203,7 +213,349 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
   bool SetUpUserDataDirectory() override {
     return TangentBrowserTestBase::SetUpUserDataDirectory();
   }
+
+  // scripts/test-onboarding-sync.mjs supplies a disposable loopback worker,
+  // mail and a gate that observes contact before any bytes are forwarded.
+  void SyncJourney(std::string_view scenario) {
+    using control_test::ChromeControl;
+    using control_test::Find;
+    using control_test::Frames;
+    const auto* command = base::CommandLine::ForCurrentProcess();
+    ASSERT_TRUE(command->HasSwitch("tangent-sync-lab"));
+    const auto dir = command->GetSwitchValuePath("tangent-sync-test-dir");
+    ASSERT_TRUE(dir.IsAbsolute());
+    auto email = base::SysUTF8ToNSString(
+        command->GetSwitchValueASCII("tangent-sync-email"));
+    ASSERT_TRUE([email hasSuffix:@"@example.test"]);
+    bool light =
+        command->GetSwitchValueASCII("tangent-sync-appearance") == "Light";
+    base::ScopedPathOverride home(base::DIR_HOME);
+    ASSERT_NO_FATAL_FAILURE(StartViewport());
+    ASSERT_EQ(gpui_bridge_internal::g_api.account_service(), 2u);
+    auto* view = TangentBrowserView::ForBrowser(browser());
+    auto* host = gpui_bridge_internal::HostViewFor(view->gpui_handle());
+    NSWindow* panel = host.welcomePanel;
+    ASSERT_TRUE(panel);
+    NSWindow* owner =
+        browser()->GetWindow()->GetNativeWindow().GetNativeNSWindow();
+    panel.appearance =
+        [NSAppearance appearanceNamed:light ? NSAppearanceNameAqua
+                                            : NSAppearanceNameDarkAqua];
+    [panel makeKeyWindow];
+    NSString* prefix = base::SysUTF8ToNSString(dir.AppendASCII("Sync").value());
+    auto welcome = ChromeControl::Welcome(view, panel, prefix);
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return Find(panel, @"Mute sound") != nil; }));
+    Frames(500);
+    welcome.Key(ui::VKEY_RETURN);
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return Find(panel, @"Start fresh") != nil; }));
+    Frames(450);
+    ASSERT_TRUE(welcome.TabTo(@"Start fresh", nil));
+    welcome.Key(ui::VKEY_RETURN);
+    Frames(500);
+    welcome.Key(ui::VKEY_RETURN);
+    Frames(500);
+    ASSERT_TRUE(Find(panel, @"Pine"));
+    ASSERT_TRUE(account::CanOfferSignIn());
+    if (light) {
+      ASSERT_TRUE(welcome.TabTo(@"Linen", nil));
+      welcome.Key(ui::VKEY_SPACE);
+      ASSERT_TRUE(welcome.TabTo(@"Continue", nil));
+    }
+    welcome.Key(ui::VKEY_RETURN);
+    Frames(500);
+    ASSERT_TRUE(Find(panel, @"Not now"));
+    ASSERT_TRUE(welcome.Save(@"offer"));
+    auto contacted = [&] {
+      base::ScopedAllowBlockingForTesting allow;
+      return base::PathExists(dir.AppendASCII("contacted"));
+    };
+    auto mark = [&](const char* name) {
+      base::ScopedAllowBlockingForTesting allow;
+      ASSERT_TRUE(base::WriteFile(dir.AppendASCII(name), ""));
+    };
+    ASSERT_FALSE(contacted());
+    const bool decline = scenario == "decline";
+    const bool create = scenario == "create";
+    const bool leave = scenario == "leave";
+    const bool failure = scenario == "wrong" || scenario == "offline";
+    const bool success = create || scenario == "login";
+    id account_owner = nil;
+    if (decline) {
+      // Exercise both shortcuts with a live service. Neither exit should
+      // leave a network request, a new preference or an account draft.
+      for (bool escape : {false, true}) {
+        if (escape) {
+          welcome.Key(ui::VKEY_ESCAPE);
+        } else {
+          ASSERT_NO_FATAL_FAILURE(welcome.Click({@"Skip setup", nil}));
+        }
+        Frames(450);
+        ASSERT_TRUE(Find(panel, @"Open a tab"));
+        EXPECT_FALSE(panel.attachedSheet);
+        EXPECT_FALSE(contacted());
+        EXPECT_FALSE(IsOnboardingCompleted(g_browser_process->local_state()));
+        ASSERT_TRUE(welcome.TabTo(@"Back", nil));
+        welcome.Key(ui::VKEY_SPACE);
+        Frames(450);
+        ASSERT_TRUE(Find(panel, @"Not now"));
+      }
+    }
+    if (!decline) {
+      ASSERT_NO_FATAL_FAILURE(welcome.Click({@"Sign in", nil}));
+      NSWindow* sheet = panel.attachedSheet;
+      ASSERT_TRUE(sheet && sheet.sheetParent == panel);
+      ASSERT_FALSE(owner.attachedSheet);
+      sheet.appearance = panel.appearance;
+      [sheet makeKeyWindow];
+      account_owner = [sheet valueForKey:@"actions"];
+      ASSERT_TRUE([[account_owner valueForKey:@"lab"] boolValue]);
+      ChromeControl form(sheet, prefix);
+      auto fill = [&](NSString* key, NSString* value) {
+        NSTextField* box = [sheet valueForKey:key];
+        ASSERT_TRUE(box && box.enabled);
+        ASSERT_TRUE([sheet makeFirstResponder:box]);
+        // Paste into the real field editor from a private pasteboard.
+        NSPasteboard* board = [NSPasteboard pasteboardWithUniqueName];
+        ASSERT_TRUE([board setString:value forType:NSPasteboardTypeString]);
+        NSTextView* editor = (NSTextView*)box.currentEditor;
+        [editor selectAll:nil];
+        ASSERT_TRUE([editor readSelectionFromPasteboard:board]);
+        [board releaseGlobally];
+        ASSERT_TRUE([box.stringValue isEqual:value]);
+      };
+      ASSERT_NO_FATAL_FAILURE(fill(@"first", email));
+      ASSERT_FALSE(contacted());
+      NSString* password = @"a long synthetic test passphrase";
+      if (create) {
+        ASSERT_NO_FATAL_FAILURE(form.Click({@"Create account", nil}));
+      } else {
+        ASSERT_NO_FATAL_FAILURE(
+            form.Click({.label = @"Sign in instead",
+                        .shot = @"existing",
+                        .cursor = NSCursor.pointingHandCursor}));
+        ASSERT_TRUE([sheet.title isEqual:@"Sign in"]);
+        form.Key(ui::VKEY_RETURN);
+        Frames(500);
+        ASSERT_FALSE(contacted());
+        ASSERT_NO_FATAL_FAILURE(fill(
+            @"first", scenario == "wrong" ? @"incorrect password" : password));
+        ASSERT_FALSE(contacted());
+        if (leave)
+          mark("hold");
+        if (scenario == "offline")
+          mark("offline");
+        ASSERT_NO_FATAL_FAILURE(form.Click({@"Sign in", @"submit"}));
+      }
+      ASSERT_TRUE(base::test::RunUntil(contacted));
+      if (leave) {
+        ASSERT_TRUE(form.Save(@"pending"));
+        ASSERT_FALSE([account_owner valueForKey:@"record"][@"session"]);
+        ASSERT_NO_FATAL_FAILURE(form.Click({@"Close", nil}));
+      } else if (failure) {
+        ASSERT_TRUE(base::test::RunUntil(
+            [&] { return Find(sheet, @"Sign in instead") != nil; }));
+        NSTextField* error = [sheet valueForKey:@"error"];
+        EXPECT_TRUE([error.stringValue
+            isEqual:scenario == "wrong"
+                        ? @"Check the password or code and try again."
+                        : @"The server is unavailable. Try again later."])
+            << base::SysNSStringToUTF8(error.stringValue);
+        ASSERT_TRUE(form.Save(@"error"));
+        form.Key(ui::VKEY_ESCAPE);
+      } else {
+        ASSERT_TRUE(base::test::RunUntil(
+            [&] { return [sheet.title isEqual:@"Check your email"] == YES; }));
+        mark("mail");
+        std::string digits;
+        ASSERT_TRUE(base::test::RunUntil([&] {
+          base::ScopedAllowBlockingForTesting allow;
+          return base::ReadFileToString(dir.AppendASCII("digits"), &digits) &&
+                 digits.size() == 6;
+        }));
+        ASSERT_NO_FATAL_FAILURE(
+            fill(@"first", base::SysUTF8ToNSString(digits)));
+        form.Key(ui::VKEY_RETURN);
+        Frames(450);
+        if (create) {
+          ASSERT_TRUE([sheet.title isEqual:@"Create a password"]);
+          ASSERT_NO_FATAL_FAILURE(fill(@"first", password));
+          ASSERT_NO_FATAL_FAILURE(fill(@"confirm", password));
+          ASSERT_NO_FATAL_FAILURE(form.Click({@"Turn on sync", nil}));
+          ASSERT_TRUE(base::test::RunUntil([&] {
+            return [sheet.title isEqual:@"Save your recovery key"] == YES;
+          }));
+        }
+        ASSERT_TRUE(base::test::RunUntil([&] {
+          return [[account_owner valueForKey:@"status"] isEqual:@"Connected"] ==
+                 YES;
+        }));
+        ASSERT_TRUE([account_owner valueForKey:@"record"][@"session"]);
+        form.Key(ui::VKEY_ESCAPE);
+      }
+      ASSERT_TRUE(base::test::RunUntil([&] { return !panel.attachedSheet; }));
+      [panel makeKeyWindow];
+      Frames(500);
+    }
+    if (decline || failure) {
+      ASSERT_TRUE(Find(panel, @"Not now"));
+      ASSERT_NO_FATAL_FAILURE(welcome.Click({@"Not now", nil}));
+    }
+    ASSERT_TRUE(Find(panel, @"Open a tab"));
+    if (success) {
+      ASSERT_TRUE(welcome.TabTo(@"Back", nil));
+      welcome.Key(ui::VKEY_SPACE);
+      Frames(500);
+      ASSERT_TRUE(Find(panel, @"Pine"));
+      ASSERT_FALSE(Find(panel, @"Not now"));
+      ASSERT_TRUE(welcome.TabTo(@"Continue", nil));
+      welcome.Key(ui::VKEY_RETURN);
+      Frames(450);
+      ASSERT_TRUE(Find(panel, @"Open a tab"));
+      ASSERT_FALSE(Find(panel, @"Not now"));
+      EXPECT_TRUE([account_owner valueForKey:@"record"][@"session"]);
+    }
+    ASSERT_TRUE(welcome.Save(@"home"));
+    ASSERT_TRUE(welcome.TabTo(@"Open a tab", nil));
+    welcome.Key(ui::VKEY_RETURN);
+    Frames(600);
+    ASSERT_TRUE(IsOnboardingCompleted(g_browser_process->local_state()));
+    EXPECT_FALSE(
+        g_browser_process->local_state()->GetBoolean(kOnboardingSkippedPref));
+    ASSERT_FALSE(host.welcomePanel);
+    EXPECT_TRUE(owner.visible);
+    ASSERT_FALSE(owner.attachedSheet);
+    if (leave) {
+      // The first response is withheld until the browser is usable. A new
+      // device needs a code, so this abandoned login cannot commit a session.
+      base::ScopedAllowBlockingForTesting allow;
+      ASSERT_TRUE(base::DeleteFile(dir.AppendASCII("hold")));
+    }
+    if (!success)
+      ASSERT_TRUE(
+          base::test::RunUntil([] { return account::CanOfferSignIn(); }));
+    if (decline)
+      EXPECT_FALSE(contacted());
+    view->OnGpuiEvent(
+        R"({"type":"browser_setting_action","key":"tangent_account","value":""})");
+    Frames(500);
+    NSWindow* later = owner.attachedSheet;
+    ASSERT_TRUE(later);
+    later.appearance = panel.appearance;
+    id current = [later valueForKey:@"actions"];
+    if (account_owner)
+      EXPECT_EQ(current, account_owner);
+    EXPECT_EQ([current valueForKey:@"record"][@"session"] != nil, success);
+    EXPECT_TRUE(
+        Find(later, success ? @"Sign out of this Mac" : @"Sign in instead"));
+    if (decline)
+      EXPECT_FALSE(contacted());
+    Frames(300);
+    ASSERT_TRUE(ChromeControl(later, prefix).Save(@"later"));
+    [later makeKeyWindow];
+    ChromeControl(later, nil).Key(ui::VKEY_ESCAPE);
+    Frames(400);
+    EXPECT_FALSE(owner.attachedSheet);
+  }
 };
+
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncCreate) {
+  SyncJourney("create");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncWrong) {
+  SyncJourney("wrong");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncOffline) {
+  SyncJourney("offline");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncLeave) {
+  SyncJourney("leave");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncSignIn) {
+  SyncJourney("login");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncDecline) {
+  SyncJourney("decline");
+}
+
+// Closing setup is not declining sync or completing onboarding. Exercise
+// shutdown with a live sibling as well as relaunch with the same Local State.
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, PRE_InterruptedSync) {
+  using control_test::ChromeControl;
+  using control_test::Find;
+  using control_test::Frames;
+  base::ScopedPathOverride home(base::DIR_HOME);
+  ASSERT_NO_FATAL_FAILURE(StartViewport());
+  auto* view = TangentBrowserView::ForBrowser(browser());
+  auto* host = gpui_bridge_internal::HostViewFor(view->gpui_handle());
+  NSWindow* panel = host.welcomePanel;
+  ASSERT_TRUE(panel);
+  [panel makeKeyWindow];
+  {
+    auto keys = ChromeControl::Welcome(view, panel);
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return Find(panel, @"Mute sound") != nil; }));
+    keys.Key(ui::VKEY_RETURN);
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return Find(panel, @"Start fresh") != nil; }));
+    Frames(500);
+    ASSERT_TRUE(keys.TabTo(@"Start fresh", nil));
+    keys.Key(ui::VKEY_RETURN);
+    Frames(500);
+    keys.Key(ui::VKEY_RETURN);
+    Frames(500);
+    ASSERT_TRUE(Find(panel, @"Pine"));
+    gpui_bridge_internal::g_api.window_onboarding_update(
+        host.tangentHandle, R"({"kind":"account","available":true})");
+    Frames(300);
+    keys.Key(ui::VKEY_RETURN);
+    Frames(500);
+    ASSERT_TRUE(Find(panel, @"Not now"));
+  }
+  auto* sibling = CreateBrowser(browser()->GetProfile());
+  TangentBrowserView::ForBrowser(sibling)
+      ->InitializeWorkspaceViewportForTesting();
+  NSWindow* second =
+      sibling->GetWindow()->GetNativeWindow().GetNativeNSWindow();
+  ASSERT_TRUE(second.visible);
+  EXPECT_FALSE(Find(second, @"Not now"));
+  EXPECT_EQ(VisibleWelcomes(), 1);
+  [panel makeKeyWindow];
+  [panel sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown
+                                          location:NSZeroPoint
+                                     modifierFlags:NSEventModifierFlagCommand
+                                         timestamp:NSProcessInfo.processInfo
+                                                       .systemUptime
+                                      windowNumber:panel.windowNumber
+                                           context:nil
+                                        characters:@"w"
+                       charactersIgnoringModifiers:@"w"
+                                         isARepeat:NO
+                                           keyCode:13]];
+  ASSERT_TRUE(base::test::RunUntil([] { return VisibleWelcomes() == 0; }));
+  EXPECT_TRUE(second.visible);
+  EXPECT_FALSE(second.attachedSheet);
+  EXPECT_FALSE(IsOnboardingCompleted(g_browser_process->local_state()));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, InterruptedSync) {
+  ASSERT_FALSE(IsOnboardingCompleted(g_browser_process->local_state()));
+  ASSERT_NO_FATAL_FAILURE(StartViewport());
+  ASSERT_EQ(VisibleWelcomes(), 1);
+  auto* view = TangentBrowserView::ForBrowser(browser());
+  NSWindow* panel =
+      gpui_bridge_internal::HostViewFor(view->gpui_handle()).welcomePanel;
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return control_test::Find(panel, @"Skip setup") != nil; }));
+  EXPECT_FALSE(panel.attachedSheet);
+  EXPECT_FALSE(control_test::Find(panel, @"Not now"));
+}
 
 IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, LinkWaitsBehindWelcome) {
   ASSERT_TRUE(embedded_test_server()->Start());

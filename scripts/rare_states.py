@@ -64,6 +64,22 @@ def check_crash_copy(source):
         raise ValueError("raw crash error_code in the prompt renderer")
 
 
+def check_welcome_focus(panel, bridge, sheet):
+    # The renderer moves to a different key window. Activation messages
+    # from the ordered-out widget cannot supply the panel's focus.
+    activity = panel.split("- (void)welcomeActivityChanged:", 1)[-1].split("\n}", 1)[0]
+    activation = bridge.split("void WindowSetActiveGpuiMac(", 1)[-1].split("\n}", 1)[0]
+    if ("WindowSetActiveGpuiMac(" not in activity or
+            "welcomePanel" not in activation or "panel.isKeyWindow" not in activation):
+        raise ValueError("welcome focus must follow the panel hosting the renderer")
+    # A stock checkbox can accept first responder but still miss Tab in a
+    # borderless panel. The cookie choice shares the buttons' key-view rule.
+    control = sheet.split("@implementation TangentAccountControl", 1)[-1].split("@end", 1)[0]
+    check = sheet.split("- (NSButton*)check:", 1)[-1].split("\n}", 1)[0]
+    if ("canBecomeKeyView" not in control or "TangentAccountControl alloc" not in check):
+        raise ValueError("welcome cookie choice must participate in Tab navigation")
+
+
 def check_producers(sources):
     # Only UI declarations. Exclude gesture lifecycles and rendering material.
     # Key exclusions by file too, so a new Surface in another view cannot hide
@@ -123,7 +139,8 @@ def registry(text, state_source):
     families = {f"{family}.{v}" for family, path in FAMILIES.items()
                 for v in variants((UI / path).read_text(), family)}
     # Singleton states without a backing enum.
-    singletons = {"Account.Unavailable", "Hint.Favorites",
+    singletons = {"Account.Welcome", "Account.Password", "Account.SigningIn", "Account.Refused",
+                  "Account.Unavailable", "Hint.Favorites",
                   "Media.Playing", "Media.Muted", "Media.Paused"}
     same("rare states", phases | pending, set(ffi) | families | singletons)
     if phases & pending:
@@ -144,6 +161,13 @@ def registry(text, state_source):
     for key, required in controls.items():
         if required - effects:
             raise ValueError(f"{key} lacks {sorted(required - effects)}")
+    welcome = (UI / "frame/secant_onboarding.rs").read_text()
+    choices = set(re.findall(r'choice\("(onboarding-[\w-]+)"', welcome))
+    same("onboarding sync choices", choices, {"onboarding-next", "onboarding-account"})
+    required = {"SyncOpen", "SyncNotNow", "SyncSkip", "SyncBackAndForward",
+                "SyncSound", "SyncPassword", "SubmitPassword", "RefusePassword", "CloseSync"}
+    if required - effects:
+        raise ValueError(f"onboarding sync lacks {sorted(required - effects)}")
     return ({PREFIX + g + a for g in groups for a in APPEARANCES},
             {f"{a}-{p}.png" for p in pictures for a in APPEARANCES})
 
@@ -168,6 +192,10 @@ def main():
     parser.add_argument("--verify", nargs=2, type=Path, metavar=("SUMMARY", "PICTURES"))
     args = parser.parse_args()
     check_crash_copy((UI / "frame/secant_surfaces.rs").read_text())
+    views = BROWSER / "ui/views"
+    check_welcome_focus((views / "tangent_browser_view_mac.mm").read_text(),
+                        (views / "tangent_browser_view_mac_window.mm").read_text(),
+                        (BROWSER / "sync/tangent_account_sheet_mac.inc").read_text())
     files = [*UI.glob("*.rs"), *(UI / "frame").rglob("*.rs"), *(UI / "onboarding").rglob("*.rs")]
     check_producers((str(path.relative_to(UI)), path.read_text()) for path in files)
     tests, pictures = registry(REGISTRY.read_text(), (UI / "state.rs").read_text())

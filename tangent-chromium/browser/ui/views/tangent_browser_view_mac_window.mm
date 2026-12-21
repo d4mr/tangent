@@ -316,6 +316,8 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
 }
 
 void WindowSetActiveGpuiMac(uintptr_t handle, bool active) {
+  if (NSPanel* panel = gpui_bridge_internal::HostViewFor(handle).welcomePanel)
+    active = panel.isKeyWindow;
   CallWindow(handle, &TangentGpuiApi::window_set_active, active);
 }
 

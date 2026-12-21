@@ -3,6 +3,8 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "base/base_paths.h"
+#include "base/test/scoped_path_override.h"
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/extension_install_prompt.h"
 #include "chrome/browser/extensions/extension_install_prompt_show_params.h"
@@ -22,6 +24,8 @@
 #include "extensions/test/test_extension_dir.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "tangent/browser/test/chrome_control_test.h"
+#include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
+#import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
 
 #include "tangent/browser/ui/views/tangent_keyboard_panes.h"
 #include "tangent/browser/update/tangent_updater_mac.h"
@@ -104,6 +108,23 @@ CardSparkle* sparkle;
 }
 @end
 
+@protocol WelcomeForm <NSObject>
+- (void)showEmail;
+- (void)showError:(NSString*)message;
+@end
+
+@interface WelcomeAccountProbe : NSObject
+@property(nonatomic) NSInteger attempts;
+@end
+@implementation WelcomeAccountProbe
+@synthesize attempts = _attempts;
+- (void)login:(NSString*)email
+     password:(NSString*)password
+         code:(NSString*)code {
+  ++_attempts;
+}
+@end
+
 namespace tangent::presentation_test {
 namespace {
 NSString* const kHint = @"TangentFavoritesHintDismissed";
@@ -137,6 +158,12 @@ std::vector<Scenario> Scenarios() {
 class TangentRareStateTest : public TangentWorkspacePresentationTest,
                              public testing::WithParamInterface<Scenario> {
  protected:
+  void SetUpCommandLine(base::CommandLine* command) override {
+    TangentWorkspacePresentationTest::SetUpCommandLine(command);
+    if (GetParam().name == "OnboardingSync")
+      command->AppendSwitch("disable-sync");
+  }
+
   void SetUpOnMainThread() override {
     if (GetParam().name == "FavoritesHint") {
       // Browser tests have their own application defaults domain.
@@ -551,6 +578,252 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   void File() { Footer(false, true); }
   void Media() { Footer(true, false); }
   void Neither() { Footer(false, false); }
+
+  ChromeControl Welcome() { return ChromeControl::Welcome(view_, welcome_); }
+
+  void WelcomePress(NSString* label) {
+    ASSERT_TRUE(Find(welcome_, label));
+    if (keyboard_) {
+      ASSERT_TRUE(Welcome().TabTo(label, nil));
+      Welcome().Key(ui::VKEY_SPACE);
+    } else {
+      NSRect host =
+          gpui_bridge_internal::HostViewFor(view_->gpui_handle()).frame;
+      Welcome().Move(
+          [welcome_ convertPointToScreen:NSMakePoint(NSMidX(host),
+                                                     NSMinY(host) + 70)],
+          450);
+      control_test::Target target{label, nil};
+      target.hover_ms = 500;
+      Welcome().Click(target);
+    }
+    Frames(400);
+    EXPECT_FALSE(second_.attachedSheet);
+    EXPECT_FALSE(Find(second_, @"Not now"));
+  }
+
+  void SetupSync() {
+    ui::test::ScopedFakeFullKeyboardAccess::GetInstance()
+        ->set_full_keyboard_access_state(true);
+    home_.emplace(base::DIR_HOME);
+    ASSERT_TRUE(StartOnboardingGpuiMac(view_->gpui_handle()));
+    auto* host = gpui_bridge_internal::HostViewFor(view_->gpui_handle());
+    ASSERT_TRUE(base::test::RunUntil([&] { return host.welcomePanel != nil; }));
+    welcome_ = host.welcomePanel;
+    welcome_.appearance = [NSAppearance
+        appearanceNamed:GetParam().light ? NSAppearanceNameAqua
+                                         : NSAppearanceNameDarkAqua];
+    [welcome_ makeKeyWindow];
+    // The arrival film can keep the run loop busy continuously. Pump
+    // frames before reading AX instead of waiting for an idle callback.
+    Frames(600);
+    for (int i = 0; i < 50 && !Find(welcome_, @"Mute sound"); ++i) {
+      [welcome_ makeKeyWindow];
+      Welcome().Move([welcome_ convertPointToScreen:NSMakePoint(
+          NSMidX(host.frame) + i, NSMidY(host.frame))], 100);
+    }
+    ASSERT_TRUE(Find(welcome_, @"Mute sound"));
+    Welcome().Key(ui::VKEY_RETURN);
+    Frames(400);
+    // This isn't the startup owner. Supply readiness without a Keychain
+    // request. Discovery runs in the test's empty home.
+    auto reply = [&](const char* json) {
+      gpui_bridge_internal::g_api.window_onboarding_update(host.tangentHandle,
+                                                           json);
+      Frames(500);
+    };
+    reply(R"({"kind":"storage_ready"})");
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return Find(welcome_, @"Start fresh") != nil; }));
+    ASSERT_TRUE(welcome_.isKeyWindow);
+    ASSERT_TRUE(Welcome().TabTo(@"Start fresh", nil));
+    Welcome().Key(ui::VKEY_RETURN);
+    Frames(400);
+    Welcome().Key(ui::VKEY_RETURN);
+    Frames(400);
+    ASSERT_TRUE(Find(welcome_, @"Pine"));
+    // Release snapshots must not use a live account. Supply only the offer
+    // projection. The separate local-service test owns the real session.
+    reply(R"({"kind":"account","available":true})");
+    if (GetParam().light) {
+      ASSERT_TRUE(Welcome().TabTo(@"Linen", nil));
+      Welcome().Key(ui::VKEY_SPACE);
+      ASSERT_TRUE(Welcome().TabTo(@"Continue", nil));
+    }
+    Welcome().Key(ui::VKEY_RETURN);
+    Frames(500);
+    ASSERT_TRUE(Find(welcome_, @"Not now"));
+    ASSERT_TRUE(Find(welcome_, @"Sign in"));
+    ASSERT_FALSE(welcome_.attachedSheet);
+  }
+
+  void SyncBackAndForward() {
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Back"));
+    ASSERT_TRUE(Find(welcome_, @"Pine"));
+    ASSERT_TRUE(Welcome().TabTo(@"Continue", nil));
+    Welcome().Key(ui::VKEY_RETURN);
+    Frames(450);
+    ASSERT_TRUE(Find(welcome_, @"Not now"));
+  }
+
+  void SyncSound() {
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Mute sound"));
+    ASSERT_TRUE(Find(welcome_, @"Turn sound on"));
+  }
+
+  void SyncNotNow() {
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Not now"));
+    ASSERT_TRUE(Find(welcome_, @"Open a tab"));
+    ASSERT_FALSE(welcome_.attachedSheet);
+  }
+
+  void ReturnToSync() {
+    ASSERT_TRUE(Welcome().TabTo(@"Back", nil));
+    Welcome().Key(ui::VKEY_SPACE);
+    Frames(500);
+    ASSERT_TRUE(Find(welcome_, @"Not now"));
+  }
+
+  void SyncSkip() {
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Turn sound on"));
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Skip setup"));
+    ASSERT_TRUE(Find(welcome_, @"Open a tab"));
+    ASSERT_NO_FATAL_FAILURE(ReturnToSync());
+    Welcome().Key(ui::VKEY_ESCAPE);
+    Frames(450);
+    ASSERT_TRUE(Find(welcome_, @"Open a tab"));
+  }
+
+  void NarrowSync() {
+    ASSERT_NO_FATAL_FAILURE(ReturnToSync());
+    auto* host = gpui_bridge_internal::HostViewFor(view_->gpui_handle());
+    NSRect rect = host.frame;
+    host.frame = NSMakeRect(NSMinX(rect), NSMaxY(rect) - 640, 360, 640);
+    gpui_bridge_internal::g_api.window_set_scale(host.tangentHandle,
+                                                 welcome_.backingScaleFactor);
+    Frames(500);
+    NSRect a = [Find(welcome_, @"Not now") accessibilityFrame];
+    NSRect b = [Find(welcome_, @"Sign in") accessibilityFrame];
+    EXPECT_TRUE(NSEqualSizes(a.size, b.size));
+    EXPECT_FALSE(NSIntersectsRect(a, b));
+    EXPECT_TRUE(NSContainsRect([welcome_ convertRectToScreen:host.frame],
+                               NSUnionRect(a, b)));
+  }
+
+  void SyncOpen() {
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Sign in"));
+    NSWindow* sheet = welcome_.attachedSheet;
+    ASSERT_TRUE(
+        [sheet isKindOfClass:NSClassFromString(@"TangentAccountSheet")]);
+    ASSERT_EQ(sheet.sheetParent, welcome_);
+    ASSERT_FALSE(window_.attachedSheet);
+    ASSERT_FALSE(second_.attachedSheet);
+    // Use the native form with a reply probe. No server in the packaging gate.
+    probe_ = [WelcomeAccountProbe new];
+    [sheet setValue:probe_ forKey:@"actions"];
+    ASSERT_TRUE([[sheet valueForKey:@"onboarding"] boolValue]);
+    sheet.appearance = welcome_.appearance;
+    [(id<WelcomeForm>)sheet showEmail];
+    [sheet makeKeyWindow];
+    Frames(400);
+    ASSERT_TRUE(Find(sheet, @"Sign in instead"));
+  }
+
+  void FormPress(NSString* label) {
+    ChromeControl sheet(welcome_.attachedSheet, nil);
+    if (keyboard_) {
+      ASSERT_TRUE(sheet.TabTo(label, nil));
+      sheet.Key(ui::VKEY_SPACE);
+    } else {
+      sheet.Click({.label = label,
+                   .shot = nil,
+                   .cursor = [label isEqual:@"Sign in instead"]
+                                 ? NSCursor.pointingHandCursor
+                                 : NSCursor.arrowCursor});
+    }
+    Frames(400);
+  }
+
+  void SyncPassword() {
+    NSWindow* sheet = welcome_.attachedSheet;
+    NSTextField* email = [sheet valueForKey:@"first"];
+    ASSERT_TRUE(email);
+    email.stringValue = @"";
+    ChromeControl(sheet, nil).Key(ui::VKEY_RETURN);
+    EXPECT_EQ(probe_.attempts, 0);
+    EXPECT_TRUE(Find(sheet, @"Sign in instead"));
+    if (keyboard_) {
+      ASSERT_TRUE([[sheet valueForKey:@"cookies"] boolValue]);
+      ASSERT_NO_FATAL_FAILURE(FormPress(@"Sync cookies to stay signed in"));
+      EXPECT_FALSE([[sheet valueForKey:@"cookies"] boolValue]);
+      ASSERT_NO_FATAL_FAILURE(FormPress(@"Sync cookies to stay signed in"));
+      EXPECT_TRUE([[sheet valueForKey:@"cookies"] boolValue]);
+    }
+    email.stringValue = @"example.with.a.long.address.for.the.welcome.panel@"
+                        @"accounts.example.test";
+    ASSERT_NO_FATAL_FAILURE(FormPress(@"Sign in instead"));
+    ASSERT_TRUE([sheet.title isEqual:@"Sign in"]);
+    ASSERT_TRUE(
+        [[sheet valueForKey:@"first"] isKindOfClass:NSSecureTextField.class]);
+    if (keyboard_) {
+      // The eye lives inside the field well. AppKit can flatten that
+      // subtree in the sheet's AX children. Tab must still reach the eye.
+      ChromeControl form(sheet, nil);
+      for (bool secure : {true, false}) {
+        NSTextField* field = [sheet valueForKey:@"first"];
+        NSView* eye = field.superview.subviews.lastObject;
+        ASSERT_TRUE([eye isKindOfClass:NSButton.class]);
+        EXPECT_TRUE([eye.accessibilityLabel hasPrefix:secure ? @"Show" : @"Hide"]);
+        for (int i = 0; i < 10 && sheet.firstResponder != eye; ++i)
+          form.Key(ui::VKEY_TAB);
+        ASSERT_EQ(sheet.firstResponder, eye);
+        form.Key(ui::VKEY_SPACE);
+        Frames(350);
+        EXPECT_EQ([[sheet valueForKey:@"first"]
+                      isKindOfClass:NSSecureTextField.class], !secure);
+      }
+      ASSERT_NO_FATAL_FAILURE(FormPress(@"Back"));
+      ASSERT_TRUE(Find(sheet, @"Sign in instead"));
+      ASSERT_NO_FATAL_FAILURE(FormPress(@"Sign in instead"));
+      ASSERT_TRUE([sheet.title isEqual:@"Sign in"]);
+      EXPECT_EQ(probe_.attempts, 0);
+    }
+  }
+
+  void SubmitPassword() {
+    NSWindow* sheet = welcome_.attachedSheet;
+    ChromeControl(sheet, nil).Key(ui::VKEY_RETURN);
+    Frames(500);
+    ASSERT_EQ(probe_.attempts, 0);
+    EXPECT_TRUE([[[sheet valueForKey:@"error"] stringValue]
+        isEqual:@"Enter your password to sign in."]);
+    NSTextField* password = [sheet valueForKey:@"first"];
+    password.stringValue = @"sample password";
+    ASSERT_NO_FATAL_FAILURE(FormPress(@"Sign in"));
+    EXPECT_EQ(probe_.attempts, 1);
+    EXPECT_FALSE(password.enabled);
+    EXPECT_TRUE([[sheet valueForKey:@"closeButton"] isEnabled]);
+  }
+
+  void RefusePassword() {
+    NSWindow<WelcomeForm>* sheet =
+        (NSWindow<WelcomeForm>*)welcome_.attachedSheet;
+    ASSERT_EQ(probe_.attempts, 1);
+    [sheet showEmail];
+    [sheet showError:@"Check the password or code and try again."];
+    EXPECT_TRUE(Find(sheet, @"Sign in instead"));
+  }
+
+  void CloseSync() {
+    ASSERT_NO_FATAL_FAILURE(FormPress(@"Close"));
+    EXPECT_FALSE(welcome_.attachedSheet);
+    EXPECT_FALSE(second_.attachedSheet);
+    EXPECT_EQ(probe_.attempts, 1);
+    ASSERT_TRUE(Find(welcome_, @"Open a tab"));
+    Welcome().Key(ui::VKEY_RETURN);
+    Frames(500);
+    EXPECT_FALSE(welcome_.isVisible);
+  }
 
   void AccountUnavailable() {
     // InProcessBrowserTest owns this process-local AppKit override.
@@ -1018,7 +1291,10 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
           NSProcessInfo.processInfo.environment[@"TANGENT_RARE_CAPTURE"];
       NSString* prefix = [dir
           stringByAppendingPathComponent:GetParam().light ? @"Light" : @"Dark"];
-      if (window_.attachedSheet) {
+      if (welcome_) {
+        ASSERT_TRUE(ChromeControl(welcome_.attachedSheet ?: welcome_, prefix)
+                        .Save(name));
+      } else if (window_.attachedSheet) {
         ASSERT_TRUE(ChromeControl(window_.attachedSheet, prefix).Save(name));
       } else {
         ASSERT_TRUE(ChromeControl(view_, prefix).Save(name));
@@ -1087,6 +1363,9 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   id<CardDriver> driver_ = nil;
   NSWindow* window_ = nil;
   NSWindow* second_ = nil;
+  NSWindow* welcome_ = nil;
+  WelcomeAccountProbe* probe_ = nil;
+  std::optional<base::ScopedPathOverride> home_;
   NSWindowLevel level_ = NSNormalWindowLevel;
   NSString* suite_ = nil;
   NSUserDefaults* defaults_ = nil;

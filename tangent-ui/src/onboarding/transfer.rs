@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Request {
+    OpenAccount,
     CheckStorage,
     OpenStorage,
     Discover,
@@ -76,6 +77,7 @@ pub struct Receipt {
 pub enum Reply {
     StorageItem { name: String },
     StorageReady,
+    Account { available: bool },
     Activity {
         active: bool,
     },

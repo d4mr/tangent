@@ -263,6 +263,10 @@
   void* handle = _host.tangentHandle;
   if (!handle)
     return;
+  // AccessKit follows the panel that now hosts the controls. The original
+  // browser is ordered out, and app activation separately gates the score.
+  tangent::WindowSetActiveGpuiMac(reinterpret_cast<uintptr_t>(handle),
+                                  self.isKeyWindow);
   const bool active = NSApp.isActive && self.isKeyWindow &&
                       self.isVisible && !self.isMiniaturized;
   tangent::gpui_bridge_internal::g_api.window_onboarding_update(
@@ -378,6 +382,10 @@
   TangentGpuiHostView* host = _host;
   NSView* container = _container;
   NSWindow* browser = _browser;
+  // Ordering out a panel alone does not deliver NSWindowWillClose to its
+  // account sheet. End it so the coordinator releases this window's draft.
+  if (self.attachedSheet)
+    [self endSheet:self.attachedSheet];
   _host = nil;
   [host removeFromSuperview];
   if (restore && container && browser) {
