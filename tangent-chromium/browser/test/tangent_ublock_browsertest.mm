@@ -31,6 +31,7 @@
 #include "extensions/common/extension.h"
 #include "extensions/common/mojom/manifest.mojom.h"
 #include "extensions/test/test_extension_dir.h"
+#include "net/dns/mock_host_resolver.h"
 #include "tangent/browser/extensions/bundled_extensions.h"
 #include "tangent/browser/extensions/ublock_bridge.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
@@ -52,6 +53,11 @@ class TangentUBlockBrowserTest : public TangentBrowserTestBase {
     // unless explicitly enabled by the test fixture.
     extensions::ComponentLoader::EnableBackgroundExtensionsForTesting();
     TangentBrowserTestBase::SetUp();
+  }
+
+  void SetUpOnMainThread() override {
+    host_resolver()->AddRule("example.test", "127.0.0.1");
+    TangentBrowserTestBase::SetUpOnMainThread();
   }
 };
 
@@ -417,7 +423,7 @@ IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest,
       browser()->tab_strip_model()->GetActiveWebContents();
   ASSERT_NE(contents, nullptr);
   ASSERT_TRUE(content::NavigateToURL(
-      contents, embedded_test_server()->GetURL("/page")));
+      contents, embedded_test_server()->GetURL("example.test", "/page")));
 
   // Main world must never observe either isolated-world binding.
   EXPECT_EQ("undefined",
@@ -430,9 +436,9 @@ IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest,
   // Churn 500 repeated-class non-ad elements, then insert ad elements matching
   // EasyList generic cosmetic filters (###AD_300, ##.ADBox, ###AD_160,
   // ##.ADBAR) and blocked iframes matching EasyList /ads/300.$subdocument
-  // (both direct appendChild and nested inside innerHTML).
+  // (direct appendChild, nested inside innerHTML, and dynamic src mutation).
   const GURL blocked_iframe_url =
-      embedded_test_server()->GetURL("/ads/300.html");
+      embedded_test_server()->GetURL("example.test", "/ads/300.html");
   ASSERT_TRUE(content::ExecJs(
       contents,
       "const frag = document.createDocumentFragment();"
@@ -458,7 +464,11 @@ IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest,
       "const wrap = document.createElement('div');"
       "wrap.innerHTML = '<div><iframe id=\"nested-ad-frame\" src=\"" +
           blocked_iframe_url.spec() + "\"></iframe></div>';"
-      "document.body.appendChild(wrap);"));
+      "document.body.appendChild(wrap);"
+      "const lateFrame = document.createElement('iframe');"
+      "lateFrame.id = 'late-src-ad-frame';"
+      "document.body.appendChild(lateFrame);"
+      "lateFrame.src = '" + blocked_iframe_url.spec() + "';"));
 
   // Every ad element and blocked iframe must become display:none while the
   // non-ad control stays visible.
@@ -470,7 +480,8 @@ IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest,
                "getComputedStyle(document.getElementById('AD_160')).display === 'none' && "
                "getComputedStyle(document.querySelector('.ADBAR')).display === 'none' && "
                "getComputedStyle(document.getElementById('direct-ad-frame')).display === 'none' && "
-               "getComputedStyle(document.getElementById('nested-ad-frame')).display === 'none'")
+               "getComputedStyle(document.getElementById('nested-ad-frame')).display === 'none' && "
+               "getComputedStyle(document.getElementById('late-src-ad-frame')).display === 'none'")
         .ExtractBool();
   }));
   EXPECT_NE(
