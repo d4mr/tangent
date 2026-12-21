@@ -3,10 +3,13 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/extension_install_prompt.h"
 #include "chrome/browser/extensions/extension_install_prompt_show_params.h"
 #include "chrome/browser/extensions/install_tracker_factory.h"
+#include "chrome/browser/ui/extensions/extension_post_install_dialog.h"
 #include "chrome/common/url_constants.h"
+#include "chrome/common/webui_url_constants.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/request_type.h"
 #include "components/permissions/test/mock_permission_request.h"
@@ -14,6 +17,7 @@
 #include "extensions/browser/install_prompt_data.h"
 #include "extensions/browser/install_tracker.h"
 #include "extensions/common/extension_builder.h"
+#include "extensions/test/test_extension_dir.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "tangent/browser/test/chrome_control_test.h"
 
@@ -816,6 +820,83 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_FALSE(Find(window_, @"Dismiss"));
     EXPECT_FALSE(Find(second_, @"Dismiss"));
   }
+
+  // Install a disposable, local extension. The shortcut link must open
+  // the right page in a new tab without replacing the requesting page.
+  std::unique_ptr<extensions::TestExtensionDir> extension_dir_;
+  void InstalledExtension() {
+    ASSERT_NO_FATAL_FAILURE(TestPage());
+    auto* profile = browser()->GetProfile();
+    if (!extension_dir_) {
+      extension_dir_ = std::make_unique<extensions::TestExtensionDir>();
+      extension_dir_->WriteManifest(R"({
+        "name":"Vault","version":"1","manifest_version":3,"action":{},
+        "commands":{"_execute_action":{"suggested_key":{"default":"Ctrl+Shift+9"}}}
+      })");
+      extension_ = extensions::ChromeTestExtensionLoader(profile).LoadExtension(
+          extension_dir_->UnpackedPath());
+      ASSERT_TRUE(extension_);
+    }
+    extensions::TriggerPostInstallDialog(
+        profile, extension_, SkBitmap(), base::BindLambdaForTesting([&] {
+          return view_->EffectiveActiveWebContents();
+        }));
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return Find(window_, @"Manage shortcuts") != nil; }));
+    auto live = Requests::SurfacesOf(view_->EffectiveActiveWebContents());
+    ASSERT_EQ(live.size(), 1u);
+    ASSERT_EQ(std::get<InstallFacts>(live.front().facts).phase,
+              InstallFacts::Phase::kInstalled);
+    EXPECT_FALSE(Find(second_, @"Manage shortcuts"));
+  }
+  void OpenShortcuts() {
+    auto* page = view_->EffectiveActiveWebContents();
+    int count = host_->tab_strip_model()->count();
+    ASSERT_NO_FATAL_FAILURE(Press({.label = @"Manage shortcuts",
+                                   .shot = @"shortcuts",
+                                   .feedback = Feedback::kUnderline,
+                                   .cursor = NSCursor.pointingHandCursor,
+                                   .ends_on_down = true}));
+    EXPECT_TRUE(Requests::SurfacesOf(page).empty());
+    EXPECT_EQ(host_->tab_strip_model()->count(), count + 1);
+    ASSERT_NE(view_->EffectiveActiveWebContents(), page);
+    EXPECT_EQ(view_->EffectiveActiveWebContents()->GetVisibleURL(),
+              GURL(std::string(chrome::kChromeUIExtensionsURL) +
+                   chrome::kExtensionConfigureCommandsSubPage));
+    EXPECT_FALSE(Find(second_, @"Manage shortcuts"));
+  }
+
+  void StartPlayback() {
+    ASSERT_NO_FATAL_FAILURE(TestPage());
+    ASSERT_TRUE(content::ExecJs(view_->EffectiveActiveWebContents(), R"JS(
+      document.title = "Loop";
+      window.video = document.body.appendChild(document.createElement("video"));
+      video.src = "/media/bigbuck.webm";
+      video.loop = true;
+      video.volume = 0.00001;
+      video.play().then(() => true);
+    )JS"));
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return Find(window_, @"Pause") && Find(window_, @"Mute"); }));
+  }
+  void Player(NSString* label, NSString* next, const char* expected) {
+    auto* page = view_->EffectiveActiveWebContents();
+    auto* other = other_->EffectiveActiveWebContents();
+    ASSERT_TRUE(Find(window_, label));
+    ASSERT_NO_FATAL_FAILURE(Press({.label = label,
+                                   .shot = @"player",
+                                   .hover_ms = 350,
+                                   .ends_on_down = true}));
+    EXPECT_EQ(true, content::EvalJs(page, expected));
+    EXPECT_FALSE(page->IsAudioMuted());
+    EXPECT_TRUE(Find(window_, next));
+    EXPECT_EQ(view_->EffectiveActiveWebContents(), page);
+    EXPECT_EQ(other_->EffectiveActiveWebContents(), other);
+  }
+  void Mute() { Player(@"Mute", @"Unmute", "video.muted && !video.paused"); }
+  void Unmute() { Player(@"Unmute", @"Mute", "!video.muted && !video.paused"); }
+  void Pause() { Player(@"Pause", @"Play", "video.paused && !video.muted"); }
+  void Play() { Player(@"Play", @"Pause", "!video.paused && !video.muted"); }
 
   id previous_hint_ = nil;
   NSString* file_label_ = nil;

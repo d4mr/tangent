@@ -72,6 +72,15 @@ STATE("SurfaceFacts.ExtensionInstall", InstallAccept, ExtensionPrompt, &TangentR
 STATE("InstallPhase.Installing", Installing, Continue, &TangentRareStateTest::Installing)
 STATE("InstallPhase.Failed", InstallFailed, FailInstall, &TangentRareStateTest::DismissInstall)
 
+JOURNEY(ExtensionAdded)
+STATE("InstallPhase.Installed", AddedClose, InstalledExtension, &TangentRareStateTest::DismissInstall)
+STATE("InstallPhase.Installed", AddedLink, InstalledExtension, &TangentRareStateTest::OpenShortcuts)
+
+JOURNEY(Playback)
+STATE("Media.Playing", Playing, StartPlayback, &TangentRareStateTest::Mute)
+STATE("Media.Muted", Muted, Continue, &TangentRareStateTest::Unmute, &TangentRareStateTest::Pause)
+STATE("Media.Paused", Paused, Continue, &TangentRareStateTest::Play)
+
 JOURNEY(Permission)
 STATE("PermissionKind.MidiSysex", MidiAllow, Midi, &TangentRareStateTest::Grant)
 STATE("SurfaceFacts.Permission", MidiDeny, Midi, &TangentRareStateTest::Deny)

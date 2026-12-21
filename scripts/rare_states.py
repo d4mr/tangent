@@ -116,7 +116,8 @@ def registry(text, state_source):
     families = {f"{family}.{v}" for family, path in FAMILIES.items()
                 for v in variants((UI / path).read_text(), family)}
     # Singleton states without a backing enum.
-    singletons = {"Account.Unavailable", "Hint.Favorites"}
+    singletons = {"Account.Unavailable", "Hint.Favorites",
+                  "Media.Playing", "Media.Muted", "Media.Paused"}
     same("rare states", phases | pending, set(ffi) | families | singletons)
     if phases & pending:
         raise ValueError(f"registered and pending: {sorted(phases & pending)}")
