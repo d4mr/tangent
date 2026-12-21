@@ -1179,6 +1179,8 @@ class AccountNetworkObserver final
         [self showStatus];
       else if (self.sheet == sheet && [result[@"needsCode"] boolValue])
         [sheet showCode:nil];
+      else if (self.sheet == sheet && error && [sheet retryAuthentication:error])
+        self->_status = nil;
       else
         [self showStatus];
     });

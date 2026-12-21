@@ -763,6 +763,7 @@ struct AccountSpring {
 - (void)showRemoval;
 - (void)showCode:(NSString*)preview;
 - (void)showError:(NSString*)error;
+- (BOOL)retryAuthentication:(NSString*)error;
 - (void)showMessage:(NSString*)title
              detail:(NSString*)detail
        allowSignOut:(BOOL)allow;
@@ -778,6 +779,8 @@ struct AccountSpring {
   __weak id<TangentAccountActions> _actions;
   BOOL _lab;
   BOOL _committing;
+  NSArray<NSControl*>* _accountControls;
+  NSString* _accountTitle;
   BOOL _showingStatus;
   CGFloat _y;
   NSString* _email;
@@ -843,6 +846,8 @@ struct AccountSpring {
 
 - (void)clearDraft {
   ++_page;
+  _accountControls = nil;
+  _accountTitle = nil;
   [self makeFirstResponder:nil];
   for (NSTextField* field in _fields)
     field.stringValue = @"";
@@ -922,6 +927,8 @@ struct AccountSpring {
 
 - (void)start:(NSString*)title detail:(NSString*)detail {
   ++_page;
+  _accountControls = nil;
+  _accountTitle = nil;
   [self makeFirstResponder:nil];
   for (NSTextField* field in _fields)
     field.stringValue = @"";
@@ -1187,6 +1194,15 @@ struct AccountSpring {
   return controls;
 }
 
+- (void)resumeControls:(NSArray<NSControl*>*)controls title:(NSString*)title {
+  for (NSControl* control in controls)
+    control.enabled = YES;
+  _committing = NO;
+  _closeButton.enabled = YES;
+  [_primary stopProgress];
+  _primary.title = title;
+}
+
 // Sends `request`. The page waits for the answer, and shows it if it's an
 // error. `then` gets any other.
 - (void)ask:(NSDictionary*)request then:(void (^)(NSDictionary*))then {
@@ -1205,12 +1221,7 @@ struct AccountSpring {
                 TangentAccountSheet* sheet = weak;
                 if (!sheet || sheet->_page != page)
                   return;
-                for (NSControl* control in controls)
-                  control.enabled = YES;
-                sheet->_committing = NO;
-                sheet->_closeButton.enabled = YES;
-                [sheet->_primary stopProgress];
-                sheet->_primary.title = title;
+                [sheet resumeControls:controls title:title];
                 if (!result[@"error"])
                   then(result);
                 else if (sheet->_error)
@@ -1307,20 +1318,37 @@ struct AccountSpring {
 // Only the welcome can leave authentication running. Other commits, such
 // as replacing a recovery key, retain their non-dismissible progress page.
 - (void)waitForAccount:(NSString*)title {
-  if (self.onboarding)
-    [self waitWithTitle:@"Signing in… You can close this window." committing:NO];
-  else
-    [self hold:title];
+  _accountTitle = _primary.title;
+  _accountControls = [self
+      waitWithTitle:self.onboarding ? @"Signing in… You can close this window."
+                                    : title
+         committing:!self.onboarding];
+  for (NSTextField* field in _fields)
+    field.stringValue = @"";
+}
+
+// An idle account can still have a password or verification page open.
+// Page changes and dismissal discard the saved controls.
+- (BOOL)retryAuthentication:(NSString*)error {
+  if (!_accountControls)
+    return NO;
+  [self resumeControls:_accountControls title:_accountTitle];
+  _accountControls = nil;
+  _accountTitle = nil;
+  if (_primary.action == @selector(login:))
+    _password = nil;
+  if (_primary.action == @selector(next:))
+    _code = nil;
+  [self showError:error];
+  return YES;
 }
 
 - (void)login:(id)sender {
   if (!_first.stringValue.length) {
-    if (self.onboarding)
-      [self showError:@"Enter your password to sign in."];
+    [self showError:@"Enter your password to sign in."];
     return;
   }
   _password = [_first.stringValue copy];
-  _first.stringValue = @"";
   [self waitForAccount:@"Signing in…"];
   [_actions login:_email password:_password code:nil];
 }
@@ -2479,10 +2507,8 @@ struct AccountSpring {
         [self field:@"Recovery key" placeholder:@"Recovery key" secure:YES];
     [self finish:@"Continue" action:@selector(readKey:) back:@"Cancel reset"];
   } else if (_password) {
-    NSString* password = _password;
-    [self clearDraft];
     [self waitForAccount:@"Signing in…"];
-    [_actions login:_email password:password code:code];
+    [_actions login:_email password:_password code:code];
   } else {
     [self showPassword];
   }
@@ -2514,16 +2540,14 @@ struct AccountSpring {
          }];
     return;
   }
-  if (proofs)
+  if (proofs) {
     [self hold:@"Resetting…"];
-  else
-    [self waitForAccount:@"Turning on sync…"];
-  NSString* code = _code;
-  [self clearDraft];
-  if (proofs)
+    [self clearDraft];
     [_actions recover:_email proofs:proofs password:secret];
-  else
-    [_actions enableSync:_email code:code password:secret];
+  } else {
+    [self waitForAccount:@"Turning on sync…"];
+    [_actions enableSync:_email code:_code password:secret];
+  }
 }
 
 - (void)signOut:(id)sender {

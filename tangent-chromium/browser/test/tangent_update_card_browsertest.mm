@@ -116,7 +116,7 @@ CardSparkle* sparkle;
 
 @protocol WelcomeForm <NSObject>
 - (void)showEmail;
-- (void)showError:(NSString*)message;
+- (BOOL)retryAuthentication:(NSString*)error;
 @end
 
 @interface WelcomeAccountProbe : NSObject
@@ -835,9 +835,12 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     NSWindow<WelcomeForm>* sheet =
         (NSWindow<WelcomeForm>*)welcome_.attachedSheet;
     ASSERT_EQ(probe_.attempts, 1);
-    [sheet showEmail];
-    [sheet showError:@"Check the password or code and try again."];
-    EXPECT_TRUE(Find(sheet, @"Sign in instead"));
+    NSTextField* field = [sheet valueForKey:@"first"];
+    ASSERT_TRUE([sheet retryAuthentication:@"Check the password or code and try again."]);
+    EXPECT_TRUE([sheet.title isEqual:@"Sign in"]);
+    EXPECT_TRUE([[[sheet valueForKey:@"primary"] title] isEqual:@"Sign in"]);
+    EXPECT_TRUE(field.enabled && field.currentEditor);
+    EXPECT_EQ(field.stringValue.length, 0u);
   }
 
   void CloseSync() {

@@ -396,15 +396,18 @@ static void CheckCreation(BOOL success) {
                       note:nil];
     assert([panel.defaultButtonCell.title isEqual:@"Done"]);
   } else {
-    [panel showEmail];
-    [panel showError:@"Try again."];
+    assert([panel retryAuthentication:@"Try again."]);
     NSTextField* error = [panel valueForKey:@"error"];
-    NSTextField* email = [panel valueForKey:@"first"];
     assert(!error.hidden && [error.stringValue isEqual:@"Try again."]);
-    assert(email.enabled && email.currentEditor);
+    assert(first.enabled && first.currentEditor && confirm.enabled);
+    assert([submit.title isEqual:@"Turn on sync"]);
+    assert(![panel retryAuthentication:@"Stale refusal."]);
+    assert([[panel valueForKey:@"code"] isEqual:@"012345"]);
   }
   NSButton* next = [panel valueForKey:@"primary"];
   assert(!spinner.superview && next.enabled && !Spinner(next));
+  [panel cancelOperation:nil];
+  assert(![panel valueForKey:@"code"]);
   [panel resignKeyWindow];
 }
 
@@ -570,10 +573,11 @@ static void Exercise(NSString* directory, BOOL lab) {
   assert(!field(@"first").enabled);
   assert(host.enables == 1 && !field(@"first").stringValue.length &&
          !field(@"confirm").stringValue.length);
-  assert(!panel.defaultButtonCell.enabled && ![panel valueForKey:@"code"]);
+  assert(!panel.defaultButtonCell.enabled);
   [panel cancelOperation:nil];
   assert(!panel.defaultButtonCell.enabled);
   [panel showCode:nil];
+  assert(![panel valueForKey:@"code"]);
   [panel
       showError:@"Code incorrect or expired. Try again or request a new one."];
   assert(panel.defaultButtonCell.enabled &&
@@ -1167,8 +1171,15 @@ static void Exercise(NSString* directory, BOOL lab) {
   assert(!Spinner([panel valueForKey:@"primary"]));
   field(@"first").stringValue = @"012345";
   press(@"primary");
-  assert(host.enables == 4 && ![panel valueForKey:@"password"]);
+  assert(host.enables == 4 && !field(@"first").stringValue.length);
   assert(Spinner([panel valueForKey:@"primary"]) && !field(@"first").enabled);
+  assert([panel retryAuthentication:@"Try again."]);
+  assert([panel.title isEqual:@"Check your email"]);
+  assert(field(@"first").enabled && field(@"first").currentEditor);
+  assert(![panel valueForKey:@"code"]);
+  assert([[panel valueForKey:@"password"] isEqual:@"sample password only"]);
+  [panel cancelOperation:nil];
+  assert(![panel valueForKey:@"password"]);
   [panel resignKeyWindow];
 }
 

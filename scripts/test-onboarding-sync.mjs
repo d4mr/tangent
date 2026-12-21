@@ -40,33 +40,41 @@ try {
   gate.listen(53613, "127.0.0.1");
   await once(gate, "listening");
   for (const appearance of ["Dark", "Light"]) {
-    const email = "made.up.address.for.onboarding." + appearance.toLowerCase() + "@example.test";
-    let codes = 0;
-    for (const name of ["Create", "Wrong", "Offline", "Leave", "SignIn", "Decline"]) {
-      const dir = active = root + "/" + appearance + "-" + name;
-      mkdirSync(dir);
-      const child = spawn(launch, [...args, "TangentOnboardingReadyTest.DISABLED_Sync" + name,
-        "--gtest_also_run_disabled_tests", "--tangent-sync-lab",
-        "--tangent-sync-email=" + email, "--tangent-sync-test-dir=" + dir,
-        "--tangent-sync-appearance=" + appearance], { stdio: "inherit" });
-      const done = once(child, "exit");
-      while (child.exitCode === null && !child.signalCode) {
-        if (existsSync(dir + "/mail")) {
-          const mail = await server.hook("mail", { to: email });
-          const all = mail.flatMap(m => m.text.match(/^[0-9]{6}$/gm) ?? []);
-          if (all.length > codes) {
-            codes = all.length;
-            writeFileSync(dir + "/digits", all.at(-1));
-            rmSync(dir + "/mail");
+    const retry = ["Create", "Wrong", "Offline"];
+    const journeys = process.env.TANGENT_RETRY_ONLY ? retry : [...retry, "Leave", "SignIn", "Decline"];
+    for (const source of ["", "Settings"]) {
+      const email = "made.up.address.for.onboarding." + (source + appearance).toLowerCase() + "@example.test";
+      let codes = 0;
+      for (const name of source ? retry : journeys) {
+        const dir = active = root + "/" + appearance + "-" + source + name;
+        mkdirSync(dir);
+        const child = spawn(launch, [...args, "TangentOnboardingReadyTest.DISABLED_Sync" + name,
+          ...(source ? ["--tangent-sync-settings"] : []),
+          "--gtest_also_run_disabled_tests", "--tangent-sync-lab",
+          "--tangent-sync-email=" + email, "--tangent-sync-test-dir=" + dir,
+          "--tangent-sync-appearance=" + appearance], { stdio: "inherit" });
+        const done = once(child, "exit");
+        while (child.exitCode === null && !child.signalCode) {
+          if (existsSync(dir + "/offline")) {
+            for (const socket of sockets) socket.destroy();
           }
+          if (existsSync(dir + "/mail")) {
+            const mail = await server.hook("mail", { to: email });
+            const all = mail.flatMap(m => m.text.match(/^[0-9]{6}$/gm) ?? []);
+            if (all.length > codes) {
+              codes = all.length;
+              writeFileSync(dir + "/digits", all.at(-1));
+              rmSync(dir + "/mail");
+            }
+          }
+          await pause(100);
         }
-        await pause(100);
-      }
-      for (const socket of sockets) socket.destroy();
-      rmSync(dir + "/digits", { force: true });
-      if ((await done)[0] !== 0) {
-        console.error(appearance + " " + name + " failed");
-        process.exitCode = 1;
+        for (const socket of sockets) socket.destroy();
+        rmSync(dir + "/digits", { force: true });
+        if ((await done)[0] !== 0) {
+          console.error(appearance + " " + source + name + " failed");
+          process.exitCode = 1;
+        }
       }
     }
   }

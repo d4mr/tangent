@@ -266,7 +266,22 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
     welcome.Key(ui::VKEY_RETURN);
     Frames(500);
     ASSERT_TRUE(Find(panel, @"Not now"));
-    ASSERT_TRUE(welcome.Save(@"offer"));
+    NSBitmapImageRep* offer = welcome.Save(@"offer");
+    ASSERT_TRUE(offer);
+    // Linen colors the space, never the sky. Sample the clear left margin
+    // and the white fill well away from the Sign in label and corners.
+    auto brightness = [&](NSPoint point) {
+      CGFloat scale = offer.pixelsWide / NSWidth(panel.frame);
+      NSColor* color =
+          [offer colorAtX:(point.x - NSMinX(panel.frame)) * scale
+                        y:(NSMaxY(panel.frame) - point.y) * scale];
+      return [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace].brightnessComponent;
+    };
+    NSRect sky = [panel convertRectToScreen:host.frame];
+    EXPECT_LT(brightness(NSMakePoint(NSMinX(sky) + 16, NSMidY(sky))), 0.32);
+    NSRect sign_in = [Find(panel, @"Sign in") accessibilityFrame];
+    ASSERT_FALSE(NSIsEmptyRect(sign_in));
+    EXPECT_GT(brightness(NSMakePoint(NSMinX(sign_in) + 19, NSMidY(sign_in))), 0.8);
     auto contacted = [&] {
       base::ScopedAllowBlockingForTesting allow;
       return base::PathExists(dir.AppendASCII("contacted"));
@@ -280,7 +295,8 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
     const bool create = scenario == "create";
     const bool leave = scenario == "leave";
     const bool failure = scenario == "wrong" || scenario == "offline";
-    const bool success = create || scenario == "login";
+    const bool success = !leave && !decline;
+    const bool settings = command->HasSwitch("tangent-sync-settings");
     id account_owner = nil;
     if (decline) {
       // Exercise both shortcuts with a live service. Neither exit should
@@ -302,11 +318,35 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
         ASSERT_TRUE(Find(panel, @"Not now"));
       }
     }
-    if (!decline) {
-      ASSERT_NO_FATAL_FAILURE(welcome.Click({@"Sign in", nil}));
-      NSWindow* sheet = panel.attachedSheet;
-      ASSERT_TRUE(sheet && sheet.sheetParent == panel);
+    auto finish = [&] {
+      ASSERT_TRUE(welcome.Save(@"home"));
+      ASSERT_TRUE(welcome.TabTo(@"Open a tab", nil));
+      welcome.Key(ui::VKEY_RETURN);
+      Frames(600);
+      ASSERT_TRUE(IsOnboardingCompleted(g_browser_process->local_state()));
+      EXPECT_FALSE(
+          g_browser_process->local_state()->GetBoolean(kOnboardingSkippedPref));
+      ASSERT_FALSE(host.welcomePanel);
+      EXPECT_TRUE(owner.visible);
       ASSERT_FALSE(owner.attachedSheet);
+    };
+    auto openSettings = [&] {
+      view->OnGpuiEvent(
+          R"({"type":"browser_setting_action","key":"tangent_account","value":""})");
+      Frames(500);
+    };
+    if (!decline) {
+      NSWindow* parent = settings ? owner : panel;
+      if (settings) {
+        ASSERT_NO_FATAL_FAILURE(welcome.Click({@"Not now", nil}));
+        ASSERT_NO_FATAL_FAILURE(finish());
+        openSettings();
+      } else {
+        ASSERT_NO_FATAL_FAILURE(welcome.Click({@"Sign in", @"offer-button"}));
+        ASSERT_FALSE(owner.attachedSheet);
+      }
+      NSWindow* sheet = parent.attachedSheet;
+      ASSERT_TRUE(sheet && sheet.sheetParent == parent);
       sheet.appearance = panel.appearance;
       [sheet makeKeyWindow];
       account_owner = [sheet valueForKey:@"actions"];
@@ -325,16 +365,50 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
         [board releaseGlobally];
         ASSERT_TRUE([box.stringValue isEqual:value]);
       };
+      auto offline = [&] {
+        mark("offline");
+        Frames(250);  // Allow the local gate to drop pooled connections.
+      };
+      auto online = [&] {
+        base::ScopedAllowBlockingForTesting allow;
+        ASSERT_TRUE(base::DeleteFile(dir.AppendASCII("offline")));
+      };
+      auto refused = [&](NSString* action, NSString* message, NSString* shot) {
+        ASSERT_TRUE(base::test::RunUntil([&] {
+          NSTextField* error = [sheet valueForKey:@"error"];
+          return error.stringValue.length != 0;
+        }));
+        NSTextField* error = [sheet valueForKey:@"error"];
+        NSTextField* field = [sheet valueForKey:@"first"];
+        NSButton* button = [sheet valueForKey:@"primary"];
+        ASSERT_TRUE([error.stringValue isEqual:message])
+            << base::SysNSStringToUTF8(error.stringValue);
+        ASSERT_TRUE([button.title isEqual:action]) << base::SysNSStringToUTF8(button.title);
+        EXPECT_TRUE(button.enabled && field.enabled && field.currentEditor);
+        EXPECT_TRUE([[sheet valueForKey:@"email"] isEqual:email]);
+        NSString* expected = [action isEqual:@"Create account"] ? email : @"";
+        EXPECT_TRUE([field.stringValue isEqual:expected]);
+        EXPECT_FALSE([account_owner valueForKey:@"record"][@"session"]);
+        Frames(250);
+        ASSERT_TRUE(form.Save(shot));
+      };
+      NSString* unavailable = @"The server is unavailable. Try again later.";
+      NSString* incorrect = @"Check the password or code and try again.";
       ASSERT_NO_FATAL_FAILURE(fill(@"first", email));
       ASSERT_FALSE(contacted());
       NSString* password = @"a long synthetic test passphrase";
       if (create) {
+        offline();
         ASSERT_NO_FATAL_FAILURE(form.Click({@"Create account", nil}));
+        ASSERT_NO_FATAL_FAILURE(refused(@"Create account", unavailable, @"email-error"));
+        ASSERT_NO_FATAL_FAILURE(online());
+        form.Key(ui::VKEY_RETURN);
       } else {
         ASSERT_NO_FATAL_FAILURE(
             form.Click({.label = @"Sign in instead",
                         .shot = @"existing",
-                        .cursor = NSCursor.pointingHandCursor}));
+                        .cursor = settings ? NSCursor.arrowCursor
+                                           : NSCursor.pointingHandCursor}));
         ASSERT_TRUE([sheet.title isEqual:@"Sign in"]);
         form.Key(ui::VKEY_RETURN);
         Frames(500);
@@ -345,7 +419,7 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
         if (leave)
           mark("hold");
         if (scenario == "offline")
-          mark("offline");
+          offline();
         ASSERT_NO_FATAL_FAILURE(form.Click({@"Sign in", @"submit"}));
       }
       ASSERT_TRUE(base::test::RunUntil(contacted));
@@ -353,18 +427,20 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
         ASSERT_TRUE(form.Save(@"pending"));
         ASSERT_FALSE([account_owner valueForKey:@"record"][@"session"]);
         ASSERT_NO_FATAL_FAILURE(form.Click({@"Close", nil}));
-      } else if (failure) {
-        ASSERT_TRUE(base::test::RunUntil(
-            [&] { return Find(sheet, @"Sign in instead") != nil; }));
-        NSTextField* error = [sheet valueForKey:@"error"];
-        EXPECT_TRUE([error.stringValue
-            isEqual:scenario == "wrong"
-                        ? @"Check the password or code and try again."
-                        : @"The server is unavailable. Try again later."])
-            << base::SysNSStringToUTF8(error.stringValue);
-        ASSERT_TRUE(form.Save(@"error"));
-        form.Key(ui::VKEY_ESCAPE);
       } else {
+        if (failure) {
+          bool wrong = scenario == "wrong";
+          ASSERT_NO_FATAL_FAILURE(refused(@"Sign in", wrong ? incorrect : unavailable, @"error"));
+          if (wrong) {
+            ASSERT_NO_FATAL_FAILURE(fill(@"first", @"still incorrect"));
+            form.Key(ui::VKEY_RETURN);
+            ASSERT_NO_FATAL_FAILURE(refused(@"Sign in", incorrect, @"second-error"));
+          } else {
+            ASSERT_NO_FATAL_FAILURE(online());
+          }
+          ASSERT_NO_FATAL_FAILURE(fill(@"first", password));
+          form.Key(ui::VKEY_RETURN);
+        }
         ASSERT_TRUE(base::test::RunUntil(
             [&] { return [sheet.title isEqual:@"Check your email"] == YES; }));
         mark("mail");
@@ -374,15 +450,27 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           return base::ReadFileToString(dir.AppendASCII("digits"), &digits) &&
                  digits.size() == 6;
         }));
-        ASSERT_NO_FATAL_FAILURE(
-            fill(@"first", base::SysUTF8ToNSString(digits)));
+        if (scenario == "offline") {
+          offline();
+          ASSERT_NO_FATAL_FAILURE(fill(@"first", base::SysUTF8ToNSString(digits)));
+          form.Key(ui::VKEY_RETURN);
+          ASSERT_NO_FATAL_FAILURE(refused(@"Continue", unavailable, @"code-error"));
+          ASSERT_NO_FATAL_FAILURE(online());
+        }
+        ASSERT_NO_FATAL_FAILURE(fill(@"first", base::SysUTF8ToNSString(digits)));
         form.Key(ui::VKEY_RETURN);
         Frames(450);
         if (create) {
           ASSERT_TRUE([sheet.title isEqual:@"Create a password"]);
           ASSERT_NO_FATAL_FAILURE(fill(@"first", password));
           ASSERT_NO_FATAL_FAILURE(fill(@"confirm", password));
+          offline();
           ASSERT_NO_FATAL_FAILURE(form.Click({@"Turn on sync", nil}));
+          ASSERT_NO_FATAL_FAILURE(refused(@"Turn on sync", unavailable, @"create-error"));
+          ASSERT_NO_FATAL_FAILURE(online());
+          ASSERT_NO_FATAL_FAILURE(fill(@"first", password));
+          ASSERT_NO_FATAL_FAILURE(fill(@"confirm", password));
+          form.Key(ui::VKEY_RETURN);
           ASSERT_TRUE(base::test::RunUntil([&] {
             return [sheet.title isEqual:@"Save your recovery key"] == YES;
           }));
@@ -394,16 +482,17 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
         ASSERT_TRUE([account_owner valueForKey:@"record"][@"session"]);
         form.Key(ui::VKEY_ESCAPE);
       }
-      ASSERT_TRUE(base::test::RunUntil([&] { return !panel.attachedSheet; }));
-      [panel makeKeyWindow];
+      ASSERT_TRUE(base::test::RunUntil([&] { return !parent.attachedSheet; }));
+      [parent makeKeyWindow];
       Frames(500);
     }
-    if (decline || failure) {
+    if (decline) {
       ASSERT_TRUE(Find(panel, @"Not now"));
       ASSERT_NO_FATAL_FAILURE(welcome.Click({@"Not now", nil}));
     }
-    ASSERT_TRUE(Find(panel, @"Open a tab"));
-    if (success) {
+    if (!settings)
+      ASSERT_TRUE(Find(panel, @"Open a tab"));
+    if (success && !settings) {
       ASSERT_TRUE(welcome.TabTo(@"Back", nil));
       welcome.Key(ui::VKEY_SPACE);
       Frames(500);
@@ -416,16 +505,8 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
       ASSERT_FALSE(Find(panel, @"Not now"));
       EXPECT_TRUE([account_owner valueForKey:@"record"][@"session"]);
     }
-    ASSERT_TRUE(welcome.Save(@"home"));
-    ASSERT_TRUE(welcome.TabTo(@"Open a tab", nil));
-    welcome.Key(ui::VKEY_RETURN);
-    Frames(600);
-    ASSERT_TRUE(IsOnboardingCompleted(g_browser_process->local_state()));
-    EXPECT_FALSE(
-        g_browser_process->local_state()->GetBoolean(kOnboardingSkippedPref));
-    ASSERT_FALSE(host.welcomePanel);
-    EXPECT_TRUE(owner.visible);
-    ASSERT_FALSE(owner.attachedSheet);
+    if (!settings)
+      ASSERT_NO_FATAL_FAILURE(finish());
     if (leave) {
       // The first response is withheld until the browser is usable. A new
       // device needs a code, so this abandoned login cannot commit a session.
@@ -437,9 +518,7 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           base::test::RunUntil([] { return account::CanOfferSignIn(); }));
     if (decline)
       EXPECT_FALSE(contacted());
-    view->OnGpuiEvent(
-        R"({"type":"browser_setting_action","key":"tangent_account","value":""})");
-    Frames(500);
+    openSettings();
     NSWindow* later = owner.attachedSheet;
     ASSERT_TRUE(later);
     later.appearance = panel.appearance;
