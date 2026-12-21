@@ -19,12 +19,16 @@
 #include "components/blocked_content/test/test_popup_navigation_delegate.h"
 #include "components/content_settings/browser/page_specific_content_settings.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/tabs/public/mock_tab_interface.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/unowned_user_data/unowned_user_data_host.h"
 #include "url/gurl.h"
 
 namespace tangent::surfaces {
@@ -46,7 +50,16 @@ class TangentContentChipsTest : public ChromeRenderViewHostTestHarness {
         web_contents(),
         std::make_unique<PageSpecificContentSettingsDelegate>(
             web_contents()));
-    PopupBlockerTabHelper::CreateForWebContents(web_contents());
+    tabs::TabLookupFromWebContents::CreateForWebContents(web_contents(), &tab_);
+    ON_CALL(tab_, GetUnownedUserDataHost())
+        .WillByDefault(testing::ReturnRef(user_data_host_));
+    popup_blocker_tab_helper_ =
+        std::make_unique<PopupBlockerTabHelper>(tab_, web_contents());
+  }
+
+  void TearDown() override {
+    popup_blocker_tab_helper_.reset();
+    ChromeRenderViewHostTestHarness::TearDown();
   }
 
   void Block(const char* url, TestPopupNavigationDelegate::ResultHolder* out) {
@@ -87,6 +100,9 @@ class TangentContentChipsTest : public ChromeRenderViewHostTestHarness {
                             ContentSettingsType::POPUPS);
   }
 
+  ui::UnownedUserDataHost user_data_host_;
+  testing::NiceMock<tabs::MockTabInterface> tab_;
+  std::unique_ptr<PopupBlockerTabHelper> popup_blocker_tab_helper_;
   TestPopupNavigationDelegate::ResultHolder first_;
   TestPopupNavigationDelegate::ResultHolder second_;
 };
