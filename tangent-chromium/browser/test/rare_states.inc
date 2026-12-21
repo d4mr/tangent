@@ -54,3 +54,33 @@ STATE("idle", File, Continue, &TangentRareStateTest::NoCard)
 STATE("installed", UpdateOnly, Neither, &TangentRareStateTest::Acknowledge)
 STATE("idle", Empty, Continue, &TangentRareStateTest::NoCard)
 
+JOURNEY(Account)
+STATE("Account.Unavailable", AccountDone, AccountUnavailable, &TangentRareStateTest::AccountDone)
+STATE("Account.Unavailable", AccountClose, AccountUnavailable, &TangentRareStateTest::AccountClose)
+
+JOURNEY(FavoritesHint)
+STATE("Hint.Favorites", Favorites, Hint, &TangentRareStateTest::HideHint)
+
+JOURNEY(Downloads)
+STATE("DownloadState.InProgress", DownloadingFile, InProgress, &TangentRareStateTest::OpenDownloads)
+STATE("DownloadState.Paused", PausedFile, Paused, &TangentRareStateTest::OpenDownloads)
+STATE("DownloadState.Held", HeldFile, Held, &TangentRareStateTest::OpenDownloads)
+
+JOURNEY(Extension)
+STATE("InstallPhase.Prompt", InstallPrompt, ExtensionPrompt, &TangentRareStateTest::CancelInstall)
+STATE("SurfaceFacts.ExtensionInstall", InstallAccept, ExtensionPrompt, &TangentRareStateTest::AcceptInstall)
+STATE("InstallPhase.Installing", Installing, Continue, &TangentRareStateTest::Installing)
+STATE("InstallPhase.Failed", InstallFailed, FailInstall, &TangentRareStateTest::DismissInstall)
+
+JOURNEY(Permission)
+STATE("PermissionKind.MidiSysex", MidiAllow, Midi, &TangentRareStateTest::Grant)
+STATE("SurfaceFacts.Permission", MidiDeny, Midi, &TangentRareStateTest::Deny)
+STATE("SurfaceFacts.Permission", MidiCancel, Midi, &TangentRareStateTest::Cancel)
+STATE("PermissionKind.Geolocation", LocationOnce, Location, &TangentRareStateTest::Once)
+
+JOURNEY(CrashReload)
+STATE("SurfaceFacts.SadTab", CrashReload, Crash, &TangentRareStateTest::Reload)
+
+JOURNEY(CrashHelp)
+STATE("SurfaceFacts.SadTab", CrashHelp, Crash, &TangentRareStateTest::Help)
+

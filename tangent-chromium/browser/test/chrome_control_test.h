@@ -31,11 +31,14 @@ struct Target {
   // An independently animating sibling may abut the target. Exclude
   // only its measured frame, and only outside the expected paint.
   NSRect moving_sibling = NSZeroRect;
+  // Some prompt answers remove the whole card on primary down.
+  bool ends_on_down = false;
 };
 
 class ChromeControl {
  public:
   ChromeControl(TangentBrowserView* view, NSString* prefix);
+  ChromeControl(NSWindow* sheet, NSString* prefix);
   void Click(Target target);
   void Move(NSPoint screen, int settle_ms = 200);
   void Key(ui::KeyboardCode code);
@@ -43,6 +46,7 @@ class ChromeControl {
   NSBitmapImageRep* Save(NSString* state);
 
  private:
+  void ClickSheetButton(Target target);
   void Write(NSBitmapImageRep* rep, NSString* state);
 
   NSWindow* window_;

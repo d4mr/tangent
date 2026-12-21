@@ -212,6 +212,62 @@ ChromeControl::ChromeControl(TangentBrowserView* view, NSString* prefix)
       prefix_(prefix),
       view_(view) {}
 
+ChromeControl::ChromeControl(NSWindow* sheet, NSString* prefix)
+    : window_(sheet), prefix_(prefix), view_(nullptr) {}
+
+// NSButton enters AppKit's nested tracking loop on down. Queue the up
+// there, after taking the held sample. Posting it from the outer loop
+// would deadlock. Do not use performClick or change system input settings.
+void ChromeControl::ClickSheetButton(Target target) {
+  NSButton* button = Find(window_, target.label);
+  ASSERT_TRUE([button isKindOfClass:NSButton.class]);
+  ASSERT_TRUE(button.enabled);
+  NSRect frame = window_.frame;
+  NSRect rect = button.accessibilityFrame;
+  NSPoint point =
+      [window_ convertPointFromScreen:NSMakePoint(NSMidX(rect), NSMidY(rect))];
+  ASSERT_EQ(Hit(window_, point), button);
+  target.guard = NSInsetRect(rect, -4, -4);
+  target.paint = [window_
+      convertRectToScreen:[button convertRect:button.focusRingMaskBounds
+                                       toView:nil]];
+  auto* rest = Save(nil);
+  NSEvent* enter =
+      [NSEvent enterExitEventWithType:NSEventTypeMouseEntered
+                             location:point
+                        modifierFlags:0
+                            timestamp:NSProcessInfo.processInfo.systemUptime
+                         windowNumber:window_.windowNumber
+                              context:nil
+                          eventNumber:0
+                       trackingNumber:0
+                             userData:nullptr];
+  [button mouseEntered:enter];
+  [window_ cursorUpdate:Mouse(window_, point, NSEventTypeMouseMoved)];
+  Frames(300);
+  EXPECT_TRUE([NSCursor.currentCursor isEqual:target.cursor]);
+  auto* hover = Save(nil);
+  __block NSBitmapImageRep* held = nil;
+  NSEvent* up = Mouse(window_, point, NSEventTypeLeftMouseUp);
+  NSTimer* release = [NSTimer timerWithTimeInterval:0.20
+                                            repeats:NO
+                                              block:^(NSTimer*) {
+                                                held = Save(nil);
+                                                [NSApp postEvent:up
+                                                         atStart:YES];
+                                              }];
+  [NSRunLoop.currentRunLoop addTimer:release
+                             forMode:NSEventTrackingRunLoopMode];
+  [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
+  [release invalidate];
+  if (!held)
+    [NSApp sendEvent:up];
+  Frames(350);
+  ASSERT_TRUE(held);
+  CheckPaint(rest, hover, frame, target, false);
+  CheckPaint(hover, held, frame, target, true);
+}
+
 void ChromeControl::Move(NSPoint screen, int settle_ms) {
   NSPoint point = [window_ convertPointFromScreen:screen];
   // A tracking area continues receiving moves over draggable background
@@ -255,6 +311,10 @@ void ChromeControl::Write(NSBitmapImageRep* rep, NSString* state) {
 
 void ChromeControl::Click(Target target) {
   SCOPED_TRACE(base::SysNSStringToUTF8(target.label));
+  if (!view_) {
+    ClickSheetButton(target);
+    return;
+  }
   id control = Find(window_, target.label);
   ASSERT_TRUE(control);
   EXPECT_EQ(bool([control isAccessibilityEnabled]),
@@ -288,16 +348,52 @@ void ChromeControl::Click(Target target) {
   [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
   Frames();
   auto* held = Save(nil);
-  stable();
+  if (target.ends_on_down) {
+    EXPECT_FALSE(Find(window_, target.label));
+  } else {
+    stable();
+  }
   [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseUp)];
   Frames(350);
   Write(rest, [target.shot stringByAppendingString:@"-rest"]);
   Write(hover, [target.shot stringByAppendingString:@"-hover"]);
   Write(held, [target.shot stringByAppendingString:@"-pressed"]);
   CheckPaint(rest, hover, window_.frame, target, false);
+  if (target.ends_on_down) {
+    // The old control must actually have left the screen. Do not
+    // interpret removal of the rest of the card as a hover spill.
+    target.feedback = Feedback::kFill;
+    target.guard = target.paint;
+  }
   CheckPaint(hover, held, window_.frame, target, true);
 }
 void ChromeControl::Key(ui::KeyboardCode code) {
+  if (!view_) {
+    NSString* key = code == ui::VKEY_TAB      ? @"\t"
+                    : code == ui::VKEY_ESCAPE ? @"\x1b"
+                    : code == ui::VKEY_RETURN ? @"\r"
+                                              : @" ";
+    unsigned short keycode = code == ui::VKEY_TAB      ? 48
+                             : code == ui::VKEY_ESCAPE ? 53
+                             : code == ui::VKEY_RETURN ? 36
+                                                       : 49;
+    for (auto type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+      [window_
+          sendEvent:[NSEvent keyEventWithType:type
+                                           location:NSZeroPoint
+                                      modifierFlags:0
+                                          timestamp:NSProcessInfo.processInfo
+                                                        .systemUptime
+                                       windowNumber:window_.windowNumber
+                                            context:nil
+                                         characters:key
+                        charactersIgnoringModifiers:key
+                                          isARepeat:NO
+                                            keyCode:keycode]];
+    }
+    Frames(100);
+    return;
+  }
   for (auto type : {ui::EventType::kKeyPressed, ui::EventType::kKeyReleased}) {
     ui::KeyEvent key(type, code, ui::EF_NONE, base::TimeTicks::Now());
     std::ignore = view_->GetWidget()->GetInputMethod()->DispatchKeyEvent(&key);
@@ -318,6 +414,14 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
   id initial = Find(window_, label);
   if (!initial || ![initial isAccessibilityEnabled])
     return false;
+  if (!view_) {
+    for (int i = 0; i < 8; ++i) {
+      Key(ui::VKEY_TAB);
+      if (window_.firstResponder == initial)
+        return true;
+    }
+    return false;
+  }
   bool already_focused = [initial isAccessibilityFocused];
   auto* before = Save(nil);
   view_->GetFocusManager()->SetKeyboardAccessible(true);

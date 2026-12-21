@@ -3,6 +3,18 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "chrome/browser/extensions/extension_install_prompt.h"
+#include "chrome/browser/extensions/extension_install_prompt_show_params.h"
+#include "chrome/browser/extensions/install_tracker_factory.h"
+#include "chrome/common/url_constants.h"
+#include "components/permissions/permission_request_manager.h"
+#include "components/permissions/request_type.h"
+#include "components/permissions/test/mock_permission_request.h"
+#include "extensions/browser/active_install_data.h"
+#include "extensions/browser/install_prompt_data.h"
+#include "extensions/browser/install_tracker.h"
+#include "extensions/common/extension_builder.h"
+#include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "tangent/browser/test/chrome_control_test.h"
 
 #include "tangent/browser/ui/views/tangent_keyboard_panes.h"
@@ -87,6 +99,7 @@ CardSparkle* sparkle;
 
 namespace tangent::presentation_test {
 namespace {
+NSString* const kHint = @"TangentFavoritesHintDismissed";
 NSString* const kDismiss = @"Dismiss update notice";
 NSString* const kNotes = @"Tangent updated. Release notes";
 NSString* const kStaged = @"TangentStagedUpdateNotice";
@@ -118,6 +131,11 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
                              public testing::WithParamInterface<Scenario> {
  protected:
   void SetUpOnMainThread() override {
+    if (GetParam().name == "FavoritesHint") {
+      // Browser tests have their own application defaults domain.
+      previous_hint_ = [NSUserDefaults.standardUserDefaults objectForKey:kHint];
+      [NSUserDefaults.standardUserDefaults setBool:NO forKey:kHint];
+    }
     TangentWorkspacePresentationTest::SetUpOnMainThread();
     host_resolver()->AddRule("*", "127.0.0.1");
     const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
@@ -151,6 +169,15 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     // the test window. It does not deliver AppKit's normal blur sequence.
     if (view_->GetFocusManager()->GetFocusedView() == view_->chrome_pane()) {
       EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FOCUS_NEXT_PANE));
+    }
+    if (window_.attachedSheet)
+      [window_.attachedSheet cancelOperation:nil];
+    if (GetParam().name == "FavoritesHint") {
+      if (previous_hint_)
+        [NSUserDefaults.standardUserDefaults setObject:previous_hint_
+                                                forKey:kHint];
+      else
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:kHint];
     }
     updater::SetUpdaterForTesting(Nil, nil, nil);
     sparkle = nil;
@@ -411,7 +438,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
   void Interrupt() {
     ASSERT_EQ(notice_.phase, "checking");
-    for (NSString* status in @[@"Checking", @"Downloading", @"Preparing"]) {
+    for (NSString* status in @[ @"Checking", @"Downloading", @"Preparing" ]) {
       if ([status isEqual:@"Downloading"])
         BeginDownload();
       if ([status isEqual:@"Preparing"]) {
@@ -518,14 +545,285 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   void Media() { Footer(true, false); }
   void Neither() { Footer(false, false); }
 
-  using Step = void (TangentRareStateTest::*)();
-  void State(const char* phase,
-             NSString* name,
-             Step setup,
-             std::initializer_list<Step> actions) {
-    SCOPED_TRACE(base::SysNSStringToUTF8(name));
-    ASSERT_NO_FATAL_FAILURE((this->*setup)());
-    Frames(350);
+  void AccountUnavailable() {
+    ASSERT_FALSE(window_.attachedSheet);
+    view_->OnGpuiEvent(
+        R"({"type":"browser_setting_action","key":"tangent_account","value":""})");
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return window_.attachedSheet != nil; }));
+    NSWindow* sheet = window_.attachedSheet;
+    ASSERT_TRUE(
+        [sheet isKindOfClass:NSClassFromString(@"TangentAccountSheet")]);
+    ASSERT_EQ(sheet.sheetParent, window_);
+    ASSERT_FALSE(second_.attachedSheet);
+    sheet.appearance = [NSAppearance
+        appearanceNamed:GetParam().light ? NSAppearanceNameAqua
+                                         : NSAppearanceNameDarkAqua];
+    Frames(400);
+    ASSERT_TRUE(Find(sheet, @"Done"));
+    ASSERT_TRUE(Find(sheet, @"Close"));
+  }
+
+  void EndAccount(NSString* label) {
+    ASSERT_TRUE(window_.attachedSheet);
+    ChromeControl sheet(window_.attachedSheet, nil);
+    if (!label) {
+      sheet.Key(ui::VKEY_ESCAPE);
+    } else if (keyboard_) {
+      ASSERT_TRUE(sheet.TabTo(label, nil));
+      sheet.Key(ui::VKEY_SPACE);
+    } else {
+      sheet.Click({label, nil});
+    }
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return window_.attachedSheet == nil; }));
+    Frames();
+    EXPECT_FALSE(window_.attachedSheet);
+    EXPECT_FALSE(second_.attachedSheet);
+  }
+  void AccountDone() { EndAccount(@"Done"); }
+  void AccountClose() {
+    EndAccount(@"Close");
+    if (keyboard_) {
+      ASSERT_NO_FATAL_FAILURE(AccountUnavailable());
+      EndAccount(nil);
+    }
+  }
+
+  void Hint() {
+    ASSERT_TRUE(Find(window_, @"Dismiss Favorites hint"));
+    ASSERT_TRUE(Find(second_, @"Dismiss Favorites hint"));
+  }
+
+  void HideHint() {
+    int count = host_->tab_strip_model()->count();
+    Press({@"Dismiss Favorites hint", @"hide-hint"});
+    EXPECT_TRUE([NSUserDefaults.standardUserDefaults boolForKey:kHint]);
+    EXPECT_FALSE(Find(window_, @"Dismiss Favorites hint"));
+    EXPECT_FALSE(Find(second_, @"Dismiss Favorites hint"));
+    EXPECT_EQ(host_->tab_strip_model()->count(), count);
+  }
+
+  // The transfer chip only opens the library. A projected row is enough
+  // here. No file commands are sent to the profile's real download manager.
+  void FileStatus(GpuiDownloadState state, NSString* detail) {
+    file_label_ = [@"File.pdf · " stringByAppendingString:detail];
+    GpuiDownloadRowInfo file{.filename = "File.pdf",
+                             .id = 1,
+                             .received_bytes = 50,
+                             .total_bytes = 100,
+                             .state = state};
+    SetActiveDownloadsGpuiMac(view_->gpui_handle(), {file});
+    Frames();
+    ASSERT_TRUE(Find(window_, file_label_));
+    EXPECT_FALSE(Find(second_, file_label_));
+  }
+  void InProgress() {
+    FileStatus(GpuiDownloadState::kInProgress, @"Downloading · 50%");
+  }
+  void Paused() {
+    FileStatus(GpuiDownloadState::kPaused, @"Paused · 50 B of 100 B");
+  }
+  void Held() { FileStatus(GpuiDownloadState::kHeld, @"Waiting for approval"); }
+  void OpenDownloads() {
+    ASSERT_FALSE(Find(window_, @"Filter downloads"));
+    ASSERT_NO_FATAL_FAILURE(Press({file_label_, @"open-downloads"}));
+    EXPECT_TRUE(Find(window_, @"Filter downloads"));
+    EXPECT_FALSE(Find(second_, @"Filter downloads"));
+    EXPECT_FALSE(Find(window_, file_label_));
+    Controls().Key(ui::VKEY_ESCAPE);
+    Frames(400);
+    EXPECT_FALSE(Find(window_, @"Filter downloads"));
+    EXPECT_FALSE(Find(second_, @"Filter downloads"));
+    SetActiveDownloadsGpuiMac(view_->gpui_handle(), {});
+    Frames();
+  }
+
+  using Requests = surfaces::TangentTabSurfaces;
+  using Request = permissions::MockPermissionRequest;
+  void TestPage() {
+    if (!embedded_test_server()->Started())
+      ASSERT_TRUE(embedded_test_server()->Start());
+    [window_ makeKeyWindow];
+    Frames();
+    ASSERT_TRUE(window_.isKeyWindow);
+    content::WebContents* page = view_->EffectiveActiveWebContents();
+    ASSERT_TRUE(page);
+    ASSERT_TRUE(content::NavigateToURL(
+        page, embedded_test_server()->GetURL("/empty.html")));
+    ASSERT_TRUE(Requests::SurfacesOf(page).empty());
+  }
+
+  void Ask(permissions::RequestType type) {
+    ASSERT_NO_FATAL_FAILURE(TestPage());
+    auto* page = view_->EffectiveActiveWebContents();
+    request_ = std::make_unique<Request::MockPermissionRequestState>();
+    auto* manager =
+        permissions::PermissionRequestManager::FromWebContents(page);
+    ASSERT_TRUE(manager);
+    manager->AddRequest(
+        page->GetPrimaryMainFrame(),
+        std::make_unique<Request>(embedded_test_server()->GetURL("/"), type,
+                                  request_->GetWeakPtr()));
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return Find(window_, @"Don't allow") != nil; }));
+    Frames(550);
+    ASSERT_FALSE(request_->finished);
+    ASSERT_TRUE(Find(window_, @"Allow"));
+    ASSERT_TRUE(Find(window_, @"Dismiss"));
+    EXPECT_EQ(Find(window_, @"Allow this time") != nil,
+              type == permissions::RequestType::kGeolocation);
+    EXPECT_FALSE(Find(second_, @"Don't allow"));
+  }
+  void Midi() { Ask(permissions::RequestType::kMidiSysex); }
+  void Location() { Ask(permissions::RequestType::kGeolocation); }
+  void Decide(NSString* label, bool granted, bool cancelled) {
+    ASSERT_NO_FATAL_FAILURE(
+        Press({.label = label,
+               .shot = @"permission",
+               .feedback = cancelled ? Feedback::kCircle : Feedback::kFill,
+               .ends_on_down = true}));
+    EXPECT_TRUE(request_->finished);
+    EXPECT_EQ(request_->granted, granted);
+    EXPECT_EQ(request_->cancelled, cancelled);
+    EXPECT_TRUE(
+        Requests::SurfacesOf(view_->EffectiveActiveWebContents()).empty());
+    EXPECT_FALSE(Find(window_, @"Don't allow"));
+    EXPECT_FALSE(Find(second_, @"Don't allow"));
+  }
+  void Grant() { Decide(@"Allow", true, false); }
+  void Deny() { Decide(@"Don't allow", false, false); }
+  void Cancel() { Decide(@"Dismiss", false, true); }
+  void Once() { Decide(@"Allow this time", true, false); }
+
+  void Crash() {
+    ASSERT_NO_FATAL_FAILURE(TestPage());
+    auto* page = view_->EffectiveActiveWebContents();
+    content::CrashTab(page);
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return !Requests::SurfacesOf(page).empty(); }));
+    auto live = Requests::SurfacesOf(page);
+    ASSERT_EQ(live.size(), 1u);
+    auto* facts = std::get_if<surfaces::SadTabFacts>(&live.front().facts);
+    ASSERT_TRUE(facts);
+    crash_button_ = base::SysUTF8ToNSString(facts->button_label);
+    crash_help_ = base::SysUTF8ToNSString(facts->link_text);
+    Frames(600);
+    ASSERT_TRUE(Find(window_, crash_button_));
+    ASSERT_TRUE(Find(window_, crash_help_));
+    EXPECT_FALSE(Find(second_, crash_help_));
+    ASSERT_FALSE(facts->error_code.empty());
+    EXPECT_FALSE(Find(window_, base::SysUTF8ToNSString(facts->error_code)));
+  }
+  void Reload() {
+    auto* page = view_->EffectiveActiveWebContents();
+    ASSERT_NO_FATAL_FAILURE(Press(
+        {.label = crash_button_, .shot = @"reload", .ends_on_down = true}));
+    ASSERT_TRUE(content::WaitForLoadStop(page));
+    EXPECT_EQ(page, view_->EffectiveActiveWebContents());
+    EXPECT_FALSE(page->IsCrashed());
+    EXPECT_TRUE(Requests::SurfacesOf(page).empty());
+    EXPECT_FALSE(Find(window_, crash_help_));
+  }
+  void Help() {
+    auto* page = view_->EffectiveActiveWebContents();
+    ASSERT_NO_FATAL_FAILURE(
+        Press({.label = crash_help_, .shot = @"help", .ends_on_down = true}));
+    EXPECT_EQ(page, view_->EffectiveActiveWebContents());
+    EXPECT_EQ(page->GetVisibleURL(), GURL(chrome::kCrashReasonURL));
+    EXPECT_TRUE(Requests::SurfacesOf(page).empty());
+    EXPECT_FALSE(Find(window_, crash_help_));
+  }
+
+  using InstallFacts = surfaces::ExtensionInstallFacts;
+  using InstallReply =
+      base::test::TestFuture<ExtensionInstallPrompt::DoneCallbackPayload>;
+  std::unique_ptr<InstallReply> reply_;
+  scoped_refptr<const extensions::Extension> extension_;
+  NSString* accept_ = nil;
+  NSString* reject_ = nil;
+  extensions::InstallTracker* Tracker() {
+    return extensions::InstallTrackerFactory::GetForBrowserContext(
+        browser()->GetProfile());
+  }
+  void ExtensionPrompt() {
+    ASSERT_NO_FATAL_FAILURE(TestPage());
+    extension_ = extensions::ExtensionBuilder("Vault").Build();
+    auto prompt = std::make_unique<extensions::InstallPromptData>(
+        extensions::InstallPromptData::INSTALL_PROMPT);
+    prompt->set_extension(extension_.get());
+    auto* page = view_->EffectiveActiveWebContents();
+    reply_ = std::make_unique<InstallReply>();
+    ExtensionInstallPrompt::GetDefaultShowDialogCallback().Run(
+        std::make_unique<ExtensionInstallPromptShowParams>(page),
+        reply_->GetCallback(), std::move(prompt));
+    auto live = Requests::SurfacesOf(page);
+    ASSERT_EQ(live.size(), 1u);
+    auto* facts = std::get_if<InstallFacts>(&live.front().facts);
+    ASSERT_TRUE(facts);
+    ASSERT_EQ(facts->phase, InstallFacts::Phase::kPrompt);
+    accept_ = base::SysUTF8ToNSString(facts->accept_label);
+    reject_ = base::SysUTF8ToNSString(facts->abort_label);
+    Frames(650);
+    ASSERT_TRUE(Find(window_, accept_));
+    ASSERT_TRUE(Find(window_, reject_));
+    EXPECT_FALSE(Find(second_, accept_));
+    ASSERT_FALSE(reply_->IsReady());
+  }
+  void AcceptInstall() {
+    Tracker()->AddActiveInstall(
+        extensions::ActiveInstallData(extension_->id()));
+    ASSERT_NO_FATAL_FAILURE(Press({accept_, @"install"}));
+    ASSERT_TRUE(reply_->IsReady());
+    auto result = reply_->Get().result;
+    EXPECT_TRUE(
+        result == ExtensionInstallPrompt::Result::ACCEPTED ||
+        result ==
+            ExtensionInstallPrompt::Result::ACCEPTED_WITH_WITHHELD_PERMISSIONS);
+    EXPECT_FALSE(Find(window_, accept_));
+  }
+  void CancelInstall() {
+    ASSERT_NO_FATAL_FAILURE(Press({reject_, @"cancel-install"}));
+    ASSERT_TRUE(reply_->IsReady());
+    EXPECT_EQ(reply_->Get().result,
+              ExtensionInstallPrompt::Result::USER_CANCELED);
+    EXPECT_TRUE(
+        Requests::SurfacesOf(view_->EffectiveActiveWebContents()).empty());
+    EXPECT_FALSE(Find(window_, accept_));
+  }
+  void Installing() {
+    auto live = Requests::SurfacesOf(view_->EffectiveActiveWebContents());
+    ASSERT_EQ(live.size(), 1u);
+    EXPECT_EQ(std::get<InstallFacts>(live.front().facts).phase,
+              InstallFacts::Phase::kInstalling);
+    EXPECT_TRUE(Find(window_, @"Dismiss"));
+  }
+  void FailInstall() {
+    Tracker()->OnInstallFailure(extension_->id());
+    auto live = Requests::SurfacesOf(view_->EffectiveActiveWebContents());
+    ASSERT_EQ(live.size(), 1u);
+    EXPECT_EQ(std::get<InstallFacts>(live.front().facts).phase,
+              InstallFacts::Phase::kFailed);
+    Frames(600);
+  }
+  void DismissInstall() {
+    ASSERT_NO_FATAL_FAILURE(Press({.label = @"Dismiss",
+                                   .shot = @"dismiss-install",
+                                   .feedback = Feedback::kCircle,
+                                   .ends_on_down = true}));
+    EXPECT_TRUE(
+        Requests::SurfacesOf(view_->EffectiveActiveWebContents()).empty());
+    EXPECT_FALSE(Find(window_, @"Dismiss"));
+    EXPECT_FALSE(Find(second_, @"Dismiss"));
+  }
+
+  id previous_hint_ = nil;
+  NSString* file_label_ = nil;
+  NSString* crash_button_ = nil;
+  NSString* crash_help_ = nil;
+  std::unique_ptr<Request::MockPermissionRequestState> request_;
+
+  void CheckUpdate(const char* phase, NSString* name) {
     EXPECT_EQ(notice_.phase, phase);
     if (std::string_view(phase) != "idle" &&
         std::string_view(phase) != "checking" &&
@@ -555,12 +853,27 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
       if (!media_ && !file_ && !notice_.sidebar_visible)
         CheckBoth(other_, true);
     }
+  }
+  using Step = void (TangentRareStateTest::*)();
+  void State(const char* phase,
+             NSString* name,
+             Step setup,
+             std::initializer_list<Step> actions) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(name));
+    ASSERT_NO_FATAL_FAILURE((this->*setup)());
+    Frames(350);
+    if (std::string_view(phase).find('.') == std::string_view::npos)
+      ASSERT_NO_FATAL_FAILURE(CheckUpdate(phase, name));
     if (!keyboard_) {
       NSString* dir =
           NSProcessInfo.processInfo.environment[@"TANGENT_RARE_CAPTURE"];
       NSString* prefix = [dir
           stringByAppendingPathComponent:GetParam().light ? @"Light" : @"Dark"];
-      ASSERT_TRUE(ChromeControl(view_, prefix).Save(name));
+      if (window_.attachedSheet) {
+        ASSERT_TRUE(ChromeControl(window_.attachedSheet, prefix).Save(name));
+      } else {
+        ASSERT_TRUE(ChromeControl(view_, prefix).Save(name));
+      }
     }
     for (Step action : actions) {
       ASSERT_NO_FATAL_FAILURE((this->*action)());
