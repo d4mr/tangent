@@ -34,6 +34,9 @@ struct BundledExtensionManifestEntry {
   base::FilePath extension_dir;
 };
 
+// Called from Chromium's pre-profile factory list. Bridges remain lazy.
+void EnsureUBlockBridgeFactoryBuilt();
+
 // Registers per-profile preferences owned by Tangent's bundled extensions.
 void RegisterBundledExtensionProfilePrefs(
     user_prefs::PrefRegistrySyncable* registry);

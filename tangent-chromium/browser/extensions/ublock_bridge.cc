@@ -117,6 +117,10 @@ class UBlockBridgeFactory : public ProfileKeyedServiceFactory {
 
 }  // namespace
 
+void EnsureUBlockBridgeFactoryBuilt() {
+  UBlockBridgeFactory::GetInstance();
+}
+
 UBlockFilterList::UBlockFilterList() = default;
 UBlockFilterList::UBlockFilterList(const UBlockFilterList&) = default;
 UBlockFilterList& UBlockFilterList::operator=(const UBlockFilterList&) =

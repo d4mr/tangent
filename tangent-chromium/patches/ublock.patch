@@ -210,6 +210,27 @@ index 161b6b5..5dc6e9e 100644
    ManagedInstallationMode mode = settings_->GetInstallationMode(extension);
    // Disallow removing of recommended extension, to avoid re-install it
    // again while policy is reload. But disabling of recommended extension is
+diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
+--- a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
++++ b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
+@@ -526,6 +526,7 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "chrome/browser/browser_actuator/profile_registry/profile_registry_service_factory.h"
++#include "tangent/browser/extensions/bundled_extensions.h"
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -715,6 +716,9 @@
+   chromeos_extensions::EnsureBrowserContextKeyedServiceFactoriesBuilt();
+ #endif
+   extensions::EnsureBrowserContextKeyedServiceFactoriesBuilt();
++#if BUILDFLAG(IS_MAC)
++  tangent::EnsureUBlockBridgeFactoryBuilt();
++#endif
+ #elif BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
+   chrome_extensions::EnsureBrowserContextKeyedServiceFactoriesBuilt();
+   // EnsureBrowserContextKeyedServiceFactoriesBuilt() is invoked before the
 diff --git a/extensions/browser/api/dns/dns_api.cc b/extensions/browser/api/dns/dns_api.cc
 index 6ef96f3..76cc811 100644
 --- a/extensions/browser/api/dns/dns_api.cc
