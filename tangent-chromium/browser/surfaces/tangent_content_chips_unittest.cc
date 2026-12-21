@@ -101,7 +101,7 @@ class TangentContentChipsTest : public ChromeRenderViewHostTestHarness {
   }
 
   ui::UnownedUserDataHost user_data_host_;
-  testing::NiceMock<tabs::MockTabInterface> tab_;
+  tabs::MockTabInterface tab_;
   std::unique_ptr<PopupBlockerTabHelper> popup_blocker_tab_helper_;
   TestPopupNavigationDelegate::ResultHolder first_;
   TestPopupNavigationDelegate::ResultHolder second_;
