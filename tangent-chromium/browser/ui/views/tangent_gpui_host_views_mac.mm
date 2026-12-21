@@ -45,6 +45,7 @@
 #include "tangent_gpui.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/cursor/cursor.h"
+#include "ui/base/cursor/mojom/cursor_type.mojom.h"
 #import "ui/base/accelerators/platform_accelerator_cocoa.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
@@ -579,16 +580,18 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
     NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
     if (self.window && self.tangentHandle && !self.trackingContextMenu &&
         [self tangentHitsInputClaim:local]) {
-      // An in-page card receives tracking moves here, over a native page
-      // host that bypasses RootView's cursor query. Ask the same browser
-      // view for the cursor, without dispatching the move a second time.
+      // Native page hosts bypass RootView's cursor query. Consult the
+      // same laid-out Secant hit as TangentBrowserView::GetCursor. Only
+      // publish inside the claimed card, never over the page beneath it.
       auto* widget = views::Widget::GetWidgetForNativeWindow(
           gfx::NativeWindow(self.window));
-      if (widget && widget->GetContentsView()) {
-        gfx::PointF point(local.x, NSHeight(self.bounds) - local.y);
-        ui::MouseEvent move(ui::EventType::kMouseMoved, point, point,
-                            base::TimeTicks::Now(), 0, 0);
-        widget->SetCursor(widget->GetContentsView()->GetCursor(move));
+      if (widget) {
+        gfx::Point point(std::floor(local.x),
+                         std::floor(NSHeight(self.bounds) - local.y));
+        bool link = tangent::PointsAtControlGpuiMac(
+            reinterpret_cast<uintptr_t>(self.tangentHandle), point);
+        widget->SetCursor(ui::Cursor(link ? ui::mojom::CursorType::kHand
+                                          : ui::mojom::CursorType::kPointer));
       }
     } else {
       [self tangentShowCursor:[self tangentDividerCursorAt:local]];

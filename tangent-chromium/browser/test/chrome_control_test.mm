@@ -16,6 +16,7 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_keyboard_panes.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/ime/input_method.h"
@@ -359,7 +360,14 @@ void ChromeControl::Click(Target target) {
   Move(NSMakePoint(screen.x - NSWidth(target.paint) / 4, screen.y), 32);
   Move(screen, target.hover_ms - 32);
   EXPECT_TRUE([NSCursor.currentCursor isEqual:target.cursor])
-      << base::SysNSStringToUTF8(NSCursor.currentCursor.description);
+      << base::SysNSStringToUTF8(NSCursor.currentCursor.description) << " hit "
+      << base::SysNSStringToUTF8(NSStringFromClass(hit.class))
+      << ", Secant link "
+      << PointsAtControlGpuiMac(
+             view_->gpui_handle(),
+             gfx::Point(
+                 std::floor(point.x),
+                 std::floor(NSHeight(window_.contentView.bounds) - point.y)));
   auto* hover = Save(nil);
   auto stable = [&] {
     id current = Locate(target.label);
