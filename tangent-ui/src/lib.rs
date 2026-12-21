@@ -1604,6 +1604,7 @@ pub extern "C" fn tangent_gpui_init() -> i32 {
                 env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
                     .try_init();
             log::info!("tangent-ui initialized");
+            frame::prewarm_secant();
             0
         },
     )

@@ -34,28 +34,131 @@ pub(crate) fn frame_fill(frame: &crate::theme::FramePaint) -> secant::prelude::F
         .into()
 }
 
-thread_local! {
-    /// One device for every Secant surface in the process.
-    static CONTEXT: std::cell::RefCell<Option<GpuContext>> = const { std::cell::RefCell::new(None) };
+enum ContextSlot<T> {
+    Empty,
+    Initializing,
+    Ready(T),
 }
+
+/// Process-global single-gateway slot for the shared GPU context.
+///
+/// Explicit state machine (`Empty -> Initializing -> Ready`, with `Err`/panic
+/// rollback to `Empty`): concurrent callers join the in-flight initialization
+/// instead of creating a second device or second init path.
+struct ContextCell<T> {
+    slot: std::sync::Mutex<ContextSlot<T>>,
+    ready: std::sync::Condvar,
+}
+
+impl<T> ContextCell<T> {
+    const fn new() -> Self {
+        Self {
+            slot: std::sync::Mutex::new(ContextSlot::Empty),
+            ready: std::sync::Condvar::new(),
+        }
+    }
+
+    fn release(&self) -> Option<T> {
+        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(&*guard, ContextSlot::Ready(_)) {
+            match std::mem::replace(&mut *guard, ContextSlot::Empty) {
+                ContextSlot::Ready(value) => Some(value),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    }
+}
+
+impl<T: Clone> ContextCell<T> {
+    fn get_or_init<E>(&self, init: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        {
+            let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                match &*guard {
+                    ContextSlot::Ready(value) => return Ok(value.clone()),
+                    ContextSlot::Initializing => {
+                        guard = self.ready.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    }
+                    ContextSlot::Empty => {
+                        *guard = ContextSlot::Initializing;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Ensures a failed or panicking init never strands waiters in
+        // `Initializing`: the slot returns to `Empty` and wakes every waiter.
+        struct ResetGuard<'a, T> {
+            cell: &'a ContextCell<T>,
+            armed: bool,
+        }
+        impl<T> Drop for ResetGuard<'_, T> {
+            fn drop(&mut self) {
+                if self.armed {
+                    let mut guard = self.cell.slot.lock().unwrap_or_else(|e| e.into_inner());
+                    if matches!(&*guard, ContextSlot::Initializing) {
+                        *guard = ContextSlot::Empty;
+                    }
+                    self.cell.ready.notify_all();
+                }
+            }
+        }
+
+        let mut reset = ResetGuard {
+            cell: self,
+            armed: true,
+        };
+        let value = init()?;
+        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = ContextSlot::Ready(value.clone());
+        reset.armed = false;
+        self.ready.notify_all();
+        Ok(value)
+    }
+}
+
+/// One device for every Secant surface in the process.
+static CONTEXT: ContextCell<GpuContext> = ContextCell::new();
 
 /// Drop the last cached queue while wgpu's thread-local lock tracking is
 /// still alive. Letting it run in the TLS destructor can abort a debug host
 /// that closes its only window from the welcome screen.
 pub(super) fn release_idle_context() {
-    CONTEXT.with(|slot| drop(slot.take()));
+    drop(CONTEXT.release());
 }
 
+/// Single gateway for the process's shared [`GpuContext`]. Also populates the
+/// `Bgra8Unorm` Metal render-pipeline cache inside that context so the first
+/// window attach hits cached pipelines instead of compiling shaders on the UI
+/// thread.
 fn context() -> Result<GpuContext, String> {
-    CONTEXT.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if let Some(context) = slot.as_ref() {
-            return Ok(context.clone());
-        }
+    CONTEXT.get_or_init(|| {
         let context = GpuContext::new()?;
-        *slot = Some(context.clone());
+        drop(secant::gpu::Renderer::new_in(
+            &context,
+            secant::gpu::wgpu::TextureFormat::Bgra8Unorm,
+        ));
         Ok(context)
     })
+}
+
+/// Start the single [`context`] gateway and Secant's process-wide font
+/// `OnceLock`s (`SFNSMono`, `DEFAULT_SYMBOLS`) ahead of the first window.
+/// Safe to run on a background worker thread; never creates a second context.
+pub(super) fn prewarm() {
+    if let Err(err) = context() {
+        log::warn!("secant_host::prewarm: GPU context warm-up failed: {err}");
+    }
+    drop(secant::Ui::new(
+        secant::theme::ThemeSpec {
+            seed: secant::color::Seed::new(0.30, 0.0, 0.0),
+            appearance: secant::theme::Appearance::Dark,
+        },
+        |_| secant::el(),
+    ));
 }
 
 /// One frame of `ui` at `width` x `height` points and `now` on the host
@@ -459,5 +562,73 @@ mod tests {
         assert_eq!((drawn.drew, drawn.next_vsync), (true, true), "one more tick to see it settled");
         let skipped = report(Tick::Skipped, Demand::NextVsync);
         assert_eq!((skipped.drew, skipped.next_vsync), (false, true));
+    }
+
+    /// Concurrent prewarm and window-attach callers share one gateway: the
+    /// initializer runs once, the second caller waits for it, and both get the
+    /// exact same instance.
+    #[test]
+    fn context_cell_joins_in_flight_prewarm_with_single_init() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let cell = Arc::new(ContextCell::<Arc<usize>>::new());
+        let init_calls = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(Barrier::new(2));
+        let proceed = Arc::new(Barrier::new(2));
+
+        let c1 = cell.clone();
+        let calls1 = init_calls.clone();
+        let entered1 = entered.clone();
+        let proceed1 = proceed.clone();
+        let worker = std::thread::spawn(move || {
+            c1.get_or_init(|| -> Result<Arc<usize>, &'static str> {
+                calls1.fetch_add(1, Ordering::SeqCst);
+                entered1.wait();
+                proceed1.wait();
+                Ok(Arc::new(42))
+            })
+        });
+
+        // Wait until worker is inside the initializer, then launch a waiter.
+        entered.wait();
+        let c2 = cell.clone();
+        let calls2 = init_calls.clone();
+        let waiter = std::thread::spawn(move || {
+            c2.get_or_init(|| -> Result<Arc<usize>, &'static str> {
+                calls2.fetch_add(1, Ordering::SeqCst);
+                Ok(Arc::new(99))
+            })
+        });
+
+        // Let the worker finish; the waiter must receive the worker's Arc.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        proceed.wait();
+        let from_worker = worker.join().unwrap().unwrap();
+        let from_waiter = waiter.join().unwrap().unwrap();
+        assert_eq!(init_calls.load(Ordering::SeqCst), 1);
+        assert!(Arc::ptr_eq(&from_worker, &from_waiter));
+        assert_eq!(*from_waiter, 42);
+    }
+
+    /// A failed or panicking prewarm rolls back to `Empty` so a later window
+    /// request still flows through the single gateway without wedging.
+    #[test]
+    fn context_cell_recovers_from_failure_and_panic_and_release() {
+        let cell = ContextCell::<usize>::new();
+        assert_eq!(cell.get_or_init(|| Err("transient")), Err("transient"));
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = cell.get_or_init(|| -> Result<usize, &'static str> {
+                panic!("boom");
+            });
+        }));
+        assert!(panicked.is_err());
+
+        assert_eq!(cell.get_or_init(|| Ok::<usize, &'static str>(7)), Ok(7));
+        assert_eq!(cell.get_or_init(|| Ok::<usize, &'static str>(8)), Ok(7));
+        assert_eq!(cell.release(), Some(7));
+        assert_eq!(cell.release(), None);
+        assert_eq!(cell.get_or_init(|| Ok::<usize, &'static str>(9)), Ok(9));
     }
 }

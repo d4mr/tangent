@@ -201,6 +201,7 @@ tangent_ui_sources = [
   "//tangent/browser/ui/views/tangent_frame_monitor.h",
   "//tangent/browser/ui/views/tangent_frame_monitor.mm",
   "//tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h",
+  "//tangent/browser/ui/views/tangent_gpui_prewarm.h",
   "//tangent/browser/ui/views/tangent_gpui_host_views_mac.h",
   "//tangent/browser/ui/views/tangent_gpui_host_views_mac.mm",
   "//tangent/browser/ui/views/tangent_history_controller.cc",

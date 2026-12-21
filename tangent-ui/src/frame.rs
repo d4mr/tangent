@@ -84,6 +84,10 @@ pub(crate) mod secant_extensions;
 mod secant_favicons;
 pub(crate) mod secant_history;
 mod secant_host;
+
+pub(crate) fn prewarm_secant() {
+    secant_host::prewarm();
+}
 pub(crate) mod secant_icon_picker;
 pub(crate) mod secant_landing;
 pub(crate) mod secant_library;

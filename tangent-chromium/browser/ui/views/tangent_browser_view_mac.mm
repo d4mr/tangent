@@ -12,8 +12,11 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
+#include <mutex>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -31,6 +34,7 @@
 #include "base/path_service.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/task/thread_pool.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
@@ -55,6 +59,7 @@
 #include "ui/views/widget/widget.h"
 
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
+#include "tangent/browser/ui/views/tangent_gpui_prewarm.h"
 #import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
 
 // Standalone standardWindowButtons have no titlebar to track their shared
@@ -607,7 +612,81 @@ TANGENT_ABI_TYPE_TAG(const TangentSurfaceItem*, 13);
 TANGENT_ABI_TYPE_TAG(uint16_t, 14);
 #undef TANGENT_ABI_TYPE_TAG
 
-void* g_dylib_handle = nullptr;
+struct GpuiBridgeLoaderState {
+  enum class State { kNotStarted, kInFlight, kReady, kFailed };
+
+  std::mutex mu;
+  std::condition_variable cv;
+  State state = State::kNotStarted;
+  std::atomic<bool> ready{false};
+  void* dylib_handle = nullptr;
+  bool ui_services_started = false;
+};
+
+GpuiBridgeLoaderState& BridgeLoader() {
+  static base::NoDestructor<GpuiBridgeLoaderState> state;
+  return *state;
+}
+
+std::vector<std::string> BuildGpuiDylibSearchPaths() {
+  std::vector<std::string> search_paths;
+#if !defined(OFFICIAL_BUILD)
+  // Development override for fast iteration: point --tangent-dylib=PATH at a
+  // freshly built libtangent_ui.dylib (scripts/run-tangent.sh passes this). A
+  // normal install falls through to the bundle-adjacent copies below. Official
+  // builds omit this path entirely so a command-line flag cannot inject an
+  // arbitrary dylib into the browser process.
+  const std::string dev_dylib =
+      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+          switches::kTangentDylib);
+  if (!dev_dylib.empty()) {
+    search_paths.push_back(dev_dylib);
+  }
+#endif
+  // The framework's concrete Versions/<version> directory is the atomic
+  // update boundary. Loading from it means an already-running process keeps
+  // its old GPUI image mmapped while an updater installs and selects a new
+  // version; a loose Contents/Frameworks dylib could instead be replaced
+  // underneath the process and fault it with SIGBUS.
+  const base::FilePath framework_bundle = base::apple::FrameworkBundlePath();
+  if (!framework_bundle.empty()) {
+    search_paths.push_back(framework_bundle.Append("Libraries")
+                               .Append("libtangent_ui.dylib")
+                               .value());
+  }
+
+  base::FilePath exe_dir;
+  if (base::PathService::Get(base::DIR_EXE, &exe_dir)) {
+    // Keep the pre-versioned bundle location and executable-adjacent paths as
+    // development fallbacks for existing local builds.
+    search_paths.push_back(exe_dir.DirName()
+                               .Append("Frameworks")
+                               .Append("libtangent_ui.dylib")
+                               .value());
+    search_paths.push_back(exe_dir.Append("libtangent_ui.dylib").value());
+    search_paths.push_back(
+        exe_dir.Append("Frameworks/libtangent_ui.dylib").value());
+  }
+  return search_paths;
+}
+
+void EnsureUiServicesStartedOnUiThread() {
+  auto& loader = BridgeLoader();
+  if (loader.ui_services_started) {
+    return;
+  }
+  loader.ui_services_started = true;
+  // The agent endpoint lives in the dylib, so it starts with the bridge;
+  // posted, so a window's creation never runs it re-entrantly.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce([] {
+        tangent::account::Start(
+            gpui_bridge_internal::g_api.account_service());
+        if (!TangentAgentSessions::GetInstance()->Start()) {
+          LOG(ERROR) << "Tangent agent endpoint is not running";
+        }
+      }));
+}
 
 }  // namespace
 
@@ -628,7 +707,7 @@ TangentGpuiApi g_api;
 // process-global entry points have no handle to stand in for that, so they ask
 // here instead. One predicate, one question, asked the same way by all of them.
 bool GpuiBridgeReady() {
-  return g_dylib_handle != nullptr;
+  return BridgeLoader().ready.load(std::memory_order_acquire);
 }
 
 TestHook<void(double)> g_backing_scale_callback_for_testing;
@@ -843,63 +922,28 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event) {
 
 namespace gpui_bridge_internal {
 
-bool LoadGpuiBridgeDylib() {
-  if (g_dylib_handle) {
-    return true;
-  }
+namespace {
 
-  std::vector<std::string> search_paths;
-#if !defined(OFFICIAL_BUILD)
-  // Development override for fast iteration: point --tangent-dylib=PATH at a
-  // freshly built libtangent_ui.dylib (scripts/run-tangent.sh passes this). A
-  // normal install falls through to the bundle-adjacent copies below. Official
-  // builds omit this path entirely so a command-line flag cannot inject an
-  // arbitrary dylib into the browser process.
-  const std::string dev_dylib =
-      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
-          switches::kTangentDylib);
-  if (!dev_dylib.empty()) {
-    search_paths.push_back(dev_dylib);
-  }
-#endif
-  // The framework's concrete Versions/<version> directory is the atomic
-  // update boundary. Loading from it means an already-running process keeps
-  // its old GPUI image mmapped while an updater installs and selects a new
-  // version; a loose Contents/Frameworks dylib could instead be replaced
-  // underneath the process and fault it with SIGBUS.
-  const base::FilePath framework_bundle = base::apple::FrameworkBundlePath();
-  if (!framework_bundle.empty()) {
-    search_paths.push_back(framework_bundle.Append("Libraries")
-                               .Append("libtangent_ui.dylib")
-                               .value());
-  }
-
-  base::FilePath exe_dir;
-  if (base::PathService::Get(base::DIR_EXE, &exe_dir)) {
-    // Keep the pre-versioned bundle location and executable-adjacent paths as
-    // development fallbacks for existing local builds.
-    search_paths.push_back(exe_dir.DirName()
-                               .Append("Frameworks")
-                               .Append("libtangent_ui.dylib")
-                               .value());
-    search_paths.push_back(exe_dir.Append("libtangent_ui.dylib").value());
-    search_paths.push_back(
-        exe_dir.Append("Frameworks/libtangent_ui.dylib").value());
-  }
-
+// Loads, verifies, and initializes libtangent_ui.dylib into `out_handle` and
+// `out_api`. Safe to run on a ThreadPool worker or the UI thread; called only
+// by the single gateway `EnsureGpuiBridgeLoaded`.
+bool LoadAndVerifyGpuiDylib(const std::vector<std::string>& search_paths,
+                            void** out_handle,
+                            TangentGpuiApi* out_api) {
+  void* dylib_handle = nullptr;
   for (const auto& path : search_paths) {
-    g_dylib_handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (g_dylib_handle) {
+    dylib_handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (dylib_handle) {
       VLOG(1) << "Loaded GPUI bridge from: " << path;
       break;
     }
   }
-  if (!g_dylib_handle) {
+  if (!dylib_handle) {
     LOG(ERROR) << "Failed to load libtangent_ui.dylib: " << dlerror();
     return false;
   }
 
-  // One row per required dylib symbol: name and typed store into g_api.
+  // One row per required dylib symbol: name and typed store into api.
   // Member names match the symbol minus the "tangent_gpui_" prefix, so the
   // macro derives the name from the member token.
   struct ApiSymbol {
@@ -917,17 +961,18 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_FOR_EACH_ENTRY_POINT(TANGENT_GPUI_SYMBOL)};
 #undef TANGENT_GPUI_SYMBOL
 
+  TangentGpuiApi local_api;
   // Every failed check below leaves the browser as if no dylib existed.
-  const auto fail = [] {
-    g_api = TangentGpuiApi();
-    dlclose(g_dylib_handle);
-    g_dylib_handle = nullptr;
+  const auto fail = [&] {
+    local_api = TangentGpuiApi();
+    dlclose(dylib_handle);
+    dylib_handle = nullptr;
     return false;
   };
   bool all_symbols_resolved = true;
   for (const ApiSymbol& symbol : kApiSymbols) {
-    void* fn = dlsym(g_dylib_handle, symbol.name);
-    symbol.store(g_api, fn);
+    void* fn = dlsym(dylib_handle, symbol.name);
+    symbol.store(local_api, fn);
     if (fn) {
       continue;
     }
@@ -943,7 +988,7 @@ bool LoadGpuiBridgeDylib() {
   // stale image can preserve the core symbols while changing behavioral
   // contracts that the layout fingerprint does not encode.
   constexpr std::string_view kExpectedVersion = "0.15.0";
-  const char* dylib_version = g_api.version();
+  const char* dylib_version = local_api.version();
   if (!dylib_version || dylib_version != kExpectedVersion) {
     LOG(ERROR) << "GPUI bridge version mismatch: dylib reports "
                << (dylib_version ? dylib_version : "(null)")
@@ -1124,7 +1169,7 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(TangentFrameTickResult, wake_in_ms);
 #undef TANGENT_ABI_FIELD
 #undef TANGENT_ABI_STRUCT
-    const uint64_t actual = g_api.abi_fingerprint();
+    const uint64_t actual = local_api.abi_fingerprint();
     if (actual != expected) {
       LOG(ERROR) << "GPUI bridge ABI fingerprint mismatch: dylib reports 0x"
                  << std::hex << actual << ", browser expects 0x" << expected
@@ -1135,23 +1180,88 @@ bool LoadGpuiBridgeDylib() {
     VLOG(1) << "GPUI bridge ABI fingerprint OK";
   }
 
-  if (int32_t result = g_api.init(); result != 0) {
+  if (int32_t result = local_api.init(); result != 0) {
     LOG(ERROR) << "GPUI init failed: " << result;
     return fail();
   }
-  // The agent endpoint lives in the dylib, so it starts with the bridge;
-  // posted, so a window's creation never runs it re-entrantly.
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce([] {
-        tangent::account::Start(g_api.account_service());
-        if (!TangentAgentSessions::GetInstance()->Start()) {
-          LOG(ERROR) << "Tangent agent endpoint is not running";
-        }
-      }));
+
+  *out_handle = dylib_handle;
+  *out_api = local_api;
+  return true;
+}
+
+}  // namespace
+
+// Single gateway for loading libtangent_ui.dylib (prewarm worker or UI thread).
+// Waiters join an in-flight load rather than opening a second copy.
+bool EnsureGpuiBridgeLoaded(std::vector<std::string> search_paths) {
+  auto& loader = BridgeLoader();
+  if (loader.ready.load(std::memory_order_acquire)) {
+    return true;
+  }
+
+  {
+    std::unique_lock<std::mutex> lock(loader.mu);
+    loader.cv.wait(lock, [&] {
+      return loader.state != GpuiBridgeLoaderState::State::kInFlight;
+    });
+    if (loader.state == GpuiBridgeLoaderState::State::kReady) {
+      return true;
+    }
+    if (loader.state == GpuiBridgeLoaderState::State::kFailed) {
+      return false;
+    }
+    loader.state = GpuiBridgeLoaderState::State::kInFlight;
+  }
+
+  void* dylib_handle = nullptr;
+  TangentGpuiApi local_api;
+  const bool ok =
+      LoadAndVerifyGpuiDylib(search_paths, &dylib_handle, &local_api);
+
+  {
+    std::lock_guard<std::mutex> lock(loader.mu);
+    if (ok) {
+      g_api = local_api;
+      loader.dylib_handle = dylib_handle;
+      loader.state = GpuiBridgeLoaderState::State::kReady;
+      loader.ready.store(true, std::memory_order_release);
+    } else {
+      g_api = TangentGpuiApi();
+      loader.dylib_handle = nullptr;
+      loader.state = GpuiBridgeLoaderState::State::kFailed;
+    }
+  }
+  loader.cv.notify_all();
+  return ok;
+}
+
+bool LoadGpuiBridgeDylib() {
+  if (!EnsureGpuiBridgeLoaded(BuildGpuiDylibSearchPaths())) {
+    return false;
+  }
+  EnsureUiServicesStartedOnUiThread();
   return true;
 }
 
 }  // namespace gpui_bridge_internal
+
+void PrewarmGpuiBridgeMac() {
+  auto& loader = BridgeLoader();
+  if (loader.ready.load(std::memory_order_acquire)) {
+    return;
+  }
+  std::vector<std::string> search_paths = BuildGpuiDylibSearchPaths();
+  base::ThreadPool::PostTask(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+      base::BindOnce(
+          [](std::vector<std::string> paths) {
+            gpui_bridge_internal::EnsureGpuiBridgeLoaded(std::move(paths));
+          },
+          std::move(search_paths)));
+}
 
 namespace {
 
