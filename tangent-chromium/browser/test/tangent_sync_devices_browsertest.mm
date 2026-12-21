@@ -3106,6 +3106,9 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
     control_test::ChromeControl controls(view_, nil);
     ASSERT_TRUE(controls.TabTo(header, nil));
     controls.Key(ui::VKEY_RETURN);
+    // End the keyboard traversal before the account sheet takes key status
+    // from the browser in the test focus donor.
+    EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FOCUS_NEXT_PANE));
     ASSERT_TRUE(Until(
         [&] { return Find(window, @"Open Field notes here") != nil; }, 5));
   }
@@ -3197,7 +3200,6 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
   if (!a()) {
     ASSERT_TRUE(Until(
         [&] { return Find(window, @"Open Read together here") != nil; }, 5));
-    EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FOCUS_NEXT_PANE));
   }
   Meet("read split");
   if (!a()) {
