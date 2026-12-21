@@ -817,7 +817,16 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   void AcceptInstall() {
     Tracker()->AddActiveInstall(
         extensions::ActiveInstallData(extension_->id()));
-    ASSERT_NO_FATAL_FAILURE(Press({accept_, @"install"}));
+    // The raised primary face has a 2.5-point drop shadow. Its shadow
+    // moves with the face on press. Measure that larger painted shape
+    // and keep the four-point spill guard outside it.
+    NSRect button = [Find(window_, accept_) accessibilityFrame];
+    ASSERT_FALSE(NSIsEmptyRect(button));
+    NSRect face = NSInsetRect(button, -2.5, -2.5);
+    ASSERT_NO_FATAL_FAILURE(Press({.label = accept_,
+                                   .shot = @"install",
+                                   .paint = face,
+                                   .guard = NSInsetRect(face, -4, -4)}));
     ASSERT_TRUE(reply_->IsReady());
     auto result = reply_->Get().result;
     EXPECT_TRUE(
