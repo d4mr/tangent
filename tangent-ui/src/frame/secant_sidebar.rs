@@ -10,7 +10,6 @@
 //! the gate's driver).
 
 pub(crate) mod flyouts;
-pub(crate) mod other_macs;
 pub(super) mod update;
 
 use std::cell::RefCell;
@@ -2377,7 +2376,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     // Drag slots and landing ghosts address the complete list. Keep all
     // keyboard stops available while focus is in chrome, and all names
     // available to assistive navigation. Small lists need no windowing.
-    let virtualize = shown_saved.len() + model.today.len() + other_macs::rows(model) >= 80
+    let virtualize = shown_saved.len() + model.today.len() >= 80
         && extras.rename.is_none()
         && cx.drag_source().is_none()
         && cx.drag_landing().is_none()
@@ -2582,8 +2581,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     // outside the tab list so it adds no keyboard stop or insertion slot.
     let tail = el().fill_width().height(5.0 * ROW_PITCH - 2.0 * FOOTER_GAP);
     let tail = if drag_on { today.catch(tail, today_end) } else { tail.decorative() };
-    let today = list_in_motion(cx, "today-rows", model, steady, today, &today_window).role(Role::TabList).label("Tabs");
-    let today = other_macs::below(cx, today, model, host, &today_window, top).key(probe_keys::TODAY);
+    let today = list_in_motion(cx, "today-rows", model, steady, today, &today_window).role(Role::TabList).label("Tabs").key(probe_keys::TODAY);
 
     // Zero height, out of the column's flow (no gap of its own): where the
     // sidebar's content starts, for the drag zones.

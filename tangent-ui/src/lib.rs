@@ -4221,8 +4221,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x3096_662b_0404_b269,
     0x1525_5c33_a795_4384,
-    0x3f29_afa6_5b76_8a90,
-    0xde31_f51a_2cfe_b8ae,
+    0xb862_30fd_d4ed_39f8,
+    0x6548_7d4b_c511_85a7,
 ];
 
 #[cfg(test)]
@@ -5615,20 +5615,4 @@ pub extern "C" fn tangent_gpui_window_points_at_control(window: *mut c_void, x: 
                 })
         },
     )
-}
-
-/// Replace the account projection on the main thread. Null means disconnect.
-///
-/// # Safety
-/// A non-null pointer borrows `length` readable bytes for this call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_set_remote_tabs(data: *const u8, length: usize) {
-    ffi_guard("tangent_gpui_set_remote_tabs", || (), || {
-        let bytes = if data.is_null() {
-            b"[]".as_slice()
-        } else {
-            unsafe { std::slice::from_raw_parts(data, length) }
-        };
-        frame::secant_sidebar::other_macs::replace(bytes);
-    });
 }

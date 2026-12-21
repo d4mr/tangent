@@ -820,7 +820,6 @@ enum class Leaving { kSignedOutElsewhere, kKeepData, kRemoveData };
 @property(nonatomic, strong) TangentAccountSheet* sheet;
 @property(nonatomic) BOOL lab;
 - (void)refreshStatus;
-- (void)refreshRemoteTabs;
 - (void)restore:(NSString*)directory;
 - (void)presentIn:(NSWindow*)parent unavailable:(NSString*)reason;
 - (void)wake:(NSNotification*)event;
@@ -854,8 +853,6 @@ class AccountNetworkObserver final
 };
 }  // namespace
 
-enum class RemoteRead { kIdle, kPending, kAgain };
-
 @implementation TangentAccount {
   dispatch_queue_t _queue;
   NSString* _directory;
@@ -868,7 +865,6 @@ enum class RemoteRead { kIdle, kPending, kAgain };
   BOOL _started;
   BOOL _connecting;
   NSUInteger _generation;
-  RemoteRead _remoteRead;
   SyncProfiles _profiles;
   base::CallbackListSubscription _termination;
   std::unique_ptr<AccountNetworkObserver> _network;
@@ -1213,9 +1209,6 @@ enum class RemoteRead { kIdle, kPending, kAgain };
 
 - (void)disconnectForQuit:(BOOL)quitting {
   _profiles.ClearStores(quitting);
-  _remoteRead = RemoteRead::kIdle;
-  if (_started && !quitting && tangent::gpui_bridge_internal::GpuiBridgeReady())
-    tangent::gpui_bridge_internal::g_api.set_remote_tabs(nullptr, 0);
   ++_generation;
   _started = NO;
   _deletions = nil;
@@ -1341,7 +1334,6 @@ enum class RemoteRead { kIdle, kPending, kAgain };
 
 - (void)hostsChanged:(const std::string&)profile {
   _profiles.HostsChanged(profile);
-  [self refreshRemoteTabs];
 }
 
 - (void)tabRenamed:(const std::string&)space {
@@ -1350,7 +1342,6 @@ enum class RemoteRead { kIdle, kPending, kAgain };
 
 - (void)storeStatusChanged {
   _profiles.StoresChanged();
-  [self refreshRemoteTabs];
   if (self.sheet.showingStatus)
     [self showStatus];
 }
@@ -1364,50 +1355,7 @@ enum class RemoteRead { kIdle, kPending, kAgain };
     [self showStatus];
 }
 
-// One outstanding read and at most one follow-up. Account and catalog
-// changes can arrive in either order. The worker resolves both on each read.
-- (void)refreshRemoteTabs {
-  if (!_started)
-    return;
-  if (_remoteRead != RemoteRead::kIdle) {
-    _remoteRead = RemoteRead::kAgain;
-    return;
-  }
-  _remoteRead = RemoteRead::kPending;
-  NSUInteger generation = _generation;
-  NSDictionary* session = _record[@"session"];
-  dispatch_after(
-      dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC),
-      dispatch_get_main_queue(), ^{
-        if (generation != self->_generation)
-          return;
-        dispatch_async(self->_queue, ^{
-          NSDictionary* result =
-              Request(@{@"op" : @"sidebar-tabs", @"session" : session});
-          NSData* rows =
-              result[@"groups"]
-                  ? [NSJSONSerialization dataWithJSONObject:result[@"groups"]
-                                                    options:0
-                                                      error:nil]
-                  : nil;
-          dispatch_async(dispatch_get_main_queue(), ^{
-            if (generation != self->_generation)
-              return;
-            const bool again = self->_remoteRead == RemoteRead::kAgain;
-            self->_remoteRead = RemoteRead::kIdle;
-            if (rows && tangent::gpui_bridge_internal::GpuiBridgeReady()) {
-              tangent::gpui_bridge_internal::g_api.set_remote_tabs(
-                  static_cast<const uint8_t*>(rows.bytes), rows.length);
-            }
-            if (again)
-              [self refreshRemoteTabs];
-          });
-        });
-      });
-}
-
 - (void)refreshStatus {
-  [self refreshRemoteTabs];
   if (!_started)
     return;
   NSUInteger generation = _generation;

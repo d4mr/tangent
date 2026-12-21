@@ -1,8 +1,7 @@
 //! One pinned origin. HTTP and socket handshakes never follow redirects.
 use std::io::ErrorKind;
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tangent_sync::live::{Line, News, Socket, State};
@@ -32,8 +31,7 @@ pub struct Network {
     origin: String,
     agent: ureq::Agent,
     pub state: Mutex<State>,
-    pub changed: Arc<OnceLock<extern "C" fn()>>,
-    pub roster_dirty: Arc<AtomicBool>,
+    pub changed: OnceLock<extern "C" fn()>,
 }
 
 /// What `Sync-App` says. It's also the user agent, because a host's firewall
@@ -64,8 +62,7 @@ impl Network {
             origin: origin.into(),
             agent,
             state: Mutex::new(State::Syncing),
-            changed: Arc::default(),
-            roster_dirty: Arc::new(AtomicBool::new(true)),
+            changed: OnceLock::new(),
         }
     }
 }
@@ -123,7 +120,6 @@ fn pump(
     credential: String,
     line: &Line,
     outgoing: mpsc::Receiver<String>,
-    roster_changed: impl Fn(),
 ) -> Option<()> {
     if !line.is_open() {
         return None;
@@ -157,7 +153,6 @@ fn pump(
         .set_read_timeout(Some(Duration::from_millis(500)))
         .ok()?;
     line.opened();
-    roster_changed();
     loop {
         if !line.is_open() {
             return None;
@@ -168,7 +163,8 @@ fn pump(
             Err(mpsc::TryRecvError::Empty) => {}
         }
         match ws.read() {
-            Ok(Message::Text(text)) if text == "devices" => roster_changed(),
+            // Devices fetches the roster on demand. There is no cache to invalidate.
+            Ok(Message::Text(text)) if text == "devices" => {}
             Ok(Message::Text(text)) => line.received(text.as_bytes().to_vec()),
             Ok(Message::Close(_)) => return None,
             Err(tungstenite::Error::Io(e))
@@ -195,15 +191,8 @@ impl Host for Network {
         let (send, receive) = mpsc::sync_channel(1);
         let url = format!("{}/v1/socket", self.origin.replacen("http", "ws", 1));
         let credential = credential.to_owned();
-        let dirty = self.roster_dirty.clone();
-        let changed = self.changed.clone();
         std::thread::spawn(move || {
-            pump(url, credential, &line, receive, || {
-                dirty.store(true, Ordering::Release);
-                if let Some(changed) = changed.get() {
-                    changed();
-                }
-            });
+            pump(url, credential, &line, receive);
             line.closed();
         });
         Box::new(Wire(send))
@@ -212,10 +201,9 @@ impl Host for Network {
     fn tell(&self, news: News) {
         if let News::State(state) = news {
             *self.state.lock().unwrap() = state;
-        }
-        // Socket deliveries need not cause any change in connection state.
-        if let Some(changed) = self.changed.get() {
-            changed();
+            if let Some(changed) = self.changed.get() {
+                changed();
+            }
         }
     }
 }
