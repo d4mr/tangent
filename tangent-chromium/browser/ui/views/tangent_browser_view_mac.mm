@@ -1960,8 +1960,24 @@ bool PointsAtControlGpuiMac(uintptr_t handle, const gfx::Point& point) {
                        reinterpret_cast<void*>(handle), point.x(), point.y());
 }
 
+namespace {
+
+// Whether the browser window's own pointer is the surface's pointer. During
+// setup the surface lives in the setup panel and gets AppKit's events there.
+// The window behind it goes on reporting moves and exits, in its own
+// coordinates: an exit took the hover off the setup control being pointed at.
+bool WindowPointerIsTheSurfaces(uintptr_t handle) {
+  if (!handle) {
+    return false;
+  }
+  TangentGpuiHostView* host = HostViewFor(handle);
+  return !host.trackingContextMenu && !host.welcomePanel;
+}
+
+}  // namespace
+
 bool ForwardMouseEventGpuiMac(uintptr_t handle, const ui::MouseEvent& event) {
-  if (handle == 0 || HostViewFor(handle).trackingContextMenu) {
+  if (!WindowPointerIsTheSurfaces(handle)) {
     return false;
   }
 
@@ -2014,7 +2030,7 @@ bool ForwardScrollEventGpuiMac(uintptr_t handle,
                                float dx,
                                float dy,
                                int event_flags) {
-  if (handle == 0 || HostViewFor(handle).trackingContextMenu) {
+  if (!WindowPointerIsTheSurfaces(handle)) {
     return false;
   }
   // Same marshalling as ForwardMouseEventGpuiMac's wheel case: buttonless
