@@ -277,6 +277,44 @@ fn changes_arrive_by_themselves() {
     assert_eq!(calls(), before);
 }
 
+/// Published clients pass every text frame, including `devices`, to Line::received.
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn device_hints_are_harmless_to_older_clients() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let a = Mac::start(server, sessions[0].clone());
+    a.edit(When::AtOnce, "item", "tab", json!("One"));
+    a.settle();
+    let before = a.all();
+    let calls = a.computer.calls.load(Relaxed);
+    let connects = a.computer.connecting.load(Relaxed);
+    let news = a.computer.news.lock().unwrap().len();
+
+    let caught_up = |n| {
+        until("one catch-up read", ms(3000), || a.computer.calls.load(Relaxed) >= calls + n);
+        a.settle();
+        assert_eq!(a.computer.calls.load(Relaxed), calls + n);
+        assert_eq!(a.computer.connecting.load(Relaxed), connects);
+        assert_eq!(a.all(), before);
+        assert!(a.computer.news.lock().unwrap()[news..].iter().all(|n| matches!(n, News::Arrived)));
+    };
+    let account = Account::new(&**server);
+    let proofs = || Proofs { password: Some(PASSWORD), ..Default::default() };
+    let device = Device::new("Guest");
+    assert_eq!(account.sign_in(EMAIL, &proofs(), device.clone()).err(), Some(Error::CodeNeeded));
+    let guest = account.sign_in(EMAIL, &Proofs { code: Some(&server.code(EMAIL)), ..proofs() }, device).unwrap();
+    caught_up(1);
+    account.sign_out(Some(&sessions[0]), Who::Only(&[guest.device.id]), EMAIL, &proofs()).unwrap();
+    caught_up(2);
+
+    let b = Mac::start(server, sessions[1].clone());
+    b.edit(When::AtOnce, "item", "tab", json!("Two"));
+    until("next upload arrives on the same socket", ms(3000), || a.has("item", "tab") == Some(json!("Two")));
+    assert_eq!(a.computer.connecting.load(Relaxed), connects);
+    assert_eq!(a.computer.calls.load(Relaxed), calls + 2);
+}
+
 /// What the socket doesn't deliver is noticed, although the device that misses it has nothing to send itself.
 #[test]
 #[ignore = "needs Node and sync/server"]
