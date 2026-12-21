@@ -46,7 +46,6 @@
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
 #include "components/tabs/public/tab_interface.h"
-#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -268,26 +267,6 @@ void AdoptRestoredSpaceHost(const std::string &space_id, Browser *browser) {
                 if (status == Status::kOk) {
                   VLOG(1) << "Adopted restored space host for space "
                           << space_id;
-                  // Start loading the active restored tab immediately for a
-                  // space that startup is about to display, matching stock
-                  // Chromium's ShowBrowser -> LoadIfNecessary timing without
-                  // showing the hidden space host. Bundled uBlock Origin is
-                  // already registered during profile init (guarded by
-                  // TangentStartupTest.UBlockActiveBeforeFirstNavigation).
-                  TangentWorkspaceService *service =
-                      TangentWorkspaceService::GetInstance();
-                  if (service->IsStartupDisplayedSpace(space_id)) {
-                    if (Browser *host_browser =
-                            TangentPresenterManager::GetInstance()
-                                ->ResolveHostBrowser(handle)) {
-                      if (content::WebContents *active =
-                              host_browser->tab_strip_model()
-                                  ->GetActiveWebContents();
-                          active && !TangentContentEngine::IsCarrier(active)) {
-                        active->GetController().LoadIfNecessary();
-                      }
-                    }
-                  }
                   return;
                 }
                 VLOG(1) << "Discarding restored space host after binding "
@@ -1058,20 +1037,6 @@ std::optional<std::string> TangentWorkspaceService::RestoredViewportSpace(
 void TangentWorkspaceService::ForgetRestoredViewportSpace(SessionID shell_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   restored_viewport_spaces_.erase(shell_id.id());
-}
-
-bool TangentWorkspaceService::IsStartupDisplayedSpace(
-    const std::string &space_id) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (space_id.empty()) {
-    return false;
-  }
-  if (space_id == InitialSpaceId()) {
-    return true;
-  }
-  return std::ranges::any_of(
-      restored_viewport_spaces_,
-      [&](const auto &entry) { return entry.second == space_id; });
 }
 
 std::string TangentWorkspaceService::InitialSpaceId() const {
