@@ -619,7 +619,7 @@ struct GpuiBridgeLoaderState {
   std::condition_variable cv;
   State state = State::kNotStarted;
   std::atomic<bool> ready{false};
-  void* dylib_handle = nullptr;
+  uintptr_t dylib_handle = 0;
   bool ui_services_started = false;
 };
 
@@ -1223,12 +1223,12 @@ bool EnsureGpuiBridgeLoaded(std::vector<std::string> search_paths) {
     std::lock_guard<std::mutex> lock(loader.mu);
     if (ok) {
       g_api = local_api;
-      loader.dylib_handle = dylib_handle;
+      loader.dylib_handle = reinterpret_cast<uintptr_t>(dylib_handle);
       loader.state = GpuiBridgeLoaderState::State::kReady;
       loader.ready.store(true, std::memory_order_release);
     } else {
       g_api = TangentGpuiApi();
-      loader.dylib_handle = nullptr;
+      loader.dylib_handle = 0;
       loader.state = GpuiBridgeLoaderState::State::kFailed;
     }
   }
