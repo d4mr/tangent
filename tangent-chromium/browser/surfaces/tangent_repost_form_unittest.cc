@@ -28,8 +28,9 @@ namespace {
 // the reload pending, and asks its delegate to warn.
 class WarningDelegate : public content::WebContentsDelegate {
  public:
-  void ShowRepostFormWarningDialog(content::WebContents* source) override {
+  bool ShowRepostFormWarningDialog(content::WebContents* source) override {
     ShowRepostFormWarningForTesting(source);
+    return true;
   }
 };
 
