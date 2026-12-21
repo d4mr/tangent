@@ -438,6 +438,9 @@ public:
   void RecordRestoredViewportSpace(SessionID shell_id, std::string space_id);
   std::optional<std::string> RestoredViewportSpace(SessionID shell_id) const;
   void ForgetRestoredViewportSpace(SessionID shell_id);
+  // True when `space_id` is either the startup catalog default space or the
+  // restored session space of a visible viewport shell.
+  bool IsStartupDisplayedSpace(const std::string &space_id) const;
 
   bool HasQuitPresentationWindow() const;
   // Called only for an actual shutdown confirmation. A silent handler
