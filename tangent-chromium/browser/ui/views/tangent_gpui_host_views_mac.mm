@@ -44,6 +44,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent_gpui.h"
 #include "ui/base/accelerators/accelerator.h"
+#include "ui/base/cursor/cursor.h"
 #import "ui/base/accelerators/platform_accelerator_cocoa.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
@@ -575,9 +576,23 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
   // (whose exit sets an arrow) have both had their say; the cursor rect
   // alone fires only on entry.
   if (!_dividerDragCursor) {
-    [self tangentShowCursor:[self tangentDividerCursorAt:
-                                      [self convertPoint:event.locationInWindow
-                                                fromView:nil]]];
+    NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
+    if (self.window && self.tangentHandle && !self.trackingContextMenu &&
+        [self tangentHitsInputClaim:local]) {
+      // An in-page card receives tracking moves here, over a native page
+      // host that bypasses RootView's cursor query. Ask the same browser
+      // view for the cursor, without dispatching the move a second time.
+      auto* widget = views::Widget::GetWidgetForNativeWindow(
+          gfx::NativeWindow(self.window));
+      if (widget && widget->GetContentsView()) {
+        gfx::PointF point(local.x, NSHeight(self.bounds) - local.y);
+        ui::MouseEvent move(ui::EventType::kMouseMoved, point, point,
+                            base::TimeTicks::Now(), 0, 0);
+        widget->SetCursor(widget->GetContentsView()->GetCursor(move));
+      }
+    } else {
+      [self tangentShowCursor:[self tangentDividerCursorAt:local]];
+    }
   }
 }
 - (void)updateTrackingAreas {
