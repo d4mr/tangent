@@ -11,8 +11,8 @@
 #include "base/containers/span.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
-#include "base/files/scoped_temp_dir.h"
 #include "base/json/json_reader.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/string_view_util.h"
@@ -26,6 +26,8 @@
 #include "net/cookies/cookie_partition_key.h"
 #include "sql/database.h"
 #include "sql/statement.h"
+#include "tangent/browser/import/import_snapshot.h"
+#include "tangent/browser/import/imported_logins.h"
 #include "tangent/browser/import/tangent_import_coordinator.h"
 #include "third_party/boringssl/src/include/openssl/evp.h"
 #include "url/third_party/mozilla/url_parse.h"
@@ -34,7 +36,7 @@ namespace tangent::onboarding {
 namespace {
 using Entry = user_data_importer::ImportedBookmarkEntry;
 using Path = base::FilePath;
-constexpr int64_t kMaxCookieDbBytes = 128 * 1024 * 1024;
+constexpr int64_t kMaxDatabaseBytes = 512 * 1024 * 1024;
 constexpr size_t kMaxImportedCookies = 50000;
 constexpr std::array<uint8_t, crypto::aes_cbc::kBlockSize>
     kFixedIvForAes128Cbc = {' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ',
@@ -59,36 +61,6 @@ Path CookieDbPathForProfile(const Path& profile_path, bool gecko) {
   }
   const Path nested = profile_path.Append("Network").Append("Cookies");
   return Regular(nested) ? nested : Path();
-}
-bool CopySqliteWithSidecars(const Path& db_path,
-                            const Path& dest_dir,
-                            Path* copied_db_path) {
-  if (!Regular(db_path) ||
-      base::GetFileSize(db_path).value_or(0) > kMaxCookieDbBytes) {
-    return false;
-  }
-  const Path dest = dest_dir.Append(db_path.BaseName());
-  if (!base::CopyFile(db_path, dest)) {
-    return false;
-  }
-  for (const char* suffix : {"-wal", "-shm"}) {
-    const Path sidecar(db_path.value() + suffix);
-    if (!base::IsLink(sidecar)) {
-      const auto size = base::GetFileSize(sidecar);
-      if (size.has_value() && *size <= kMaxCookieDbBytes) {
-        base::CopyFile(sidecar, Path(dest.value() + suffix));
-      }
-    }
-  }
-  *copied_db_path = dest;
-  return true;
-}
-sql::DatabaseOptions SnapshotOptions() {
-  // Opened on our private temporary copy so SQLite can recover WAL frames
-  // without ever writing to or locking the source browser's database.
-  return sql::DatabaseOptions()
-      .set_exclusive_locking(false)
-      .set_mmap_enabled(false);
 }
 net::CookieSameSite MapChromiumSameSite(int value) {
   switch (value) {
@@ -214,25 +186,24 @@ bool Web(const GURL& url) {
          !url.has_password();
 }
 
+base::Time Modified(const Path& path) {
+  base::File::Info info;
+  return base::GetFileInfo(path, &info) ? info.last_modified : base::Time();
+}
+
 void Add(Preview& preview, std::string title, std::vector<Entry> entries) {
   if (!entries.empty())
     preview.collections.push_back(
         {std::move(title), std::move(entries), std::nullopt});
 }
 
-sql::DatabaseOptions ReadOptions() {
-  return sql::DatabaseOptions()
-      .set_read_only(true)
-      .set_exclusive_locking(false)
-      .set_mmap_enabled(false);
-}
-
 // Firefox exposes a tree of folders and links. Reconstruct paths without
 // recursive SQL, bound both depth and nodes, and ignore the Tags subtree.
 bool Firefox(const Path& path, Preview& preview) {
-  sql::Database db(ReadOptions(), sql::Database::Tag{"FirefoxImporter"});
-  if (!Regular(path) || !db.Open(path))
+  DatabaseCopy copy(sql::Database::Tag{"FirefoxImporter"});
+  if (!copy.Open(path, kMaxDatabaseBytes))
     return false;
+  auto& db = copy.db();
   sql::Statement rows(db.GetUniqueStatement(
       "SELECT b.id,b.parent,b.type,b.title,b.guid,p.url,p.title "
       "FROM moz_bookmarks b LEFT JOIN moz_places p ON p.id=b.fk "
@@ -335,10 +306,11 @@ std::vector<Source> Discover(const Path& support) {
         label = dir.substr(dir.find('.') + 1);
       if (!base::IsStringUTF8(label) || label.empty())
         label = "Default";
-      out.push_back(
-          {browser, label, path,
-           Regular(path.Append(gecko ? "places.sqlite" : "History")),
-           !CookieDbPathForProfile(path, gecko).empty()});
+      Source source{browser, label, path,
+                    Regular(path.Append(gecko ? "places.sqlite" : "History")),
+                    !CookieDbPathForProfile(path, gecko).empty()};
+      source.logins = HasLoginStore(source);
+      out.push_back(std::move(source));
     }
   }
   return out;
@@ -349,8 +321,7 @@ Preview ReadCollections(const Source& source) {
   const auto& path = source.path;
   if (source.browser == "Firefox" || source.browser == "Zen") {
     if (!Firefox(path.Append("places.sqlite"), result))
-      result.warning = "Close " + source.browser +
-                       " and try again. Its bookmarks couldn’t be read.";
+      result.warning = source.browser + " bookmarks couldn’t be read. ";
     return result;
   }
   if (source.browser == "Arc") {
@@ -359,7 +330,7 @@ Preview ReadCollections(const Source& source) {
     auto arc =
         ParseArcSidebarSpacesJson(Read(sidebar, 32), path.BaseName().value());
     if (arc.spaces.empty() && arc.favorites.empty())
-      result.warning = "No readable Arc sidebar for this profile.";
+      result.warning = "No readable Arc sidebar for this profile. ";
     for (auto& space : arc.spaces) {
       for (auto& tab : space.open_entries) {
         tab.path.insert(tab.path.begin(), u"Open tabs");
@@ -377,12 +348,33 @@ Preview ReadCollections(const Source& source) {
                                     std::nullopt, /*favorite_tiles=*/true});
     }
   }
-  const auto bookmarks = path.Append("Bookmarks");
-  if (Regular(bookmarks)) {
-    const auto data = Read(bookmarks, 32);
-    if (data.empty())
-      result.warning = "Couldn’t read the bookmarks file (32 MB limit).";
-    Add(result, "Bookmarks", ParseChromiumBookmarksJson(data));
+  for (const char* name : {"Bookmarks", "AccountBookmarks"}) {
+    const auto bookmarks = path.Append(name);
+    const auto encrypted = path.Append(base::StrCat({"Encrypted", name, "2"}));
+    const bool plain = Regular(bookmarks);
+    // A browser moving to the encrypted file writes both for a while. An
+    // old plain file must not pass for the current bookmarks.
+    if (Regular(encrypted) &&
+        (!plain || Modified(encrypted) - Modified(bookmarks) >
+                       base::Minutes(10))) {
+      if (std::ranges::none_of(result.collections, [](const auto& item) {
+            return item.locked == Protected::kBookmarks;
+          })) {
+        Collection locked{"Bookmarks", {}, std::nullopt};
+        locked.locked = Protected::kBookmarks;
+        result.collections.push_back(std::move(locked));
+      }
+      continue;
+    }
+    if (!plain)
+      continue;
+    bool valid = false;
+    auto entries = ParseChromiumBookmarksJson(Read(bookmarks, 32), &valid);
+    if (!valid)
+      result.warning += "A bookmarks file couldn’t be read. ";
+    Add(result, std::string_view(name) == "Bookmarks" ? "Bookmarks"
+                                                      : "Account bookmarks",
+        std::move(entries));
   }
   return result;
 }
@@ -393,17 +385,10 @@ std::vector<CachedIcon> ReadCachedIcons(const Source& source,
   // Query a private, short-lived snapshot. Never acquire a write lock or
   // copy the source's history, and never mix icons across source profiles.
   const auto path = source.path.Append("Favicons");
-  base::ScopedTempDir temp;
-  if (pages.empty() || !Regular(path) ||
-      base::GetFileSize(path).value_or(0) > 128 * 1024 * 1024 ||
-      !temp.CreateUniqueTempDir()) {
+  DatabaseCopy copy(sql::Database::Tag{"History"});
+  if (pages.empty() || !copy.Open(path, kMaxDatabaseBytes))
     return {};
-  }
-  const auto copy = temp.GetPath().Append("Favicons");
-  sql::Database db(ReadOptions(), sql::Database::Tag{"History"});
-  if (!base::CopyFile(path, copy) || !db.Open(copy)) {
-    return {};
-  }
+  auto& db = copy.db();
   // A saved URL often differs from the URL that populated the source
   // cache. Use the indexed page_url range for just this origin, preferring
   // the exact page and then a high-resolution bitmap.
@@ -452,9 +437,10 @@ std::vector<CachedIcon> ReadCachedIcons(const Source& source,
 std::optional<history::URLRows> ReadHistory(const Source& source) {
   const bool gecko = source.browser == "Firefox" || source.browser == "Zen";
   auto path = source.path.Append(gecko ? "places.sqlite" : "History");
-  sql::Database db(ReadOptions(), sql::Database::Tag{"History"});
-  if (!Regular(path) || !db.Open(path))
+  DatabaseCopy copy(sql::Database::Tag{"History"});
+  if (!copy.Open(path, kMaxDatabaseBytes))
     return std::nullopt;
+  auto& db = copy.db();
   sql::Statement rows(
       gecko ? db.GetUniqueStatement(
                   "SELECT url,title,visit_count,typed,last_visit_date FROM "
@@ -688,6 +674,7 @@ CookieReadResult ReadChromiumCookies(
 
   const base::Time now = base::Time::Now();
   bool saw_encrypted_without_key = false;
+  size_t opened = 0;
   while (stmt.Step()) {
     const int64_t raw_creation = stmt.ColumnInt64(0);
     std::string host_key = stmt.ColumnString(1);
@@ -740,6 +727,7 @@ CookieReadResult ReadChromiumCookies(
         ++result.failed_decrypt;
         continue;
       }
+      ++opened;
       value = std::move(*decrypted);
     }
 
@@ -788,6 +776,10 @@ CookieReadResult ReadChromiumCookies(
     result.status = CookieReadStatus::kDatabaseError;
     return result;
   }
+  // Older stores have no host hash to check, so a wrong key opens a few rows
+  // as garbage. None of them may count then.
+  if (result.failed_decrypt > 0 && result.failed_decrypt >= opened)
+    result.cookies.clear();
   if (result.cookies.empty()) {
     if (saw_encrypted_without_key) {
       result.status = CookieReadStatus::kKeychainRequired;
@@ -810,18 +802,12 @@ CookieReadResult ReadCookies(
     result.status = CookieReadStatus::kNotFound;
     return result;
   }
-  base::ScopedTempDir temp;
-  Path copy;
-  if (!temp.CreateUniqueTempDir() ||
-      !CopySqliteWithSidecars(db_path, temp.GetPath(), &copy)) {
+  DatabaseCopy copy(sql::Database::Tag{"Cookie"});
+  if (!copy.Open(db_path, kMaxDatabaseBytes)) {
     result.status = CookieReadStatus::kDatabaseError;
     return result;
   }
-  sql::Database db(SnapshotOptions(), sql::Database::Tag{"Cookie"});
-  if (!db.Open(copy)) {
-    result.status = CookieReadStatus::kDatabaseError;
-    return result;
-  }
-  return gecko ? ReadGeckoCookies(db) : ReadChromiumCookies(db, chromium_key);
+  return gecko ? ReadGeckoCookies(copy.db())
+               : ReadChromiumCookies(copy.db(), chromium_key);
 }
 }  // namespace tangent::onboarding

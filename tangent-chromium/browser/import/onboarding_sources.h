@@ -23,12 +23,22 @@ struct Source {
   base::FilePath path;
   bool history = false;
   bool sessions = false;
+  // A password store exists. Nothing has looked inside.
+  bool logins = false;
 };
+// Data the source browser encrypts with its Safe Storage key. The preview
+// can say that it is there, not what is in it. After the approval it turns
+// into ordinary collections.
+enum class Protected { kNo, kTabs, kBookmarks };
 struct Collection {
   std::string name;
   std::vector<user_data_importer::ImportedBookmarkEntry> entries;
   std::optional<ArcSpaceStyle> style;
+  // Arc's Top Apps, Dia's favorites and Zen's essentials. They belong to the
+  // profile, not to a space.
   bool favorite_tiles = false;
+  // Has no entries yet. See ReadProtected.
+  Protected locked = Protected::kNo;
 };
 struct CachedIcon {
   GURL page;

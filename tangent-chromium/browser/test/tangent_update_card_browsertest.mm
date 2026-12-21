@@ -28,6 +28,7 @@
 #include "tangent/browser/test/address_form.h"
 #include "tangent/browser/ui/views/tangent_saved_data_controller.h"
 #include "tangent/browser/test/chrome_control_test.h"
+#include "tangent/browser/test/import_prompt_test.h"
 #include "tangent/browser/test/protected_media_test.h"
 #include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
@@ -239,6 +240,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
       else
         [NSUserDefaults.standardUserDefaults removeObjectForKey:kHint];
     }
+    if (keychain_)
+      keychain_->Release();
     updater::SetUpdaterForTesting(Nil, nil, nil);
     sparkle = nil;
     if (!persist_) {
@@ -628,10 +631,11 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_FALSE(Find(second_, @"Not now"));
   }
 
-  void SetupSync() {
+  void OpenWelcome() {
     ui::test::ScopedFakeFullKeyboardAccess::GetInstance()
         ->set_full_keyboard_access_state(true);
-    home_.emplace(base::DIR_HOME);
+    if (!home_)
+      home_.emplace(base::DIR_HOME);
     ASSERT_TRUE(StartOnboardingGpuiMac(view_->gpui_handle()));
     auto* host = gpui_bridge_internal::HostViewFor(view_->gpui_handle());
     ASSERT_TRUE(base::test::RunUntil([&] { return host.welcomePanel != nil; }));
@@ -653,15 +657,21 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     Frames(400);
     // This isn't the startup owner. Supply readiness without a Keychain
     // request. Discovery runs in the test's empty home.
-    auto reply = [&](const char* json) {
-      gpui_bridge_internal::g_api.window_onboarding_update(host.tangentHandle,
-                                                           json);
-      Frames(500);
-    };
-    reply(R"({"kind":"storage_ready"})");
+    WelcomeReply(R"({"kind":"storage_ready"})");
     ASSERT_TRUE(base::test::RunUntil(
         [&] { return Find(welcome_, @"Start fresh") != nil; }));
     ASSERT_TRUE(welcome_.isKeyWindow);
+  }
+
+  void WelcomeReply(const char* json) {
+    auto* host = gpui_bridge_internal::HostViewFor(view_->gpui_handle());
+    gpui_bridge_internal::g_api.window_onboarding_update(host.tangentHandle,
+                                                         json);
+    Frames(500);
+  }
+
+  void SetupSync() {
+    ASSERT_NO_FATAL_FAILURE(OpenWelcome());
     ASSERT_TRUE(Welcome().TabTo(@"Start fresh", nil));
     Welcome().Key(ui::VKEY_RETURN);
     Frames(400);
@@ -670,7 +680,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     ASSERT_TRUE(Find(welcome_, @"Pine"));
     // Release snapshots must not use a live account. Supply only the offer
     // projection. The separate local-service test owns the real session.
-    reply(R"({"kind":"account","available":true})");
+    WelcomeReply(R"({"kind":"account","available":true})");
     if (GetParam().light) {
       ASSERT_TRUE(Welcome().TabTo(@"Linen", nil));
       Welcome().Key(ui::VKEY_SPACE);
@@ -681,6 +691,66 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     ASSERT_TRUE(Find(welcome_, @"Not now"));
     ASSERT_TRUE(Find(welcome_, @"Sign in"));
     ASSERT_FALSE(welcome_.attachedSheet);
+  }
+
+  // A made-up Dia with one password. Everything else about the import has
+  // tests of its own. These hold the states that pass by quickly.
+  void ImportChoice() {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_TRUE(source_dir_.CreateUniqueTempDir());
+    const auto profile = source_dir_.GetPath().Append(
+        "Library/Application Support/Dia/User Data/Default");
+    ASSERT_TRUE(base::CreateDirectory(profile));
+    ASSERT_TRUE(base::WriteFile(
+        profile.Append("Bookmarks"),
+        import_test::BookmarksJson({{"https://saved.test/", u"Saved"}})));
+    import_test::WriteLogins(profile.Append("Login Data"),
+                             {{"https://shop.test/", u"ann", u"word-1"}});
+    home_.emplace(base::DIR_HOME, source_dir_.GetPath(), true, false);
+    keychain_.emplace();
+    ASSERT_NO_FATAL_FAILURE(OpenWelcome());
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Dia"));
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return Find(welcome_, @"Customize") != nil; }));
+  }
+  void ToggleImportPasswords() {
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Saved passwords"));
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Saved passwords"));
+    EXPECT_TRUE(keychain_->asked().empty());
+  }
+  void ExplainApproval() {
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Import Dia"));
+    ASSERT_TRUE(Find(welcome_, @"Import the rest"));
+  }
+  void LeaveApproval() {
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Back"));
+    ASSERT_TRUE(Find(welcome_, @"Customize"));
+    EXPECT_TRUE(keychain_->asked().empty());
+  }
+  void HoldApproval() {
+    keychain_->Answer(errSecUserCanceled);
+    keychain_->Hold();
+    ASSERT_NO_FATAL_FAILURE(ExplainApproval());
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Continue"));
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return keychain_->asked().size() == 1u; }));
+  }
+  void DenyApproval() {
+    keychain_->Release();
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return Find(welcome_, @"Try again") != nil; }));
+  }
+  void RetryImport() {
+    keychain_->Answer(noErr);
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Try again"));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return Find(welcome_, @"Continue") && !Find(welcome_, @"Try again");
+    }));
+    EXPECT_EQ(keychain_->asked().size(), 2u);
+  }
+  void LeaveImport() {
+    ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Continue"));
+    EXPECT_TRUE(Find(welcome_, @"DuckDuckGo"));
   }
 
   void SyncBackAndForward() {
@@ -730,7 +800,9 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     Frames(500);
     NSRect a = [Find(welcome_, @"Not now") accessibilityFrame];
     NSRect b = [Find(welcome_, @"Sign in") accessibilityFrame];
-    EXPECT_TRUE(NSEqualSizes(a.size, b.size));
+    // The resize animates and layout rounds, so not to the last decimal.
+    EXPECT_NEAR(NSWidth(a), NSWidth(b), 0.5);
+    EXPECT_NEAR(NSHeight(a), NSHeight(b), 0.5);
     EXPECT_FALSE(NSIntersectsRect(a, b));
     EXPECT_TRUE(NSContainsRect([welcome_ convertRectToScreen:host.frame],
                                NSUnionRect(a, b)));
@@ -1398,7 +1470,9 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   NSWindow* second_ = nil;
   NSWindow* welcome_ = nil;
   WelcomeAccountProbe* probe_ = nil;
+  base::ScopedTempDir source_dir_;
   std::optional<base::ScopedPathOverride> home_;
+  std::optional<import_test::SourceKeychain> keychain_;
   NSWindowLevel level_ = NSNormalWindowLevel;
   NSString* suite_ = nil;
   NSUserDefaults* defaults_ = nil;

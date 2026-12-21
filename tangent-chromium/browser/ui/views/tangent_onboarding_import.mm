@@ -2,20 +2,16 @@
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
 #import <Cocoa/Cocoa.h>
-#import <Security/Security.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include <algorithm>
-#include <array>
 #include <map>
 #include <memory>
 #include <set>
 #include <tuple>
 #include <unordered_set>
 
-#include "base/apple/bridging.h"
 #include "base/apple/foundation_util.h"
-#include "base/apple/scoped_cftyperef.h"
 #include "base/barrier_closure.h"
 #include "base/base_paths.h"
 #include "base/path_service.h"
@@ -25,6 +21,7 @@
 #include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "components/os_crypt/async/browser/os_crypt_async.h"
 #include "components/os_crypt/common/keychain_password_mac.h"
@@ -36,26 +33,34 @@
 #include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profiles_state.h"
 #include "components/affiliations/core/browser/affiliation_service.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/browser/url_and_title.h"
 #include "components/history/core/browser/history_service.h"
+#include "components/password_manager/core/browser/import/csv_password.h"
 #include "components/password_manager/core/browser/import/password_importer.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/ui/saved_passwords_presenter.h"
 #include "content/public/browser/storage_partition.h"
-#include "crypto/apple/keychain_v2.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/cookies/canonical_cookie.h"
 #include "net/cookies/cookie_access_result.h"
 #include "net/cookies/cookie_options.h"
 #include "net/cookies/cookie_util.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
+#include "tangent/browser/import/chromium_secrets.h"
+#include "tangent/browser/import/import_keychain.h"
+#include "tangent/browser/import/import_record.h"
+#include "tangent/browser/import/imported_logins.h"
+#include "tangent/browser/import/keychain_prompt_watch.h"
 #include "tangent/browser/import/onboarding_sources.h"
+#include "tangent/browser/import/onboarding_tabs.h"
+#include "tangent/browser/import/primary_password_sheet.h"
 #include "tangent/browser/saved_tabs/tangent_bookmark_import.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #include "tangent/browser/ui/views/tangent_image_ingest.h"
 #import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
-#include "third_party/boringssl/src/include/openssl/mem.h"
 
 #include "tangent_gpui.h"
 
@@ -64,6 +69,9 @@ namespace {
 using Dict = base::DictValue;
 using List = base::ListValue;
 using browser_view_internal::VisibleProfiles;
+using onboarding::KeychainStatus;
+using onboarding::LoginStatus;
+using onboarding::Protected;
 using password_manager::ImportResults;
 
 std::string NewId() {
@@ -73,97 +81,75 @@ std::string Label(const onboarding::Source& source) {
   return source.name == "Default" ? source.browser
                                   : source.browser + " · " + source.name;
 }
-
-enum class KeychainLookupOutcome {
-  kNotNeeded,
-  kOk,
-  kDenied,
-  kNotFound,
-  kError,
-};
-
-struct SessionReadOutcome {
-  KeychainLookupOutcome keychain = KeychainLookupOutcome::kNotNeeded;
-  std::string browser;
-  std::optional<std::array<uint8_t, 16>> derived_key;
-  onboarding::CookieReadResult cookies;
-};
-
-base::expected<std::vector<uint8_t>, OSStatus> FindSafeStoragePasswordMac(
-    const onboarding::SafeStorageKeychainSpec& spec) {
-  auto found = crypto::apple::KeychainV2::GetInstance().FindGenericPassword(
-      spec.service, spec.account);
-  if (found.has_value() || found.error() != errSecItemNotFound) {
-    return found;
-  }
-  // Fallback: match by service name alone if a Chromium fork stored a
-  // different account label under the same Safe Storage service.
-  NSDictionary* query = @{
-    base::apple::CFToNSPtrCast(kSecClass) :
-        base::apple::CFToNSPtrCast(kSecClassGenericPassword),
-    base::apple::CFToNSPtrCast(kSecAttrService) :
-        base::SysUTF8ToNSString(spec.service),
-    base::apple::CFToNSPtrCast(kSecMatchLimit) :
-        base::apple::CFToNSPtrCast(kSecMatchLimitOne),
-    base::apple::CFToNSPtrCast(kSecReturnData) : @YES,
-  };
-  base::apple::ScopedCFTypeRef<CFTypeRef> result;
-  OSStatus status = SecItemCopyMatching(
-      base::apple::NSToCFOwnershipCast(query), result.InitializeInto());
-  if (status != noErr) {
-    return base::unexpected(status);
-  }
-  CFDataRef data = base::apple::CFCast<CFDataRef>(result.get());
-  if (!data) {
-    return base::unexpected(errSecItemNotFound);
-  }
-  const auto span = base::apple::CFDataToSpan(data);
-  return std::vector<uint8_t>(span.begin(), span.end());
+bool UsesKeychain(const onboarding::Source& source) {
+  return onboarding::SafeStorageKeychainForBrowser(source.browser).has_value();
+}
+// Bookmarks stand beside the tabs of the same profile, so they say so. A space
+// that is only named after its profile isn't named twice.
+std::string FolderTitle(const onboarding::Source& source,
+                        const onboarding::Collection& group) {
+  if (!group.style)
+    return group.name + " from " + Label(source);
+  const bool named = group.name != source.name && group.name != source.browser;
+  return "From " + Label(source) + (named ? " · " + group.name : "");
+}
+const char* ItemName(Protected what) {
+  return what == Protected::kBookmarks ? "bookmarks" : "tabs";
 }
 
-SessionReadOutcome ReadSessionsOnWorker(
-    onboarding::Source source,
-    std::optional<std::array<uint8_t, 16>> cached_key) {
-  SessionReadOutcome outcome;
-  outcome.browser = source.browser;
-  auto spec = onboarding::SafeStorageKeychainForBrowser(source.browser);
-  if (!spec.has_value()) {
-    outcome.keychain = KeychainLookupOutcome::kNotNeeded;
-    outcome.cookies = onboarding::ReadCookies(source, std::nullopt);
-    return outcome;
-  }
+// What a person chose of one source profile and hasn't got yet.
+struct Parts {
+  std::vector<onboarding::Collection> collections;
+  std::set<Protected> locked;
+  bool history = false, logins = false, file = false, sessions = false;
 
-  std::optional<std::array<uint8_t, 16>> key = cached_key;
-  if (!key.has_value()) {
-    auto password = FindSafeStoragePasswordMac(*spec);
-    if (!password.has_value()) {
-      const OSStatus err = password.error();
-      if (err == errSecUserCanceled || err == errSecAuthFailed ||
-          err == errSecInteractionNotAllowed) {
-        outcome.keychain = KeychainLookupOutcome::kDenied;
-      } else if (err == errSecItemNotFound) {
-        outcome.keychain = KeychainLookupOutcome::kNotFound;
-      } else {
-        outcome.keychain = KeychainLookupOutcome::kError;
-      }
-      return outcome;
-    }
-    key = onboarding::DeriveChromiumMacCookieKey(std::string_view(
-        reinterpret_cast<const char*>(password->data()), password->size()));
-    if (!password->empty()) {
-      OPENSSL_cleanse(password->data(), password->size());
-    }
-    if (!key.has_value()) {
-      outcome.keychain = KeychainLookupOutcome::kError;
-      return outcome;
-    }
+  bool Secret() const { return logins || sessions || !locked.empty(); }
+  bool empty() const {
+    return collections.empty() && !Secret() && !history && !file;
   }
+};
 
-  outcome.keychain = KeychainLookupOutcome::kOk;
-  outcome.derived_key = key;
-  outcome.cookies =
-      onboarding::ReadCookies(source, base::span<const uint8_t, 16>(*key));
-  return outcome;
+// "Try again" does only what was left out, to the same place.
+struct Again {
+  std::string profile_key, space_id, first_space;
+  Parts parts;
+};
+
+struct Left {
+  std::string item, reason;
+  int count = 0;
+  bool retry = false;
+};
+
+// Decrypted. It moves from the worker to the stores and is wiped on the way.
+struct Secrets {
+  std::optional<onboarding::LoginResult> logins;
+  std::optional<onboarding::CookieReadResult> cookies;
+  std::vector<std::pair<Protected, onboarding::ProtectedResult>> locked;
+};
+
+Secrets ReadSecrets(onboarding::Source source,
+                    std::optional<onboarding::SafeStorageKey> key,
+                    onboarding::SecretBytes primary_password,
+                    bool logins,
+                    bool sessions,
+                    std::set<Protected> locked) {
+  Secrets out;
+  if (logins) {
+    out.logins = key ? onboarding::ReadChromiumLogins(source, *key)
+                     : onboarding::ReadGeckoLogins(source,
+                                                   primary_password.view());
+  }
+  if (sessions) {
+    out.cookies = onboarding::ReadCookies(
+        source, key ? std::make_optional(key->bytes()) : std::nullopt);
+  }
+  for (Protected what : locked) {
+    if (key)
+      out.locked.emplace_back(what,
+                              onboarding::ReadProtected(source, what, *key));
+  }
+  return out;
 }
 
 std::string SiteKeyForCookieDomain(std::string_view domain) {
@@ -181,20 +167,15 @@ std::string SiteKeyForCookieDomain(std::string_view domain) {
 }
 }  // namespace
 
-// One dialog lifetime. Native paths and parsed rows stay here. The view
-// disposes this request handler on dismissal, invalidating outstanding work.
+// One dialog lifetime. Native paths and everything read from another browser
+// stay here. The view disposes this request handler on dismissal, which
+// invalidates outstanding work, wipes keys and passwords, and closes a sheet.
 class TangentOnboardingImport {
  public:
   explicit TangentOnboardingImport(TangentBrowserView* view) : view_(view) {
     account_subscription_ = account::ObserveAccountSheet(
         base::BindPostTaskToCurrentDefault(base::BindRepeating(
             &TangentOnboardingImport::PublishAccount, weak_.GetWeakPtr())));
-  }
-  ~TangentOnboardingImport() {
-    for (auto& [_, key] : keychain_keys_) {
-      OPENSSL_cleanse(key.data(), key.size());
-    }
-    keychain_keys_.clear();
   }
   void Handle(const Dict& event) {
     const auto* request = event.FindDict("request");
@@ -212,6 +193,7 @@ class TangentOnboardingImport {
     if (*action == "open_storage" && view_->OwnsFirstRun() && awaiting_consent_) {
       awaiting_consent_ = false;
       busy_ = true;
+      WatchPrompt();
       safe_storage::ContinueAfterExplanation();
       return;
     }
@@ -227,6 +209,10 @@ class TangentOnboardingImport {
               &TangentOnboardingImport::StorageReady, weak_.GetWeakPtr())));
       return;
     }
+    // Only the window that started Tangent opens its storage. The question
+    // isn't about a browser profile, so it gets no answer about one.
+    if (*action == "check_storage" || *action == "open_storage")
+      return;
     if (*action == "discover") {
       PublishAccount();
       busy_ = true;
@@ -244,19 +230,28 @@ class TangentOnboardingImport {
     }
     const auto index = request->FindInt("source");
     if (!index || *index < 0 ||
-        static_cast<size_t>(*index) >= sources_.size() ||
-        done_.contains(*index)) {
+        static_cast<size_t>(*index) >= sources_.size()) {
+      Error("Choose another browser profile.");
+      return;
+    }
+    if (*action == "retry") {
+      BeginAgain(*index, request->FindBool("fresh").value_or(false));
+      return;
+    }
+    if (done_.contains(*index)) {
       Error("Choose another browser profile.");
       return;
     }
     if (*action == "preview") {
       busy_ = true;
       source_ = *index;
-      if (sources_[source_].browser != "Arc")
-        previews_.clear();
+      // One browser is on screen at a time.
+      std::erase_if(previews_, [&](const auto& entry) {
+        return sources_[entry.first].browser != sources_[source_].browser;
+      });
       base::ThreadPool::PostTaskAndReplyWithResult(
           FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-          base::BindOnce(&onboarding::ReadCollections, sources_[source_]),
+          base::BindOnce(&onboarding::ReadBrowserPreview, sources_[source_]),
           base::BindOnce(&TangentOnboardingImport::Prepared,
                          weak_.GetWeakPtr()));
       return;
@@ -265,8 +260,6 @@ class TangentOnboardingImport {
       Error("Review this profile again before importing.");
       return;
     }
-    source_ = *index;
-    first_space_.clear();
     const auto* profile = request->FindString("profile");
     const auto* space = request->FindString("space");
     const auto* selected = request->FindList("groups");
@@ -274,75 +267,44 @@ class TangentOnboardingImport {
       Error("Review your destination.");
       return;
     }
-    groups_.clear();
+    const auto& collections = previews_.at(*index).collections;
+    std::set<size_t> picked;
     for (const auto& value : *selected) {
       if (!value.is_int() || value.GetInt() < 0 ||
-          static_cast<size_t>(value.GetInt()) >=
-              previews_.at(source_).collections.size()) {
+          static_cast<size_t>(value.GetInt()) >= collections.size()) {
         Error("Review your selection.");
         return;
       }
-      groups_.insert(value.GetInt());
+      picked.insert(value.GetInt());
     }
-    history_ = request->FindBool("history").value_or(false) &&
-               sources_[source_].history;
-    passwords_ = request->FindBool("passwords").value_or(false);
-    sessions_ = request->FindBool("sessions").value_or(false) &&
-                sources_[source_].sessions;
-    if (groups_.empty() && !history_ && !passwords_ && !sessions_) {
+    const auto& source = sources_[*index];
+    Again run{*profile, *space, {}, {}};
+    for (size_t i : picked) {
+      if (collections[i].locked == Protected::kNo)
+        run.parts.collections.push_back(collections[i]);
+      else
+        run.parts.locked.insert(collections[i].locked);
+    }
+    run.parts.history =
+        request->FindBool("history").value_or(false) && source.history;
+    run.parts.logins =
+        request->FindBool("passwords").value_or(false) && source.logins;
+    run.parts.file = request->FindBool("password_file").value_or(false);
+    run.parts.sessions =
+        request->FindBool("sessions").value_or(false) && source.sessions;
+    if (run.parts.empty()) {
       Error("Select something to import.");
       return;
     }
-    profile_key_ = *profile;
-    space_id_ = *space;
-    const auto& collections = previews_.at(source_).collections;
-    const bool needs_space = std::ranges::any_of(
-        groups_, [&](int i) { return !collections[i].favorite_tiles; });
-    if (needs_space && space_id_ != "split" && space_id_ != "new" &&
-        !ValidSpace(space_id_)) {
-      Error("Choose an available space.");
-      return;
-    }
-    busy_ = true;
-    favorites_ = links_ = overflow_ = dropped_ = spaces_ = history_count_ =
-        password_count_ = session_sites_ = cookies_imported_ = 0;
-    note_.clear();
-    created_profile_ = false;
-    if (passwords_) {
-      auto* host = gpui_bridge_internal::HostViewFor(view_->gpui_handle_);
-      if (!host.window) {
-        Error("The password file picker couldn’t open.");
-        return;
-      }
-      NSOpenPanel* panel = [NSOpenPanel openPanel];
-      panel.allowedContentTypes = @[ UTTypeCommaSeparatedText ];
-      panel.message = @"Choose a password CSV you exported. Tangent keeps "
-                      @"existing passwords when entries conflict.";
-      panel.prompt = @"Import";
-      auto weak = weak_.GetWeakPtr();
-      [panel beginSheetModalForWindow:host.window
-                    completionHandler:^(NSModalResponse result) {
-                      if (!weak)
-                        return;
-                      if (result != NSModalResponseOK || !panel.URL.isFileURL) {
-                        weak->Error(
-                            "File selection canceled. Nothing was imported.");
-                        return;
-                      }
-                      weak->password_file_ =
-                          base::apple::NSURLToFilePath(panel.URL);
-                      weak->LoadTarget();
-                    }];
-    } else
-      LoadTarget();
+    Begin(*index, std::move(run), request->FindBool("fresh").value_or(false),
+          /*again=*/false);
   }
 
  private:
-  bool awaiting_consent_ = false;
-
   void StoragePrompt() {
     if (!view_->OwnsFirstRun())
       return;
+    watch_.Stop();
     busy_ = false;
     awaiting_consent_ = true;
     Dict reply;
@@ -354,6 +316,7 @@ class TangentOnboardingImport {
   void StorageReady(scoped_refptr<os_crypt_async::Encryptor>) {
     if (!view_->OwnsFirstRun())
       return;
+    watch_.Stop();
     busy_ = false;
     Dict reply;
     reply.Set("kind", "storage_ready");
@@ -380,12 +343,31 @@ class TangentOnboardingImport {
           reinterpret_cast<void*>(handle), json->c_str());
   }
   void Error(std::string message) {
+    Forget();
     busy_ = false;
-    password_file_.clear();
     Dict reply;
     reply.Set("kind", "error");
     reply.Set("message", std::move(message));
     Send(std::move(reply));
+  }
+  // Nothing decrypted outlives the run it was read for. The browser's key
+  // stays for the other profiles, until this window closes.
+  void Forget() {
+    watch_.Stop();
+    sheet_.reset();
+    importer_.reset();
+    presenter_.reset();
+    logins_.clear();
+    cookies_.clear();
+    password_file_.clear();
+    known_.clear();
+    keep_.reset();
+  }
+
+  std::optional<ImportRecord> FindRecord(int source) const {
+    return FindImportRecord(*g_browser_process->local_state(),
+                            sources_[source].browser,
+                            sources_[source].path.BaseName().AsUTF8Unsafe());
   }
   void Discovered(std::vector<onboarding::Source> sources) {
     busy_ = false;
@@ -415,6 +397,7 @@ class TangentOnboardingImport {
       item.Set("name", source.name);
       item.Set("history", source.history);
       item.Set("sessions", source.sessions);
+      item.Set("logins", source.logins);
       list.Append(std::move(item));
     }
     Dict reply;
@@ -430,7 +413,13 @@ class TangentOnboardingImport {
       Dict item;
       item.Set("name", group.name);
       item.Set("favorite_tiles", group.favorite_tiles);
-      item.Set("count", static_cast<int>(group.entries.size()));
+      item.Set("count", static_cast<int>(std::ranges::count_if(
+                            group.entries, [](const auto& entry) {
+                              return !entry.is_folder;
+                            })));
+      if (group.locked != Protected::kNo)
+        item.Set("locked", ItemName(group.locked));
+      item.Set("space", group.style.has_value());
       if (group.style) {
         item.Set("icon", group.style->icon);
         List colors;
@@ -470,7 +459,289 @@ class TangentOnboardingImport {
     reply.Set("warning", previews_.at(source_).warning);
     reply.Set("active", view_->ActiveSpaceIdString());
     reply.Set("can_create", profiles::IsProfileCreationAllowed());
+    if (const auto record = FindRecord(source_))
+      reply.Set("earlier", record->profile);
     Send(std::move(reply));
+  }
+
+  // --- One run: ask, read, then write ---------------------------------------
+
+  void BeginAgain(int source, bool fresh) {
+    auto found = again_.extract(source);
+    if (found.empty()) {
+      Error("Choose what to import again.");
+      return;
+    }
+    Begin(source, std::move(found.mapped()), fresh, /*again=*/true);
+  }
+  void Begin(int source, Again run, bool fresh, bool again) {
+    source_ = source;
+    profile_key_ = run.profile_key;
+    space_id_ = run.space_id;
+    first_space_ = run.first_space;
+    parts_ = std::move(run.parts);
+    again_run_ = again;
+    const bool needs_space =
+        !parts_.locked.empty() ||
+        std::ranges::any_of(parts_.collections, [](const auto& collection) {
+          return !collection.favorite_tiles;
+        });
+    if (needs_space && space_id_ != "split" && space_id_ != "new" &&
+        !ValidSpace(space_id_)) {
+      Error("Choose an available space.");
+      return;
+    }
+    busy_ = true;
+    later_ = Parts();
+    left_.clear();
+    favorites_ = links_ = overflow_ = dropped_ = spaces_ = history_count_ =
+        password_count_ = passwords_kept_ = session_sites_ =
+            cookies_imported_ = 0;
+    note_.clear();
+    created_profile_ = false;
+    record_ = ImportRecord();
+    if (fresh)
+      refused_.clear();
+    if (parts_.file)
+      ChooseFile();
+    else
+      AskKeychain();
+  }
+  void LeaveOut(std::string item,
+                std::string reason,
+                bool retry,
+                int count = 0) {
+    for (auto& left : left_) {
+      if (left.item == item && left.reason == reason) {
+        left.count += count;
+        return;
+      }
+    }
+    left_.push_back({std::move(item), std::move(reason), count, retry});
+  }
+
+  void ChooseFile() {
+    auto* host = gpui_bridge_internal::HostViewFor(view_->gpui_handle_);
+    NSOpenPanel* panel = [NSOpenPanel openPanel];
+    panel.allowedContentTypes = @[ UTTypeCommaSeparatedText ];
+    panel.message = @"Choose the CSV file you exported from your password "
+                    @"manager. Tangent keeps existing passwords.";
+    panel.prompt = @"Import";
+    auto weak = weak_.GetWeakPtr();
+    [panel beginSheetModalForWindow:host.window
+                  completionHandler:^(NSModalResponse result) {
+                    if (weak)
+                      weak->FileChosen(result == NSModalResponseOK &&
+                                               panel.URL.isFileURL
+                                           ? base::apple::NSURLToFilePath(
+                                                 panel.URL)
+                                           : base::FilePath());
+                  }];
+  }
+  void FileChosen(base::FilePath file) {
+    if (file.empty()) {
+      parts_.file = false;
+      later_.file = true;
+      LeaveOut("password_file", "canceled", /*retry=*/true);
+    }
+    password_file_ = std::move(file);
+    AskKeychain();
+  }
+
+  // One request per browser. Its answer opens everything the browser
+  // encrypts, for all of its profiles, before anything is written.
+  void AskKeychain() {
+    const auto& source = sources_[source_];
+    if (!parts_.Secret() || !UsesKeychain(source)) {
+      Read({});
+      return;
+    }
+    if (keys_.contains(source.browser)) {
+      Read({});
+      return;
+    }
+    if (auto it = refused_.find(source.browser); it != refused_.end()) {
+      LeaveProtected(it->second);
+      Destination();
+      return;
+    }
+    SendKeychainPrompt(source.browser, /*active=*/true, /*unlocked=*/false);
+    WatchPrompt();
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&onboarding::AskForSafeStorageKey, source.browser),
+        base::BindOnce(&TangentOnboardingImport::KeychainAnswered,
+                       weak_.GetWeakPtr()));
+  }
+  void KeychainAnswered(onboarding::KeychainAnswer answer) {
+    watch_.Stop();
+    const auto& browser = sources_[source_].browser;
+    const bool ok = answer.status == KeychainStatus::kOk;
+    SendKeychainPrompt(browser, /*active=*/false, ok);
+    if (ok) {
+      keys_.insert_or_assign(browser, std::move(*answer.key));
+      Read({});
+      return;
+    }
+    // The other profiles of this run don't ask again.
+    refused_[browser] = answer.status;
+    LeaveProtected(answer.status);
+    Destination();
+  }
+  void LeaveProtected(KeychainStatus status) {
+    const char* reason = status == KeychainStatus::kDenied     ? "denied"
+                         : status == KeychainStatus::kNotFound ? "no_key"
+                                                               : "key_error";
+    if (parts_.logins)
+      LeaveOut("passwords", reason, /*retry=*/true);
+    if (parts_.sessions)
+      LeaveOut("sign_ins", reason, /*retry=*/true);
+    for (Protected what : parts_.locked)
+      LeaveOut(ItemName(what), reason, /*retry=*/true);
+    later_.logins |= std::exchange(parts_.logins, false);
+    later_.sessions |= std::exchange(parts_.sessions, false);
+    later_.locked.merge(parts_.locked);
+    parts_.locked.clear();
+  }
+
+  // Screen points from the top left of the main display to points in our
+  // view, which is where the text beside the prompt is drawn.
+  void WatchPrompt() {
+    prompt_.reset();
+    watch_.Start(base::BindRepeating(&TangentOnboardingImport::PromptSeen,
+                                     base::Unretained(this)));
+  }
+  void PromptSeen(std::optional<gfx::Rect> prompt) {
+    auto* host = gpui_bridge_internal::HostViewFor(view_->gpui_handle_);
+    if (prompt && host.window) {
+      const NSRect frame = [host.window
+          convertRectToScreen:[host convertRect:host.bounds toView:nil]];
+      const CGFloat top =
+          NSMaxY(NSScreen.screens.firstObject.frame) - NSMaxY(frame);
+      prompt->Offset(-static_cast<int>(NSMinX(frame)), -static_cast<int>(top));
+    }
+    if (prompt == prompt_)
+      return;
+    prompt_ = prompt;
+    Dict reply;
+    reply.Set("kind", "prompt_frame");
+    if (prompt) {
+      reply.Set("frame", List()
+                             .Append(prompt->x())
+                             .Append(prompt->y())
+                             .Append(prompt->width())
+                             .Append(prompt->height()));
+    }
+    Send(std::move(reply));
+  }
+
+  void Read(onboarding::SecretBytes primary_password) {
+    if (!parts_.Secret()) {
+      Destination();
+      return;
+    }
+    const auto& source = sources_[source_];
+    std::optional<onboarding::SafeStorageKey> key;
+    if (auto it = keys_.find(source.browser); it != keys_.end())
+      key = it->second.Clone();
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&ReadSecrets, source, std::move(key),
+                       std::move(primary_password), parts_.logins,
+                       parts_.sessions, parts_.locked),
+        base::BindOnce(&TangentOnboardingImport::SecretsRead,
+                       weak_.GetWeakPtr()));
+  }
+  void SecretsRead(Secrets secrets) {
+    if (secrets.cookies) {
+      parts_.sessions = false;
+      switch (secrets.cookies->status) {
+        case onboarding::CookieReadStatus::kOk:
+        case onboarding::CookieReadStatus::kNotFound:
+          cookies_ = std::move(secrets.cookies->cookies);
+          break;
+        case onboarding::CookieReadStatus::kDecryptFailed:
+          LeaveOut("sign_ins", "wrong_key", /*retry=*/false);
+          break;
+        case onboarding::CookieReadStatus::kDatabaseError:
+        case onboarding::CookieReadStatus::kKeychainRequired:
+          later_.sessions = true;
+          LeaveOut("sign_ins", "unreadable", /*retry=*/true);
+          break;
+      }
+    }
+    for (auto& [what, result] : secrets.locked) {
+      parts_.locked.erase(what);
+      switch (result.status) {
+        case onboarding::ProtectedStatus::kOk:
+          // Spaces come first, so the first of them receives the bookmarks.
+          parts_.collections.insert(
+              what == Protected::kTabs ? parts_.collections.begin()
+                                       : parts_.collections.end(),
+              std::make_move_iterator(result.collections.begin()),
+              std::make_move_iterator(result.collections.end()));
+          break;
+        case onboarding::ProtectedStatus::kNone:
+          break;
+        case onboarding::ProtectedStatus::kWrongKey:
+          LeaveOut(ItemName(what), "wrong_key", /*retry=*/false);
+          break;
+        case onboarding::ProtectedStatus::kUnreadable:
+          later_.locked.insert(what);
+          LeaveOut(ItemName(what), "unreadable", /*retry=*/true);
+          break;
+      }
+    }
+    if (secrets.logins) {
+      const auto status = secrets.logins->status;
+      if (status == LoginStatus::kPrimaryPassword) {
+        AskPrimaryPassword();
+        return;
+      }
+      parts_.logins = false;
+      if (status == LoginStatus::kWrongKey) {
+        LeaveOut("passwords", "wrong_key", /*retry=*/false);
+      } else if (status == LoginStatus::kUnreadable) {
+        later_.logins = true;
+        LeaveOut("passwords", "unreadable", /*retry=*/true);
+      } else {
+        logins_ = std::move(secrets.logins->logins);
+        if (secrets.logins->skipped)
+          LeaveOut("passwords", "skipped", /*retry=*/false,
+                   static_cast<int>(secrets.logins->skipped));
+      }
+    }
+    Destination();
+  }
+  void AskPrimaryPassword() {
+    auto* host = gpui_bridge_internal::HostViewFor(view_->gpui_handle_);
+    const auto& source = sources_[source_];
+    const bool wrong = sheet_ != nullptr;
+    sheet_ = onboarding::PrimaryPasswordSheet::Show(
+        gfx::NativeWindow(host.window), source.browser, source.name, wrong,
+        base::BindOnce(&TangentOnboardingImport::PrimaryPasswordAnswered,
+                       weak_.GetWeakPtr()));
+  }
+  void PrimaryPasswordAnswered(std::optional<onboarding::SecretBytes> typed) {
+    if (typed) {
+      // The sheet object stays, to know that a second one is a repeat.
+      Read(std::move(*typed));
+      return;
+    }
+    parts_.logins = false;
+    later_.logins = true;
+    LeaveOut("passwords", "primary_password", /*retry=*/true);
+    Destination();
+  }
+
+  // Everything is read. Only now can a profile or a space be created.
+  void Destination() {
+    sheet_.reset();
+    if (parts_.empty() && logins_.empty() && cookies_.empty()) {
+      Finish();
+      return;
+    }
+    LoadTarget();
   }
   bool ValidSpace(const std::string& id) {
     auto space = TangentWorkspaceService::GetInstance()->FindSpace(id);
@@ -520,6 +791,9 @@ class TangentOnboardingImport {
     profile_key_ = key;
     keep_ = std::make_unique<ScopedProfileKeepAlive>(
         profile, ProfileKeepAliveOrigin::kWaitingForBookmarksImportOnFirstRun);
+    if (auto record = FindRecord(source_);
+        record && record->profile == profile_key_)
+      record_ = std::move(*record);
     Sessions();
   }
   void SendKeychainPrompt(std::string_view browser,
@@ -534,10 +808,14 @@ class TangentOnboardingImport {
   }
   void WaitForModel(int attempt) {
     auto* bridge = TangentSavedTabBridge::GetForProfile(keep_->profile());
-    if (!groups_.empty() && (!bridge || !bridge->ready())) {
+    if (parts_.collections.empty()) {
+      StartDataImport();
+      return;
+    }
+    if (!bridge || !bridge->ready()) {
       if (attempt >= 80) {
-        note_ = "The saved tabs library is not ready. Try again.";
-        Finish();
+        LeaveCollections();
+        StartDataImport();
         return;
       }
       base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
@@ -547,26 +825,29 @@ class TangentOnboardingImport {
           base::Milliseconds(100));
       return;
     }
+    // This source came here before. Leave out the links that are here.
+    if (!record_.profile.empty() && !again_run_) {
+      for (const auto& saved : BookmarkModelFactory::GetForBrowserContext(
+                                   keep_->profile())
+                                   ->GetUniqueUrls())
+        known_.insert(saved.url);
+    }
     const auto& source = sources_[source_];
     std::vector<GURL> pages;
     std::set<std::string> hosts;
     // The controller caches one icon per host. Prioritize the tile URL when
     // it shares a host with a saved tab. Only visit selected collections.
-    if (source.browser == "Arc") {
+    if (UsesKeychain(source)) {
       for (bool favorites : {true, false}) {
-        for (int index : groups_) {
-          const auto& group = previews_.at(source_).collections[index];
-          if (group.favorite_tiles != favorites) {
+        for (const auto& group : parts_.collections) {
+          if (group.favorite_tiles != favorites)
             continue;
-          }
           for (const auto& item : group.entries) {
-            if (pages.size() >= 512) {
+            if (pages.size() >= 512)
               break;
-            }
             if (item.url.SchemeIsHTTPOrHTTPS() &&
-                hosts.insert(item.url.GetHost()).second) {
+                hosts.insert(item.url.GetHost()).second)
               pages.push_back(item.url);
-            }
           }
         }
       }
@@ -600,7 +881,7 @@ class TangentOnboardingImport {
     StartDataImport();
   }
   void StartDataImport() {
-    if (history_) {
+    if (std::exchange(parts_.history, false)) {
       base::ThreadPool::PostTaskAndReplyWithResult(
           FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
           base::BindOnce(&onboarding::ReadHistory, sources_[source_]),
@@ -612,25 +893,57 @@ class TangentOnboardingImport {
   void HistoryReady(std::optional<history::URLRows> rows) {
     auto* service = HistoryServiceFactory::GetForProfile(
         keep_->profile(), ServiceAccessType::EXPLICIT_ACCESS);
-    if (rows && service) {
+    if (!rows || !service) {
+      later_.history = true;
+      LeaveOut("history", rows ? "destination" : "unreadable", /*retry=*/true);
+      Next();
+      return;
+    }
+    // A visit that was copied before would count twice.
+    std::erase_if(*rows, [&](const auto& row) {
+      return row.last_visit() <= record_.history;
+    });
+    if (!rows->empty()) {
+      for (const auto& row : *rows)
+        record_.history = std::max(record_.history, row.last_visit());
       history_count_ = static_cast<int>(rows->size());
-      if (!rows->empty())
-        service->AddPagesWithDetails(
-            *rows, sources_[source_].browser == "Firefox"
-                       ? history::SOURCE_FIREFOX_IMPORTED
-                       : history::SOURCE_OS_MIGRATION_IMPORTED);
-      else
-        note_ += "No recent history was available. ";
-    } else
-      note_ += "Couldn’t read history. Close the source browser and retry. ";
+      service->AddPagesWithDetails(
+          *rows, sources_[source_].browser == "Firefox"
+                     ? history::SOURCE_FIREFOX_IMPORTED
+                     : history::SOURCE_OS_MIGRATION_IMPORTED);
+    }
     Next();
   }
+
+  // --- Collections, one at a time ------------------------------------------
+
+  // The destination can't take the rest. Passwords still can arrive.
+  void LeaveCollections() {
+    for (auto& collection : parts_.collections) {
+      LeaveOut(collection.style || collection.favorite_tiles ? "tabs"
+                                                             : "bookmarks",
+               "destination", /*retry=*/true);
+      later_.collections.push_back(std::move(collection));
+    }
+    parts_.collections.clear();
+  }
   void Next() {
-    if (groups_.empty()) {
+    if (parts_.collections.empty()) {
       Passwords();
       return;
     }
-    const auto& group = previews_.at(source_).collections[*groups_.begin()];
+    auto& group = parts_.collections.front();
+    if (!known_.empty() && !group.favorite_tiles) {
+      dropped_ += static_cast<int>(
+          std::erase_if(group.entries, [&](const auto& entry) {
+            return !entry.is_folder && known_.contains(entry.url);
+          }));
+    }
+    if (std::ranges::all_of(group.entries,
+                            [](const auto& entry) { return entry.is_folder; })) {
+      Advance();
+      return;
+    }
     if (group.favorite_tiles) {
       WriteFavoriteTiles(group);
       return;
@@ -644,13 +957,26 @@ class TangentOnboardingImport {
       Write(first_space_);
       return;
     }
-    auto id = NewId();
     const bool preserve = space_id_ == "split" && group.style.has_value();
+    space_name_ = preserve ? group.name : Label(sources_[source_]);
+    if (auto it = record_.spaces.find(space_name_);
+        it != record_.spaces.end() && ValidSpace(it->second)) {
+      SpaceChosen(it->second);
+      Write(it->second);
+      return;
+    }
+    auto id = NewId();
     TangentWorkspaceService::GetInstance()->CreateDetachedSpace(
-        id, profile_key_, preserve ? group.name : Label(sources_[source_]),
+        id, profile_key_, space_name_,
         preserve ? group.style->icon : "phosphor:bookmarks",
         base::BindOnce(&TangentOnboardingImport::SpaceReady, weak_.GetWeakPtr(),
                        id));
+  }
+  void SpaceChosen(const std::string& id) {
+    if (first_space_.empty())
+      first_space_ = id;
+    if (space_id_ == "new")
+      space_id_ = id;
   }
   void WriteFavoriteTiles(const onboarding::Collection& group) {
     auto* bridge = TangentSavedTabBridge::GetForProfile(keep_->profile());
@@ -660,33 +986,34 @@ class TangentOnboardingImport {
     plan.visible.insert(plan.visible.end(), plan.overflow.begin(),
                         plan.overflow.end());
     if (plan.visible.empty()) {
-      AdvanceGroup();
+      Advance();
       return;
     }
     auto receipt =
         bridge ? bridge->ImportFavoriteTiles(plan.visible) : std::nullopt;
     if (!receipt) {
-      note_ += "Couldn’t save favorite tiles. ";
-      Finish();
+      LeaveCollections();
+      Passwords();
       return;
     }
     favorites_ += static_cast<int>(receipt->visible_rows);
     dropped_ += static_cast<int>(plan.visible.size() - receipt->visible_rows);
-    AdvanceGroup();
+    Advance();
   }
   void SpaceReady(std::string id, workspace::Status status) {
     if (status != workspace::Status::kOk) {
-      note_ += "Couldn’t create a space. ";
-      Finish();
+      LeaveCollections();
+      Passwords();
       return;
     }
     ++spaces_;
-    if (first_space_.empty())
-      first_space_ = id;
-    const auto& group = previews_.at(source_).collections[*groups_.begin()];
+    record_.spaces[space_name_] = id;
+    const auto& group = parts_.collections.front();
     // Arc omits windowTheme for its default. An empty color list selects
     // Tangent's default, replacing the detached space's temporary gray seed.
-    if (space_id_ == "split" && group.style) {
+    const bool themed = space_id_ == "split" && group.style;
+    SpaceChosen(id);
+    if (themed) {
       const auto& style = *group.style;
       TangentWorkspaceService::GetInstance()->SetSpaceTheme(
           id, style.colors, style.colors.empty() ? 0.0 : style.grain,
@@ -696,8 +1023,6 @@ class TangentOnboardingImport {
                          weak_.GetWeakPtr(), id));
       return;
     }
-    if (space_id_ == "new")
-      space_id_ = id;
     Write(id);
   }
   void ThemeReady(std::string id, workspace::Status status) {
@@ -709,25 +1034,25 @@ class TangentOnboardingImport {
     auto space = TangentWorkspaceService::GetInstance()->FindSpace(id);
     auto* bridge = TangentSavedTabBridge::GetForProfile(keep_->profile());
     if (!space || !ValidSpace(id) || !bridge || !bridge->ready()) {
-      note_ += "Destination unavailable. ";
-      Finish();
+      LeaveCollections();
+      Passwords();
       return;
     }
-    const auto& group = previews_.at(source_).collections[*groups_.begin()];
-    if (group.entries.empty()) {
-      AdvanceGroup();
-      return;
-    }
+    const auto& group = parts_.collections.front();
     auto plan = PlanBookmarkImport(group.entries);
-    auto folder = base::UTF8ToUTF16(
-        "From " + Label(sources_[source_]) +
-        (group.name == "Bookmarks" ? "" : " · " + group.name));
+    dropped_ += static_cast<int>(plan.dropped);
+    if (plan.visible.empty()) {
+      Advance();
+      return;
+    }
+    const auto folder =
+        base::UTF8ToUTF16(FolderTitle(sources_[source_], group));
     auto receipt =
         bridge->ImportBookmarks(base::Uuid::ParseLowercase(id), space->name,
                                 folder, plan.visible, plan.overflow);
     if (!receipt || !receipt->folder_id.is_valid()) {
-      note_ += "Couldn’t save " + group.name + ". ";
-      Finish();
+      LeaveCollections();
+      Passwords();
       return;
     }
     links_ += static_cast<int>(
@@ -735,17 +1060,19 @@ class TangentOnboardingImport {
             plan.visible, [](const auto& item) { return !item.is_folder(); }) +
         receipt->overflow_rows);
     overflow_ += static_cast<int>(receipt->overflow_rows);
-    dropped_ += static_cast<int>(plan.dropped);
-    AdvanceGroup();
+    Advance();
   }
-  void AdvanceGroup() {
-    groups_.erase(groups_.begin());
+  void Advance() {
+    parts_.collections.erase(parts_.collections.begin());
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(&TangentOnboardingImport::Next, weak_.GetWeakPtr()));
   }
+
+  // --- Passwords ------------------------------------------------------------
+
   void Passwords() {
-    if (!passwords_) {
+    if (logins_.empty() && !parts_.file) {
       Finish();
       return;
     }
@@ -753,7 +1080,14 @@ class TangentOnboardingImport {
     auto store = ProfilePasswordStoreFactory::GetForProfile(
         profile, ServiceAccessType::EXPLICIT_ACCESS);
     if (!store) {
-      note_ += "Password storage is unavailable. ";
+      if (!std::exchange(logins_, {}).empty()) {
+        later_.logins = true;
+        LeaveOut("passwords", "destination", /*retry=*/true);
+      }
+      if (std::exchange(parts_.file, false)) {
+        later_.file = true;
+        LeaveOut("password_file", "destination", /*retry=*/true);
+      }
       Finish();
       return;
     }
@@ -765,86 +1099,77 @@ class TangentOnboardingImport {
   void PasswordStoreReady() {
     importer_ =
         std::make_unique<password_manager::PasswordImporter>(*presenter_);
-    importer_->Import(password_file_,
+    already_ = conflicts_ = 0;
+    // The same way in as a password file, so the same rule holds: an
+    // existing password is never replaced.
+    if (!logins_.empty()) {
+      using Key = std::pair<std::string, std::u16string>;
+      std::set<Key> saved;
+      for (const auto& credential : presenter_->GetSavedPasswords()) {
+        for (const auto& facet : credential.facets)
+          saved.emplace(facet.url.GetWithEmptyPath().spec(),
+                        credential.username);
+      }
+      std::vector<password_manager::CSVPassword> rows;
+      rows.reserve(logins_.size());
+      for (const auto& login : logins_) {
+        already_ += saved.contains({login.url.GetWithEmptyPath().spec(),
+                                    base::UTF8ToUTF16(login.username)});
+        rows.emplace_back(login.url, login.username,
+                          std::string(login.password.view()),
+                          std::string(login.note.view()),
+                          password_manager::CSVPassword::Status::kOK);
+      }
+      logins_.clear();
+      importer_->Import(rows,
+                        password_manager::PasswordForm::Store::kProfileStore,
+                        base::BindOnce(&TangentOnboardingImport::PasswordResult,
+                                       weak_.GetWeakPtr(), /*file=*/false));
+      return;
+    }
+    parts_.file = false;
+    importer_->Import(std::exchange(password_file_, {}),
                       password_manager::PasswordForm::Store::kProfileStore,
                       base::BindOnce(&TangentOnboardingImport::PasswordResult,
-                                     weak_.GetWeakPtr()));
-    password_file_.clear();
+                                     weak_.GetWeakPtr(), /*file=*/true));
   }
-  void PasswordResult(const ImportResults& results) {
+  void PasswordResult(bool file, const ImportResults& results) {
     if (results.status == ImportResults::Status::CONFLICTS) {
-      note_ += "Existing passwords kept. ";
+      conflicts_ = static_cast<int>(results.displayed_entries.size());
       importer_->ContinueImport(
           {}, base::BindOnce(&TangentOnboardingImport::PasswordResult,
-                             weak_.GetWeakPtr()));
+                             weak_.GetWeakPtr(), file));
       return;
     }
+    const char* item = file ? "password_file" : "passwords";
     if (results.status == ImportResults::Status::SUCCESS) {
-      password_count_ = static_cast<int>(results.number_imported);
+      // The importer counts one that is already here, unchanged, as imported.
+      const int same = std::max(0, already_ - conflicts_);
+      password_count_ +=
+          std::max(0, static_cast<int>(results.number_imported) - same);
+      passwords_kept_ += conflicts_ + same;
       if (!results.displayed_entries.empty())
-        note_ += "Some password rows were skipped. ";
-    } else
-      note_ += "Couldn’t import the password CSV. ";
+        LeaveOut(item, "skipped", /*retry=*/false,
+                 static_cast<int>(results.displayed_entries.size()));
+    } else {
+      (file ? later_.file : later_.logins) = true;
+      LeaveOut(item, "unreadable", /*retry=*/true);
+    }
+    // The importer is still on the stack.
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(&TangentOnboardingImport::Finish, weak_.GetWeakPtr()));
+        FROM_HERE, base::BindOnce(&TangentOnboardingImport::PasswordsAdded,
+                                  weak_.GetWeakPtr()));
   }
+  void PasswordsAdded() {
+    importer_.reset();
+    presenter_.reset();
+    Passwords();
+  }
+
+  // --- Sign-ins -------------------------------------------------------------
+
   void Sessions() {
-    if (!sessions_) {
-      WaitForModel(0);
-      return;
-    }
-    const auto& source = sources_[source_];
-    std::optional<std::array<uint8_t, 16>> cached_key;
-    if (auto it = keychain_keys_.find(source.browser);
-        it != keychain_keys_.end()) {
-      cached_key = it->second;
-    }
-    if (!cached_key.has_value() &&
-        onboarding::SafeStorageKeychainForBrowser(source.browser).has_value()) {
-      SendKeychainPrompt(source.browser, /*active=*/true, /*unlocked=*/false);
-    }
-    base::ThreadPool::PostTaskAndReplyWithResult(
-        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-        base::BindOnce(&ReadSessionsOnWorker, source, cached_key),
-        base::BindOnce(&TangentOnboardingImport::SessionsReady,
-                       weak_.GetWeakPtr()));
-  }
-  void SessionsReady(SessionReadOutcome outcome) {
-    SendKeychainPrompt(outcome.browser, /*active=*/false,
-                       outcome.keychain == KeychainLookupOutcome::kOk);
-    if (outcome.derived_key.has_value()) {
-      keychain_keys_[outcome.browser] = *outcome.derived_key;
-      OPENSSL_cleanse(outcome.derived_key->data(), outcome.derived_key->size());
-    }
-    switch (outcome.keychain) {
-      case KeychainLookupOutcome::kDenied:
-        note_ += "Keychain access was denied, so sessions weren’t imported. ";
-        WaitForModel(0);
-        return;
-      case KeychainLookupOutcome::kNotFound:
-        note_ += "Couldn’t find " + outcome.browser +
-                 "’s Keychain key, so sessions weren’t imported. ";
-        WaitForModel(0);
-        return;
-      case KeychainLookupOutcome::kError:
-        note_ += "Couldn’t unlock " + outcome.browser +
-                 " sessions in Keychain. ";
-        WaitForModel(0);
-        return;
-      case KeychainLookupOutcome::kNotNeeded:
-      case KeychainLookupOutcome::kOk:
-        break;
-    }
-    if (outcome.cookies.status == onboarding::CookieReadStatus::kDecryptFailed ||
-        outcome.cookies.status == onboarding::CookieReadStatus::kDatabaseError ||
-        outcome.cookies.status ==
-            onboarding::CookieReadStatus::kKeychainRequired) {
-      note_ += "Couldn’t read saved sessions from " + outcome.browser + ". ";
-      WaitForModel(0);
-      return;
-    }
-    if (outcome.cookies.cookies.empty()) {
+    if (cookies_.empty()) {
       WaitForModel(0);
       return;
     }
@@ -854,7 +1179,8 @@ class TangentOnboardingImport {
     network::mojom::CookieManager* cookie_manager =
         partition ? partition->GetCookieManagerForBrowserProcess() : nullptr;
     if (!cookie_manager) {
-      note_ += "Cookie storage is unavailable. ";
+      later_.sessions = true;
+      LeaveOut("sign_ins", "destination", /*retry=*/true);
       WaitForModel(0);
       return;
     }
@@ -865,8 +1191,8 @@ class TangentOnboardingImport {
       std::string site_key;
     };
     std::vector<PendingCookie> to_write;
-    to_write.reserve(outcome.cookies.cookies.size());
-    for (auto& cookie : outcome.cookies.cookies) {
+    to_write.reserve(cookies_.size());
+    for (auto& cookie : cookies_) {
       if (!cookie) {
         continue;
       }
@@ -964,21 +1290,28 @@ class TangentOnboardingImport {
     }
   }
   void Finish() {
-    importer_.reset();
-    presenter_.reset();
-    password_file_.clear();
+    Forget();
     if (links_ || favorites_)
       view_->SyncSavedTabsToAllWindows();
     busy_ = false;
-    if (!links_ && !favorites_ && !dropped_ && !spaces_ && !history_count_ &&
-        !password_count_ && !session_sites_ && !cookies_imported_ &&
-        !created_profile_) {
-      keep_.reset();
-      Error(note_.empty() ? "No new items were available." : note_);
-      return;
+    const bool arrived = links_ || favorites_ || dropped_ || spaces_ ||
+                         history_count_ || password_count_ ||
+                         passwords_kept_ || session_sites_ ||
+                         cookies_imported_ || created_profile_;
+    if (arrived) {
+      record_.profile = profile_key_;
+      const auto& source = sources_[source_];
+      SaveImportRecord(*g_browser_process->local_state(), source.browser,
+                       source.path.BaseName().AsUTF8Unsafe(), record_);
     }
-    done_.insert(source_);
-    previews_.erase(source_);
+    if (arrived || left_.empty()) {
+      done_.insert(source_);
+      previews_.erase(source_);
+    }
+    if (!later_.empty())
+      again_.insert_or_assign(
+          source_, Again{profile_key_, space_id_, first_space_,
+                         std::exchange(later_, {})});
     Dict reply;
     reply.Set("kind", "finished");
     reply.Set("links", links_);
@@ -989,24 +1322,47 @@ class TangentOnboardingImport {
     reply.Set("dropped", dropped_);
     reply.Set("history", history_count_);
     reply.Set("passwords", password_count_);
+    reply.Set("passwords_kept", passwords_kept_);
     reply.Set("sessions", session_sites_);
     reply.Set("warning", note_);
-    keep_.reset();
+    List left;
+    for (const auto& part : left_) {
+      left.Append(Dict()
+                      .Set("item", part.item)
+                      .Set("reason", part.reason)
+                      .Set("count", part.count)
+                      .Set("retry", part.retry));
+    }
+    reply.Set("left", std::move(left));
     Send(std::move(reply));
   }
+
   const raw_ptr<TangentBrowserView> view_;
-  bool busy_ = false, history_ = false, passwords_ = false, sessions_ = false,
-       created_profile_ = false;
-  int source_ = -1, links_ = 0, favorites_ = 0, spaces_ = 0, overflow_ = 0,
-      dropped_ = 0, password_count_ = 0, history_count_ = 0,
-      session_sites_ = 0, cookies_imported_ = 0;
-  std::string profile_key_, space_id_, note_;
-  std::set<int> groups_, done_;
+  bool awaiting_consent_ = false, busy_ = false;
   std::vector<onboarding::Source> sources_;
   std::map<int, onboarding::Preview> previews_;
-  std::map<std::string, std::array<uint8_t, 16>> keychain_keys_;
-  std::string first_space_;
+  std::set<int> done_;
+  std::map<int, Again> again_;
+  std::map<std::string, onboarding::SafeStorageKey> keys_;
+  std::map<std::string, KeychainStatus> refused_;
+
+  // The run.
+  int source_ = -1;
+  std::string profile_key_, space_id_, first_space_, space_name_, note_;
+  Parts parts_, later_;
+  std::vector<Left> left_;
+  ImportRecord record_;
+  std::set<GURL> known_;
+  bool again_run_ = false, created_profile_ = false;
+  int links_ = 0, favorites_ = 0, spaces_ = 0, overflow_ = 0, dropped_ = 0,
+      password_count_ = 0, passwords_kept_ = 0, already_ = 0, conflicts_ = 0,
+      history_count_ = 0, session_sites_ = 0, cookies_imported_ = 0;
+  std::vector<onboarding::ImportedLogin> logins_;
+  std::vector<std::unique_ptr<net::CanonicalCookie>> cookies_;
   base::FilePath password_file_;
+  std::optional<gfx::Rect> prompt_;
+  onboarding::KeychainPromptWatch watch_;
+  std::unique_ptr<onboarding::PrimaryPasswordSheet> sheet_;
   std::unique_ptr<ScopedProfileKeepAlive> keep_;
   std::unique_ptr<password_manager::SavedPasswordsPresenter> presenter_;
   std::unique_ptr<password_manager::PasswordImporter> importer_;

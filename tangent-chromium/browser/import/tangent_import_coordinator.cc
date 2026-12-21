@@ -465,10 +465,14 @@ std::optional<ValidatedMigrationPlan> ParseMigrationPlanJson(
 }
 
 std::vector<user_data_importer::ImportedBookmarkEntry>
-ParseChromiumBookmarksJson(std::string_view json) {
+ParseChromiumBookmarksJson(std::string_view json,
+                           bool* valid) {
+  if (valid)
+    *valid = false;
   std::vector<user_data_importer::ImportedBookmarkEntry> out;
   std::optional<base::Value> parsed =
-      base::JSONReader::Read(json, base::JSON_PARSE_RFC);
+      base::JSONReader::Read(
+          json, base::JSON_PARSE_RFC | base::JSON_REPLACE_INVALID_CHARACTERS);
   if (!parsed || !parsed->is_dict()) {
     return out;
   }
@@ -477,6 +481,8 @@ ParseChromiumBookmarksJson(std::string_view json) {
     return out;
   }
 
+  if (valid)
+    *valid = true;
   for (const auto& [key, is_toolbar] :
        {std::pair{"bookmark_bar", true}, std::pair{"other", false},
         std::pair{"synced", false}}) {

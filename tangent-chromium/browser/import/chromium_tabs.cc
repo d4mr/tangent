@@ -1,0 +1,391 @@
+// Copyright 2026 The Tangent Authors
+//
+// The session files of Chromium browsers, components/sessions/core. The file
+// framing is read here and the commands are replayed by Chromium. Its own
+// file reader deletes older sessions next to the one it opens, and needs an
+// encryptor that leaves its key in memory.
+#include <algorithm>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "base/files/file_enumerator.h"
+#include "base/files/file_util.h"
+#include "base/json/json_reader.h"
+#include "base/numerics/byte_conversions.h"
+#include "base/pickle.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/utf_string_conversions.h"
+#include "components/sessions/core/command_storage_backend.h"
+#include "components/sessions/core/session_command.h"
+#include "components/sessions/core/session_constants.h"
+#include "components/sessions/core/session_service_commands.h"
+#include "components/sessions/core/session_types.h"
+#include "tangent/browser/import/chromium_secrets.h"
+#include "tangent/browser/import/import_snapshot.h"
+#include "tangent/browser/import/imported_tabs.h"
+
+namespace tangent::onboarding {
+namespace {
+using Bytes = base::span<const uint8_t>;
+using Command = sessions::SessionCommand;
+using Commands = std::vector<std::unique_ptr<Command>>;
+constexpr int64_t kMaxBytes = 128 * 1024 * 1024;
+constexpr uint32_t kSignature = 0x53534e53;  // "SNSS"
+constexpr uint32_t kPlainVersion = 3;
+constexpr uint32_t kProtectedVersion = 5;
+constexpr uint8_t kMarker = 255;
+constexpr uint8_t kVivaldiTabData = 21;
+constexpr uint8_t kVivaldiWindowData = 22;
+
+struct SessionFile {
+  base::FilePath path;
+  base::Time time;
+  bool protected_dir;
+};
+
+// Replay gives up at the first command it doesn't know, and other browsers
+// add their own. These are the ones that say which tabs there are.
+bool Needed(uint8_t id) {
+  static constexpr uint8_t kNeeded[] = {0, 2,  5,  6,  7,  8,  9,
+                                        11, 12, 16, 17, 24, 25, 27};
+  return std::ranges::find(kNeeded, id) != std::end(kNeeded);
+}
+// Vivaldi inserted two commands of its own at 21, which moved later ones
+// (session_service_commands.cc in its published source).
+int FromVivaldi(uint8_t id) {
+  if (id <= 20)
+    return id;
+  switch (id) {
+    case 26:
+      return 24;
+    case 27:
+      return 25;
+    case 29:
+      return 27;
+    default:
+      return -1;
+  }
+}
+
+struct VivaldiTab {
+  std::string stack;
+  std::string stack_name;
+  std::string workspace;
+};
+struct VivaldiData {
+  std::map<int, VivaldiTab> tabs;
+  std::map<std::string, std::string> stack_names;
+};
+
+void ReadVivaldiData(const Command& command, VivaldiData& out) {
+  auto iter = command.ContentsAsPickle();
+  int id = 0;
+  std::string json;
+  if (!iter.ReadInt(&id) || !iter.ReadString(&json))
+    return;
+  const auto data = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
+  if (!data)
+    return;
+  auto text = [&](const char* key) {
+    const auto* value = data->FindString(key);
+    return value ? *value : std::string();
+  };
+  if (command.id() == kVivaldiTabData) {
+    VivaldiTab tab{text("group"), text("fixedGroupTitle"), {}};
+    if (const auto workspace = data->FindDouble("workspaceId"))
+      tab.workspace = base::NumberToString(*workspace);
+    out.tabs.insert_or_assign(id, std::move(tab));
+  } else if (const auto* names = data->FindDict("groupTitles")) {
+    for (const auto [stack, name] : *names) {
+      if (name.is_string())
+        out.stack_names[stack] = name.GetString();
+    }
+  }
+}
+
+std::map<std::string, std::string> VivaldiWorkspaces(
+    const base::FilePath& profile) {
+  std::map<std::string, std::string> names;
+  const auto text =
+      ReadSourceFile(profile.Append("Preferences"), 64 * 1024 * 1024);
+  const auto prefs =
+      text ? base::JSONReader::ReadDict(*text, base::JSON_PARSE_RFC)
+           : std::nullopt;
+  const auto* list =
+      prefs ? prefs->FindListByDottedPath("vivaldi.workspaces.list") : nullptr;
+  for (size_t i = 0; list && i < list->size() && i < 128; ++i) {
+    const auto* item = (*list)[i].GetIfDict();
+    const auto id = item ? item->FindDouble("id") : std::nullopt;
+    const auto* name = item ? item->FindString("name") : nullptr;
+    if (id && name)
+      names[base::NumberToString(*id)] = *name;
+  }
+  return names;
+}
+
+struct Read {
+  TabStatus status = TabStatus::kOk;
+  // Written once the whole state is in the file. Without it the browser
+  // stopped halfway, and itself uses the previous file.
+  bool marker = false;
+  // A session file in a format from after this code was written.
+  bool newer = false;
+  Commands commands;
+};
+
+Read ReadCommands(const SessionFile& file, const SafeStorageKey* key) {
+  Read out;
+  const auto text = ReadSourceFile(file.path, kMaxBytes);
+  Bytes data = text ? base::as_byte_span(*text) : Bytes();
+  if (data.size() < 8 ||
+      base::U32FromLittleEndian(data.first<4>()) != kSignature) {
+    out.status = TabStatus::kUnreadable;
+    return out;
+  }
+  const uint32_t version = base::U32FromLittleEndian(data.subspan<4, 4>());
+  data = data.subspan<8>();
+  const bool encrypted = version == kProtectedVersion;
+  if (!encrypted && version != kPlainVersion) {
+    out.newer = version > kProtectedVersion;
+    out.status = TabStatus::kUnreadable;
+    return out;
+  }
+  if (encrypted && !key) {
+    out.status = TabStatus::kProtected;
+    return out;
+  }
+  DecryptTally tally;
+  // The browser may be appending. An incomplete last command is ignored.
+  while (data.size() >= (encrypted ? 4u : 2u)) {
+    const size_t size = encrypted
+                            ? base::U32FromLittleEndian(data.take_first<4>())
+                            : base::U16FromLittleEndian(data.take_first<2>());
+    if (size > data.size())
+      break;
+    Bytes value = data.take_first(size);
+    SecretBytes plain;
+    if (encrypted) {
+      auto opened = key->Decrypt(value);
+      if (!opened || opened->empty()) {
+        // One early failure decides it. Later ones are damage.
+        if (++tally.failed > 16 || !tally.opened)
+          break;
+        continue;
+      }
+      ++tally.opened;
+      plain = std::move(*opened);
+      value = plain.span();
+    }
+    if (value.empty() || value.size() - 1 > Command::kMaxContentSize) {
+      out.status = TabStatus::kUnreadable;
+      break;
+    }
+    if (value[0] == kMarker) {
+      out.marker = true;
+      continue;
+    }
+    auto command = std::make_unique<Command>(
+        value[0], static_cast<Command::size_type>(value.size() - 1));
+    command->contents().copy_from(value.subspan<1>());
+    out.commands.push_back(std::move(command));
+  }
+  if (tally.WrongKey())
+    out.status = TabStatus::kWrongKey;
+  return out;
+}
+
+std::unique_ptr<Command> WithId(std::unique_ptr<Command> from, uint8_t id) {
+  if (from->id() == id)
+    return from;
+  auto to = std::make_unique<Command>(
+      id, static_cast<Command::size_type>(from->contents().size()));
+  to->contents().copy_from(from->contents());
+  return to;
+}
+}  // namespace
+
+ImportedTabs::ImportedTabs() {
+  loose.style.emplace();
+  favorites.name = "Favorites";
+  favorites.favorite_tiles = true;
+}
+ImportedTabs::ImportedTabs(ImportedTabs&&) = default;
+ImportedTabs& ImportedTabs::operator=(ImportedTabs&&) = default;
+ImportedTabs::~ImportedTabs() = default;
+
+bool ImportedTabs::Add(Collection& where,
+                       const GURL& url,
+                       std::u16string title,
+                       std::vector<std::u16string> path) {
+  static constexpr size_t kMaxTabs = 10000;
+  if (total >= kMaxTabs)
+    return false;
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
+      url.has_password() || url.spec().size() > 16384)
+    return true;
+  ++total;
+  auto& entry = where.entries.emplace_back();
+  entry.url = url;
+  entry.title =
+      title.empty() ? base::UTF8ToUTF16(url.spec()) : std::move(title);
+  entry.path = std::move(path);
+  return true;
+}
+
+ImportedTabs ReadChromiumTabs(const base::FilePath& profile,
+                              bool vivaldi,
+                              const SafeStorageKey* key) {
+  ImportedTabs out;
+  std::vector<SessionFile> files;
+  for (bool protected_dir : {false, true}) {
+    const auto dir =
+        profile.Append(protected_dir ? sessions::kEncryptedSessionsDirectory
+                                     : sessions::kSessionsDirectory);
+    if (base::IsLink(dir)) {
+      out.status = TabStatus::kUnreadable;
+      return out;
+    }
+    base::FileEnumerator list(dir, false, base::FileEnumerator::FILES,
+                              "Session_*");
+    for (auto path = list.Next(); !path.empty() && files.size() < 1024;
+         path = list.Next()) {
+      base::Time time;
+      if (sessions::CommandStorageBackend::TimestampFromPath(path, time))
+        files.push_back({path, time, protected_dir});
+    }
+  }
+  std::ranges::sort(files, [](const auto& a, const auto& b) {
+    return a.time != b.time ? a.time > b.time
+                            : a.protected_dir > b.protected_dir;
+  });
+  Read read;
+  read.status = TabStatus::kNone;
+  bool saw_protected = false;
+  for (size_t i = 0; i < files.size() && i < 8; ++i) {
+    // Once a browser writes protected sessions, an older plain one is out of
+    // date, whatever happens to the newer file.
+    if (saw_protected && !files[i].protected_dir)
+      break;
+    saw_protected |= files[i].protected_dir;
+    auto next = ReadCommands(files[i], key);
+    if (next.status == TabStatus::kProtected ||
+        next.status == TabStatus::kWrongKey || next.newer) {
+      out.status = next.status;
+      return out;
+    }
+    if (read.status == TabStatus::kNone || next.marker)
+      read = std::move(next);
+    if (read.marker)
+      break;
+  }
+  if (read.status != TabStatus::kOk) {
+    out.status = read.status;
+    return out;
+  }
+  if (!read.marker) {
+    out.status = TabStatus::kUnreadable;
+    return out;
+  }
+
+  VivaldiData extra;
+  Commands commands;
+  for (auto& command : read.commands) {
+    if (vivaldi && (command->id() == kVivaldiTabData ||
+                    command->id() == kVivaldiWindowData)) {
+      ReadVivaldiData(*command, extra);
+      continue;
+    }
+    const int id = vivaldi ? FromVivaldi(command->id()) : command->id();
+    if (id >= 0 && Needed(static_cast<uint8_t>(id)))
+      commands.push_back(
+          WithId(std::move(command), static_cast<uint8_t>(id)));
+  }
+  std::vector<std::unique_ptr<sessions::SessionWindow>> windows;
+  auto active = SessionID::InvalidValue();
+  std::string platform;
+  std::set<SessionID> discarded;
+  if (sessions::RestoreSessionFromCommands(commands, &windows, &active,
+                                           &platform, &discarded) ==
+      sessions::SessionReplayResult::kCorruptedCommand) {
+    out.status = TabStatus::kUnreadable;
+    return out;
+  }
+
+  const auto workspace_names =
+      vivaldi ? VivaldiWorkspaces(profile)
+              : std::map<std::string, std::string>();
+  std::map<std::string, size_t> workspaces;
+  struct Found {
+    size_t space;  // 0 is no space, otherwise its position plus one.
+    GURL url;
+    std::u16string title;
+    std::vector<std::u16string> path;
+  };
+  std::vector<Found> found;
+  for (const auto& window : windows) {
+    // Installed web apps, pop-ups and developer tools are windows too.
+    if (window->type != sessions::SessionWindow::TYPE_NORMAL)
+      continue;
+    std::map<tab_groups::TabGroupId, std::u16string> groups;
+    for (const auto& group : window->tab_groups)
+      groups.emplace(group->id, group->visual_data.title());
+    for (const auto& tab : window->tabs) {
+      if (tab->navigations.empty())
+        continue;
+      const auto& nav = tab->navigations[tab->normalized_navigation_index()];
+      std::u16string group;
+      if (tab->group) {
+        const auto it = groups.find(*tab->group);
+        group = it == groups.end() || it->second.empty() ? kUnnamedGroup
+                                                         : it->second;
+      }
+      size_t space = 0;
+      if (const auto it = extra.tabs.find(tab->tab_id.id());
+          it != extra.tabs.end()) {
+        const auto& data = it->second;
+        if (!data.stack.empty() && group.empty()) {
+          const auto name = extra.stack_names.find(data.stack);
+          group = base::UTF8ToUTF16(
+              name != extra.stack_names.end() && !name->second.empty()
+                  ? name->second
+                  : data.stack_name);
+          if (group.empty())
+            group = kUnnamedGroup;
+        }
+        if (!data.workspace.empty()) {
+          auto [at, added] =
+              workspaces.try_emplace(data.workspace, out.spaces.size());
+          if (added) {
+            const auto name = workspace_names.find(data.workspace);
+            out.spaces.push_back(
+                {name != workspace_names.end() && !name->second.empty()
+                     ? name->second
+                     : "Workspace " +
+                           base::NumberToString(out.spaces.size() + 1),
+                 {},
+                 ArcSpaceStyle{}});
+          }
+          space = at->second + 1;
+        }
+      }
+      std::vector<std::u16string> path;
+      if (!group.empty())
+        path.push_back(std::move(group));
+      else if (!tab->pinned)
+        path.emplace_back(kOpenTabsFolder);
+      found.push_back(
+          {space, nav.virtual_url(), nav.title(), std::move(path)});
+    }
+  }
+  for (auto& tab : found) {
+    if (!out.Add(tab.space ? out.spaces[tab.space - 1] : out.loose, tab.url,
+                 std::move(tab.title), std::move(tab.path)))
+      break;
+  }
+  return out;
+}
+}  // namespace tangent::onboarding

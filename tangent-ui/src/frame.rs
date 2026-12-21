@@ -1097,6 +1097,10 @@ impl BrowserFrame {
             }
             return;
         }
+        if let crate::onboarding::transfer::Reply::PromptFrame { frame } = reply {
+            ctrl.prompt = frame;
+            return;
+        }
         if let crate::onboarding::transfer::Reply::StorageItem { name } = reply {
             use crate::onboarding::OnboardingBeat;
             let OnboardingBeat::CheckingStorage { skip } = ctrl.beat else { return };

@@ -52,6 +52,8 @@ pub struct OnboardingViewModel {
     pub eclipse: Option<ExternalTexture>,
     pub beat: Beat,
     pub storage_item: String,
+    /// The macOS prompt in this view, while one is on screen.
+    pub prompt: Option<[f32; 4]>,
     pub muted: bool,
     pub preset: Option<usize>,
     pub engines: Vec<crate::state::SearchEngineOption>,
@@ -68,6 +70,7 @@ impl From<&OnboardingController> for OnboardingViewModel {
             eclipse: None,
             beat: ctrl.beat,
             storage_item: ctrl.storage_item.clone(),
+            prompt: ctrl.prompt,
             muted: ctrl.sound_muted,
             preset: ctrl.preset,
             engines: Vec::new(),
@@ -430,7 +433,7 @@ fn setup(cx: &mut Cx, model: &OnboardingViewModel, w: f32, h: f32, sink: &Action
         return import::storage_explanation(&model.storage_item, w, h, skip, sink);
     }
     if model.beat == Beat::Import {
-        return import::panel(cx, &model.transfer, w, h, sink);
+        return import::panel(cx, &model.transfer, model.prompt, w, h, sink);
     }
     if model.beat == Beat::Search {
         return search(model, w, h, sink);
@@ -589,7 +592,7 @@ pub fn element(
     } else if matches!(model.beat, Beat::OpeningStorage { .. } | Beat::WaitingForStorage { .. }) {
         // No fade here. The first submitted frame releases the native request.
         root = root.child(plane().fill(Paint::black(0.45)))
-            .child(import::keychain_companion_frame(&model.storage_item, false, w, h));
+            .child(import::keychain_companion_frame(&model.storage_item, false, model.prompt, w, h));
     } else {
         // One night sky for the whole of setup. A chosen color belongs to the
         // space. A pale one here would turn the sky grey under white type.
@@ -619,7 +622,7 @@ pub fn element(
                 && matches!(
                     model.transfer.page,
                     Page::Profiles
-                        | Page::Arc
+                        | Page::Summary
                         | Page::Review
                         | Page::Data
                         | Page::Destination
@@ -671,6 +674,7 @@ mod tests {
             eclipse: None,
             beat,
             storage_item: "Tangent Nightly Safe Storage".into(),
+            prompt: None,
             preset: None,
             engines: crate::state::BrowserSettingsSnapshot::default().search_engines,
             selected_engine: None,
@@ -1144,7 +1148,7 @@ mod tests {
             ui.set_reduced_motion(reduced);
             ui.frame_at(w, h, 0.);
             ui.frame_at(w, h, 0.5);
-            let [x, y, width, height] = ui.rect_of_key("transfer-list-Arc").unwrap();
+            let [x, y, width, height] = ui.rect_of_key("transfer-list-Summary").unwrap();
             let footer = ui.rect_of_key("onboarding-next").unwrap();
             let heading = ui.rect_of_key("transfer-heading").unwrap();
             let [left, _, width_actions, _] = ui.rect_of_key("transfer-footer").unwrap();
@@ -1153,7 +1157,7 @@ mod tests {
                 height > h * 0.5 && y + height <= footer[1] && footer[1] + footer[3] <= h,
                 "list {y} + {height} vs {footer:?}"
             );
-            assert!(ui.scroll_state("transfer-list-Arc").unwrap().max > 200.);
+            assert!(ui.scroll_state("transfer-list-Summary").unwrap().max > 200.);
             for key in [
                 "transfer-ToggleProfile(0)",
                 "transfer-ToggleCollection(0, 0)",
@@ -1194,7 +1198,7 @@ mod tests {
                 ui.frame_at(w, h, at + 0.08);
                 let moving = ui.rect_of_key("onboarding-next").unwrap();
                 ui.frame_at(w, h, at + 0.7);
-                let state = ui.scroll_state("transfer-list-Arc").unwrap();
+                let state = ui.scroll_state("transfer-list-Summary").unwrap();
                 assert_eq!(
                     (state.edges().before, state.edges().after),
                     (i == 1 || i == 2, i != 2)
@@ -1275,13 +1279,13 @@ mod tests {
                 }
                 484 => {
                     model.transfer.choose(Choice::Browser(3));
+                    model.transfer.reply(fixtures::locked_preview());
+                    model.transfer.reply(fixtures::locked_preview());
                 }
                 518 => {
+                    model.transfer.choose(Choice::Manual);
                     model.transfer.choose(Choice::Source(3));
-                    model.transfer.reply(serde_json::from_str(r#"{"kind":"preview","groups":[{"name":"Bookmarks","count":23}],
-                    "profiles":[{"id":"Default","name":"Personal","spaces":[{"id":"home","name":"Home"}]},
-                    {"id":"p1","name":"Work","spaces":[{"id":"studio","name":"Projects"}]}],
-                    "active":"home","can_create":true,"warning":""}"#).unwrap());
+                    model.transfer.reply(fixtures::locked_preview());
                 }
                 562 => {
                     model.transfer.choose(Choice::Data);
@@ -1427,6 +1431,188 @@ mod tests {
     }
 
     #[test]
+    fn the_guide_stands_beside_the_prompt_and_follows_it() {
+        let overlap = |a: [f32; 4], b: [f32; 4]| {
+            a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+        };
+        for (w, h) in [(1480., 920.), (1040., 660.), (998., 624.), (624., 480.), (360., 640.)] {
+            for importing in [true, false] {
+                let mut model = OnboardingViewModel::from(&OnboardingController::new(true, 0.));
+                if importing {
+                    model.beat = Beat::Import;
+                    model.transfer.page = Page::Committing;
+                    // The longest name of an item.
+                    model.transfer.keychain_prompt = Some("Edge".into());
+                } else {
+                    model.beat = Beat::WaitingForStorage { skip: false };
+                }
+                let sink: ActionSink = Rc::new(|_| {});
+                let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
+                    let view = cx.read::<Option<OnboardingViewModel>>();
+                    element(cx, view.as_ref().as_ref().unwrap(), &sink, w, h)
+                });
+                ui.set_reduced_motion(true);
+                let mut at = 0.;
+                let (pw, ph) = (434., 204.);
+                let mut shown = 0;
+                let mut hidden = 0;
+                for x in [-pw + 30., 0., (w - pw) / 2., w - pw, w - 30.] {
+                    for y in [-ph + 20., 0., (h - ph) / 4., (h - ph) / 2., h - ph, h - 20.] {
+                        model.prompt = Some([x, y, pw, ph]);
+                        ui.provide(Some(model.clone()));
+                        ui.frame_at(w, h, at);
+                        ui.frame_at(w, h, at + 1.);
+                        at += 2.;
+                        assert!(ui.rect_of_key("keychain-companion-top").is_none());
+                        let Some(guide) = ui.rect_of_key("keychain-guide") else {
+                            hidden += 1;
+                            continue;
+                        };
+                        shown += 1;
+                        let context = format!("{w}x{h} prompt ({x}, {y}) guide {guide:?}");
+                        assert!(!overlap(guide, [x, y, pw, ph]), "{context}");
+                        assert!(guide[0] >= 0. && guide[0] + guide[2] <= w, "{context}");
+                        assert!(guide[1] >= 48. && guide[1] + guide[3] <= h, "{context}");
+                        // Close enough to belong to it.
+                        let near = [x - 20., y - 260., pw + 40., ph + 520.];
+                        assert!(overlap(guide, near), "{context}");
+                    }
+                }
+                assert!(shown > 0 && (w < 700. || hidden == 0), "{w}x{h}: {shown} shown, {hidden} hidden");
+                // On another display, or gone: the usual place, pointing at nothing.
+                for prompt in [Some([w + 200., 100., pw, ph]), Some([-pw - 500., 100., pw, ph]), None] {
+                    model.prompt = prompt;
+                    ui.provide(Some(model.clone()));
+                    ui.frame_at(w, h, at);
+                    at += 1.;
+                    assert!(ui.rect_of_key("keychain-guide").is_none());
+                    assert!(ui.rect_of_key("keychain-companion-top").is_some());
+                }
+            }
+        }
+    }
+
+    /// Every page and state of the import, for the controls' geometry and,
+    /// with TANGENT_SECANT_PNG_DIR, as pictures.
+    #[test]
+    fn import_pages_fit_and_keep_their_controls_apart() {
+        use crate::onboarding::transfer::{Item, Left, Reason, Receipt, Reply, fixtures};
+        const LONG: &str = "Dr. Wilhelmina Featherstonehaugh-Cholmondeley (research and teaching)";
+        let mut states: Vec<(&str, Transfer)> = Vec::new();
+        let mut add = |name, t: &Transfer| states.push((name, t.clone()));
+        let part = |item, reason, count| Left { item, reason, count, retry: !matches!(reason, Reason::WrongKey | Reason::Skipped) };
+        let mut t = Transfer::default();
+        add("searching", &t);
+        let mut none = t.clone();
+        none.reply(Reply::Sources { sources: vec![] });
+        add("no-browsers", &none);
+        t.reply(fixtures::full_sources());
+        t.sources[2].name = LONG.into();
+        add("browsers", &t);
+        let mut firefox = t.clone();
+        firefox.choose(Choice::Browser(3));
+        firefox.reply(fixtures::preview());
+        add("firefox", &firefox);
+        firefox.choose(Choice::Commit);
+        add("copying", &firefox);
+        firefox.reply(Reply::Finished(Receipt {
+            links: 42, favorites: 6, spaces: 2, sessions: 31, dropped: 3, overflow: 12,
+            left: vec![part(Item::Passwords, Reason::PrimaryPassword, 0)],
+            ..Receipt::default()
+        }));
+        add("firefox-result", &firefox);
+        t.choose(Choice::Browser(1));
+        add("reading", &t);
+        t.reply(fixtures::locked_preview());
+        t.reply(fixtures::locked_preview());
+        t.drafts[1].warning = "Chrome’s bookmarks couldn’t be read. ".into();
+        add("chrome", &t);
+        let mut one = t.clone();
+        one.choose(Choice::Manual);
+        add("profiles", &one);
+        one.choose(Choice::Source(2));
+        one.reply(fixtures::locked_preview());
+        add("review", &one);
+        one.choose(Choice::Data);
+        one.choose(Choice::PasswordFile);
+        add("data", &one);
+        one.choose(Choice::Review);
+        add("review-file", &one);
+        one.choose(Choice::Destination);
+        add("destination", &one);
+        t.choose(Choice::Commit);
+        add("approval", &t);
+        t.choose(Choice::ConfirmKeychain);
+        add("waiting", &t);
+        t.reply(fixtures::denied());
+        t.reply(Reply::Finished(Receipt {
+            links: 4, profile: true, warning: "A space kept its default colors. ".into(),
+            left: vec![
+                part(Item::Passwords, Reason::Denied, 0),
+                part(Item::Tabs, Reason::Unreadable, 0),
+                part(Item::SignIns, Reason::WrongKey, 0),
+                part(Item::Bookmarks, Reason::Skipped, 4),
+            ],
+            ..Receipt::default()
+        }));
+        add("denied", &t);
+        t.choose(Choice::Another);
+        t.imported.extend([1, 2]);
+        add("browsers-after", &t);
+        t.choose(Choice::Browser(1));
+        add("still-there", &t);
+        let mut dia = Transfer::default();
+        dia.reply(fixtures::full_sources());
+        dia.choose(Choice::Browser(0));
+        dia.reply(fixtures::locked_preview());
+        add("dia", &dia);
+        dia.choose(Choice::ToggleCollection(0, 1));
+        dia.choose(Choice::Commit);
+        add("approval-all", &dia);
+        dia.choose(Choice::ConfirmKeychain);
+        dia.reply(Reply::Finished(Receipt {
+            left: vec![part(Item::Passwords, Reason::Denied, 0), part(Item::SignIns, Reason::Denied, 0), part(Item::Tabs, Reason::Denied, 0)],
+            ..Receipt::default()
+        }));
+        add("nothing", &dia);
+
+        let dir = std::env::var_os("TANGENT_SECANT_PNG_DIR").map(std::path::PathBuf::from);
+        let mut gpu = dir.as_ref().map(|_| secant::gpu::Headless::new().unwrap());
+        for (w, h) in [(1040., 660.), (480., 360.), (360., 360.)] {
+            for (name, transfer) in &states {
+                let mut model = OnboardingViewModel::from(&OnboardingController::new(false, 0.));
+                model.beat = Beat::Import;
+                model.transfer = transfer.clone();
+                let sink: ActionSink = Rc::new(|_| {});
+                let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
+                    element(cx, &model, &sink, w, h)
+                });
+                ui.set_reduced_motion(true);
+                ui.frame_at(w, h, 0.);
+                ui.frame_at(w, h, 1.);
+                if let (Some(gpu), Some(dir)) = (&mut gpu, &dir) {
+                    std::fs::create_dir_all(dir).unwrap();
+                    gpu.render(ui.scene(), w, h, 1.)
+                        .unwrap()
+                        .write_png(dir.join(format!("import-{w}-{name}.png")))
+                        .unwrap();
+                }
+                let context = format!("{name} at {w}x{h}");
+                if let Some([x, y, width, height]) = ui.rect_of_key("transfer-footer") {
+                    assert!(x >= 0. && x + width <= w && y + height <= h, "{context}: footer {x} {width}");
+                    if let Some(back) = ui.rect_of_key("onboarding-back") {
+                        let apart = back[0] + back[2] <= x || back[1] >= y + height;
+                        assert!(apart, "{context}: Back {back:?} under the footer at {x}");
+                    }
+                }
+                if let Some([x, _, width, _]) = ui.rect_of_key("onboarding-next") {
+                    assert!(x >= 0. && x + width <= w, "{context}: next {x} {width}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn keychain_handoff_and_companion_frame_layout() {
         use crate::onboarding::transfer::fixtures;
         let mut model = OnboardingViewModel::from(&OnboardingController::new(false, 0.));
@@ -1460,7 +1646,7 @@ mod tests {
             ui.frame_at(w, h, 0.5);
             let confirm = ui.rect_of_key("onboarding-next").unwrap();
             let skip = ui
-                .rect_of_key("transfer-Transfer(SkipSessionsAndCommit)")
+                .rect_of_key("transfer-Transfer(SkipProtected)")
                 .unwrap();
             let list = ui.rect_of_key("transfer-list-Keychain").unwrap();
             assert!(list[1] + list[3] <= confirm[1] + 1.);

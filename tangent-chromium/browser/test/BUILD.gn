@@ -15,6 +15,10 @@ source_set("browser_tests") {
   include_dirs = tangent_ui_include_dirs
 
   sources = [
+    "../import/imported_secrets_browsertest.cc",
+    "../import/onboarding_tabs_browsertest.cc",
+    "../import/test_profile.cc",
+    "../import/test_profile.h",
     "agent_endpoint_browsertest.cc",
     "agent_foundation_browsertest.cc",
     "agent_test_util.cc",
@@ -35,6 +39,8 @@ source_set("browser_tests") {
     "tangent_frame_clock_browsertest.mm",
     "tangent_print_browsertest.cc",
     "tangent_onboarding_browsertest.mm",
+    "import_prompt_test.h",
+    "tangent_onboarding_import_browsertest.mm",
     "address_form.h",
     "tangent_address_browsertest.mm",
     "tangent_owned_surfaces_browsertest.mm",
@@ -93,8 +99,10 @@ source_set("browser_tests") {
     "//components/javascript_dialogs",
     "//components/keyed_service/core",
     "//components/os_crypt/async/browser:keychain_key_provider",
+    "//components/os_crypt/async/common",
     "//components/os_crypt/common:switches",
     "//components/password_manager/core/browser",
+    "//components/password_manager/core/browser/password_store:password_store_impl",
     "//components/password_manager/core/browser/password_store:password_store_interface",
     "//components/password_manager/core/common",
     "//components/permissions",
@@ -106,6 +114,7 @@ source_set("browser_tests") {
     "//components/security_state/core",
     "//components/sessions",
     "//components/split_tabs",
+    "//components/tab_groups",
     "//components/tabs:public",
     "//components/universal_optout",
     "//components/web_modal",
@@ -117,8 +126,12 @@ source_set("browser_tests") {
     "//net:test_support",
     "//net/traffic_annotation:test_support",
     "//skia",
+    "//sql",
+    "//tangent/browser/import",
     "//testing/gmock",
     "//testing/gtest",
+    "//third_party/boringssl",
+    "//third_party/sqlite",
     "//ui/base",
     "//ui/base:test_support",
     "//ui/events",
@@ -129,6 +142,7 @@ source_set("browser_tests") {
     "//url",
   ]
 
+  data = [ "//tangent/browser/import/testdata/" ]
   frameworks = [ "AppKit.framework" ]
 
   if (is_mac) {

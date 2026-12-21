@@ -3,6 +3,8 @@
 
 source_set("onboarding") {
   sources = [
+    "import_record.cc",
+    "import_record.h",
     "tangent_onboarding_service.cc",
     "tangent_onboarding_service.h",
   ]
@@ -15,21 +17,56 @@ source_set("onboarding") {
 }
 
 source_set("import") {
+  libs = [ "compression" ]
+  frameworks = [
+    "AppKit.framework",
+    "CoreGraphics.framework",
+    "Foundation.framework",
+    "Security.framework",
+  ]
   sources = [
+    "chromium_logins.cc",
+    "chromium_secrets.cc",
+    "chromium_secrets.h",
+    "chromium_tabs.cc",
+    "dia_database.cc",
+    "dia_database.h",
+    "gecko_logins.cc",
+    "gecko_tabs.cc",
+    "import_keychain.h",
+    "import_keychain.mm",
+    "import_snapshot.cc",
+    "import_snapshot.h",
+    "imported_logins.h",
+    "imported_tabs.h",
+    "keychain_prompt_watch.h",
+    "keychain_prompt_watch.mm",
     "onboarding_sources.cc",
     "onboarding_sources.h",
+    "onboarding_tabs.cc",
+    "onboarding_tabs.h",
+    "primary_password_sheet.h",
+    "primary_password_sheet.mm",
+    "secret_bytes.cc",
+    "secret_bytes.h",
     "tangent_import_coordinator.cc",
     "tangent_import_coordinator.h",
   ]
 
   deps = [
     "//base",
+    "//chrome/common:constants",
     "//components/history/core/browser",
+    "//components/sessions",
+    "//components/tab_groups",
     "//components/user_data_importer/common",
     "//crypto",
     "//net",
     "//sql",
     "//third_party/boringssl",
+    "//third_party/sqlite",
+    "//ui/gfx",
+    "//ui/gfx/geometry",
     "//url",
   ]
 }

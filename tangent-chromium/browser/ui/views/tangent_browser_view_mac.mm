@@ -42,6 +42,7 @@
 #include "tangent/browser/agent/tangent_agent_bridge.h"
 #include "tangent/browser/agent/tangent_agent_sessions.h"
 #include "tangent/browser/extensions/extension_refusal.h"
+#include "tangent/browser/import/import_snapshot.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -1269,6 +1270,12 @@ void PrewarmGpuiBridgeMac() {
             gpui_bridge_internal::EnsureGpuiBridgeLoaded(std::move(paths));
           },
           std::move(search_paths)));
+  // A crash during an import can leave copies of another browser's files.
+  base::ThreadPool::PostTask(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
+      base::BindOnce(&onboarding::DeleteLeftoverImportCopies));
 }
 
 namespace {

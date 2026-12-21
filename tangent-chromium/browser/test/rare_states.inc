@@ -71,6 +71,13 @@ STATE("Account.Password", SyncPassword, Continue, &TangentRareStateTest::SubmitP
 STATE("Account.SigningIn", SyncPending, Continue, &TangentRareStateTest::RefusePassword)
 STATE("Account.Refused", SyncRefused, Continue, &TangentRareStateTest::CloseSync)
 
+JOURNEY(OnboardingImport)
+STATE("Page.Summary", ImportSummary, ImportChoice, &TangentRareStateTest::ToggleImportPasswords)
+STATE("Page.Keychain", ImportApproval, ExplainApproval, &TangentRareStateTest::LeaveApproval)
+STATE("Page.Committing", ImportWaiting, HoldApproval, &TangentRareStateTest::DenyApproval)
+STATE("Page.Done", ImportDenied, Continue, &TangentRareStateTest::RetryImport)
+STATE("Page.Done", ImportResult, Continue, &TangentRareStateTest::LeaveImport)
+
 JOURNEY(Account)
 STATE("Account.Unavailable", AccountDone, AccountUnavailable, &TangentRareStateTest::AccountDone)
 STATE("Account.Unavailable", AccountClose, AccountUnavailable, &TangentRareStateTest::AccountClose)
@@ -133,3 +140,18 @@ STATE("SurfaceFacts.SadTab", CrashReload, Crash, &TangentRareStateTest::Reload)
 JOURNEY(CrashHelp)
 STATE("SurfaceFacts.SadTab", CrashHelp, Crash, &TangentRareStateTest::Help)
 
+// Existing gaps in other producers. These are NOT counted as tests.
+// Move each variant into an executable STATE as its live setup joins.
+// This is the pre-registry backlog only. Do not add to it.
+// Pending SurfaceFacts: ContentChip DeviceChooser DownloadWarning FedCm Find HttpAuth PasswordSave
+// Pending PermissionKind: Ar AutoPictureInPicture Camera CameraPanTiltZoom CapturedSurfaceControl Clipboard FileSystemAccess HandTracking IdentityProvider IdleDetection JavaScript KeyboardLock LocalFonts LocalNetwork Microphone MultipleDownloads Notifications Other PointerLock Popups ProtocolHandler Sensors Sound StorageAccess Vr WebAppInstallation WindowManagement
+// Pending AlertPhase: Form Notice SaveFailed Saved
+// Pending OnboardingBeat: Arrival CheckingStorage Completed Home Import OpeningStorage Search Storage Tone WaitingForStorage
+// Pending ImportRunState: Failed Finished Idle Running
+// Pending DiscoveryState: Idle Ready Scanning
+// Pending AccessState: Corrupt NeedsPermission Readable
+// Pending Page: Browsers Data Destination Discovering Profiles Reading Review
+// Pending DownloadState: Cancelled Interrupted
+// Pending Stage: Applying Checking Download Failed Message Ready Restoring Translated Translating
+// Pending SpaceDraftState: Editing Submitting
+// Pending ProfileCreationState: Creating Editing

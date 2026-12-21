@@ -7,6 +7,7 @@
 #include "chrome/common/chrome_switches.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
+#include "tangent/browser/import/import_record.h"
 
 namespace tangent {
 
@@ -16,6 +17,7 @@ void RegisterOnboardingLocalStatePrefs(PrefRegistrySimple* registry) {
   }
   registry->RegisterBooleanPref(kOnboardingCompletedPref, false);
   registry->RegisterBooleanPref(kOnboardingSkippedPref, false);
+  RegisterImportRecordPrefs(registry);
 }
 
 bool IsOnboardingCompleted(const PrefService* local_state) {
