@@ -437,13 +437,17 @@ struct AccountSpring {
 @synthesize row = _row;
 @synthesize bare = _bare;
 @synthesize icon = _icon;
+- (BOOL)acceptsFirstResponder {
+  if (![NSApp isFullKeyboardAccessEnabled])
+    return [super acceptsFirstResponder];
+  return self.enabled && !self.hiddenOrHasHiddenAncestor;
+}
 - (BOOL)canBecomeKeyView {
   // A borderless button can accept first responder and still be skipped
   // by Tab. Only opt visible buttons into the keyboard navigation loop.
   if (![NSApp isFullKeyboardAccessEnabled])
     return [super canBecomeKeyView];
-  return self.window && self.enabled && !self.hiddenOrHasHiddenAncestor &&
-         self.acceptsFirstResponder;
+  return self.window && self.acceptsFirstResponder;
 }
 - (instancetype)initWithFrame:(NSRect)frame {
   self = [super initWithFrame:frame];
