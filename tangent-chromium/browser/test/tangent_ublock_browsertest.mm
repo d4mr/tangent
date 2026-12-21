@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
@@ -53,6 +54,36 @@ class TangentUBlockBrowserTest : public TangentBrowserTestBase {
     TangentBrowserTestBase::SetUp();
   }
 };
+
+class TangentStartupTest : public TangentUBlockBrowserTest {
+ protected:
+  // Start counting before browser startup. Chromium counts even throttled
+  // attempts and tests without a Crashpad handler.
+  base::HistogramTester histograms_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentStartupTest, NoDumpThroughFirstServiceUse) {
+  // Browser tests skip the production AddedToWidget entry. Run its posted
+  // startup selection and wait for the committed viewport before sampling.
+  auto* view = TangentBrowserView::ForBrowser(browser());
+  ASSERT_TRUE(view);
+  view->InitializeWorkspaceViewportForTesting();
+  ASSERT_TRUE(view->has_gpui_bridge());
+  auto* workspace = TangentWorkspaceService::GetInstance();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !workspace->CommittedSpaceId(view->viewport_id()).empty();
+  }));
+
+  // Keep exercising first use even if Settings stops fetching the bridge
+  // during startup. Incognito must still share the original profile's service.
+  auto* profile = browser()->GetProfile();
+  auto* bridge = UBlockBridge::GetForProfile(profile);
+  ASSERT_TRUE(bridge);
+  auto* otr = profile->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  ASSERT_TRUE(otr);
+  EXPECT_EQ(bridge, UBlockBridge::GetForProfile(otr));
+  histograms_.ExpectTotalCount("Stability.DumpWithoutCrashingStatus", 0);
+}
 
 IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest, InstalledExtensionCards) {
   Profile* profile = browser()->GetProfile();
