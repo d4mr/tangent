@@ -139,6 +139,46 @@ void CheckPaint(NSBitmapImageRep* before,
   EXPECT_GT(last - first + 1, NSWidth(paint) * scale * 0.70)
       << "partial feedback";
 }
+// The AX focus bit alone is insufficient. Secant paints a two-point
+// keyboard ring in the three points immediately outside the hit box.
+// Compare only that perimeter, excluding animated button interiors.
+void CheckFocus(NSBitmapImageRep* before,
+                NSBitmapImageRep* after,
+                NSRect window,
+                NSRect rect) {
+  ASSERT_TRUE(before && after);
+  ASSERT_EQ(before.pixelsWide, after.pixelsWide);
+  ASSERT_EQ(before.pixelsHigh, after.pixelsHigh);
+  const double scale = before.pixelsWide / NSWidth(window);
+  NSRect outer = NSInsetRect(rect, -4, -4);
+  int painted = 0;
+  for (int y = std::max(0, int((NSMaxY(window) - NSMaxY(outer)) * scale));
+       y < std::min<int>(before.pixelsHigh,
+                         (NSMaxY(window) - NSMinY(outer)) * scale);
+       ++y) {
+    for (int x = std::max(0, int((NSMinX(outer) - NSMinX(window)) * scale));
+         x < std::min<int>(before.pixelsWide,
+                           (NSMaxX(outer) - NSMinX(window)) * scale);
+         ++x) {
+      if (NSPointInRect(NSMakePoint(NSMinX(window) + (x + 0.5) / scale,
+                                    NSMaxY(window) - (y + 0.5) / scale),
+                        rect))
+        continue;
+      std::array<NSUInteger, 5> a{}, b{};
+      [before getPixel:a.data() atX:x y:y];
+      [after getPixel:b.data() atX:x y:y];
+      for (size_t c = 0; c < 3; ++c) {
+        if (std::abs(int(a[c]) - int(b[c])) >= 16) {
+          ++painted;
+          break;
+        }
+      }
+    }
+  }
+  EXPECT_GT(painted, (NSWidth(rect) + NSHeight(rect)) * scale * scale)
+      << "no visible keyboard focus ring";
+}
+
 }  // namespace
 id Find(id node, NSString* label, int depth) {
   if (depth > 64 || ![node respondsToSelector:@selector(accessibilityRole)] ||
@@ -215,8 +255,8 @@ void ChromeControl::Click(Target target) {
   SCOPED_TRACE(base::SysNSStringToUTF8(target.label));
   id control = Find(window_, target.label);
   ASSERT_TRUE(control);
-  if (target.feedback == Feedback::kDisabled)
-    EXPECT_FALSE([control isAccessibilityEnabled]);
+  EXPECT_EQ(bool([control isAccessibilityEnabled]),
+            target.feedback != Feedback::kDisabled);
   NSRect rect = [control accessibilityFrame];
   ASSERT_FALSE(NSIsEmptyRect(rect));
   if (NSIsEmptyRect(target.paint))
@@ -272,6 +312,12 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
     if (!window_.isKeyWindow)
       return false;
   }
+  SCOPED_TRACE(base::SysNSStringToUTF8(label));
+  id initial = Find(window_, label);
+  if (!initial || ![initial isAccessibilityEnabled])
+    return false;
+  bool already_focused = [initial isAccessibilityFocused];
+  auto* before = Save(nil);
   view_->GetFocusManager()->SetKeyboardAccessible(true);
   if (view_->GetFocusManager()->GetFocusedView() != view_->chrome_pane()) {
     if (!chrome::ExecuteCommand(view_->browser(), IDC_FOCUS_NEXT_PANE)) {
@@ -282,7 +328,11 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
   for (int i = 0; i < 40; ++i) {
     if ([Find(window_, label) isAccessibilityFocused]) {
       Frames();
-      EXPECT_TRUE(Save([shot stringByAppendingString:@"-focused"]));
+      auto* after = Save([shot stringByAppendingString:@"-focused"]);
+      EXPECT_TRUE(after);
+      if (!already_focused)
+        CheckFocus(before, after, window_.frame,
+                   [Find(window_, label) accessibilityFrame]);
       return true;
     }
     Key(ui::VKEY_TAB);

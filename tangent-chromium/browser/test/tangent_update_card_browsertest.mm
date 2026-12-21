@@ -17,6 +17,8 @@ id SetUpdaterForTesting(Class updater_class,
 }
 
 @protocol CardDriver <NSObject>
+- (void)dismissUpdateInstallation;
+- (NSString*)statusText;
 - (void)showUserInitiatedUpdateCheckWithCancellation:(void (^)(void))cancel;
 - (void)showUpdateNotFoundWithError:(NSError*)error
                     acknowledgement:(void (^)(void))ack;
@@ -359,7 +361,26 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   void ShowRestart() { EXPECT_TRUE(Find(window_, @"Restarting…")); }
   void ShowProgress() { EXPECT_TRUE(Find(window_, @"Downloading")); }
 
-  void Install() { Start(); }
+  void Install() {
+    Start();
+    CheckBoth(other_, false);
+  }
+  void FoldAndDismiss() {
+    if (!keyboard_)
+      return;
+    for (bool staged : {false, true}) {
+      staged ? Stage() : Offer();
+      ASSERT_NO_FATAL_FAILURE(Expand());
+      Controls().Key(ui::VKEY_ESCAPE);
+      Frames(400);
+      EXPECT_FALSE(
+          Find(window_, staged ? @"Restart and update" : @"Download update"));
+      EXPECT_TRUE(Find(window_, kDismiss));
+      EXPECT_TRUE(Find(second_, kDismiss));
+      Close(false, true);
+    }
+  }
+
   void Offer() {
     ready_ = false;
     Start(false, Phase::kAvailable);
@@ -374,7 +395,19 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     [driver_ showUserInitiatedUpdateCheckWithCancellation:^{
     }];
   }
+  void Interrupt() {
+    ASSERT_EQ(notice_.phase, "checking");
+    NSString* busy = [driver_ statusText];
+    ASSERT_TRUE([busy containsString:@"Checking"]);
+    [driver_ dismissUpdateInstallation];
+    EXPECT_EQ(notice_.phase, "idle");
+    EXPECT_FALSE([[driver_ statusText] isEqual:busy])
+        << "menu still reports a running check after dismissal";
+    EXPECT_EQ(sparkle.checks, 0);
+    EXPECT_EQ(sparkle.installs, 0);
+  }
   void NoUpdate() {
+    Check();
     [driver_ showUpdateNotFoundWithError:nil
                          acknowledgement:^{
                          }];
@@ -433,7 +466,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   void BlockStagedChecks() { Block(true); }
 
   void Footer(bool media, bool file) {
-    Install();
+    Start();
     // Only the neighbors' geometry is under test here. They carry no
     // live player or download authority and must never be activated.
     std::array<uint8_t, 16> id{1};
@@ -448,8 +481,14 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
                       .total_bytes = 100});
     SetActiveDownloadsGpuiMac(view_->gpui_handle(), rows);
     Frames(400);
-    EXPECT_EQ(Find(window_, @"Go to Song") != nil, media);
-    EXPECT_EQ(Find(window_, @"File.pdf · Downloading · 50%") != nil, file);
+    media_ = media;
+    file_ = file;
+    CheckNeighbors();
+  }
+
+  void CheckNeighbors() {
+    EXPECT_EQ(Find(window_, @"Go to Song") != nil, media_);
+    EXPECT_EQ(Find(window_, @"File.pdf · Downloading · 50%") != nil, file_);
   }
   void Both() { Footer(true, true); }
   void File() { Footer(false, true); }
@@ -465,10 +504,20 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     ASSERT_NO_FATAL_FAILURE((this->*setup)());
     Frames(350);
     EXPECT_EQ(notice_.phase, phase);
-    if (notice_.sidebar_visible) {
+    if (std::string_view(phase) != "idle" &&
+        std::string_view(phase) != "checking" &&
+        std::string_view(phase) != "up-to-date" &&
+        std::string_view(phase) != "error") {
+      EXPECT_TRUE(notice_.sidebar_visible);
       ASSERT_TRUE(Find(window_, kDismiss));
       ASSERT_TRUE(Find(second_, kDismiss));
     }
+    if (notice_.phase == "downloading" && [name hasPrefix:@"Unknown"])
+      EXPECT_EQ(notice_.percent, -1);
+    if (notice_.phase == "waiting-for-quit")
+      EXPECT_TRUE(Find(window_, @"Retry quit"));
+    if (notice_.phase == "quit-requested")
+      EXPECT_TRUE(Find(window_, @"Quit requested"));
     if (notice_.phase == "preparing") {
       EXPECT_TRUE(Find(window_, @"Preparing…"));
       EXPECT_EQ(sparkle.checks, 1);
@@ -477,6 +526,11 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
       EXPECT_TRUE(Find(window_, @"Update stopped"));
       EXPECT_TRUE(Find(second_, @"Update stopped"));
       EXPECT_EQ(sparkle.installs, 0);
+    }
+    if (GetParam().name == "Footer") {
+      CheckNeighbors();
+      if (!media_ && !file_ && !notice_.sidebar_visible)
+        CheckBoth(other_, true);
     }
     if (!keyboard_) {
       NSString* dir =
@@ -510,12 +564,9 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     second_ = other_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
     Find(second_, @"Address");
     Frames();
-    if (installed) {
-      CheckBoth(other_, false);
-      if (keyboard) {
-        Start();
-        Close(true, true);
-      }
+    if (installed && keyboard) {
+      Start();
+      Close(true, true);
     }
     bool active = false;
 #define JOURNEY(group) active = name == #group;
@@ -536,8 +587,10 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
         Acknowledge();
       }
     }
-    if (name == "Available")
+    if (name == "Available") {
       EXPECT_EQ(sparkle.checks, 0);
+      FoldAndDismiss();
+    }
     persist_ = persistent && !keyboard;
   }
 
@@ -550,6 +603,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   bool persist_ = false;
   bool keyboard_ = false;
   bool ready_ = false;
+  bool media_ = false;
+  bool file_ = false;
   ui::KeyboardCode key_ = ui::VKEY_RETURN;
   updater::Notice notice_;
   raw_ptr<Browser> host_ = nullptr;

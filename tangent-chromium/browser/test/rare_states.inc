@@ -40,6 +40,7 @@ STATE("restart-failed", Stopped, FailRestart, &TangentRareStateTest::Dismiss)
 JOURNEY(Background)
 STATE("idle", Idle, Launch, &TangentRareStateTest::NoCard)
 STATE("checking", Checking, Check, &TangentRareStateTest::NoCard)
+STATE("idle", Interrupted, Interrupt, &TangentRareStateTest::NoCard)
 STATE("up-to-date", UpToDate, NoUpdate, &TangentRareStateTest::NoCard)
 STATE("error", Error, FailCheck, &TangentRareStateTest::NoCard)
 
