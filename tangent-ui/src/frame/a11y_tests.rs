@@ -250,12 +250,13 @@ fn a_screen_reader_press_selects_a_tab_and_navigates() {
 
 /// Every keyboard stop in the mounted window, in order. Forward is
 /// unavailable (nothing to go forward to), so it is not a stop.
-const STOPS: [&str; 9] = [
+const STOPS: [&str; 10] = [
     "Back",
     "Reload",
     "Address",
     "Copy link",
     "Site settings",
+    "Dismiss Favorites hint",
     "New Tab",
     "Alpha",
     "Beta",
@@ -278,7 +279,7 @@ fn tab_walks_the_top_bar_then_the_sidebar_and_shift_tab_walks_back() {
 
     keys(&mut cx, "shift-tab");
     assert_eq!(focused_label(&mut cx), "Gamma");
-    keys(&mut cx, "shift-tab shift-tab shift-tab shift-tab");
+    keys(&mut cx, "shift-tab shift-tab shift-tab shift-tab shift-tab");
     assert_eq!(focused_label(&mut cx), "Site settings");
 }
 

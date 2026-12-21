@@ -283,25 +283,27 @@ pub(crate) fn approval_notice(cx: &mut Cx, paint: &OverlayPaint) -> Option<El> {
 /// Keep the transfer visible without covering a tab. Finished files yield
 /// the slot after a short receipt, with a single wakeup for its removal.
 pub(super) fn status(cx: &mut Cx, host: &Rc<Host>) -> Option<El> {
-    let paint = cx.read::<OverlayPaint>();
-    if paint.library.is_some() {
-        return None;
-    }
-    let active = paint.recent.iter().find(|row| row.state != DownloadState::Complete);
-    let dl = match active {
-        Some(row) => row,
-        None => {
-            let arrival = paint.arrival?;
-            let id = arrival.id;
-            let end = arrival.completed? + 3.0;
-            if cx.now() >= end {
-                return None;
-            }
-            let row = paint.recent.iter().find(|row| row.id == id)?;
-            cx.rebuild_at("download-receipt", Some(end));
-            row
+    // The one transfer and when its receipt ends, and nothing else of the
+    // window: this is built inside the sidebar, which would otherwise be
+    // built again for every fact of the window.
+    let (dl, end) = cx.select::<OverlayPaint, _>(|paint| {
+        if paint.library.is_some() {
+            return None;
         }
-    };
+        if let Some(row) = paint.recent.iter().find(|row| row.state != DownloadState::Complete) {
+            return Some((row.clone(), None));
+        }
+        let arrival = paint.arrival?;
+        let end = arrival.completed? + 3.0;
+        paint.recent.iter().find(|row| row.id == arrival.id).map(|row| (row.clone(), Some(end)))
+    })?;
+    if let Some(end) = end {
+        if cx.now() >= end {
+            return None;
+        }
+        cx.rebuild_at("download-receipt", Some(end));
+    }
+    let dl = &dl;
     let g = glaze(cx);
     let host = host.clone();
     let detail = transfer_detail(dl);

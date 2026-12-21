@@ -25,8 +25,11 @@ step 2: key tab
   focus Button "Site settings"
 step 3: key tab
   took key true
+  focus Button "Reading"
+step 4: key tab
+  took key true
   focus Button "New Tab"
-step 4: host: the host selects Home
+step 5: host: the host selects Home
   model - space 00000000-0000-0000-0000-000000005ace "Work" active
   model - space 00000000-0000-0000-0000-00000000040e "Home"
   model - favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
@@ -43,7 +46,7 @@ step 4: host: the host selects Home
   model + space 00000000-0000-0000-0000-00000000040e "Home" active
   model + order 
   focus Window
-step 5: clocks run 400 ms
-step 6: key tab
+step 6: clocks run 400 ms
+step 7: key tab
   took key true
   focus Button "Reload"

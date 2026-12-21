@@ -8644,7 +8644,7 @@
     "title" : "Tangent Sync"
   },
   {
-    "height" : 514,
+    "height" : 531,
     "name" : "kept",
     "parts" : [
       {
@@ -8684,7 +8684,7 @@
           28,
           140,
           384,
-          17
+          34
         ],
         "ink" : [
           1499163903,
@@ -8697,12 +8697,12 @@
         "right" : false,
         "size" : 14,
         "weight" : 400,
-        "words" : "Some changes couldn’t be applied. Local data was kept."
+        "words" : "Bookmarks stopped syncing in one profile. Your local data is safe."
       },
       {
         "at" : [
           30,
-          178,
+          195,
           384,
           184
         ],
@@ -8775,7 +8775,7 @@
       {
         "at" : [
           30,
-          376,
+          393,
           384,
           46
         ],
@@ -8805,7 +8805,7 @@
         "art" : 2,
         "at" : [
           26,
-          438,
+          455,
           392,
           52
         ],

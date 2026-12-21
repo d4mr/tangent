@@ -3191,16 +3191,17 @@ pub(super) fn swipe_scripts() -> Vec<Script> {
             ],
         },
         s("swipe_below_the_palette", vec![Command(crate::commands::Command::NewTab), Hover(ON), BEGAN, Scroll(3, -100.0, 0.0), Facts, ENDED, Clock(500), Facts]),
+        // Tab: Address, Site settings, the Reading folder, New Tab, Alpha.
         s("space_switch_keeps_new_tab_focused", vec![
-            ChromeKeyboard(true), Key("tab"), Key("tab"), Key("tab"),
+            ChromeKeyboard(true), Key("tab"), Key("tab"), Key("tab"), Key("tab"),
             Host("the host selects Home", lands), Clock(400), Key("tab"),
         ]),
         s("space_switch_drops_a_focused_row", vec![
-            ChromeKeyboard(true), Key("tab"), Key("tab"), Key("tab"), Key("tab"),
+            ChromeKeyboard(true), Key("tab"), Key("tab"), Key("tab"), Key("tab"), Key("tab"),
             Host("the host selects Home", lands), Clock(400), Key("tab"),
         ]),
         s("a_focused_row_closes", vec![
-            ChromeKeyboard(true), Key("tab"), Key("tab"), Key("tab"), Key("tab"),
+            ChromeKeyboard(true), Key("tab"), Key("tab"), Key("tab"), Key("tab"), Key("tab"),
             Host("the host closes Alpha", |state| state.tabs.retain(|tab| tab.key != key(1))),
             Key("tab"),
         ]),

@@ -1065,7 +1065,7 @@ static void Exercise(NSString* directory, BOOL lab) {
   host.reply(@{});
   status(@"connecting", @"Connecting…");
   status(@"offline", @"Offline. Sync will retry automatically.");
-  status(@"kept", @"Some changes couldn’t be applied. Local data was kept.");
+  status(@"kept", @"Bookmarks stopped syncing in one profile. Your local data is safe.");
   status(@"update", @"Update Tangent to resume syncing.");
   status(@"remote", @"Signed out remotely. Sign in again.");
   status(@"full", @"The account is full.");
