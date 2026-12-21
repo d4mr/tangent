@@ -24,8 +24,8 @@ step 0: command NewTab
   names + List "Results"
   names + ListItem "New Space" selected
   names + ListItem "Toggle Sidebar"
-  names + ListItem "Copy Current URL"
   names + ListItem "Switch URL Bar Placement"
+  names + ListItem "Copy Current URL"
   names + ListItem "Show History"
   names + ListItem "Downloads"
   names + ListItem "Next Tab"
@@ -50,6 +50,7 @@ step 0: command NewTab
   names + ListItem "Send Feedback"
   names + ListItem "Report a Bug"
   names + ListItem "Request a Feature"
+  names + ListItem "About Tangent"
   names + ListItem "Extensions"
   names + ListItem "Play with WebKit"
   names + ListItem "Add Split View"
@@ -62,14 +63,22 @@ step 1: key t
   names - ListItem "Reload Page"
   names - ListItem "New Window"
   names - ListItem "Zoom In"
-  names + ListItem "Beta" selected
+  names + ListItem "Beta"
   names + ListItem "New Space"
+  names + ListItem "General Settings"
+  names + ListItem "Search Engine Settings"
+  names + ListItem "Manage Spaces"
+  names + ListItem "Manage Profiles"
+  names + ListItem "Keyboard Shortcuts"
+  names + ListItem "WebKit & Engines Settings"
+  names + ListItem "Ad Blocker Settings"
+  names + ListItem "Autofill Settings"
+  names + ListItem "Privacy Settings"
 step 2: key o
   took key true
   event {"type":"palette_query","input":"to","generation":2}
-  names - ListItem "Beta" selected
+  names - ListItem "Beta"
   names - ListItem "New Space"
-  names - ListItem "Toggle Sidebar"
   names - ListItem "Copy Current URL"
   names - ListItem "Next Tab"
   names - ListItem "Previous Tab"
@@ -80,13 +89,21 @@ step 2: key o
   names - ListItem "Zoom Out"
   names - ListItem "Actual Size"
   names - ListItem "Picture in Picture"
+  names - ListItem "General Settings"
+  names - ListItem "Search Engine Settings"
+  names - ListItem "Manage Spaces"
+  names - ListItem "Manage Profiles"
+  names - ListItem "Keyboard Shortcuts"
+  names - ListItem "WebKit & Engines Settings"
+  names - ListItem "Ad Blocker Settings"
+  names - ListItem "Privacy Settings"
   names - ListItem "Send Feedback"
   names - ListItem "Report a Bug"
   names - ListItem "Request a Feature"
+  names - ListItem "About Tangent"
   names - ListItem "Extensions"
   names - ListItem "Play with WebKit"
   names - ListItem "Add Split View"
-  names + ListItem "Toggle Sidebar" selected
 step 3: key g
   took key true
   event {"type":"palette_query","input":"tog","generation":3}
@@ -96,6 +113,7 @@ step 3: key g
   names - ListItem "Save Tab to Space"
   names - ListItem "Developer Tools"
   names - ListItem "Settings"
+  names - ListItem "Autofill Settings"
   names - ListItem "Saved Passwords"
   names - ListItem "Saved Addresses"
   names - ListItem "Payment Methods"
@@ -110,9 +128,9 @@ step 6: key e
   event {"type":"palette_query","input":"toggle","generation":6}
 step 7: key down
   took key false
-step 8: key up
-  took key false
-step 9: key enter
+  names - ListItem "Toggle Sidebar"
+  names + ListItem "Toggle Sidebar" selected
+step 8: key enter
   took key true
   event {"type":"palette_closed"}
   event {"type":"keyboard_claim_changed","claimed":false}

@@ -130,20 +130,7 @@ impl Plan {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum SettingsSection {
-    #[default]
-    General,
-    Search,
-    Spaces,
-    Profiles,
-    Shortcuts,
-    Engines,
-    AdBlocker,
-    Autofill,
-    Privacy,
-    About,
-}
+pub(crate) use crate::commands::SettingsSection;
 
 /// A replacement shell starts in the same section. Only the navigation
 /// value crosses windows. The new controls bind to their own host.
@@ -272,6 +259,8 @@ pub(crate) struct SettingsModel {
     /// page is the whole card: all four corners are its own, and its top
     /// margin moves the window.
     pub has_top_bar: bool,
+    /// The page a command last asked for ([`WindowState::settings_visit`]).
+    pub visit: Option<(u64, SettingsSection)>,
     pub spaces: Vec<SettingsSpace>,
     pub profiles: Vec<SettingsProfile>,
     pub active_space_name: String,
@@ -378,6 +367,7 @@ impl SettingsModel {
         Self {
             island,
             has_top_bar,
+            visit: state.settings_visit,
             spaces,
             profiles,
             active_space_name,
@@ -3983,6 +3973,7 @@ mod tests {
         SettingsModel {
             island: island(WINDOW, SIDEBAR),
             has_top_bar: false,
+            visit: None,
             spaces: vec![
                 space(1, "Work", "phosphor:briefcase", WORK_KEY, "Studio", true, 12, 0),
                 space(2, "Personal", "🌿", PERSONAL_KEY, "Personal", false, 7, 2),

@@ -1417,6 +1417,14 @@ impl BrowserFrame {
             WindowCommand::Settings => {
                 self.open_settings_tab();
             }
+            WindowCommand::SettingsPage(section) => {
+                {
+                    let mut s = self.state.borrow_mut();
+                    let serial = s.settings_visit.map_or(0, |(serial, _)| serial) + 1;
+                    s.settings_visit = Some((serial, section));
+                }
+                self.open_settings_tab();
+            }
             WindowCommand::Service(crate::commands::ServicePage::Account) => {
                 self.close_transient_ui();
                 self.emit(HostEvent::BrowserSettingAction {

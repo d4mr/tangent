@@ -1716,6 +1716,9 @@ pub struct WindowState {
     pub about_open: bool,
     /// Whether the full-window Tangent Settings frosted modal is open.
     pub settings_open: bool,
+    /// The Settings page a command last asked for, numbered so each asking
+    /// is shown once. The page shown afterwards is the settings rail's.
+    pub settings_visit: Option<(u64, crate::commands::SettingsSection)>,
     /// The site menu's facts for the page it opened on: one Chromium
     /// PageInfo session, pushed whole on every change while the menu is open
     /// and kept after it closes so the closing motion shows what it showed.
@@ -2037,6 +2040,7 @@ impl WindowState {
             page_engine: PageEngine::Chromium,
             about_open: false,
             settings_open: false,
+            settings_visit: None,
             site_controls: None,
             site_controls_ended: 0,
             update_notice: None,

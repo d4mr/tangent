@@ -1431,4 +1431,134 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(unshown_last_active, nullptr);
 }
 
+// Commands are listed where a person sees them, not after every tab, search and
+// link. Type into the real field and press the real rows, in the command bar
+// over a page and in the new-tab field of an empty space.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       TypingFindsACommandInSight) {
+  using control_test::Find;
+  using control_test::Frames;
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  // The word is only inside this address, so the tab must not lead.
+  const auto tab = AddTab(
+      host, true, GURL("data:text/html,<title>Cloud plans</title>xabout"));
+  SelectSpace(space);
+  SelectTab(tab);
+  NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  const auto level = window.level;
+  window.level = NSFloatingWindowLevel;
+  [window orderFront:nil];
+  control_test::ChromeControl controls(
+      view_, NSProcessInfo.processInfo.environment[@"TANGENT_COMMAND_CAPTURE"]);
+  Find(window, @"Address");
+  Frames(600);
+
+  const auto shown = [&](NSString* label) {
+    return base::test::RunUntil([&] { return Find(window, label) != nil; });
+  };
+  const auto gone = [&](NSString* label) {
+    return base::test::RunUntil([&] { return Find(window, label) == nil; });
+  };
+  const auto type = [&](const std::u16string& text) {
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      auto* client = view_->GetWidget()->GetInputMethod()->GetTextInputClient();
+      return client && client->GetTextInputType() != ui::TEXT_INPUT_TYPE_NONE;
+    }));
+    for (char16_t letter : text) {
+      view_->GetWidget()->GetInputMethod()->GetTextInputClient()->InsertText(
+          std::u16string(1, letter),
+          ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
+      Frames(40);
+    }
+    Frames(400);
+  };
+  // How far below the field's middle the row is.
+  const auto below = [&](NSString* field, NSString* row) {
+    id from = Find(window, field);
+    id to = Find(window, row);
+    EXPECT_TRUE(from && to);
+    return NSMidY([from accessibilityFrame]) - NSMidY([to accessibilityFrame]);
+  };
+  const auto open = [&](const std::u16string& text) {
+    EXPECT_TRUE(view_->HandleBrowserCommand(IDC_FOCUS_LOCATION));
+    ASSERT_TRUE(shown(@"Search or enter address"));
+    Frames(400);
+    type(text);
+  };
+  const auto section = [&](NSString* label) {
+    return base::test::RunUntil([&] {
+      id sections = Find(window, @"Settings sections");
+      id item = sections ? Find(sections, label) : nil;
+      return item && [item isAccessibilitySelected];
+    });
+  };
+
+  open(u"about");
+  ASSERT_TRUE(shown(@"About Tangent"));
+  controls.Save(@"about");
+  // The first row, not the last.
+  EXPECT_LT(below(@"Search or enter address", @"About Tangent"), 70);
+  controls.Click({.label = @"About Tangent", .shot = @"about-row"});
+  ASSERT_TRUE(shown(@"Close About Tangent"));
+  Frames(500);
+  controls.Save(@"about-open");
+  controls.Key(ui::VKEY_ESCAPE);
+  ASSERT_TRUE(gone(@"Close About Tangent"));
+
+  open(u"about");
+  controls.Key(ui::VKEY_RETURN);
+  ASSERT_TRUE(shown(@"Close About Tangent"));
+  controls.Key(ui::VKEY_ESCAPE);
+  ASSERT_TRUE(gone(@"Close About Tangent"));
+
+  // Half a word: the command is in sight, under what Enter still does.
+  open(u"addr");
+  ASSERT_TRUE(shown(@"Saved Addresses"));
+  controls.Save(@"addr");
+  EXPECT_LT(below(@"Search or enter address", @"Saved Addresses"), 200);
+  controls.Key(ui::VKEY_ESCAPE);
+  ASSERT_TRUE(gone(@"Search or enter address"));
+
+  for (const auto& [typed, label] :
+       {std::pair(u"ad blocker", @"Ad Blocker"),
+        // Settings is open by now and turns to the page asked for.
+        std::pair(u"keyboard shortcuts", @"Shortcuts")}) {
+    open(typed);
+    controls.Key(ui::VKEY_RETURN);
+    EXPECT_TRUE(section(label)) << base::SysNSStringToUTF8(label);
+  }
+  controls.Save(@"shortcuts");
+
+  open(u"passwords");
+  controls.Save(@"passwords");
+  EXPECT_LT(below(@"Search or enter address", @"Saved Passwords"), 70);
+  controls.Click({.label = @"Saved Passwords", .shot = @"passwords-row"});
+  EXPECT_TRUE(gone(@"Search or enter address"));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    auto* page = view_->EffectiveActiveWebContents();
+    return page && page->GetVisibleURL().spec().find("passwords") !=
+                       std::string::npos;
+  }));
+  Frames(500);
+  controls.Save(@"passwords-open");
+
+  // An empty space answers Cmd+T with its own field.
+  const auto empty = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_TRUE(AddBoundSpace(empty));
+  SelectSpace(empty);
+  Frames(600);
+  EXPECT_TRUE(view_->HandleBrowserCommand(IDC_NEW_TAB));
+  Frames(400);
+  type(u"about");
+  controls.Save(@"empty-about");
+  ASSERT_TRUE(shown(@"About Tangent"));
+  controls.Click({.label = @"About Tangent", .shot = @"empty-about-row"});
+  EXPECT_TRUE(shown(@"Close About Tangent"));
+  controls.Key(ui::VKEY_ESCAPE);
+  EXPECT_TRUE(gone(@"Close About Tangent"));
+  window.level = level;
+}
+
 }  // namespace tangent::presentation_test

@@ -2247,7 +2247,7 @@ pub(super) fn command_bar_scripts() -> Vec<Script> {
         s("command_bar_navigate", [vec![Command(crate::commands::Command::OpenLocation)], typed("example.org"), vec![Key("enter")]].concat()),
         s("command_bar_switch_tab", [vec![Command(crate::commands::Command::OpenLocation)], typed("gam"), vec![Key("down"), Key("enter")]].concat()),
         s("command_bar_click_row", [vec![Command(crate::commands::Command::NewTab)], typed("gam"), vec![Click(At::Named(Role::ListItem, "Gamma"))]].concat()),
-        s("command_bar_command", [vec![Command(crate::commands::Command::NewTab)], typed("toggle"), vec![Key("down"), Key("up"), Key("enter")]].concat()),
+        s("command_bar_command", [vec![Command(crate::commands::Command::NewTab)], typed("toggle"), vec![Key("down"), Key("enter")]].concat()),
         s("command_bar_dismiss", vec![
             Command(crate::commands::Command::OpenLocation),
             Key("escape"),

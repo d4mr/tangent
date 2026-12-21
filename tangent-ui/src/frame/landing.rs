@@ -1,11 +1,11 @@
 //! Empty-state landing page and the ghost viewport.
 
 use super::*;
-use crate::commands::{Command, ServicePage};
+use crate::commands::{Arranged, Command};
 use crate::host_event::HostEvent;
 
 enum Completion {
-    Support(Command),
+    Command(Command),
     Tab(crate::state::Tab),
     Suggestion(crate::state::PaletteSuggestion),
 }
@@ -90,36 +90,39 @@ impl LandingState {
         }
     }
 
-    /// An exact support command leads the same list used for display,
-    /// keyboard selection and activation. A partial query remains a search.
-    fn completions(&self) -> Vec<Completion> {
+    /// The one list used for display, keyboard selection and activation, in
+    /// the command bar's order. An empty space has no page, so a command
+    /// that acts on one is not offered.
+    fn completions(&self) -> Arranged<Completion> {
         let query = self.input.trim().to_lowercase();
         if !self.focused || query.is_empty() {
-            return Vec::new();
+            return Arranged { rows: Vec::new(), leads: false };
         }
         let state = self.state.borrow();
-        let support = [ServicePage::Feedback, ServicePage::Bug, ServicePage::Feature]
-            .into_iter()
-            .map(Command::Service)
-            .find(|command| command.strongly_matches(&query));
+        let mut ranked = palette::found_commands(&state, &query);
+        ranked.named = ranked.named.filter(|command| !command.needs_page());
+        ranked.near.retain(|command| !command.needs_page());
+        ranked.far.clear();
         let spaces = state.presented_spaces();
         let tabs = palette::tabs_matching(spaces.iter().flat_map(|space| state.today_tabs(space.id)), &query, LANDING_TABS);
-        support.into_iter().map(Completion::Support)
-            .chain(tabs.into_iter().map(Completion::Tab))
-            .chain(state.palette_suggestions.iter().cloned().map(Completion::Suggestion))
-            .take(LANDING_ROWS)
-            .collect()
+        let pages = palette::pages(tabs, state.palette_suggestions.clone(), &query,
+            |tab| palette::tab_fit(tab, &query) < palette::TabFit::Inside, Completion::Tab, Completion::Suggestion);
+        let mut found = crate::commands::arrange(pages, ranked, Completion::Command);
+        found.rows.truncate(LANDING_ROWS);
+        found
     }
 
-    /// The first row wins until the keyboard or pointer picks another.
+    /// The first row, if it fits the words, until the keyboard or pointer
+    /// picks another. With none, Enter takes the words as typed.
     fn armed(&self) -> usize {
-        self.selection.max(1).min(self.completions().len())
+        let found = self.completions();
+        if self.selection == 0 { usize::from(found.leads) } else { self.selection.min(found.rows.len()) }
     }
 
     fn activate(&mut self, arm: usize) -> bool {
         let Some(ix) = arm.checked_sub(1) else { return false };
-        match self.completions().into_iter().nth(ix) {
-            Some(Completion::Support(command)) => self.events.push(palette::PaletteEvent::RunCommand(command)),
+        match self.completions().rows.into_iter().nth(ix) {
+            Some(Completion::Command(command)) => self.events.push(palette::PaletteEvent::RunCommand(command)),
             Some(Completion::Tab(tab)) => {
                 let target = tab.key;
                 if self.state.borrow().active_space_id == Some(tab.space_id) {
@@ -204,8 +207,8 @@ impl LandingState {
             let state = self.state.borrow();
             (state.presented_spaces(), state.active_space_id)
         };
-        self.completions().into_iter().map(|row| match row {
-            Completion::Support(command) => palette::command_row(command, false),
+        self.completions().rows.into_iter().map(|row| match row {
+            Completion::Command(command) => palette::command_row(command, false),
             Completion::Tab(tab) => palette::tab_row(tab, &spaces, active_space),
             Completion::Suggestion(suggestion) => palette::suggestion_row(&suggestion),
         }).collect()
@@ -394,8 +397,11 @@ mod tests {
     #[test]
     fn a_support_command_leaves_explicit_search_available() {
         let (mut frame, state) = focused();
+        // On its way to the command, the word is still a search on Enter.
         frame.landing_input_from_chrome("bug".into());
-        assert!(titles(&frame).is_empty());
+        assert_eq!((titles(&frame), frame.landing_projection().unwrap().armed), (vec!["Report a Bug".to_string()], 0));
+        answer(&state, &[("bug", "https://search.example/b", PaletteSuggestionKind::Search), ("Bug Tracker", "https://bugs.example/", PaletteSuggestionKind::History)]);
+        assert_eq!((titles(&frame), frame.landing_projection().unwrap().armed), (["bug", "Report a Bug", "Bug Tracker"].map(String::from).to_vec(), 1));
         frame.landing_input_from_chrome("bug report".into());
         answer(&state, &[("Search for bug report", "https://search.example/bug", PaletteSuggestionKind::Search)]);
         assert_eq!(titles(&frame), ["Report a Bug", "Search for bug report"]);
@@ -403,6 +409,26 @@ mod tests {
         sent();
         frame.landing_submit_from_chrome("bug report".into());
         assert_eq!(sent(), [r#"palette_suggestion_chosen url="https://search.example/bug" target="new_tab""#, "palette_closed"]);
+    }
+
+    /// Cmd+T in an empty space reaches this field, so the places the command
+    /// bar leads to are here too, and nothing that needs a page.
+    #[test]
+    fn an_empty_space_finds_commands_but_none_for_a_page() {
+        let (mut frame, state) = focused();
+        for (typed, title) in [("about", "About Tangent"), ("passwords", "Saved Passwords"), ("addresses", "Saved Addresses"), ("payments", "Payment Methods"), ("settings", "Settings")] {
+            frame.landing_input_from_chrome(typed.into());
+            answer(&state, &[(typed, "https://search.example/", PaletteSuggestionKind::Search)]);
+            assert_eq!(titles(&frame)[..2], [title, typed]);
+            assert_eq!(frame.landing_projection().unwrap().armed, 1);
+        }
+        for typed in ["find in page", "reload", "close tab", "print", "developer tools"] {
+            frame.landing_input_from_chrome(typed.into());
+            assert!(titles(&frame).is_empty(), "{typed:?}: {:?}", titles(&frame));
+        }
+        frame.landing_input_from_chrome("about".into());
+        frame.run_root_requests(vec![secant_sidebar::RootRequest::LandingSubmit("about".into())]);
+        assert!(state.borrow().about_open);
     }
 
     /// Enter opens the armed row at its exact URL in a new tab; ↓ moves
@@ -513,6 +539,33 @@ mod tests {
         let events = test_frame::take_events();
         assert!(events.iter().any(|json| json.contains("\"tab_selected\"") && json.contains("00000000-0000-0000-0000-000000000002")), "{events:?}");
         assert!(events.iter().any(|json| json.contains("palette_closed")));
+    }
+
+    /// A tab with the word deep in its address does not lead, and neither do
+    /// the host's internal pages.
+    #[test]
+    fn rows_follow_how_well_they_fit() {
+        let (mut frame, state) = focused();
+        let mut loose = test_frame::tab(1);
+        (loose.title, loose.url) = ("Cloud storage plans".into(), "https://one.example/about/plans".into());
+        state.borrow_mut().tabs.push(loose);
+        frame.landing_input_from_chrome("abou".into());
+        assert_eq!(frame.landing_projection().unwrap().armed, 0, "nothing fits yet: Enter takes the words");
+        for (typed, expected) in [
+            ("abou", ["abou", "About Tangent", "Cloud storage plans", "chrome://flags"]),
+            ("about", ["About Tangent", "about", "Cloud storage plans", "chrome://flags"]),
+        ] {
+            frame.landing_input_from_chrome(typed.into());
+            answer(&state, &[(typed, "https://search.example/", PaletteSuggestionKind::Search), ("chrome://flags", "chrome://flags/", PaletteSuggestionKind::Url)]);
+            assert_eq!(titles(&frame), expected);
+            assert_eq!(frame.landing_projection().unwrap().armed, 1);
+        }
+        state.borrow_mut().tabs[0].title = "About us".into();
+        assert_eq!(titles(&frame), ["About Tangent", "About us", "about", "chrome://flags"]);
+        // Typing the address itself makes the internal page the answer.
+        frame.landing_input_from_chrome("chrome://fl".into());
+        answer(&state, &[("chrome://flags", "chrome://flags/", PaletteSuggestionKind::Url)]);
+        assert_eq!((titles(&frame), frame.landing_projection().unwrap().armed), (vec!["chrome://flags".to_string()], 1));
     }
 
     /// The field shows at most [`LANDING_ROWS`] rows, so its list never

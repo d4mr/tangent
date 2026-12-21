@@ -249,12 +249,6 @@ impl PaletteState {
             self.split_open(input);
             return;
         }
-        // A strong command match outranks search: "pip" runs Picture in
-        // Picture, it doesn't Google pip.
-        if let Some(command) = self.strong_command_match(&input) {
-            self.run_command(command);
-            return;
-        }
         let target = match mode {
             PaletteMode::NewTab => "new_tab",
             _ => "active",
@@ -263,66 +257,47 @@ impl PaletteState {
         self.close();
     }
 
-    /// Act on row `arm` (1-based, in `arming_counts`' visual order) as a
-    /// click on it and Enter on it both do: a tab switches, a host
-    /// suggestion loads its exact URL, a command runs. False when no row
-    /// has that index.
+    /// Act on row `arm` (1-based, in [`Self::found`]'s order) as a click on
+    /// it and Enter on it both do: a tab switches, a host suggestion loads
+    /// its exact URL, a command runs. False when no row has that index.
     fn activate(&mut self, arm: usize) -> bool {
-        let ((tabs, auto, _), ix, input) = (self.arming_counts(), arm - 1, self.input.clone());
-        if ix < tabs {
-            let Some(tab) = self.palette_tab_suggestions(&input).get(ix).cloned() else { return false };
-            self.choose_tab(&tab);
-        } else if ix < tabs + auto {
-            let Some(url) = self.host_suggestions().get(ix - tabs).map(|sug| sug.url.clone()) else { return false };
-            if self.mode == PaletteMode::SplitWith {
-                self.split_open(url);
-                return true;
+        match self.found().rows.into_iter().nth(arm - 1) {
+            Some(Found::Tab(tab)) => self.choose_tab(&tab),
+            Some(Found::Suggestion(sug)) if self.mode == PaletteMode::SplitWith => self.split_open(sug.url),
+            Some(Found::Suggestion(sug)) => {
+                let target = if self.mode == PaletteMode::NewTab { "new_tab" } else { "current" };
+                self.bridge.emit(HostEvent::PaletteSuggestionChosen { url: sug.url, target });
+                self.close();
             }
-            let target = if self.mode == PaletteMode::NewTab { "new_tab" } else { "current" };
-            self.bridge.emit(HostEvent::PaletteSuggestionChosen { url, target });
-            self.close();
-        } else if let Some(command) = self.filtered_commands(&input).into_iter().nth(ix - tabs - auto) {
-            self.run_command(command);
-        } else {
-            return false;
+            Some(Found::Command(command)) => self.run_command(command),
+            None => return false,
         }
         true
     }
 
-    /// A "strong" command match: the query is one of a command's own names
-    /// (`PaletteEntry::names`). Strong matches outrank search — Enter runs the
-    /// command instead of navigating (papercut: "pip" used to Google "pip") —
-    /// and nothing weaker does, so everyday words still search.
-    fn strong_command_match(&self, input: &str) -> Option<Command> {
-        let q = input.trim().to_lowercase();
-        if q.is_empty() {
-            return None;
+    /// What the query finds, in the order the bar shows it: the one list
+    /// that is drawn, armed by ↑↓ and acted on.
+    fn found(&self) -> crate::commands::Arranged<Found> {
+        let query = self.input.trim().to_lowercase();
+        let tabs = self.palette_tab_suggestions(&self.input);
+        let mut pages = pages(tabs, self.host_suggestions(), &query, |tab| match tab {
+            TabSuggestion::Open(tab) => self.mode == PaletteMode::SplitWith || tab_fit(tab, &query) < TabFit::Inside,
+            TabSuggestion::Saved(_) => true,
+        }, Found::Tab, Found::Suggestion);
+        // An untouched address asks nothing yet: its rows keep their order.
+        if self.input == self.state.borrow().url_text {
+            pages.fitting.append(&mut pages.loose);
         }
-        self.offered_commands()
-            .into_iter()
-            .find(|command| command.strongly_matches(&q))
+        let mut found = crate::commands::arrange(pages, self.ranked_commands(), Found::Command);
+        found.leads |= query.is_empty() && !found.rows.is_empty();
+        found
     }
 
-    fn offered_commands(&self) -> Vec<Command> {
+    fn ranked_commands(&self) -> crate::commands::Ranked {
         if self.mode == PaletteMode::SplitWith {
-            return Vec::new();
+            return crate::commands::Ranked::default();
         }
-        let state = self.state.borrow();
-        // A split command is offered only where it would act.
-        let (can_split, in_split) = (state.can_add_split(), state.split_shown().is_some());
-        // Reset only when the panes are not already equal (the host's ratio).
-        let pair = in_split && state.page_panes.count() == 2;
-        let uneven = pair && state.page_panes.split_ratio.is_some_and(|ratio| (ratio - 0.5).abs() > 0.005);
-        crate::commands::palette_commands(state.seal.refuses_durable())
-            .into_iter()
-            .filter(|command| match command {
-                Command::AddSplitView => can_split,
-                Command::SeparateSplit | Command::FocusOtherPane => in_split,
-                Command::SwapSplitSides => pair,
-                Command::ResetSplitRatio => uneven,
-                _ => true,
-            })
-            .collect()
+        found_commands(&self.state.borrow(), &self.input.trim().to_lowercase())
     }
 
     /// The host's autocomplete rows this mode shows.
@@ -341,56 +316,15 @@ impl PaletteState {
         self.close();
     }
 
-    /// Commands matching the query — the EXACT filter
-    /// `render_palette_commands` renders, shared so the ↑↓ arming index and
-    /// the rendered rows can never disagree.
-    fn filtered_commands(&self, input: &str) -> Vec<Command> {
-        let q = input.trim().to_lowercase();
-        self.offered_commands()
-            .into_iter()
-            .filter(|command| {
-                if *command == Command::About && !q.starts_with("ab") {
-                    return false;
-                }
-                if *command == Command::SurfaceGallery && !(q.starts_with("surf") || q.starts_with("gall") || q.starts_with("promp")) {
-                    return false;
-                }
-                // Keep diagnostics out of general navigation and toggle results.
-                if *command == Command::ToggleFrameRateMonitor
-                    && !["fp", "fr", "mon", "perf", "toggle f"].iter().any(|prefix| q.starts_with(prefix))
-                {
-                    return false;
-                }
-                if *command == Command::DevLab && !(q.starts_with("dev") || q.starts_with("ui ") || q.starts_with("lab") || q.starts_with("deb") || q.starts_with("play") || q.starts_with("insp")) {
-                    return false;
-                }
-                command.matches(&q)
-            })
-            .collect()
-    }
-
-    /// Per-section armable row counts in visual order:
-    /// (open-tab matches, host autocomplete, commands). Mirrors the render
-    /// filters exactly so ↑↓ can never arm a row that is not on screen.
-    fn arming_counts(&self) -> (usize, usize, usize) {
-        (
-            self.palette_tab_suggestions(&self.input).len(),
-            self.host_suggestions().len(),
-            self.filtered_commands(&self.input).len(),
-        )
-    }
-
     /// The row Enter acts on, which is the one that looks selected: the row
-    /// the keyboard or pointer picked, else a command the query names
-    /// outright, else the first. Nothing is armed for an empty list, or while
-    /// ⌘L still holds the page's own address: Enter goes to that address.
+    /// the keyboard or pointer picked, else the first. Nothing is armed for
+    /// an empty list, while ⌘L still holds the page's own address (Enter
+    /// goes to that address), or while the query is only on its way to a
+    /// command: Enter then takes the words as typed.
     fn armed(&self) -> usize {
-        let (tabs, auto, cmds) = self.arming_counts();
-        let strong = self.strong_command_match(&self.input)
-            .and_then(|command| self.filtered_commands(&self.input).iter().position(|c| *c == command));
         match self.selection {
             0 if self.mode == PaletteMode::Navigate && !self.input.is_empty() && self.input == self.state.borrow().url_text => 0,
-            0 => strong.map_or(usize::from(tabs + auto + cmds > 0), |ix| tabs + auto + ix + 1),
+            0 => usize::from(self.found().leads),
             picked => picked,
         }
     }
@@ -406,33 +340,100 @@ impl PaletteState {
 
 }
 
-/// The tabs among `tabs` that `query` (trimmed, lowercase) finds, best
-/// first: a title or address that starts with it, then a title holding it,
-/// then an address holding it. The command bar's and Landing's one search.
-pub(super) fn tabs_matching<'a>(tabs: impl Iterator<Item = &'a crate::state::Tab>, query: &str, limit: usize) -> Vec<crate::state::Tab> {
-    let mut scored: Vec<(u8, &crate::state::Tab)> = tabs
-        .filter_map(|tab| {
-            let title = tab.title.to_lowercase();
-            let url = tab.url.to_lowercase();
-            // Strip the scheme so "you" matches "https://youtube.com".
-            let host_path = url
-                .strip_prefix("https://")
-                .or_else(|| url.strip_prefix("http://"))
-                .unwrap_or(&url);
-            let score = if title.starts_with(query) || host_path.starts_with(query) {
-                0
-            } else if title.contains(query) {
-                1
-            } else if host_path.contains(query) {
-                2
-            } else {
-                return None;
-            };
-            Some((score, tab))
+/// One thing the command bar's query found.
+enum Found {
+    Tab(TabSuggestion),
+    Suggestion(crate::state::PaletteSuggestion),
+    Command(Command),
+}
+
+/// The commands `query` (trimmed, lowercase) finds in a window as it is
+/// now: the command bar's and Landing's one search. A command is offered
+/// only where it would act.
+pub(super) fn found_commands(state: &WindowState, query: &str) -> crate::commands::Ranked {
+    let (can_split, in_split) = (state.can_add_split(), state.split_shown().is_some());
+    // Reset only when the panes are not already equal (the host's ratio).
+    let pair = in_split && state.page_panes.count() == 2;
+    let uneven = pair && state.page_panes.split_ratio.is_some_and(|ratio| (ratio - 0.5).abs() > 0.005);
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| query.starts_with(prefix));
+    let offered = crate::commands::palette_commands(state.seal.refuses_durable())
+        .into_iter()
+        .filter(|command| match command {
+            Command::AddSplitView => can_split,
+            Command::SeparateSplit | Command::FocusOtherPane => in_split,
+            Command::SwapSplitSides => pair,
+            Command::ResetSplitRatio => uneven,
+            // Keep diagnostics out of general navigation and toggle results.
+            Command::SurfaceGallery => starts(&["surf", "gall", "promp"]),
+            Command::ToggleFrameRateMonitor => starts(&["fp", "fr", "mon", "perf", "toggle f"]),
+            Command::DevLab => starts(&["dev", "ui ", "lab", "deb", "play", "insp"]),
+            // Before anything is typed, Settings stands for all its pages.
+            Command::SettingsPage(_) => !query.is_empty(),
+            _ => true,
         })
         .collect();
-    scored.sort_by_key(|(score, _)| *score);
-    scored.into_iter().map(|(_, tab)| tab.clone()).take(limit).collect()
+    crate::commands::rank(offered, query)
+}
+
+/// How well a query fits an open tab, best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TabFit {
+    /// The title or the site starts with it.
+    Starts,
+    /// A word of the title or a part of the site's name does.
+    Word,
+    /// It is only somewhere inside the title or the address.
+    Inside,
+    None,
+}
+
+/// How well `query` (trimmed, lowercase) fits `tab`.
+pub(super) fn tab_fit(tab: &crate::state::Tab, query: &str) -> TabFit {
+    let (title, url) = (tab.title.to_lowercase(), tab.url.to_lowercase());
+    // Strip the scheme and "www." so "you" finds "https://www.youtube.com".
+    let address = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(&url);
+    let address = address.strip_prefix("www.").unwrap_or(address);
+    let host = address.split(['/', '?', '#']).next().unwrap_or(address);
+    // Without its ending: "com" is no part of a site's name.
+    let host = host.rsplit_once('.').map_or(host, |(name, _)| name);
+    if title.starts_with(query) || address.starts_with(query) {
+        TabFit::Starts
+    } else if crate::commands::begins_a_word(&title, query) || crate::commands::begins_a_word(host, query) {
+        TabFit::Word
+    } else if title.contains(query) || address.contains(query) {
+        TabFit::Inside
+    } else {
+        TabFit::None
+    }
+}
+
+/// The tabs among `tabs` that `query` (trimmed, lowercase) finds, best
+/// first: the command bar's and Landing's one search.
+pub(super) fn tabs_matching<'a>(tabs: impl Iterator<Item = &'a crate::state::Tab>, query: &str, limit: usize) -> Vec<crate::state::Tab> {
+    let mut found: Vec<_> = tabs.map(|tab| (tab_fit(tab, query), tab)).filter(|(fit, _)| *fit != TabFit::None).collect();
+    found.sort_by_key(|(fit, _)| *fit);
+    found.into_iter().map(|(_, tab)| tab.clone()).take(limit).collect()
+}
+
+/// Tabs, then the host's answers, sorted by whether `query` (trimmed,
+/// lowercase) fits them. The host answers a word like "about" with its own
+/// internal pages: those fit only an address being typed.
+pub(super) fn pages<Tab, T>(
+    tabs: Vec<Tab>,
+    suggestions: Vec<crate::state::PaletteSuggestion>,
+    query: &str,
+    fits: impl Fn(&Tab) -> bool,
+    tab: impl Fn(Tab) -> T,
+    suggestion: impl Fn(crate::state::PaletteSuggestion) -> T,
+) -> crate::commands::Pages<T> {
+    let (fitting, loose): (Vec<_>, Vec<_>) = tabs.into_iter().partition(fits);
+    let (answers, internal): (Vec<_>, Vec<_>) = suggestions.into_iter().partition(|sug| {
+        sug.kind != crate::state::PaletteSuggestionKind::Url || !sug.url.starts_with("chrome://") || sug.url.starts_with(query) || query.contains(':')
+    });
+    crate::commands::Pages {
+        fitting: fitting.into_iter().map(&tab).chain(answers.into_iter().map(&suggestion)).collect(),
+        loose: loose.into_iter().map(&tab).chain(internal.into_iter().map(&suggestion)).collect(),
+    }
 }
 
 /// An open tab's row: its title and favicon, and the space it lives in
@@ -523,7 +524,7 @@ pub(super) fn command_glyph(command: Command) -> secant_kit::chrome::Glyph {
         Command::DeveloperTools => Glyph::Code,
         Command::ToggleFrameRateMonitor => Glyph::Bolt,
         Command::PictureInPicture => Glyph::PictureInPicture,
-        Command::Settings => Glyph::Cog,
+        Command::Settings | Command::SettingsPage(_) => Glyph::Cog,
         Command::SavedData(kind) => super::secant_saved_data::section_icon(kind),
         Command::Service(page) => match page {
             crate::commands::ServicePage::Account => Glyph::UserRound,
@@ -571,9 +572,12 @@ impl PaletteState {
             let state = self.state.borrow();
             (state.presented_spaces(), state.active_space_id)
         };
-        let mut rows: Vec<PaletteRowFact> = self.palette_tab_suggestions(&input).into_iter().map(|tab| match tab {
-            TabSuggestion::Open(tab) => tab_row(tab, &spaces, active_space),
-            TabSuggestion::Saved(row) => PaletteRowFact {
+        let webkit_active = self.state.borrow().page_engine == crate::state::PageEngine::WebKit;
+        let rows = self.found().rows.into_iter().map(|found| match found {
+            Found::Suggestion(sug) => suggestion_row(&sug),
+            Found::Command(command) => command_row(command, webkit_active),
+            Found::Tab(TabSuggestion::Open(tab)) => tab_row(tab, &spaces, active_space),
+            Found::Tab(TabSuggestion::Saved(row)) => PaletteRowFact {
                 kind: PaletteRowKind::Tab,
                 detail: Some(if row.is_favorite { "Favorites" } else { "Saved" }.into()),
                 favicon: self.state.borrow().saved_favicon(&row),
@@ -582,9 +586,6 @@ impl PaletteState {
                 glyph: None,
             },
         }).collect();
-        rows.extend(self.host_suggestions().iter().map(suggestion_row));
-        let webkit_active = self.state.borrow().page_engine == crate::state::PageEngine::WebKit;
-        rows.extend(self.filtered_commands(&input).into_iter().map(|command| command_row(command, webkit_active)));
         Some(PaletteProjection { opened: self.opened, mode: self.mode, input, rows, armed: self.armed(), arrival: self.presence.progress() })
     }
 

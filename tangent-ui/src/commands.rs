@@ -136,6 +136,22 @@ pub enum SavedData {
     Payments,
 }
 
+/// A page of Tangent Settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SettingsSection {
+    #[default]
+    General,
+    Search,
+    Spaces,
+    Profiles,
+    Shortcuts,
+    Engines,
+    AdBlocker,
+    Autofill,
+    Privacy,
+    About,
+}
+
 impl SavedData {
     pub(crate) fn key(self) -> &'static str {
         match self {
@@ -178,6 +194,8 @@ pub enum Command {
     ToggleFrameRateMonitor,
     PictureInPicture,
     Settings,
+    /// Tangent Settings, showing this page of it.
+    SettingsPage(SettingsSection),
     SavedData(SavedData),
     Service(ServicePage),
     About,
@@ -277,6 +295,7 @@ pub enum WindowCommand {
     FocusOtherPane,
     ResetSplitRatio,
     Settings,
+    SettingsPage(SettingsSection),
     Service(ServicePage),
     About,
     SurfaceGallery,
@@ -600,6 +619,60 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
                 &["settings"],
                 crate::icons::SETTINGS,
             ),
+        CommandRow::new(C::SettingsPage(SettingsSection::General)).palette(
+            c"General Settings",
+            "general settings default browser startup downloads zoom sidebar",
+            &["general settings", "default browser"],
+            crate::icons::SETTINGS,
+        ),
+        CommandRow::new(C::SettingsPage(SettingsSection::Search)).palette(
+            c"Search Engine Settings",
+            "search engine settings default suggestions provider",
+            &["search engine settings", "default search engine"],
+            crate::icons::SETTINGS,
+        ),
+        CommandRow::new(C::SettingsPage(SettingsSection::Spaces)).palette(
+            c"Manage Spaces",
+            "manage spaces settings",
+            &["manage spaces"],
+            crate::icons::SETTINGS,
+        ),
+        CommandRow::new(C::SettingsPage(SettingsSection::Profiles)).palette(
+            c"Manage Profiles",
+            "manage profiles settings logins separate",
+            &["manage profiles"],
+            crate::icons::SETTINGS,
+        ),
+        CommandRow::new(C::SettingsPage(SettingsSection::Shortcuts)).palette(
+            c"Keyboard Shortcuts",
+            "keyboard shortcuts keys hotkeys settings",
+            &["keyboard shortcuts"],
+            crate::icons::SETTINGS,
+        ),
+        CommandRow::new(C::SettingsPage(SettingsSection::Engines)).palette(
+            c"WebKit & Engines Settings",
+            "webkit engines settings performance fairplay",
+            &["engine settings", "webkit settings"],
+            crate::icons::SETTINGS,
+        ),
+        CommandRow::new(C::SettingsPage(SettingsSection::AdBlocker)).palette(
+            c"Ad Blocker Settings",
+            "ad blocker adblocker settings ublock origin filters trusted sites",
+            &["ad blocker", "adblocker", "ad blocker settings"],
+            crate::icons::SHIELD,
+        ),
+        CommandRow::new(C::SettingsPage(SettingsSection::Autofill)).palette(
+            c"Autofill Settings",
+            "autofill settings passwords addresses payments",
+            &["autofill settings", "autofill"],
+            crate::icons::SETTINGS,
+        ),
+        CommandRow::new(C::SettingsPage(SettingsSection::Privacy)).palette(
+            c"Privacy Settings",
+            "privacy settings https cookies trackers clear data",
+            &["privacy settings"],
+            crate::icons::SHIELD,
+        ),
         CommandRow::new(C::SavedData(SavedData::Passwords)).palette(
             c"Saved Passwords",
             "passwords saved logins credentials password manager autofill",
@@ -609,13 +682,13 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
         CommandRow::new(C::SavedData(SavedData::Addresses)).palette(
             c"Saved Addresses",
             "saved addresses contact information phone email postal shipping autofill",
-            &["saved addresses", "manage addresses", "autofill addresses"],
+            &["addresses", "saved addresses", "manage addresses", "autofill addresses"],
             crate::icons::MAP_PIN,
         ),
         CommandRow::new(C::SavedData(SavedData::Payments)).palette(
             c"Payment Methods",
             "payment methods saved cards credit debit bank accounts iban autofill",
-            &["payment methods", "saved cards", "manage cards", "saved payment methods"],
+            &["payments", "payment methods", "saved cards", "manage cards", "credit cards", "saved payment methods"],
             crate::icons::CLIPBOARD,
         ),
         CommandRow::new(C::Service(ServicePage::Account)).palette(
@@ -647,7 +720,7 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             .palette(
                 c"About Tangent",
                 "about tangent version build chromium webkit updates info",
-                &["about tangent"],
+                &["about", "about tangent"],
                 crate::icons::SETTINGS,
             ),
         CommandRow::new(C::SurfaceGallery).palette(
@@ -814,6 +887,7 @@ impl Command {
             C::ToggleFrameRateMonitor => Route::Host(HostEvent::ToggleFrameRateMonitor),
             C::PictureInPicture => Route::Host(HostEvent::PipToggle),
             C::Settings => Route::Window(W::Settings),
+            C::SettingsPage(section) => Route::Window(W::SettingsPage(section)),
             C::SavedData(kind) => Route::Host(HostEvent::BrowserSettingAction {
                 key: "saved_data".into(),
                 value: kind.key().into(),
@@ -853,6 +927,45 @@ impl Command {
                 .is_some_and(|entry| entry.keywords.contains(query_lc))
     }
 
+    /// The query begins a word of this command's label or of one of its
+    /// names: what someone typing towards the command has typed so far.
+    fn is_near(self, query_lc: &str) -> bool {
+        let row = row(self);
+        query_lc.chars().count() >= NEAR_FROM
+            && (begins_a_word(&row.label_str().to_lowercase(), query_lc)
+                || row.palette.is_some_and(|entry| {
+                    entry.names.iter().any(|name| begins_a_word(name, query_lc))
+                }))
+    }
+
+    /// Acts on the page a tab shows, so an empty space has nothing for it.
+    pub fn needs_page(self) -> bool {
+        use Command as C;
+        matches!(
+            self,
+            C::CopyCurrentUrl
+                | C::ToggleWebKit
+                | C::AddSplitView
+                | C::SeparateSplit
+                | C::SwapSplitSides
+                | C::FocusOtherPane
+                | C::ResetSplitRatio
+                | C::PictureInPicture
+                | C::NextTab
+                | C::PreviousTab
+                | C::SaveTab
+                | C::CloseTab
+                | C::FindInPage
+                | C::TranslatePage
+                | C::Reload
+                | C::Print
+                | C::ZoomIn
+                | C::ZoomOut
+                | C::ActualSize
+                | C::DeveloperTools
+        )
+    }
+
     /// The query is one of this command's own [`PaletteEntry::names`], so
     /// Enter runs it rather than navigating. A keyword or a label prefix is
     /// only a match ([`Self::matches`]): typed text navigates or searches
@@ -862,6 +975,83 @@ impl Command {
             .palette
             .is_some_and(|entry| entry.names.contains(&query_lc))
     }
+}
+
+/// From how many letters a query can be on its way to a command.
+const NEAR_FROM: usize = 3;
+/// The most commands [`Ranked::near`] holds, so pages keep their room.
+const NEAR_COMMANDS: usize = 3;
+
+/// The commands a query finds, by how well it names them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ranked {
+    /// The query is this command's name: Enter runs it.
+    pub named: Option<Command>,
+    /// The query begins a word of these.
+    pub near: Vec<Command>,
+    /// Only a keyword, or the middle of a word, matches.
+    pub far: Vec<Command>,
+}
+
+/// Rank those of `offered` that `query_lc` (trimmed, lowercase) finds.
+pub fn rank(offered: Vec<Command>, query_lc: &str) -> Ranked {
+    let mut ranked = Ranked::default();
+    if !query_lc.is_empty() {
+        ranked.named = offered.iter().copied().find(|command| command.strongly_matches(query_lc));
+    }
+    let rest = offered.into_iter().filter(|command| Some(*command) != ranked.named);
+    let (mut near, far): (Vec<_>, Vec<_>) = rest
+        .filter(|command| command.matches(query_lc) || command.is_near(query_lc))
+        .partition(|command| command.is_near(query_lc));
+    // A label that starts with the query is what it most likely means.
+    near.sort_by_key(|command| !row(*command).label_str().to_lowercase().starts_with(query_lc));
+    ranked.far = near.split_off(near.len().min(NEAR_COMMANDS));
+    ranked.far.extend(far);
+    ranked.near = near;
+    ranked
+}
+
+/// The tabs, searches and pages a query finds, by how well it fits them.
+#[derive(Clone, Debug)]
+pub struct Pages<T> {
+    /// The query begins the title, the site or a word of them, or the host
+    /// answered it: worth going to on Enter. Best first.
+    pub fitting: Vec<T>,
+    /// The query is only somewhere inside.
+    pub loose: Vec<T>,
+}
+
+/// Rows in the order they show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arranged<T> {
+    pub rows: Vec<T>,
+    /// The first row fits the query well enough for Enter to act on it. If
+    /// not, Enter takes the words as typed.
+    pub leads: bool,
+}
+
+/// The one row order of the command bar and Landing's field: how well the
+/// query fits, whatever kind of row it is. A command the query names leads.
+/// The best page or search is next, so Enter on a word still being typed
+/// goes there and never runs a command. The commands that word is on its
+/// way to follow it, in sight; loose matches come last.
+pub fn arrange<T>(pages: Pages<T>, ranked: Ranked, command: impl Fn(Command) -> T) -> Arranged<T> {
+    let leads = ranked.named.is_some() || !pages.fitting.is_empty();
+    let mut fitting = pages.fitting.into_iter();
+    let mut rows: Vec<T> = ranked.named.into_iter().map(&command).collect();
+    rows.extend(fitting.next());
+    rows.extend(ranked.near.into_iter().map(&command));
+    rows.extend(fitting);
+    rows.extend(pages.loose);
+    rows.extend(ranked.far.into_iter().map(&command));
+    Arranged { rows, leads }
+}
+
+/// `query_lc` begins `text_lc` or a word in it.
+pub fn begins_a_word(text_lc: &str, query_lc: &str) -> bool {
+    text_lc
+        .match_indices(query_lc)
+        .any(|(at, _)| !text_lc[..at].ends_with(char::is_alphanumeric))
 }
 
 /// One binding the host installs: a claimed id with, for a row's first id,
@@ -1185,6 +1375,70 @@ mod tests {
         palette_commands(false)
             .into_iter()
             .find(|command| command.strongly_matches(&query))
+    }
+
+    fn found(query: &str) -> Ranked {
+        rank(palette_commands(false), query)
+    }
+
+    /// A word on its way to a command shows the row near the top, not below the
+    /// list's edge.
+    #[test]
+    fn a_command_is_found_by_the_word_someone_types_for_it() {
+        for (typed, command) in [
+            ("about", Command::About),
+            ("passwords", Command::SavedData(SavedData::Passwords)),
+            ("addresses", Command::SavedData(SavedData::Addresses)),
+            ("payments", Command::SavedData(SavedData::Payments)),
+            ("ad blocker", Command::SettingsPage(SettingsSection::AdBlocker)),
+            ("keyboard shortcuts", Command::SettingsPage(SettingsSection::Shortcuts)),
+            ("autofill", Command::SettingsPage(SettingsSection::Autofill)),
+        ] {
+            assert_eq!(found(typed).named, Some(command), "{typed:?}");
+        }
+        for (typed, command) in [
+            ("abo", Command::About),
+            ("pass", Command::SavedData(SavedData::Passwords)),
+            ("login", Command::SavedData(SavedData::Passwords)),
+            ("addr", Command::SavedData(SavedData::Addresses)),
+            ("card", Command::SavedData(SavedData::Payments)),
+            ("shortcut", Command::SettingsPage(SettingsSection::Shortcuts)),
+            ("profile", Command::SettingsPage(SettingsSection::Profiles)),
+            ("privacy", Command::SettingsPage(SettingsSection::Privacy)),
+            ("default search", Command::SettingsPage(SettingsSection::Search)),
+        ] {
+            let ranked = found(typed);
+            assert_eq!(ranked.named, None, "{typed:?} still searches on Enter");
+            assert!(ranked.near.contains(&command), "{typed:?} finds {:?}", ranked.near);
+        }
+    }
+
+    /// Every offered command's own label finds it in sight, and no query
+    /// lists a command twice.
+    #[test]
+    fn every_label_finds_its_command_in_sight() {
+        for command in palette_commands(false) {
+            let ranked = found(&row(command).label_str().to_lowercase());
+            assert!(ranked.named == Some(command) || ranked.near.contains(&command), "{command:?}: {ranked:?}");
+            let all: Vec<_> = ranked.named.into_iter().chain(ranked.near).chain(ranked.far).collect();
+            assert_eq!(all.iter().collect::<HashSet<_>>().len(), all.len(), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn rows_are_ordered_by_how_well_they_fit() {
+        let rows = |query: &str, fitting: &[&str], loose: &[&str]| {
+            let own = |pages: &[&str]| pages.iter().map(|page| page.to_string()).collect();
+            let arranged = arrange(Pages { fitting: own(fitting), loose: own(loose) }, found(query), |command| row(command).label_str().to_string());
+            (arranged.rows, arranged.leads)
+        };
+        let (about, leads) = rows("about", &["search"], &["a tab with it in its address"]);
+        assert_eq!((&about[..3], leads), (&["About Tangent", "search", "a tab with it in its address"].map(String::from)[..], true));
+        let (pass, leads) = rows("pass", &["tab", "search"], &["loose"]);
+        assert_eq!((&pass[..4], leads), (&["tab", "Saved Passwords", "search", "loose"].map(String::from)[..], true));
+        // Only on its way to a command, the word is no reason to run it.
+        assert!(!rows("pass", &[], &["loose"]).1);
+        assert_eq!(rows("weather", &["search"], &[]), (vec!["search".to_string()], true));
     }
 
     /// Typed text navigates or searches unless it unmistakably names a command:
