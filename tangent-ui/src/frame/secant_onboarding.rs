@@ -156,7 +156,13 @@ fn primary(label: &str, sink: &ActionSink) -> El {
 }
 
 fn main_button(label: &str, action: OnboardingAction, sink: &ActionSink) -> El {
-    button("onboarding-next", label, action, sink)
+    white_button("onboarding-next", label, action, sink)
+        .child(control_icon(Glyph::Forward, 20., INK))
+}
+
+/// The one filled button of a page.
+fn white_button(key: &str, label: &str, action: OnboardingAction, sink: &ActionSink) -> El {
+    button(key, label, action, sink)
         .animate(motion::SMOOTH)
         .height(44.)
         .padding_xy(22., 0.)
@@ -180,7 +186,6 @@ fn main_button(label: &str, action: OnboardingAction, sink: &ActionSink) -> El {
         .hover(|s| s.fill(WHITE))
         .pressed(|s| s.fill(Paint::white(0.76)))
         .child(text(label).font_size(14.).weight(590.).ink(INK))
-        .child(control_icon(Glyph::Forward, 20., INK))
 }
 
 fn utility(model: &OnboardingViewModel, sink: &ActionSink) -> El {
@@ -440,20 +445,19 @@ fn setup(cx: &mut Cx, model: &OnboardingViewModel, w: f32, h: f32, sink: &Action
         .padding_xy(16., 0.)
         .gap(gap);
     if model.beat == Beat::Sync {
-        let choice = |key: &str, label: &str, action| {
-            glass(button(key, label, action, sink), 14.)
-                .fill(Paint::rgba8(23, 28, 61, 186))
-                .hover(|s| s.fill(Paint::rgba8(55, 62, 101, 230)))
-                .pressed(|s| s.fill(Paint::rgba8(12, 16, 38, 235)))
-                .size(((w - 48.) / 2.).min(164.), 44.)
-                .child(text(label).font_size(14.).weight(590.).ink(WHITE))
-        };
+        let width = ((w - 48.) / 2.).min(164.);
+        let later = glass(button("onboarding-next", "Not now", OnboardingAction::Advance, sink), 14.)
+            .fill(Paint::rgba8(23, 28, 61, 186))
+            .hover(|s| s.fill(Paint::rgba8(55, 62, 101, 230)))
+            .pressed(|s| s.fill(Paint::rgba8(12, 16, 38, 235)))
+            .size(width, 44.)
+            .child(text("Not now").font_size(14.).weight(590.).ink(WHITE));
         return body
             .child(heading("Sync your devices", size))
             .child(caption(SYNC_COPY).fill_width())
             .child(row().gap(12.)
-                .child(choice("onboarding-next", "Not now", OnboardingAction::Advance))
-                .child(choice("onboarding-account", "Sign in", OnboardingAction::OpenAccount)))
+                .child(later)
+                .child(white_button("onboarding-account", "Sign in", OnboardingAction::OpenAccount, sink).width(width)))
             .child(caption("You can always sign in later in Settings.").font_size(13.));
     }
     if model.beat == Beat::Tone {
@@ -534,6 +538,9 @@ fn setup(cx: &mut Cx, model: &OnboardingViewModel, w: f32, h: f32, sink: &Action
     body
 }
 
+/// How much of the painted sky the setup pages dim.
+const NIGHT: f32 = 0.36;
+
 // The host view is the inner window. AppKit owns its placement on the
 // display, the translucent surround and the standard window buttons.
 pub fn element(
@@ -584,16 +591,13 @@ pub fn element(
         root = root.child(plane().fill(Paint::black(0.45)))
             .child(import::keychain_companion_frame(&model.storage_item, false, w, h));
     } else {
-        let preset = PRESETS[model.preset.unwrap_or(0)];
+        // One night sky for the whole of setup. A chosen color belongs to the
+        // space. A pale one here would turn the sky grey under white type.
         root = root
             .child(
                 plane()
-                    .fill(paint(preset.seed().to_hsla()))
-                    .opacity(if model.beat == Beat::Import {
-                        0.36
-                    } else {
-                        0.72
-                    })
+                    .fill(paint(PRESETS[0].seed().to_hsla()))
+                    .opacity(NIGHT)
                     .enter(|s| s.opacity(0.))
                     .animate_look(motion::SMOOTH),
             )
@@ -677,6 +681,46 @@ mod tests {
         brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
             element(cx, &model, &sink, w, h)
         })
+    }
+
+    #[test]
+    fn the_sky_never_changes_between_setup_pages_or_colors() {
+        // The left margin holds the background alone, between the window
+        // buttons and Back.
+        let Ok(mut gpu) = secant::gpu::Headless::new() else {
+            eprintln!("no GPU, sky not compared");
+            return;
+        };
+        let dir = std::env::var_os("TANGENT_SECANT_PNG_DIR").map(std::path::PathBuf::from);
+        let (w, h) = (1040., 660.);
+        let mut first: Option<Vec<u8>> = None;
+        for (name, beat) in [("sync", Beat::Sync), ("tone", Beat::Tone), ("search", Beat::Search), ("home", Beat::Home), ("import", Beat::Import)] {
+            for preset in [0, 2, 8] { // Midnight, Pine, Linen
+                let mut model = OnboardingViewModel::from(&OnboardingController::new(false, 0.));
+                model.beat = beat.clone();
+                model.preset = Some(preset);
+                let sink: ActionSink = Rc::new(|_| {});
+                let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &sink, w, h));
+                ui.set_reduced_motion(true);
+                ui.frame_at(w, h, 0.);
+                ui.settle(w, h, 1. / 60., 120);
+                let image = gpu.render(ui.scene(), w, h, 1.).unwrap();
+                let margin: Vec<u8> = (120..560)
+                    .flat_map(|y| {
+                        let row = (y * w as usize + 6) * 4;
+                        image.rgba[row..row + 40 * 4].to_vec()
+                    })
+                    .collect();
+                match &first {
+                    Some(sky) => assert!(*sky == margin, "{name} with {} changes the sky", PRESETS[preset].name),
+                    None => first = Some(margin),
+                }
+                if let Some(dir) = &dir {
+                    std::fs::create_dir_all(dir).unwrap();
+                    image.write_png(dir.join(format!("sky-{name}-{preset}.png"))).unwrap();
+                }
+            }
+        }
     }
 
     #[test]
@@ -905,6 +949,8 @@ mod tests {
             let mut ui = screen(w, h, Beat::Sync, Rc::new(|_| {}));
             ui.set_reduced_motion(true);
             ui.frame_at(w, h, 0.);
+            // The page fades in, so its text isn't in the first frame.
+            ui.settle(w, h, 1. / 60., 120);
             let copy = ui.scene().texts().find(|t| t.shaped.shown == SYNC_COPY).unwrap();
             assert_eq!(copy.shaped.lines.len(), 3);
             let [x, y] = copy.origin;
