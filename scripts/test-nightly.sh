@@ -13,7 +13,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
-"$PROJECT_ROOT/sync/check.sh"
+# The sync checks take six minutes and share nothing with the browser, so they
+# run beside it. Their output follows in one piece, and a failure counts the same.
+sync_log="$(mktemp "${TMPDIR:-/tmp}/tangent-sync-check.XXXXXX")"
+"$PROJECT_ROOT/sync/check.sh" >"$sync_log" 2>&1 &
+sync_check=$!
+trap 'kill "$sync_check" 2>/dev/null || true; rm -f "$sync_log"' EXIT
 
 # One build, so one lock hold, ending in the snapshot the tests below run
 # from. The next build can start while they run.
@@ -30,4 +35,8 @@ rm -f "$record"
 "$SCRIPT_DIR/test-snapshot.sh" "$snapshot" tangent_sync_unittests
 # Also runs the registered rare states offscreen and verifies every result and picture.
 "$SCRIPT_DIR/test-presentation-contracts.sh" "$snapshot"
+code=0
+wait "$sync_check" || code=$?
+cat "$sync_log"
+[ "$code" -eq 0 ] || { echo "ERROR: the sync checks failed ($code)" >&2; exit 1; }
 echo "PASS: Nightly test gate ($snapshot)"

@@ -219,7 +219,10 @@ def main():
         summary = directory / "results.json"
         print(f"Rare state evidence in {directory}", flush=True)
         subprocess.run([ROOT / "scripts/test-browser.sh", args.snapshot,
-                        f"--gtest_filter={PREFIX}*", "--test-launcher-jobs=1",
+                        # Each job has its own browser, profile and window. A journey takes
+                        # up to 45 seconds with four at once, the launcher's own limit.
+                        f"--gtest_filter={PREFIX}*", "--test-launcher-jobs=4",
+                        "--test-launcher-timeout=120000",
                         "--test-launcher-retry-limit=0", f"--test-launcher-summary-output={summary}"],
                        check=True, env=dict(os.environ, TANGENT_TEST_DISPLAY="offscreen",
                                             TANGENT_RARE_CAPTURE=str(directory)))
