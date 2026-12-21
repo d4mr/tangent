@@ -91,6 +91,74 @@ IN_PROC_BROWSER_TEST_F(TangentStartupTest, NoDumpThroughFirstServiceUse) {
   histograms_.ExpectTotalCount("Stability.DumpWithoutCrashingStatus", 0);
 }
 
+// Guard: bundled uBlock Origin must already be enabled in the profile's
+// ExtensionRegistry before startup workspace initialization begins, so no
+// restored or initial web navigation can race ahead of ad blocking.
+IN_PROC_BROWSER_TEST_F(TangentStartupTest,
+                       UBlockActiveBeforeFirstNavigation) {
+  Profile* profile = browser()->GetProfile();
+  auto* registry = extensions::ExtensionRegistry::Get(profile);
+  ASSERT_TRUE(registry);
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return registry->enabled_extensions().Contains(kUBlockOriginExtensionId);
+  })) << "uBlock Origin was not enabled before startup viewport initialization";
+
+  auto* view = TangentBrowserView::ForBrowser(browser());
+  ASSERT_TRUE(view);
+  view->InitializeWorkspaceViewportForTesting();
+  ASSERT_TRUE(view->has_gpui_bridge());
+
+  UBlockBridge* bridge = UBlockBridge::GetForProfile(profile);
+  ASSERT_TRUE(bridge);
+  bridge->Refresh();
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return bridge->snapshot().ready &&
+           !bridge->snapshot().filter_lists.empty();
+  }));
+
+  // Verify the very first web navigation after startup has ad blocking active.
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response =
+            std::make_unique<net::test_server::BasicHttpResponse>();
+        response->set_content_type("text/html");
+        if (request.relative_url == "/ads/300.html") {
+          response->set_content("<!doctype html><p>ad</p>");
+          return response;
+        }
+        if (request.relative_url == "/first-nav.html") {
+          response->set_content(
+              "<!doctype html><html><body>"
+              "<div id='AD_300' style='width:300px;height:250px'>ad</div>"
+              "<iframe id='ad-frame' src='/ads/300.html'></iframe>"
+              "<div id='ok'>ok</div></body></html>");
+          return response;
+        }
+        return nullptr;
+      }));
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  content::WebContents* contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(contents);
+  ASSERT_TRUE(content::NavigateToURL(
+      contents, embedded_test_server()->GetURL("example.test",
+                                               "/first-nav.html")));
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return content::EvalJs(
+               contents,
+               "getComputedStyle(document.getElementById('AD_300')).display === 'none' && "
+               "getComputedStyle(document.getElementById('ad-frame')).display === 'none'")
+        .ExtractBool();
+  }));
+  EXPECT_NE(
+      "none",
+      content::EvalJs(contents,
+                      "getComputedStyle(document.getElementById('ok')).display")
+          .ExtractString());
+}
+
 IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest, InstalledExtensionCards) {
   Profile* profile = browser()->GetProfile();
   auto* view = views::AsViewClass<TangentBrowserView>(

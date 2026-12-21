@@ -995,5 +995,48 @@ TEST(SpaceRegistryTest, RecoveryIsRefusedWhenTheBadBytesCannotBePreserved) {
   EXPECT_EQ(ReadOrEmpty(path), "not json");
 }
 
+TEST(SpaceRegistryTest, UnchangedCatalogSkipsRedundantDurableWrites) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  const base::FilePath backup = SpaceRegistry::BackupPathFor(path);
+  size_t writes = 0;
+  auto counting_writer = base::BindRepeating(
+      [](size_t* count, const base::FilePath& target,
+         std::string_view contents) {
+        ++*count;
+        return base::WriteFile(target, contents);
+      },
+      &writes);
+
+  workspace::WorkspaceSnapshot snapshot = NamedSnapshot(1, "Steady");
+  std::string error;
+  auto first = SpaceRegistry::CreateForTesting(path, counting_writer);
+  ASSERT_TRUE(first->PersistSnapshotNow(
+      workspace::ProjectDurableCatalogSnapshot(snapshot), &error));
+  ASSERT_EQ(writes, 2u);
+
+  // Fresh launch with identical catalog and intact backup performs zero writes.
+  writes = 0;
+  auto reloaded = SpaceRegistry::CreateForTesting(path, counting_writer);
+  ASSERT_TRUE(reloaded->PersistSnapshotNow(
+      workspace::ProjectDurableCatalogSnapshot(snapshot), &error));
+  EXPECT_EQ(writes, 0u);
+
+  // Missing backup must still trigger a durable repair write.
+  ASSERT_TRUE(base::DeleteFile(backup));
+  ASSERT_TRUE(reloaded->PersistSnapshotNow(
+      workspace::ProjectDurableCatalogSnapshot(snapshot), &error));
+  EXPECT_EQ(writes, 2u);
+
+  // Any real mutation must still persist both primary and backup.
+  snapshot.revision = 2;
+  snapshot.spaces.front().name = "Renamed";
+  ASSERT_TRUE(reloaded->PersistSnapshotNow(
+      workspace::ProjectDurableCatalogSnapshot(snapshot), &error));
+  EXPECT_EQ(writes, 4u);
+}
+
 }  // namespace
 }  // namespace tangent

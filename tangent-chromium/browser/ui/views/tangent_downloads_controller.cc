@@ -256,9 +256,7 @@ TangentDownloadsController::ParseCommand(std::string_view command) {
 }
 
 TangentDownloadsController::TangentDownloadsController(TangentBrowserView* view)
-    : view_(view) {
-  RebindProfile(view_->DisplayedProfile());
-}
+    : view_(view) {}
 
 TangentDownloadsController::~TangentDownloadsController() = default;
 
@@ -305,6 +303,9 @@ content::DownloadManager* TangentDownloadsController::download_manager()
 }
 
 void TangentDownloadsController::HandleDownloadsOpened() {
+  if (!notifier_) {
+    RebindProfile(view_->DisplayedProfile());
+  }
   library_open_ = true;
   downloads_query_text_.clear();
   downloads_limit_ = page_size_;

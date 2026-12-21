@@ -1147,6 +1147,10 @@ class TangentBrowserView : public BrowserView,
   // (Re)arm the frame clock for the window's current display: the display
   // link when available, else the 120Hz timer.
   void StartFrameClock();
+  // Present the initial Secant chrome frame synchronously when Show() /
+  // ShowInactive() first orders the window on screen instead of waiting for
+  // AppKit's asynchronous occlusion notification and first CVDisplayLink tick.
+  void PresentInitialFrameOnShow();
 
   // Loading observation is re-pointed to DisplayedContents on every coherent
   // presentation/tab sync. DidStartNavigation authoritatively classifies

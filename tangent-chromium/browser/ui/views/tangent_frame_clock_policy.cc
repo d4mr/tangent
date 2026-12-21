@@ -131,6 +131,13 @@ FrameClockPolicy::Effects FrameClockPolicy::OnVisibilityChanged(
   return Wake(now);
 }
 
+FrameClockPolicy::Effects FrameClockPolicy::OnInitialShow(base::TimeTicks now) {
+  if (state_ != State::kActive || in_tick_ || !last_tick_.is_null()) {
+    return Current(now);
+  }
+  return BeginTick(now);
+}
+
 FrameClockPolicy::Effects FrameClockPolicy::OnTickFinished(
     const TickReport& report,
     base::TimeTicks now) {

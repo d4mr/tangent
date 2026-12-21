@@ -52,6 +52,9 @@ class TangentFrameClock {
   void RequestFrame();
   // The window went on or off screen.
   void SetVisible(bool visible);
+  // Runs the first frame immediately on initial Show() if active and no frame
+  // has run yet; no-op once a frame has run or while occluded/stopped.
+  void PresentInitialFrame();
 
   // The GPUI wake callback and its context, which live as long as this
   // clock. The callback may run on any thread: it only posts RequestFrame to

@@ -63,6 +63,10 @@ void TangentFrameClock::SetVisible(bool visible) {
   Apply(policy_.OnVisibilityChanged(visible, base::TimeTicks::Now()));
 }
 
+void TangentFrameClock::PresentInitialFrame() {
+  Apply(policy_.OnInitialShow(base::TimeTicks::Now()));
+}
+
 void TangentFrameClock::Apply(const FrameClockPolicy::Effects& effects) {
   if (effects.wants_vsync) {
     if (!vsync_callback_ && !frame_timer_.IsRunning()) {

@@ -19,6 +19,8 @@
 #include "base/test/run_until.h"
 #include "base/time/time.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "content/public/test/browser_test.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
@@ -142,6 +144,27 @@ IN_PROC_BROWSER_TEST_F(TangentFrameClockTest,
   view_->SetWindowVisibleForTesting(true);
   EXPECT_EQ(ticks(), ticks_hidden + 1);
   EXPECT_NE(clock()->state_for_testing(), State::kOccluded);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentFrameClockTest,
+                       ShowPresentsFirstFrameSynchronously) {
+  BrowserWindowCreateParams params(browser()->GetProfile(),
+                                   /*from_user_gesture=*/false);
+  BrowserWindowInterface* fresh = CreateBrowserWindow(std::move(params));
+  ASSERT_NE(fresh, nullptr);
+  auto* fresh_view = TangentBrowserView::ForBrowser(fresh);
+  ASSERT_NE(fresh_view, nullptr);
+  ASSERT_TRUE(fresh_view->has_gpui_bridge());
+  ASSERT_NE(fresh_view->frame_clock_for_testing(), nullptr);
+
+  // Before Show(), no frame has run yet; Show() must present the initial
+  // chrome frame synchronously without waiting for a RunLoop turn or vsync.
+  EXPECT_EQ(fresh_view->frame_clock_for_testing()->ticks_for_testing(), 0u);
+  fresh->GetWindow()->Show();
+  EXPECT_GE(fresh_view->frame_clock_for_testing()->ticks_for_testing(), 1u);
+  EXPECT_GE(fresh_view->core_animation_flushes_for_testing(), 1u);
+
+  CloseBrowserSynchronously(fresh);
 }
 
 }  // namespace

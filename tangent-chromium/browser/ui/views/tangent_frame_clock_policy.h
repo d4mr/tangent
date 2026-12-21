@@ -65,6 +65,9 @@ class FrameClockPolicy {
   Effects OnVSync(base::TimeTicks now, base::TimeDelta interval);
   Effects OnWakeTimer(base::TimeTicks now);
   Effects OnVisibilityChanged(bool visible, base::TimeTicks now);
+  // First window show: ticks immediately when active and no frame has run yet
+  // so a newly shown window presents chrome before the first vsync callback.
+  Effects OnInitialShow(base::TimeTicks now);
   // Must follow every Effects with `run_tick`. Never itself asks for a tick.
   Effects OnTickFinished(const TickReport& report, base::TimeTicks now);
 

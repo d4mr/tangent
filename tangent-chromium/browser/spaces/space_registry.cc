@@ -1343,6 +1343,14 @@ bool SpaceRegistry::Save(const workspace::DurableCatalogSnapshot& snapshot,
   // restore would discard that space's tabs as a deleted space's. It lands
   // first, so an interrupted save never leaves it behind the primary.
   const base::FilePath backup_path = BackupPathFor(path);
+  std::string existing_backup;
+  if (!recovered_from_backup_ && !last_good_contents_.empty() &&
+      *json == last_good_contents_ &&
+      base::ReadFileToStringWithMaxSize(backup_path, &existing_backup,
+                                        kMaxCatalogBytes) &&
+      existing_backup == *json) {
+    return true;
+  }
   if (!WriteDurably(backup_path, *json)) {
     *error = "backup write failed for " + path.AsUTF8Unsafe();
     return false;

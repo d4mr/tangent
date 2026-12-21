@@ -501,6 +501,7 @@ void TangentBrowserView::Show() {
     return;
   }
   BrowserView::Show();
+  PresentInitialFrameOnShow();
 }
 
 void TangentBrowserView::ShowInactive() {
@@ -510,6 +511,7 @@ void TangentBrowserView::ShowInactive() {
     return;
   }
   BrowserView::ShowInactive();
+  PresentInitialFrameOnShow();
 }
 
 void TangentBrowserView::Activate() {
@@ -1231,6 +1233,25 @@ void TangentBrowserView::StartFrameClock() {
                             weak_factory_.GetWeakPtr()));
   }
   frame_clock_->Start();
+}
+
+void TangentBrowserView::PresentInitialFrameOnShow() {
+  if (!gpui_handle_ || !frame_clock_) {
+    return;
+  }
+  // ObserveWindowVisibilityGpuiMac runs during Widget::Init before the
+  // NSWindow has been ordered front, when occlusionState is still 0. AppKit
+  // delivers NSWindowDidChangeOcclusionStateNotification asynchronously on a
+  // later run-loop turn, leaving the non-opaque window unpainted until after
+  // startup tasks and the first CVDisplayLink callback. Marking visible here
+  // (or invoking PresentInitialFrame when already visible under test flags)
+  // presents the first chrome frame synchronously inside Show() through the
+  // same FrameClockPolicy gateway; any later occlusion notification still
+  // transitions back to kOccluded if the window is actually covered.
+  if (!window_visibility_forced_for_testing_) {
+    ApplyWindowVisibility(true);
+  }
+  frame_clock_->PresentInitialFrame();
 }
 
 void TangentBrowserView::OnWindowVisibilityChanged(bool visible) {

@@ -225,5 +225,25 @@ TEST_F(FrameClockPolicyTest, ADeadWindowStopsTheClock) {
   EXPECT_EQ(policy_.state(), State::kStopped);
 }
 
+TEST_F(FrameClockPolicyTest, InitialShowTicksOnceWhenActiveBeforeFirstFrame) {
+  // Stopped or occluded clocks must not tick on OnInitialShow.
+  EXPECT_FALSE(policy_.OnInitialShow(now_).run_tick);
+  policy_.OnVisibilityChanged(false, now_);
+  policy_.Start(now_);
+  EXPECT_EQ(policy_.state(), State::kOccluded);
+  EXPECT_FALSE(policy_.OnInitialShow(now_).run_tick);
+
+  // An active clock that has not run a frame yet ticks immediately on
+  // OnInitialShow, and never twice.
+  FrameClockPolicy active;
+  active.Start(now_);
+  ASSERT_EQ(active.state(), State::kActive);
+  const FrameClockPolicy::Effects first = active.OnInitialShow(now_);
+  EXPECT_TRUE(first.run_tick);
+  EXPECT_TRUE(first.wants_vsync);
+  active.OnTickFinished({}, now_);
+  EXPECT_FALSE(active.OnInitialShow(now_).run_tick);
+}
+
 }  // namespace
 }  // namespace tangent
