@@ -4133,6 +4133,40 @@ fn escape_closes_about_opened_from_landing() {
     }
 }
 
+/// Tab goes round About's own controls, never to what is behind the sheet,
+/// and Escape closes it from any of them.
+#[test]
+fn tab_stays_on_about() {
+    for empty in [false, true] {
+        let mut stops: Vec<String> = Vec::new();
+        for tabs in 1..=5 {
+            let mut driver = SecantDriver::mount_product(page_seed);
+            driver.state.borrow_mut().empty_state = empty;
+            driver.command(Command::About);
+            for _ in 0..tabs {
+                driver.key(&Keystroke::parse("tab"));
+            }
+            let at = driver.root.borrow_mut().ui().focused_path().expect("a control").to_string();
+            assert!(at.contains(super::secant_about::PANEL), "Tab {tabs} left the sheet for {at}");
+            stops.push(at);
+            driver.key(&Keystroke::parse("escape"));
+            assert!(!driver.state.borrow().about_open, "Escape after {tabs} Tabs");
+        }
+        // Version, Settings, Copy Diagnostics, Close, and round again.
+        assert_eq!(stops[..4].iter().collect::<std::collections::BTreeSet<_>>().len(), 4, "{stops:?}");
+        assert_eq!(stops[4], stops[0], "empty={empty}");
+        // The last one closes the sheet on Return and on Space.
+        for key in ["enter", "space"] {
+            let mut driver = SecantDriver::mount_product(page_seed);
+            driver.state.borrow_mut().empty_state = empty;
+            driver.command(Command::About);
+            driver.key(&Keystroke::parse("shift-tab"));
+            driver.key(&Keystroke::parse(key));
+            assert!(!driver.state.borrow().about_open, "{key} on Close");
+        }
+    }
+}
+
 /// The line under Landing's field runs its commands: a press on History
 /// opens the History panel.
 #[test]

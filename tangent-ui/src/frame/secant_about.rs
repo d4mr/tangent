@@ -643,6 +643,7 @@ pub(crate) fn element(cx: &mut Cx, model: &AboutModel, host: &Rc<Host>) -> El {
         .cursor(Cursor::Pointer)
         .role(Role::Button)
         .label("Close About Tangent")
+        .focusable()
         .on_press(move |_| close_host.request(RootRequest::CloseAbout))
         .child(mark(Mark::Close, 13.0, Ink::Quiet));
 
@@ -651,7 +652,7 @@ pub(crate) fn element(cx: &mut Cx, model: &AboutModel, host: &Rc<Host>) -> El {
         .child(emblem(cx, 72.0))
         .child(super::brand::wordmark(25.).margin_sides([0.0, 15.0, 0.0, 0.0]))
         .child(super::brand::copy(TAGLINE).font_size(12.5).ink(Ink::Faint).margin_sides([0.0, 3.0, 0.0, 0.0]))
-        .child(version_pill(cx, model, "about-version-pill").margin_sides([0.0, 13.0, 0.0, 0.0]));
+        .child(version_pill(cx, model, "about-version-pill").focusable().margin_sides([0.0, 13.0, 0.0, 0.0]));
 
     let open_settings = host.clone();
     let settings = push_button(&craft, Weight::Quiet, 32.0, button_label("Settings…"))
@@ -659,8 +660,9 @@ pub(crate) fn element(cx: &mut Cx, model: &AboutModel, host: &Rc<Host>) -> El {
         .grow()
         .basis(0.0)
         .label("Open Settings")
+        .focusable()
         .on_press(move |_| open_settings.request(RootRequest::OpenSettings));
-    let diagnostics = diagnostics_button(cx, model, "about-copy-version").grow().basis(0.0);
+    let diagnostics = diagnostics_button(cx, model, "about-copy-version").focusable().grow().basis(0.0);
     let actions = row().fill_width().gap(8.0).child(settings).child(diagnostics);
 
     let sheet = column()
@@ -675,6 +677,8 @@ pub(crate) fn element(cx: &mut Cx, model: &AboutModel, host: &Rc<Host>) -> El {
         .floating(cx, 5)
         .role(Role::Dialog)
         .label("About Tangent")
+        // Tab stays on the sheet: what is behind it is out of reach.
+        .focus_scope()
         .child(identity)
         .child(spec_card(cx, model).margin_sides([0.0, 20.0, 0.0, 0.0]))
         .child(actions.margin_sides([0.0, 12.0, 0.0, 0.0]))
@@ -869,6 +873,12 @@ pub(super) mod tests {
             let (mut ui, _) = sheet(spec, name.starts_with("pine"));
             ui.settle(900.0, 640.0, 1.0 / 60.0, 120);
             snapshot(&mut gpu, &ui, (900.0, 640.0), &format!("about-{name}"));
+        }
+        let (mut ui, _) = sheet(PALETTES[0].spec(Appearance::Dark), false);
+        for name in ["about-focus-version", "about-focus-settings", "about-focus-diagnostics", "about-focus-close"] {
+            ui.input(secant::Input::KeyDown { key: secant::Key::Tab, modifiers: secant::Modifiers::NONE, repeat: false });
+            ui.settle(900.0, 640.0, 1.0 / 60.0, 120);
+            snapshot(&mut gpu, &ui, (900.0, 640.0), name);
         }
         let (mut ui, _) = sheet(PALETTES[0].spec(Appearance::Dark), false);
         press(&mut ui, "Copy version", 10.1);
