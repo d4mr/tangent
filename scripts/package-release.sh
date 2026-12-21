@@ -529,16 +529,16 @@ install_dmg_window() {
     local icons="$4"
     local app_name="$5"
     local window="$packaging_dir/tangent_dmg"
-    local picture="$source_root/tangent-chromium/branding/dmg/background.tiff"
+    local picture="$source_root/tangent-chromium/branding/dmg/background.jpg"
     local generator="$chromium_src/chrome/installer/mac/generate_dsstore.py"
     [ -f "$picture" ] || { fail "disk image picture missing at $picture"; return 1; }
     [ -f "$generator" ] || { fail "Chromium's disk image layout generator missing at $generator"; return 1; }
     mkdir -p "$window" || return 1
-    cp "$picture" "$window/background.tiff" || return 1
+    cp "$picture" "$window/background.jpg" || return 1
     cp "$icons/app.icns" "$window/volume.icns" || return 1
     python3 "$generator" \
         --volume-name "$app_name" --app-name "$app_name.app" \
-        --background-image /.background/background.tiff \
+        --background-image /.background/background.jpg \
         --window-width 640 --window-height 428 --icon-size 128 --text-size 12 \
         --app-x 176 --app-y 172 --link-x 464 --link-y 172 \
         "$window/dsstore" || { fail "the disk image layout was not written"; return 1; }
@@ -574,7 +574,7 @@ text = text.replace(run, """    tangent_dmg = os.path.join(packaging_dir, 'tange
         '--icon', os.path.join(tangent_dmg, 'volume.icns'),
         '--mkdir', '.background',
         '--copy',
-            '{}/background.tiff:/.background/background.tiff'.format(tangent_dmg),
+            '{}/background.jpg:/.background/background.jpg'.format(tangent_dmg),
         '--copy', '{}/dsstore:/.DS_Store'.format(tangent_dmg),
     ]
 """ + run)
@@ -628,7 +628,7 @@ verify_dmg_window() {
     local mount="$1"
     local packaging_dir="$2"
     local window="$packaging_dir/tangent_dmg"
-    cmp "$window/background.tiff" "$mount/.background/background.tiff" \
+    cmp "$window/background.jpg" "$mount/.background/background.jpg" \
         || { fail "the disk image's picture is not the committed one"; return 1; }
     cmp "$window/dsstore" "$mount/.DS_Store" \
         || { fail "the disk image's window layout is not the generated one"; return 1; }
@@ -939,8 +939,8 @@ check_gateway_preconditions() {
         || { fail "Chromium checkout missing at $chromium_src"; return 1; }
     [ -x "$root/scripts/test-nightly.sh" ] \
         || { fail "Nightly test gateway missing at $root/scripts/test-nightly.sh"; return 1; }
-    [ -f "$root/tangent-chromium/branding/dmg/background.tiff" ] \
-        || { fail "disk image picture missing at $root/tangent-chromium/branding/dmg/background.tiff"; return 1; }
+    [ -f "$root/tangent-chromium/branding/dmg/background.jpg" ] \
+        || { fail "disk image picture missing at $root/tangent-chromium/branding/dmg/background.jpg"; return 1; }
     [ -f "$root/tangent-chromium/packaging/clean-dmg-image.sh" ] \
         || { fail "disk image cleaner missing at $root/tangent-chromium/packaging/clean-dmg-image.sh"; return 1; }
     [ -x "$root/scripts/build-chromium.sh" ] \
@@ -1070,7 +1070,7 @@ printf 'test-nightly called\n' >>"$TANGENT_PACKAGE_SELF_TEST_LOG"
 SH
     chmod +x "$fake_source/scripts/test-nightly.sh"
     mkdir -p "$fake_source/tangent-chromium/branding/dmg"
-    printf 'picture' >"$fake_source/tangent-chromium/branding/dmg/background.tiff"
+    printf 'picture' >"$fake_source/tangent-chromium/branding/dmg/background.jpg"
     mkdir -p "$fake_source/tangent-chromium/packaging"
     cp "$SCRIPT_DIR/../tangent-chromium/packaging/clean-dmg-image.sh" \
         "$fake_source/tangent-chromium/packaging/clean-dmg-image.sh"
@@ -1586,7 +1586,7 @@ PY
     mkdir -p "$fake_chromium/chrome/installer/mac" \
         "$fake_chromium/third_party/ds_store" \
         "$fake_source/tangent-chromium/branding/dmg"
-    printf 'picture' >"$fake_source/tangent-chromium/branding/dmg/background.tiff"
+    printf 'picture' >"$fake_source/tangent-chromium/branding/dmg/background.jpg"
     cat >"$fake_chromium/chrome/installer/mac/generate_dsstore.py" <<'PY'
 import json, sys
 json.dump({"args": sys.argv[1:-1], " ": {"Iloc": [464, 172]}},
@@ -1626,9 +1626,9 @@ def value(name):
     return args[args.index(name) + 1]
 assert value("--volume-name") == "Tangent Nightly", args
 assert value("--app-name") == "Tangent Nightly.app", args
-assert value("--background-image") == "/.background/background.tiff", args
+assert value("--background-image") == "/.background/background.jpg", args
 assert store["Applications"]["Iloc"] == [464, 172], store
-assert (packaging / "tangent_dmg/background.tiff").read_text() == "picture"
+assert (packaging / "tangent_dmg/background.jpg").read_text() == "picture"
 assert (packaging / "tangent_dmg/volume.icns").read_text() == "crescent"
 calls = []
 class Commands:
@@ -1643,20 +1643,20 @@ assert command[:2] == ["--symlink", "/Applications:/Applications"], command
 assert command[2:] == [
     "--icon", window + "/volume.icns",
     "--mkdir", ".background",
-    "--copy", window + "/background.tiff:/.background/background.tiff",
+    "--copy", window + "/background.jpg:/.background/background.jpg",
     "--copy", window + "/dsstore:/.DS_Store",
 ], command
 PY
     local fake_mount="$test_root/window-mount"
     mkdir -p "$fake_mount/.background"
-    cp "$fake_packaging/tangent_dmg/background.tiff" "$fake_mount/.background/background.tiff"
+    cp "$fake_packaging/tangent_dmg/background.jpg" "$fake_mount/.background/background.jpg"
     cp "$fake_packaging/tangent_dmg/dsstore" "$fake_mount/.DS_Store"
     cp "$fake_packaging/tangent_dmg/volume.icns" "$fake_mount/.VolumeIcon.icns"
     ln -s /Applications "$fake_mount/Applications"
     verify_dmg_window "$fake_mount" "$fake_packaging" \
         || fail "self-test: a complete disk image window was refused"
     local window_part
-    for window_part in .background/background.tiff .DS_Store .VolumeIcon.icns Applications; do
+    for window_part in .background/background.jpg .DS_Store .VolumeIcon.icns Applications; do
         mv "$fake_mount/$window_part" "$test_root/window-part"
         if verify_dmg_window "$fake_mount" "$fake_packaging" >/dev/null 2>&1; then
             fail "self-test: a disk image without $window_part was accepted"
@@ -1664,7 +1664,7 @@ PY
         fi
         mv "$test_root/window-part" "$fake_mount/$window_part"
     done
-    printf 'other' >"$fake_mount/.background/background.tiff"
+    printf 'other' >"$fake_mount/.background/background.jpg"
     if verify_dmg_window "$fake_mount" "$fake_packaging" >/dev/null 2>&1; then
         fail "self-test: a disk image with another picture was accepted"
         return 1
@@ -1678,7 +1678,7 @@ PY
     fi
     grep -F "expected one pkg-dmg run line" "$test_root/window.err" >/dev/null \
         || fail "self-test: a changed disk image step was not named"
-    rm "$fake_source/tangent-chromium/branding/dmg/background.tiff"
+    rm "$fake_source/tangent-chromium/branding/dmg/background.jpg"
     if install_dmg_window "$fake_packaging" "$fake_source" "$fake_chromium" \
         "$stable_icons" "Tangent" >/dev/null 2>&1; then
         fail "self-test: a disk image without its picture was accepted"
@@ -1688,7 +1688,7 @@ PY
         fail "self-test: the gateway would build before noticing the missing picture"
         return 1
     fi
-    printf 'picture' >"$fake_source/tangent-chromium/branding/dmg/background.tiff"
+    printf 'picture' >"$fake_source/tangent-chromium/branding/dmg/background.jpg"
     check_gateway_preconditions "$fake_source" \
         || fail "self-test: the gateway refuses a source tree that has the picture"
 

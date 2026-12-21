@@ -1,6 +1,6 @@
 #!/bin/bash
-# Draws tangent-chromium/branding/dmg/background.tiff, the picture behind the
-# icons in the disk image window, at 1x and 2x in one file.
+# Draws tangent-chromium/branding/dmg/background.jpg, the picture behind the
+# icons in the disk image window, at 2x. Its 144 dpi tell Finder the size.
 #
 #   scripts/make-dmg-background.sh             write the picture
 #   scripts/make-dmg-background.sh --preview F write F, a drawing of the whole
@@ -12,7 +12,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE="$ROOT/tangent-chromium/branding/src/dmg/make-background.swift"
-OUTPUT="$ROOT/tangent-chromium/branding/dmg/background.tiff"
+OUTPUT="$ROOT/tangent-chromium/branding/dmg/background.jpg"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/tangent-dmg-background.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -25,10 +25,7 @@ if [ "${1:-}" = "--preview" ]; then
 fi
 [ "$#" -eq 0 ] || { echo "usage: $0 [--preview <out.png>]" >&2; exit 2; }
 
-xcrun swift "$SOURCE" 1 "$WORK/background.png"
-xcrun swift "$SOURCE" 2 "$WORK/background@2x.png"
+xcrun swift "$SOURCE" 2 "$WORK/background.png"
 mkdir -p "$(dirname "$OUTPUT")"
-tiffutil -cathidpicheck "$WORK/background.png" "$WORK/background@2x.png" \
-    -out "$WORK/background.tiff"
-tiffutil -lzw "$WORK/background.tiff" -out "$OUTPUT"
+sips -s format jpeg -s formatOptions 92 "$WORK/background.png" --out "$OUTPUT" >/dev/null
 echo "Wrote $OUTPUT"

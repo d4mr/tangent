@@ -6,7 +6,7 @@
 //
 // With an app icon it also draws both icons and their labels where Finder
 // puts them. That picture is for looking at a layout and is never shipped.
-// scripts/make-dmg-background.sh runs this at 1x and 2x and joins the two.
+// scripts/make-dmg-background.sh runs this at 2x.
 //
 // The numbers under "Layout" are also the arguments that package-release.sh
 // gives Chromium's generate_dsstore.py. Change them in both places.
@@ -16,11 +16,14 @@ import CoreGraphics
 import CoreText
 import Foundation
 
-// Layout, in points. Finder's Iloc is the centre of an icon. The window shows
-// the top 400 points. The picture is taller, so a title bar of another height
-// uncovers more of the nearest ridge and never the end of the picture.
+// Layout, in points. Finder's Iloc is the centre of an icon. The window opens
+// on the top left 640 by 400 points.
 let width: CGFloat = 640
 let height: CGFloat = 440
+// Finder pins the picture to the top left and paints white around it, whatever
+// background colour the window asks for. Window managers and people make the
+// window larger, so the night goes on to the right and below.
+let canvas = CGSize(width: 3456, height: 2160)
 let iconSize: CGFloat = 128
 let appCentre = CGPoint(x: 176, y: 172)
 let linkCentre = CGPoint(x: 464, y: 172)
@@ -56,18 +59,35 @@ struct Sequence {
 func draw(in context: CGContext) {
     let horizon: CGFloat = 318
 
-    // Sky: the icon's four stops, ending at the horizon.
-    context.drawLinearGradient(
-        gradient([
-            (0.00, rgb(0x0E1328)),
-            (0.42, rgb(0x1A2450)),
-            (0.74, rgb(0x3A4275)),
-            (0.90, rgb(0x6F6586)),
-            (1.00, rgb(0xA98A8C)),
-        ]),
-        start: CGPoint(x: width * 0.42, y: 0),
-        end: CGPoint(x: width * 0.58, y: horizon),
-        options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    // Sky: the icon's four stops, ending at the horizon. `start` is how far
+    // along them the top of a column is. The slant lets the light lean to the
+    // right of the pass. Beyond the pass it turns over and the night returns.
+    let points = horizon / 0.907
+    func start(_ x: CGFloat) -> CGFloat {
+        let slope: CGFloat = 0.000915
+        let line = (min(x, 420) - width * 0.42) * slope
+        guard x > 420 else { return line }
+        let bend = min(x - 420, 120)
+        let top = line + slope * (bend - bend * bend / 240)
+        let u = max(0, min((x - 540) / 520, 1))
+        return top - 0.40 * (3 * u * u - 2 * u * u * u)
+    }
+    for x in 0..<Int(canvas.width) {
+        context.saveGState()
+        context.clip(to: CGRect(x: x, y: 0, width: 1, height: Int(height)))
+        context.drawLinearGradient(
+            gradient([
+                (0.00, rgb(0x0E1328)),
+                (0.42, rgb(0x1A2450)),
+                (0.74, rgb(0x3A4275)),
+                (0.90, rgb(0x6F6586)),
+                (1.00, rgb(0xA98A8C)),
+            ]),
+            start: CGPoint(x: 0, y: -start(CGFloat(x)) * points),
+            end: CGPoint(x: 0, y: (1 - start(CGFloat(x))) * points),
+            options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        context.restoreGState()
+    }
 
     // Last light above the ridges.
     context.saveGState()
@@ -82,8 +102,9 @@ func draw(in context: CGContext) {
 
     // Stars, thinning out towards the light.
     var sequence = Sequence(state: 0x7A6E67656E74)
-    for _ in 0..<150 {
-        let x = sequence.next() * width
+    for i in 0..<150 + Int(150 * (canvas.width - width) / width) {
+        let x = i < 150 ? sequence.next() * width
+            : width + sequence.next() * (canvas.width - width)
         let y = sequence.next() * 236
         let size = 0.35 + pow(sequence.next(), 3) * 1.0
         let fade = 1 - y / 250
@@ -120,11 +141,23 @@ func draw(in context: CGContext) {
     // progressively smaller scales to break up the skyline.
     var terrain = Sequence(state: 0xB10E)
     var forest = Sequence(state: 0xF175)
-    func ridge(_ points: [(CGFloat, CGFloat)], _ roughness: CGFloat,
+    var beyond = Sequence(state: 0x5EA)
+    func ridge(_ near: [(CGFloat, CGFloat)], _ roughness: CGFloat,
                _ top: UInt32, _ bottom: UInt32, trees: CGFloat = 0) {
+        // Past the window's edge the shoulders rise and fall around the same
+        // height, drawn from sequences of their own.
+        var points = near
+        let level = near.map { $0.1 }.reduce(0, +) / CGFloat(near.count)
+        let swing = (near.map { $0.1 }.max()! - near.map { $0.1 }.min()!) / 2
+        var side: CGFloat = 1
+        while points.last!.0 < canvas.width {
+            points.append((points.last!.0 + 60 + beyond.next() * 90,
+                           level + side * swing * (0.25 + beyond.next() * 0.6)))
+            side = -side
+        }
         let path = CGMutablePath()
         let canopy = CGMutablePath()
-        path.move(to: CGPoint(x: 0, y: height))
+        path.move(to: CGPoint(x: 0, y: canvas.height))
         path.addLine(to: CGPoint(x: 0, y: points[0].1))
 
         // On the near slopes, trace both sides of a tapering crown.
@@ -158,16 +191,21 @@ func draw(in context: CGContext) {
                 }
             }
         }
-        for (a, b) in zip(points, points.dropFirst()) {
+        for (a, b) in zip(near, near.dropFirst()) {
             segment(a.0, a.1, b.0, b.1)
         }
-        path.addLine(to: CGPoint(x: width, y: height))
+        let (inside, trunks) = (terrain, forest)
+        for (a, b) in zip(points, points.dropFirst()).dropFirst(near.count - 1) {
+            segment(a.0, a.1, b.0, b.1)
+        }
+        (terrain, forest) = (inside, trunks)
+        path.addLine(to: CGPoint(x: points.last!.0, y: canvas.height))
         path.closeSubpath()
         context.saveGState()
         context.addPath(path)
         context.addPath(canopy)
         context.clip()
-        let crest = points.map { $0.1 }.min()!
+        let crest = near.map { $0.1 }.min()!
         context.drawLinearGradient(
             gradient([(0, rgb(top)), (1, rgb(bottom))]),
             start: CGPoint(x: 0, y: crest), end: CGPoint(x: 0, y: crest + 60),
@@ -221,11 +259,32 @@ func draw(in context: CGContext) {
            (447, 385), (566, 378), (640, 369)],
           0.40, 0x151E40, 0x0E132A, trees: 13)
 
+    // Below the trees lies still water. It holds a little of the sky and the
+    // stars, and goes dark towards the viewer.
+    let bank: CGFloat = height + 20
+    context.saveGState()
+    context.clip(to: CGRect(x: 0, y: bank, width: canvas.width, height: canvas.height - bank))
+    context.drawLinearGradient(
+        gradient([(0, rgb(0x0E132A)), (0.16, rgb(0x18224C)), (0.42, rgb(0x131B3C)), (1, rgb(0x0B0F20))]),
+        start: CGPoint(x: 0, y: bank), end: CGPoint(x: 0, y: canvas.height), options: [])
+    var water = Sequence(state: 0x1A6E)
+    for _ in 0..<900 {
+        let y = bank + 40 + pow(water.next(), 1.6) * (canvas.height - bank)
+        let x = water.next() * canvas.width
+        let fade = 1 - (y - bank) / (canvas.height - bank)
+        let size = 0.4 + pow(water.next(), 3) * 0.9
+        context.setFillColor(rgb(water.next() > 0.85 ? 0xF6D9A6 : cream, 0.34 * fade * water.next()))
+        context.fillEllipse(in: CGRect(x: x - size * 2.4, y: y - size * 0.6,
+                                       width: size * 4.8, height: size * 1.2))
+    }
+    context.restoreGState()
+
     // Fade the grain into the sky and foreground. Use point coordinates
     // so the same marks appear in both resolutions of the TIFF.
     var grain = Sequence(state: 0xD057)
-    for _ in 0..<64000 {
-        let x = width * grain.next()
+    for i in 0..<Int(64000 * canvas.width / width) {
+        let x = i < 64000 ? width * grain.next()
+            : width + (canvas.width - width) * grain.next()
         let offset = 2 * grain.next() - 1
         let y = 343 + 76 * offset
         let alpha = 0.021 * (1 - offset * offset)
@@ -233,12 +292,42 @@ func draw(in context: CGContext) {
         context.fill(CGRect(x: x, y: y, width: 0.7, height: 0.5))
     }
 
-    // The corners fall off a little, so the window edge does not cut the sky.
+    // Away from the pass the hills lie in the dark as well.
+    context.saveGState()
+    context.clip(to: CGRect(x: width, y: 0, width: canvas.width - width, height: height))
+    context.drawLinearGradient(
+        gradient([(0, rgb(0x0E1328, 0)), (0.35, rgb(0x0E1328, 0.24)), (1, rgb(0x0E1328, 0.60))]),
+        start: CGPoint(x: width, y: 0), end: CGPoint(x: width + 900, y: 0),
+        options: [.drawsAfterEndLocation])
+    context.restoreGState()
+
+    // The corners of the window it opens in fall off a little. In a larger
+    // window that shade must not end in an edge, so it fades out on its own.
+    context.saveGState()
+    context.beginTransparencyLayer(in: CGRect(x: 0, y: 0, width: width + 200, height: height + 60), auxiliaryInfo: nil)
     context.drawRadialGradient(
         gradient([(0, rgb(0x080B18, 0)), (0.7, rgb(0x080B18, 0)), (1, rgb(0x080B18, 0.34))]),
         startCenter: CGPoint(x: width / 2, y: 180), startRadius: 0,
         endCenter: CGPoint(x: width / 2, y: 180), endRadius: 420,
         options: [.drawsAfterEndLocation])
+    context.setBlendMode(.destinationIn)
+    for (start, end) in [(CGPoint(x: width - 130, y: 0), CGPoint(x: width + 200, y: 0)),
+                         (CGPoint(x: 0, y: 400), CGPoint(x: 0, y: height + 60))] {
+        context.drawLinearGradient(
+            gradient([(0, rgb(0, 1)), (0.5, rgb(0, 0.5)), (1, rgb(0, 0))]),
+            start: start, end: end, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    }
+    context.endTransparencyLayer()
+    context.restoreGState()
+
+    // Finder writes the names of the icons in black over any picture, in light
+    // and dark mode.
+    for centre in [appCentre, linkCentre] {
+        let plate = CGRect(x: centre.x - 58, y: centre.y + iconSize / 2 + 8, width: 116, height: 22)
+        context.setFillColor(rgb(cream, 0.66))
+        context.addPath(CGPath(roundedRect: plate, cornerWidth: 11, cornerHeight: 11, transform: nil))
+        context.fillPath()
+    }
 
     // The circle around the dot, and the line that touches it.
     let touch = CGPoint(x: width / 2, y: appCentre.y)
@@ -307,8 +396,8 @@ guard arguments.count == 3 || arguments.count == 5, let scale = Double(arguments
     FileHandle.standardError.write(Data("usage: make-background.swift <scale> <out.png> [<app icon.png> <app name>]\n".utf8))
     exit(2)
 }
-let pixelsWide = Int(width * CGFloat(scale))
-let pixelsHigh = Int(height * CGFloat(scale))
+let pixelsWide = Int(canvas.width * CGFloat(scale))
+let pixelsHigh = Int(canvas.height * CGFloat(scale))
 let context = CGContext(
     data: nil, width: pixelsWide, height: pixelsHigh, bitsPerComponent: 8, bytesPerRow: 0,
     space: srgb, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -333,7 +422,7 @@ if arguments.count == 5 {
     func label(_ string: String, under centre: CGPoint) {
         drawText(
             string, centre: CGPoint(x: centre.x, y: centre.y + iconSize / 2 + 20), size: 12,
-            weight: .regular, color: rgb(0xFFFFFF), tracking: 0, in: context)
+            weight: .regular, color: rgb(0x000000), tracking: 0, in: context)
     }
     let appIcon = NSImage(contentsOfFile: arguments[3])!
     var rect = CGRect(x: 0, y: 0, width: 512, height: 512)
@@ -347,5 +436,5 @@ if arguments.count == 5 {
 }
 
 let bitmap = NSBitmapImageRep(cgImage: context.makeImage()!)
-bitmap.size = NSSize(width: width, height: height)
+bitmap.size = canvas
 try bitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: arguments[2]))
