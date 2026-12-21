@@ -28,7 +28,8 @@ namespace tangent::surfaces {
 // Even a playing video in that document cannot settle the refusal. Allow
 // transient documents to navigate away, then keep one notice until the user
 // answers or the primary page changes. Dismissal is per top-level site in
-// this tab. A remembered site switches immediately on refusal.
+// this tab, until the user reloads that site. A remembered site switches
+// immediately on refusal.
 inline constexpr base::TimeDelta kProtectedMediaNoticeDelay = base::Seconds(4);
 
 // Registers the renderer's report (protected_media.mojom) for a frame.

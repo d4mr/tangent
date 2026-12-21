@@ -19,7 +19,9 @@
 #include "components/tabs/public/tab_interface.h"
 #include "components/url_formatter/elide_url.h"
 #include "content/public/browser/document_service.h"
+#include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/page.h"
+#include "content/public/browser/reload_type.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -76,6 +78,16 @@ class ProtectedMediaNotice
 
   // content::WebContentsObserver:
   void PrimaryPageChanged(content::Page&) override { Reset(Phase::kWatching); }
+  // Someone who closed the notice and still has no video reloads. A page that
+  // reloads itself has asked nothing, so its closed notice stays closed.
+  void DidFinishNavigation(content::NavigationHandle* navigation) override {
+    if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted() &&
+        !navigation->IsSameDocument() && !navigation->IsRendererInitiated() &&
+        navigation->GetReloadType() != content::ReloadType::NONE) {
+      dismissed_.erase(
+          GetWebContents().GetPrimaryMainFrame()->GetLastCommittedOrigin());
+    }
+  }
 
   // SurfaceClient: play it in WebKit, always do so for this site, or close.
   bool OnSurfaceAction(const SurfaceAnswer& answer) override {

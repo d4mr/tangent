@@ -153,5 +153,21 @@
     EXPECT_FALSE(TangentContentEngine::IsCarrier(page));
     EXPECT_FALSE(TangentContentEngine::IsOriginRemembered(page));
     EXPECT_FALSE(Find(second_, crash_scope_));
+
+    // A page's own reload leaves the notice closed. The user's brings it back.
+    for (bool user : {false, true}) {
+      content::TestNavigationObserver reload(page);
+      if (user)
+        ASSERT_TRUE(chrome::ExecuteCommand(view_->browser(), IDC_RELOAD));
+      else
+        ASSERT_TRUE(content::ExecJs(page, "setTimeout(() => location.reload())"));
+      reload.Wait();
+      ASSERT_TRUE(reload.last_navigation_succeeded());
+      ASSERT_NO_FATAL_FAILURE(media_test::Refuse(page->GetPrimaryMainFrame()));
+      Frames(surfaces::kProtectedMediaNoticeDelay.InMilliseconds() + 250);
+      EXPECT_EQ(user, media_test::Notice(page).has_value());
+      EXPECT_EQ(user, Find(window_, crash_scope_) != nil);
+      EXPECT_FALSE(Find(second_, crash_scope_));
+    }
   }
   NSString* site_ = nil;

@@ -7,9 +7,12 @@
 #include <optional>
 #include <variant>
 
+#include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 
 namespace tangent::media_test {
