@@ -842,6 +842,61 @@ run_release_test_gate() {
     "$root/scripts/test-all.sh" || return $?
 }
 
+# A Nightly's tests need nothing from the release build and run beside it. Both
+# builds share one Chromium tree, so this returns once the test build is done.
+# finish_release_test_gate says whether the tests passed, and nothing becomes a
+# candidate before that. Stable still tests first and builds afterwards.
+GATE_PID=""
+GATE_DIR=""
+start_release_test_gate() {
+    local root="$1"
+    local channel="${2:-}"
+    if [ "$channel" != "nightly" ]; then
+        run_release_test_gate "$root" "$channel"
+        return
+    fi
+    GATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tangent-release-gate.XXXXXX")" || return 1
+    echo "The tests run beside the release build. Their output: $GATE_DIR/log"
+    # Its own process group, so stopping it also stops the browsers it started.
+    set -m
+    TANGENT_GATE_BUILT="$GATE_DIR/built" \
+        run_release_test_gate "$root" "$channel" >"$GATE_DIR/log" 2>&1 &
+    GATE_PID=$!
+    set +m
+    while [ ! -e "$GATE_DIR/built" ] && release_test_gate_runs; do
+        sleep 1
+    done
+    [ -e "$GATE_DIR/built" ] || finish_release_test_gate
+}
+
+release_test_gate_runs() {
+    [ -n "$GATE_PID" ] && jobs -pr | grep -qx "$GATE_PID"
+}
+
+finish_release_test_gate() {
+    local code=0
+    [ -n "$GATE_PID" ] || return 0
+    wait "$GATE_PID" || code=$?
+    GATE_PID=""
+    cat "$GATE_DIR/log"
+    rm -rf -- "$GATE_DIR"
+    [ "$code" -eq 0 ] || fail "the release tests failed ($code)"
+    return "$code"
+}
+
+# Ends early when the tests have already failed.
+check_release_test_gate() {
+    [ -z "$GATE_PID" ] || release_test_gate_runs || finish_release_test_gate
+}
+
+stop_release_test_gate() {
+    [ -n "$GATE_PID" ] || return 0
+    kill -TERM -- "-$GATE_PID" 2>/dev/null || true
+    wait "$GATE_PID" 2>/dev/null || true
+    GATE_PID=""
+    echo "Stopped the release tests. Their output is in $GATE_DIR/log" >&2
+}
+
 release_test_receipt() {
     if [ "$1" = "nightly" ]; then
         echo "scripts/test-nightly.sh passed"
@@ -1141,6 +1196,52 @@ SH
     grep -F "NIGHTLY TESTS REJECTED" "$test_root/nightly-gate.err" >/dev/null \
         || fail "self-test: Nightly test failure did not reach the gateway"
     rm "$fake_source/scripts/reject-nightly"
+
+    # Beside the release build: the gate goes on after its own build, a failure
+    # still arrives, and stopping it leaves nothing running.
+    cat >"$fake_source/scripts/test-nightly.sh" <<'SH'
+#!/bin/bash
+[ ! -f "$(dirname "$0")/reject-build" ] || { echo "TEST BUILD REJECTED" >&2; exit 43; }
+touch "$TANGENT_GATE_BUILT"
+if [ -f "$(dirname "$0")/hang" ]; then
+    sleep 300 &
+    echo $! >"$(dirname "$0")/hanging"
+    wait
+fi
+sleep 1
+[ ! -f "$(dirname "$0")/reject-nightly" ] || { echo "NIGHTLY TESTS REJECTED" >&2; exit 42; }
+echo "NIGHTLY TESTS PASSED"
+SH
+    start_release_test_gate "$fake_source" nightly >/dev/null
+    release_test_gate_runs \
+        || fail "self-test: the release build waited for the Nightly tests"
+    finish_release_test_gate >"$test_root/beside.log" \
+        && grep -Fx "NIGHTLY TESTS PASSED" "$test_root/beside.log" >/dev/null \
+        || { fail "self-test: passing tests beside the build did not count"; return 1; }
+    touch "$fake_source/scripts/reject-nightly"
+    start_release_test_gate "$fake_source" nightly >/dev/null
+    if finish_release_test_gate >"$test_root/beside.err" 2>&1; then
+        fail "self-test: a candidate survived failing tests beside its build"
+        return 1
+    fi
+    grep -F "NIGHTLY TESTS REJECTED" "$test_root/beside.err" >/dev/null \
+        || fail "self-test: a failure beside the build was not shown"
+    rm "$fake_source/scripts/reject-nightly"
+    touch "$fake_source/scripts/reject-build"
+    if start_release_test_gate "$fake_source" nightly >"$test_root/beside.err" 2>&1; then
+        fail "self-test: the release build started after a failed test build"
+        return 1
+    fi
+    rm "$fake_source/scripts/reject-build"
+    touch "$fake_source/scripts/hang"
+    start_release_test_gate "$fake_source" nightly >/dev/null
+    while [ ! -s "$fake_source/scripts/hanging" ]; do sleep 0.1; done
+    stop_release_test_gate 2>/dev/null
+    if kill -0 "$(cat "$fake_source/scripts/hanging")" 2>/dev/null; then
+        fail "self-test: stopping the tests left one running"
+        return 1
+    fi
+    rm "$fake_source/scripts/hang"
     [ "$(release_test_receipt nightly)" = "scripts/test-nightly.sh passed" ] \
         && [ "$(release_test_receipt stable)" = "scripts/test-all.sh passed" ] \
         || fail "self-test: the receipt does not name the test gate that ran"
@@ -1958,7 +2059,10 @@ if pgrep -f "$CHROMIUM_SRC/out/.*/.*\\.app/Contents/MacOS/" \
 fi
 
 echo "==> Gate: complete repository test pyramid"
-run_release_test_gate "$SOURCE_ROOT" "$CHANNEL"
+trap stop_release_test_gate EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+start_release_test_gate "$SOURCE_ROOT" "$CHANNEL"
 
 OUT_REL="out/TangentRelease-$GN_ARCH"
 OUT_DIR="$CHROMIUM_SRC/$OUT_REL"
@@ -1985,6 +2089,7 @@ cleanup() {
     local mount_cleanup_ok=1
     # Prevent the explicit exit below from recursively re-entering this trap.
     trap - EXIT
+    stop_release_test_gate
     # Detach before deleting the transaction that owns the mounted DMG bytes.
     cleanup_dmg_mount || {
         cleanup_status=$?
@@ -2090,6 +2195,7 @@ install_dmg_window "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT" "$CHROMIUM_SRC" \
     "$CHANNEL_ICONS" "$CHANNEL_APP_NAME"
 install_dmg_cleaner "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT"
 
+check_release_test_gate
 echo "==> Sign: Developer ID (D1 gate)"
 require_signing_authority "$SOURCE_ROOT"
 export TANGENT_RELEASE_VERSION="$VERSION"
@@ -2169,6 +2275,9 @@ fi
 verify_dmg_window "$DMG_MOUNT" "$INPUT_DIR/$PACKAGING_NAME"
 
 cleanup_dmg_mount
+
+echo "==> Gate: the tests that ran beside the build"
+finish_release_test_gate
 
 echo "==> Manifest: generate and validate the local candidate"
 MANIFEST="$SIGNED_DIR/manifest.$CHANNEL.json"

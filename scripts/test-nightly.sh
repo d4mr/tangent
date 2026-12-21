@@ -31,6 +31,8 @@ TANGENT_SNAPSHOT_FILE="$record" "$SCRIPT_DIR/build-chromium.sh" --snapshot \
 snapshot="$(cat "$record")"
 rm -f "$record"
 [ -n "$snapshot" ] || { echo "ERROR: the build named no snapshot" >&2; exit 1; }
+# scripts/package-release.sh starts the release build now, beside the tests.
+[ -z "${TANGENT_GATE_BUILT:-}" ] || touch "$TANGENT_GATE_BUILT"
 
 "$SCRIPT_DIR/test-snapshot.sh" "$snapshot" tangent_sync_unittests
 # Also runs the registered rare states offscreen and verifies every result and picture.

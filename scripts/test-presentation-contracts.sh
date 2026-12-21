@@ -68,6 +68,7 @@ results="$(mktemp)"
 trap 'rm -f "$results"' EXIT
 scripts/test-browser.sh "$snapshot" \
     --gtest_filter="$filter" --test-launcher-jobs=1 --test-launcher-retry-limit=0 \
+    --test-launcher-timeout=120000 \
     --test-launcher-summary-output="$results"
 # gtest silently accepts filters for tests removed or absent in an old build.
 python3 - "$results" "${tests[@]}" <<'PY'
