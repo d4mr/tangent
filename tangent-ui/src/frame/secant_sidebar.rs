@@ -2122,6 +2122,7 @@ fn favorites_empty_card(cx: &mut Cx, width: f32, host: &Rc<Host>, takes: bool) -
 
     const FAVORITES_DISMISS_GROUP: &str = "favorites-hint-dismiss";
     let dismiss_host = host.clone();
+    let close = move |_: &mut Act| dismiss_host.request(RootRequest::SetFavoritesHintDismissed(true));
     let dismiss = row()
         .key("favorites-hint-dismiss")
         .top(7.0)
@@ -2133,18 +2134,15 @@ fn favorites_empty_card(cx: &mut Cx, width: f32, host: &Rc<Host>, takes: bool) -
         .justify(Justify::Center)
         .group(FAVORITES_DISMISS_GROUP)
         .fill(Paint::Clear)
-        .group_hover(FAVORITES_DISMISS_GROUP, move |s| s.fill(close_hover))
+        .hover(move |s| s.fill(close_hover))
         .pressed(move |s| s.fill(close_press).scale(0.92))
         .animate_look(secant::motion::SNAPPY)
         .cursor(Cursor::Pointer)
         .role(Role::Button)
         .label("Dismiss Favorites hint")
-        .on_pointer_down(move |act, p| {
-            if p.button == Button::Primary && !p.modifiers.ctrl {
-                act.stop();
-                dismiss_host.request(RootRequest::SetFavoritesHintDismissed(true));
-            }
-        })
+        .focusable()
+        .shortcut("escape", close.clone())
+        .on_press(close)
         .child(
             icon(&glyph(Glyph::Close))
                 .size(11.0, 11.0)
