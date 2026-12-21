@@ -26,6 +26,7 @@
 #include "tangent/browser/ui/views/tangent_keyboard_panes.h"
 #include "tangent/browser/update/tangent_updater_mac.h"
 #include "ui/base/hit_test.h"
+#include "ui/base/test/scoped_fake_full_keyboard_access.h"
 #include "ui/views/focus/focus_manager.h"
 
 namespace tangent::updater {
@@ -551,6 +552,10 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   void Neither() { Footer(false, false); }
 
   void AccountUnavailable() {
+    // InProcessBrowserTest owns this process-local AppKit override.
+    auto* access = ui::test::ScopedFakeFullKeyboardAccess::GetInstance();
+    ASSERT_TRUE(access);
+    access->set_full_keyboard_access_state(true);
     ASSERT_FALSE(window_.attachedSheet);
     view_->OnGpuiEvent(
         R"({"type":"browser_setting_action","key":"tangent_account","value":""})");
@@ -560,6 +565,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     ASSERT_TRUE(
         [sheet isKindOfClass:NSClassFromString(@"TangentAccountSheet")]);
     ASSERT_EQ(sheet.sheetParent, window_);
+    [sheet makeKeyWindow];
+    ASSERT_TRUE(sheet.isKeyWindow);
     ASSERT_FALSE(second_.attachedSheet);
     sheet.appearance = [NSAppearance
         appearanceNamed:GetParam().light ? NSAppearanceNameAqua

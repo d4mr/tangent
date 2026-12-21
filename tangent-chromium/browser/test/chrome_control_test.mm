@@ -274,8 +274,13 @@ void ChromeControl::ClickSheetButton(Target target) {
                              forMode:NSEventTrackingRunLoopMode];
   [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
   [release invalidate];
-  if (!held)
+  if (!held) {
+    // Newer AppKit versions can track asynchronously without entering
+    // NSEventTrackingRunLoopMode. Still capture before sending the up.
+    Frames();
+    held = Save(nil);
     [NSApp sendEvent:up];
+  }
   Frames(350);
   ASSERT_TRUE(held);
   CheckPaint(rest, hover, frame, target, false);
