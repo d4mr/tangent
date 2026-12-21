@@ -437,12 +437,13 @@ struct AccountSpring {
 @synthesize row = _row;
 @synthesize bare = _bare;
 @synthesize icon = _icon;
-- (BOOL)acceptsFirstResponder {
-  // The custom borderless buttons must take part in the sheet's key
-  // loop when keyboard navigation is enabled. Leave AppKit's ordinary
-  // platform preference in force otherwise.
-  return self.enabled &&
-         ([NSApp isFullKeyboardAccessEnabled] || [super acceptsFirstResponder]);
+- (BOOL)canBecomeKeyView {
+  // A borderless button can accept first responder and still be skipped
+  // by Tab. Only opt visible buttons into the keyboard navigation loop.
+  if (![NSApp isFullKeyboardAccessEnabled])
+    return [super canBecomeKeyView];
+  return self.window && self.enabled && !self.hiddenOrHasHiddenAncestor &&
+         self.acceptsFirstResponder;
 }
 - (instancetype)initWithFrame:(NSRect)frame {
   self = [super initWithFrame:frame];
