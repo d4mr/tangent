@@ -590,15 +590,19 @@ PY
 # of it (tangent-chromium/packaging/clean-dmg-image.sh has the details). The
 # transaction-local pkg-dmg gets one counted step that clears the uncompressed
 # image, before it is compressed and long before it is signed and notarized.
+# The same step gives the picture's record the volume's creation date.
 install_dmg_cleaner() {
     local packaging_dir="$1"
     local source_root="$2"
     local cleaner="$source_root/tangent-chromium/packaging/clean-dmg-image.sh"
+    local dater="$source_root/tangent-chromium/packaging/date-dmg-picture.py"
     [ -f "$cleaner" ] || { fail "disk image cleaner missing at $cleaner"; return 1; }
+    [ -f "$dater" ] || { fail "disk image picture dating missing at $dater"; return 1; }
     [ -f "$packaging_dir/pkg-dmg" ] \
         || { fail "Chromium's pkg-dmg missing at $packaging_dir/pkg-dmg"; return 1; }
     mkdir -p "$packaging_dir/tangent_dmg" || return 1
     cp "$cleaner" "$packaging_dir/tangent_dmg/clean-image.sh" || return 1
+    cp "$dater" "$packaging_dir/tangent_dmg/date-dmg-picture.py" || return 1
     python3 - "$packaging_dir/pkg-dmg" <<'PY' || return
 import sys
 from pathlib import Path
@@ -623,14 +627,19 @@ PY
 }
 
 # The mounted disk image must hold what install_dmg_window asked for, byte for
-# byte. How Finder then draws the window is not something a script can see.
+# byte, with this volume's creation date in the picture's record: without it
+# Finder shows no picture while another image of the same name is open. How Finder then draws
+# the window is not something a script can see.
 verify_dmg_window() {
     local mount="$1"
     local packaging_dir="$2"
     local window="$packaging_dir/tangent_dmg"
     cmp "$window/background.jpg" "$mount/.background/background.jpg" \
         || { fail "the disk image's picture is not the committed one"; return 1; }
-    cmp "$window/dsstore" "$mount/.DS_Store" \
+    cp "$window/dsstore" "$window/dsstore.dated" \
+        && python3 "$window/date-dmg-picture.py" "$window/dsstore.dated" "$mount" >/dev/null \
+        || { fail "the disk image's window layout could not be dated"; return 1; }
+    cmp "$window/dsstore.dated" "$mount/.DS_Store" \
         || { fail "the disk image's window layout is not the generated one"; return 1; }
     cmp "$window/volume.icns" "$mount/.VolumeIcon.icns" \
         || { fail "the disk image has no volume icon"; return 1; }
@@ -943,6 +952,8 @@ check_gateway_preconditions() {
         || { fail "disk image picture missing at $root/tangent-chromium/branding/dmg/background.jpg"; return 1; }
     [ -f "$root/tangent-chromium/packaging/clean-dmg-image.sh" ] \
         || { fail "disk image cleaner missing at $root/tangent-chromium/packaging/clean-dmg-image.sh"; return 1; }
+    [ -f "$root/tangent-chromium/packaging/date-dmg-picture.py" ] \
+        || { fail "disk image picture dating missing at $root/tangent-chromium/packaging/date-dmg-picture.py"; return 1; }
     [ -x "$root/scripts/build-chromium.sh" ] \
         || { fail "build gateway missing at $root/scripts/build-chromium.sh"; return 1; }
     [ -x "$root/scripts/test-all.sh" ] \
@@ -1073,7 +1084,8 @@ SH
     printf 'picture' >"$fake_source/tangent-chromium/branding/dmg/background.jpg"
     mkdir -p "$fake_source/tangent-chromium/packaging"
     cp "$SCRIPT_DIR/../tangent-chromium/packaging/clean-dmg-image.sh" \
-        "$fake_source/tangent-chromium/packaging/clean-dmg-image.sh"
+        "$SCRIPT_DIR/../tangent-chromium/packaging/date-dmg-picture.py" \
+        "$fake_source/tangent-chromium/packaging/"
     mkdir -p "$fake_source/sync/browser/src"
     printf '%s\n' 'pub const SERVICE: &str = "https://sync.example";' \
         >"$fake_source/sync/browser/src/lib.rs"
@@ -1650,9 +1662,32 @@ PY
     local fake_mount="$test_root/window-mount"
     mkdir -p "$fake_mount/.background"
     cp "$fake_packaging/tangent_dmg/background.jpg" "$fake_mount/.background/background.jpg"
-    cp "$fake_packaging/tangent_dmg/dsstore" "$fake_mount/.DS_Store"
     cp "$fake_packaging/tangent_dmg/volume.icns" "$fake_mount/.VolumeIcon.icns"
     ln -s /Applications "$fake_mount/Applications"
+    # From here on the layout holds a picture record as Chromium's generator
+    # writes it, between bytes that must not move: the volume "Clean", with the
+    # generator's fixed date.
+    python3 - "$fake_packaging/tangent_dmg/dsstore" <<'PY'
+import struct
+import sys
+fixed = 3040578600
+record = (
+    struct.pack(">4shhh28pI2shI64pII4s4shhI2s10s", b"", 0, 2, 0, b"Clean", fixed,
+                b"H+", 5, 0, b"background.jpg", 0, fixed, b"", b"", -1, -1, 0, b"", b"")
+    + struct.pack(">hhQhhQ", 16, 8, fixed << 16, 17, 8, fixed << 16))
+open(sys.argv[1], "wb").write(b"before" + record + b"after")
+PY
+    cp "$fake_packaging/tangent_dmg/dsstore" "$test_root/layout"
+    cp "$test_root/layout" "$fake_mount/.DS_Store"
+    install -m 644 "$SCRIPT_DIR/../tangent-chromium/packaging/date-dmg-picture.py" \
+        "$fake_packaging/tangent_dmg/date-dmg-picture.py"
+    if verify_dmg_window "$fake_mount" "$fake_packaging" >/dev/null 2>&1; then
+        fail "self-test: a disk image whose picture names no volume was accepted"
+        return 1
+    fi
+    python3 "$fake_packaging/tangent_dmg/date-dmg-picture.py" \
+        "$fake_mount/.DS_Store" "$fake_mount" >/dev/null \
+        || { fail "self-test: the picture's record was not dated"; return 1; }
     verify_dmg_window "$fake_mount" "$fake_packaging" \
         || fail "self-test: a complete disk image window was refused"
     local window_part
@@ -1726,6 +1761,7 @@ PERL
     local own_icon="0000000000000000040000000000000000000000000000000000000000000000"
     mkdir -p "$clean_root/Folder" "$clean_mount"
     printf 'content' >"$clean_root/Folder/file"
+    cp "$test_root/layout" "$clean_root/.DS_Store"
     ln -s Folder "$clean_root/link"
     xattr -wx com.apple.FinderInfo "$position" "$clean_root/Folder/file"
     xattr -wx com.apple.FinderInfo "$position" "$clean_root/Folder"
@@ -1738,7 +1774,21 @@ PERL
     hdiutil attach -readonly -nobrowse -noverify -mountpoint "$clean_mount" \
         "$clean_image" >/dev/null 2>&1 \
         || { fail "self-test: the cleaned disk image does not mount"; return 1; }
-    local clean_marks clean_volume clean_content clean_link
+    local clean_marks clean_volume clean_content clean_link clean_date
+    clean_date="$(python3 - "$test_root/layout" "$clean_mount" <<'PY' 2>&1 || true
+import os
+import struct
+import sys
+made = open(sys.argv[1], "rb").read()
+found = open(sys.argv[2] + "/.DS_Store", "rb").read()
+born = int(os.stat(sys.argv[2]).st_birthtime) + 2082844800
+exact = made.index(struct.pack(">hh", 16, 8)) + 4
+want = bytearray(made)
+want[6 + 38:6 + 42] = struct.pack(">I", born)
+want[exact:exact + 8] = struct.pack(">Q", born << 16)
+print("dated" if found == want and found != made else "wrong")
+PY
+)"
     clean_marks="$(find "$clean_mount" -mindepth 1 -exec xattr -s {} + 2>/dev/null \
         | grep -c 'com.apple.FinderInfo' || true)"
     clean_volume="$(xattr -px com.apple.FinderInfo "$clean_mount" 2>/dev/null \
@@ -1747,12 +1797,21 @@ PERL
     clean_link="$(readlink "$clean_mount/link" 2>/dev/null || true)"
     hdiutil detach "$clean_mount" >/dev/null 2>&1 \
         || hdiutil detach "$clean_mount" -force >/dev/null 2>&1 || true
+    [ "$clean_date" = "dated" ] \
+        || { fail "self-test: the picture's record does not name the disk image's volume: $clean_date"; return 1; }
     [ "$clean_marks" = "0" ] \
         || { fail "self-test: $clean_marks entries of a cleaned disk image keep Finder information"; return 1; }
     [ "$clean_volume" = "04 00" ] \
         || { fail "self-test: cleaning took the volume's own icon flag away"; return 1; }
     [ "$clean_content" = "content" ] && [ "$clean_link" = "Folder" ] \
         || { fail "self-test: cleaning changed what the disk image holds"; return 1; }
+    printf 'no picture' >"$clean_root/.DS_Store"
+    if "$fake_tool" "$clean_root" "$clean_image" >/dev/null 2>"$test_root/clean.err"; then
+        fail "self-test: a disk image whose layout has no picture record was accepted"
+        return 1
+    fi
+    grep -F "volume date of its picture" "$test_root/clean.err" >/dev/null \
+        || fail "self-test: a layout without a picture record was not named"
     cp "$test_root/pkg-dmg.stock" "$fake_tool"
     printf '%s\n' '    $uncompressedImage = $hybridImage;' >>"$fake_tool"
     if install_dmg_cleaner "$fake_packaging" "$fake_source" >/dev/null 2>"$test_root/cleaner.err"; then
@@ -1767,7 +1826,8 @@ PERL
         return 1
     fi
     cp "$SCRIPT_DIR/../tangent-chromium/packaging/clean-dmg-image.sh" \
-        "$fake_source/tangent-chromium/packaging/clean-dmg-image.sh"
+        "$SCRIPT_DIR/../tangent-chromium/packaging/date-dmg-picture.py" \
+        "$fake_source/tangent-chromium/packaging/"
     grep -F "TangentCodeSignConfig" \
         "$fake_packaging/signing/config_factory.py" >/dev/null \
         || fail "self-test: signer factory did not select Tangent config"

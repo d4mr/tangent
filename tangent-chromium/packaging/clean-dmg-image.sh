@@ -1,5 +1,6 @@
 #!/bin/bash
-# Removes Finder information from every file of an uncompressed disk image.
+# Finishes an uncompressed disk image while it can still be written: removes
+# Finder information from every file, and dates the picture's record.
 #
 # Chromium's pkg-dmg builds a read-only image with `hdiutil makehybrid`. On
 # macOS 27 that tool gives every file, folder and link a com.apple.FinderInfo
@@ -10,6 +11,10 @@
 #
 # The volume's own folder keeps its Finder information: that is where the
 # "this volume has its own icon" flag lives.
+#
+# The picture behind the icons is found by the volume's name and creation date,
+# and the volume exists only now: date-dmg-picture.py, which stands next to
+# this script, has the details.
 #
 # Usage: clean-dmg-image.sh IMAGE
 #   IMAGE is the uncompressed image from makehybrid. It is changed in place,
@@ -33,6 +38,9 @@ trap cleanup EXIT
 hdiutil attach -readwrite -nobrowse -noverify -noautofsck \
     -mountpoint "$mount_point" "$image" >/dev/null
 attached=1
+
+# Before the clearing, so whatever writing leaves on the file goes with it.
+python3 "$(dirname "$0")/date-dmg-picture.py" "$mount_point/.DS_Store" "$mount_point"
 
 # Entries below the volume's own folder that carry the attribute, NUL-separated.
 marked() {
