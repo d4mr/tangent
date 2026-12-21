@@ -1,8 +1,15 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
+#include <atomic>
+#include <cmath>
+#include <memory>
+
+#include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
+#include "tangent/browser/ui/views/tangent_keyboard_panes.h"
 #include "tangent/browser/webkit/tangent_content_engine.h"
+#include "ui/views/focus/focus_manager.h"
 
 namespace tangent::presentation_test {
 
@@ -151,16 +158,33 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 // The bar's reload button sends the verb it shows. While it still shows the
-// arrow (the first half-second of a load, while the twirl runs) a click must
+// arrow (the first ~300 ms of a load, while the twirl runs) a click must
 // reload; only its stop X stops. The host must not re-decide from IsLoading(),
 // or a reload click that lands just after a load begins would stop it.
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        TheReloadButtonReloadsWhileLoadingAndOnlyStopStops) {
+  auto page_requests = std::make_shared<std::atomic<int>>(0);
   embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
-      [](const net::test_server::HttpRequest &)
+      [](std::shared_ptr<std::atomic<int>> requests,
+         const net::test_server::HttpRequest& request)
           -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url != "/page") {
+          return nullptr;
+        }
+        // Commit the first request so NavigationController::Reload reloads
+        // /page instead of discarding a pending navigation back to about:blank,
+        // then hang every subsequent load/reload until Stop cancels it.
+        if (requests->fetch_add(1) == 0) {
+          auto response =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_content_type("text/html");
+          response->set_content(
+              "<!doctype html><html><title>Page</title><body>ok</body></html>");
+          return response;
+        }
         return std::make_unique<net::test_server::HungResponse>();
-      }));
+      },
+      page_requests));
   ASSERT_TRUE(embedded_test_server()->Start());
 
   const std::string space_id =
@@ -176,8 +200,11 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       TangentWorkspaceService::GetInstance()->DisplayedContents(
           view_->viewport_id());
   ASSERT_NE(displayed, nullptr);
-  displayed->GetController().LoadURL(embedded_test_server()->GetURL("/hung"),
-                                     content::Referrer(),
+  const GURL page_url = embedded_test_server()->GetURL("/page");
+  ASSERT_TRUE(content::NavigateToURL(displayed, page_url));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !displayed->IsLoading(); }));
+
+  displayed->GetController().LoadURL(page_url, content::Referrer(),
                                      ui::PAGE_TRANSITION_TYPED, std::string());
   ASSERT_TRUE(base::test::RunUntil([&] { return displayed->IsLoading(); }));
 
@@ -848,5 +875,533 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   base::RunLoop().RunUntilIdle();
   ExpectSystemInvariants();
 }
+
+// Exercises the real Stop/Reload toolbar button through ChromeControl (pointer
+// hover/press/cursor/pixels, Tab+Return focus/activation, Cmd+R, and Escape)
+// across idle, primary main-frame load, hung subframe, and reload-in-flight
+// states in both Light and Dark appearances with a second window displaying a
+// different tab. Also checks the tab-row spinner and top loading gutter pixels.
+class TangentStopReloadControlTest : public TangentWorkspacePresentationTest,
+                                     public testing::WithParamInterface<bool> {
+ protected:
+  static int ChangedPixels(NSBitmapImageRep* a,
+                           NSBitmapImageRep* b,
+                           NSRect window_frame,
+                           NSRect region) {
+    if (!a || !b || a.pixelsWide != b.pixelsWide ||
+        a.pixelsHigh != b.pixelsHigh) {
+      return -1;
+    }
+    const double scale = a.pixelsWide / NSWidth(window_frame);
+    int changed = 0;
+    const int y0 = std::max(
+        0, static_cast<int>((NSMaxY(window_frame) - NSMaxY(region)) * scale));
+    const int y1 = std::min<int>(
+        a.pixelsHigh,
+        static_cast<int>((NSMaxY(window_frame) - NSMinY(region)) * scale));
+    const int x0 = std::max(
+        0, static_cast<int>((NSMinX(region) - NSMinX(window_frame)) * scale));
+    const int x1 = std::min<int>(
+        a.pixelsWide,
+        static_cast<int>((NSMaxX(region) - NSMinX(window_frame)) * scale));
+    for (int y = y0; y < y1; ++y) {
+      std::array<NSUInteger, 5> pa{}, pb{};
+      for (int x = x0; x < x1; ++x) {
+        [a getPixel:pa.data() atX:x y:y];
+        [b getPixel:pb.data() atX:x y:y];
+        int diff = 0;
+        for (size_t c = 0; c < 4; ++c) {
+          diff = std::max(diff, std::abs(static_cast<int>(pa[c]) -
+                                         static_cast<int>(pb[c])));
+        }
+        if (diff >= 4) {
+          ++changed;
+        }
+      }
+    }
+    return changed;
+  }
+
+  static void SendCmdR(NSWindow* window) {
+    [window makeKeyWindow];
+    control_test::Frames(50);
+    NSEvent* down = [NSEvent
+        keyEventWithType:NSEventTypeKeyDown
+                location:NSZeroPoint
+           modifierFlags:NSEventModifierFlagCommand
+               timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:window.windowNumber
+                 context:nil
+              characters:@"r"
+charactersIgnoringModifiers:@"r"
+               isARepeat:NO
+                 keyCode:kVK_ANSI_R];
+    NSEvent* up = [NSEvent
+        keyEventWithType:NSEventTypeKeyUp
+                location:NSZeroPoint
+           modifierFlags:NSEventModifierFlagCommand
+               timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:window.windowNumber
+                 context:nil
+              characters:@"r"
+charactersIgnoringModifiers:@"r"
+               isARepeat:NO
+                 keyCode:kVK_ANSI_R];
+    EXPECT_EQ(CommandForKeyEvent(down).chrome_command, IDC_RELOAD);
+    if (![window performKeyEquivalent:down]) {
+      [NSApp.mainMenu performKeyEquivalent:down];
+    }
+    [window sendEvent:up];
+    control_test::Frames(60);
+  }
+};
+
+IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
+                       PointerAndKeyboardAcrossLoadingStates) {
+  using control_test::ChromeControl;
+  using control_test::Feedback;
+  using control_test::Find;
+  using control_test::Frames;
+
+  const bool light = GetParam();
+  auto idle_requests = std::make_shared<std::atomic<int>>(0);
+  auto reload_hung_requests = std::make_shared<std::atomic<int>>(0);
+
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+      [](std::shared_ptr<std::atomic<int>> idle_count,
+         std::shared_ptr<std::atomic<int>> reload_hung_count,
+         const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url == "/hung") {
+          return std::make_unique<net::test_server::HungResponse>();
+        }
+        if (request.relative_url == "/idle") {
+          idle_count->fetch_add(1);
+          auto response =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_content_type("text/html");
+          response->set_content(
+              "<!doctype html><html><title>Alpha Tab</title>"
+              "<body>alpha</body></html>");
+          return response;
+        }
+        if (request.relative_url == "/other") {
+          auto response =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_content_type("text/html");
+          response->set_content(
+              "<!doctype html><html><title>Beta Tab</title>"
+              "<body>beta</body></html>");
+          return response;
+        }
+        if (request.relative_url == "/reload-hung") {
+          if (reload_hung_count->fetch_add(1) == 0) {
+            auto response =
+                std::make_unique<net::test_server::BasicHttpResponse>();
+            response->set_content_type("text/html");
+            response->set_content(
+                "<!doctype html><html><title>Reload Target</title>"
+                "<body>v1</body></html>");
+            return response;
+          }
+          return std::make_unique<net::test_server::HungResponse>();
+        }
+        return nullptr;
+      },
+      idle_requests, reload_hung_requests));
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  const GURL idle_url = embedded_test_server()->GetURL("/idle");
+  const GURL other_url = embedded_test_server()->GetURL("/other");
+  const GURL hung_url = embedded_test_server()->GetURL("/hung");
+  const GURL reload_hung_url = embedded_test_server()->GetURL("/reload-hung");
+
+  const std::string space1 = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host1 = AddBoundSpace(space1);
+  ASSERT_NE(host1, nullptr);
+  const std::string space2 = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host2 = AddBoundSpace(space2);
+  ASSERT_NE(host2, nullptr);
+  if (light) {
+    for (const std::string& space : {space1, space2}) {
+      base::test::TestFuture<Status> themed;
+      service_->SetSpaceTheme(space, {"#b2bef5"}, 0, 1, 0,
+                              themed.GetCallback());
+      ASSERT_EQ(themed.Get(), Status::kOk);
+    }
+  }
+
+  const std::string tab1_id = AddTab(host1, /*foreground=*/true);
+  const std::string tab2_id = AddTab(host2, /*foreground=*/true);
+  SelectSpace(space1);
+  SelectTab(tab1_id);
+  content::WebContents* page1 =
+      service_->DisplayedContents(view_->viewport_id());
+  ASSERT_NE(page1, nullptr);
+  ASSERT_TRUE(content::NavigateToURL(page1, idle_url));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !page1->IsLoading() && !view_->displayed_loading_for_testing();
+  }));
+
+  // Second window showing another tab in another space.
+  TangentBrowserView* view2 = AddViewport();
+  ASSERT_NE(view2, nullptr);
+  {
+    base::test::TestFuture<SelectionOutcome> sel;
+    service_->SelectSpace(view2->viewport_id(), space2, sel.GetCallback());
+    ASSERT_EQ(sel.Get(), SelectionOutcome::kCommitted);
+  }
+  {
+    base::test::TestFuture<SelectionOutcome> sel;
+    service_->SelectTab(view2->viewport_id(), TabTarget(tab2_id),
+                        sel.GetCallback());
+    ASSERT_EQ(sel.Get(), SelectionOutcome::kCommitted);
+  }
+  content::WebContents* page2 =
+      service_->DisplayedContents(view2->viewport_id());
+  ASSERT_NE(page2, nullptr);
+  ASSERT_NE(page2, page1);
+  ASSERT_TRUE(content::NavigateToURL(page2, other_url));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !page2->IsLoading() && !view2->displayed_loading_for_testing();
+  }));
+
+  NSWindow* window1 =
+      view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  NSWindow* window2 =
+      view2->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  const NSWindowLevel saved_level = window1.level;
+  window1.level = NSFloatingWindowLevel;
+  [window1 orderFront:nil];
+  [window1 makeKeyWindow];
+
+  // Prime accessibility trees on both windows and let initial animations settle.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return Find(window1, @"Reload") != nil &&
+           Find(window1, @"Address") != nil &&
+           Find(window1, @"Alpha Tab") != nil &&
+           Find(window2, @"Reload") != nil;
+  }));
+  Frames(500);
+
+  ChromeControl controls(view_, nil);
+  const NSRect reload_rect = [Find(window1, @"Reload") accessibilityFrame];
+  const NSRect address_rect = [Find(window1, @"Address") accessibilityFrame];
+  const NSRect tab_row_rect = [Find(window1, @"Alpha Tab") accessibilityFrame];
+  ASSERT_FALSE(NSIsEmptyRect(reload_rect));
+  ASSERT_FALSE(NSIsEmptyRect(address_rect));
+  ASSERT_FALSE(NSIsEmptyRect(tab_row_rect));
+  const NSRect gutter_rect =
+      NSMakeRect(NSMinX(reload_rect), NSMaxY(window1.frame) - 8.0,
+                 (NSMaxX(window1.frame) - 8.0) - NSMinX(reload_rect), 8.0);
+  const NSPoint neutral_point =
+      [window1 convertPointToScreen:NSMakePoint(90, 200)];
+
+  const auto expect_window2_unaffected = [&] {
+    EXPECT_FALSE(view2->displayed_loading_for_testing());
+    EXPECT_FALSE(page2->IsLoading());
+    EXPECT_TRUE(Find(window2, @"Reload") != nil);
+    EXPECT_FALSE(Find(window2, @"Stop") != nil);
+  };
+  const auto toolbar_target = [&](NSString* label, bool ends_on_down,
+                                  bool navigates) {
+    id el = Find(window1, label);
+    NSRect rect = el ? [el accessibilityFrame] : reload_rect;
+    control_test::Target target;
+    target.label = label;
+    target.feedback = Feedback::kFill;
+    target.paint = NSInsetRect(rect, 2.5, 2.5);
+    target.guard = NSInsetRect(rect, -4.0, -4.0);
+    target.cursor = NSCursor.arrowCursor;
+    target.moving_sibling = gutter_rect;
+    target.ends_on_down = ends_on_down;
+    target.navigates = navigates;
+    return target;
+  };
+  const auto ensure_page_focus = [&] {
+    if (view_->GetFocusManager()->GetFocusedView() == view_->chrome_pane()) {
+      EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FOCUS_NEXT_PANE));
+      Frames(60);
+    }
+    page1->Focus();
+    Frames(60);
+  };
+
+  // --- State 1: Page idle ---
+  // Shows Reload; pointer press reloads; Cmd+R reloads; Escape is a no-op.
+  controls.Move(neutral_point);
+  Frames(250);
+  NSBitmapImageRep* idle_shot = controls.Save(nil);
+  ASSERT_TRUE(idle_shot);
+  EXPECT_TRUE(Find(window1, @"Reload") != nil);
+  EXPECT_FALSE(Find(window1, @"Stop") != nil);
+  expect_window2_unaffected();
+
+  {
+    const int before_reqs = idle_requests->load();
+    const uint64_t before_reloads = view_->displayed_reload_starts_for_testing();
+    ASSERT_NO_FATAL_FAILURE(
+        controls.Click(toolbar_target(@"Reload", false, true)));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return idle_requests->load() > before_reqs &&
+             view_->displayed_reload_starts_for_testing() > before_reloads &&
+             !page1->IsLoading() && !view_->displayed_loading_for_testing();
+    }));
+    EXPECT_TRUE(Find(window1, @"Reload") != nil);
+    expect_window2_unaffected();
+  }
+  {
+    // Escape on an idle page keeps it idle and showing Reload.
+    ensure_page_focus();
+    const int before_reqs = idle_requests->load();
+    controls.Key(ui::VKEY_ESCAPE);
+    EXPECT_EQ(idle_requests->load(), before_reqs);
+    EXPECT_FALSE(page1->IsLoading());
+    EXPECT_TRUE(Find(window1, @"Reload") != nil);
+    // Cmd+R on an idle page reloads it.
+    const uint64_t before_reloads = view_->displayed_reload_starts_for_testing();
+    SendCmdR(window1);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return idle_requests->load() > before_reqs &&
+             view_->displayed_reload_starts_for_testing() > before_reloads &&
+             !page1->IsLoading() && !view_->displayed_loading_for_testing();
+    }));
+    expect_window2_unaffected();
+  }
+
+  // --- State 2: Primary main-frame load in flight ---
+  // Shows Stop, tab row spinner & loading gutter animate; pointer press on Stop
+  // stops the load and returns Reload; Escape stops it; Cmd+R reloads.
+  page1->GetController().LoadURL(hung_url, content::Referrer(),
+                                 ui::PAGE_TRANSITION_TYPED, std::string());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return page1->IsLoading() && page1->ShouldShowLoadingUI() &&
+           view_->displayed_loading_for_testing() &&
+           Find(window1, @"Stop") != nil;
+  }));
+  EXPECT_FALSE(Find(window1, @"Reload") != nil);
+  expect_window2_unaffected();
+
+  // Confirm the tab-row spinner and top loading gutter visually differ from
+  // idle during a primary main-frame load (so the sub-frame pixel check below
+  // is genuinely sensitive). Sample near the peak of the 1.5 s breath cycle.
+  controls.Move(neutral_point);
+  Frames(350);
+  NSBitmapImageRep* load_shot = controls.Save(nil);
+  ASSERT_TRUE(load_shot);
+  EXPECT_GT(ChangedPixels(idle_shot, load_shot, window1.frame, tab_row_rect), 0)
+      << "tab row spinner should animate during a primary main-frame load";
+  EXPECT_GT(ChangedPixels(idle_shot, load_shot, window1.frame, gutter_rect), 0)
+      << "loading gutter should paint during a primary main-frame load";
+
+  ASSERT_NO_FATAL_FAILURE(controls.Click(toolbar_target(@"Stop", true, false)));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !page1->IsLoading() && !view_->displayed_loading_for_testing() &&
+           Find(window1, @"Reload") != nil && Find(window1, @"Stop") == nil;
+  }));
+  expect_window2_unaffected();
+
+  // Keyboard Escape stops a primary main-frame load in flight.
+  page1->GetController().LoadURL(hung_url, content::Referrer(),
+                                 ui::PAGE_TRANSITION_TYPED, std::string());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return page1->ShouldShowLoadingUI() && Find(window1, @"Stop") != nil;
+  }));
+  ensure_page_focus();
+  controls.Key(ui::VKEY_ESCAPE);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !page1->IsLoading() && !view_->displayed_loading_for_testing() &&
+           Find(window1, @"Reload") != nil;
+  }));
+  expect_window2_unaffected();
+
+  // Keyboard Cmd+R while a primary main-frame load is in flight reloads.
+  page1->GetController().LoadURL(hung_url, content::Referrer(),
+                                 ui::PAGE_TRANSITION_TYPED, std::string());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return page1->ShouldShowLoadingUI() && Find(window1, @"Stop") != nil;
+  }));
+  {
+    const int before_reqs = idle_requests->load();
+    const uint64_t before_reloads = view_->displayed_reload_starts_for_testing();
+    SendCmdR(window1);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return idle_requests->load() > before_reqs &&
+             view_->displayed_reload_starts_for_testing() > before_reloads &&
+             !page1->IsLoading() && !view_->displayed_loading_for_testing();
+    }));
+    EXPECT_TRUE(Find(window1, @"Reload") != nil);
+    expect_window2_unaffected();
+  }
+
+  // --- State 3: Main frame loaded while a sub-frame is hung ---
+  // Shows Reload (never Stop), tab row spinner & loading gutter stay idle and
+  // stationary; pointer press, Tab+Return, and Cmd+R reload; Escape stops the
+  // hung subframe.
+  controls.Move(neutral_point);
+  Frames(450);
+  idle_shot = controls.Save(nil);
+  ASSERT_TRUE(idle_shot);
+
+  const auto insert_hung_subframe = [&] {
+    ASSERT_TRUE(content::ExecJs(
+        page1,
+        "const f = document.createElement('iframe'); f.src = '" +
+            hung_url.spec() + "'; document.body.appendChild(f);"));
+    ASSERT_TRUE(base::test::RunUntil([&] { return page1->IsLoading(); }));
+    Frames(450);
+    EXPECT_FALSE(page1->ShouldShowLoadingUI());
+    EXPECT_FALSE(TangentContentEngine::IsLoading(page1));
+    EXPECT_FALSE(view_->displayed_loading_for_testing());
+    EXPECT_TRUE(Find(window1, @"Reload") != nil);
+    EXPECT_FALSE(Find(window1, @"Stop") != nil);
+    expect_window2_unaffected();
+  };
+
+  ASSERT_NO_FATAL_FAILURE(insert_hung_subframe());
+
+  // Tab row spinner and loading gutter stay stationary and match idle.
+  NSBitmapImageRep* sub_a = controls.Save(nil);
+  Frames(250);
+  NSBitmapImageRep* sub_b = controls.Save(nil);
+  ASSERT_TRUE(sub_a && sub_b);
+  EXPECT_EQ(ChangedPixels(idle_shot, sub_a, window1.frame, tab_row_rect), 0)
+      << "tab row spinner must not appear during a subframe-only load";
+  EXPECT_EQ(ChangedPixels(sub_a, sub_b, window1.frame, tab_row_rect), 0)
+      << "tab row spinner must not animate during a subframe-only load";
+  EXPECT_EQ(ChangedPixels(idle_shot, sub_a, window1.frame, gutter_rect), 0)
+      << "loading gutter must not appear during a subframe-only load";
+  EXPECT_EQ(ChangedPixels(sub_a, sub_b, window1.frame, gutter_rect), 0)
+      << "loading gutter must not animate during a subframe-only load";
+
+  // Pointer click on Reload in subframe state reloads the page.
+  {
+    const int before_reqs = idle_requests->load();
+    const uint64_t before_reloads = view_->displayed_reload_starts_for_testing();
+    ASSERT_NO_FATAL_FAILURE(
+        controls.Click(toolbar_target(@"Reload", false, true)));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return idle_requests->load() > before_reqs &&
+             view_->displayed_reload_starts_for_testing() > before_reloads &&
+             !page1->IsLoading() && !view_->displayed_loading_for_testing();
+    }));
+    EXPECT_TRUE(Find(window1, @"Reload") != nil);
+    expect_window2_unaffected();
+  }
+
+  // Keyboard Tab + Return on Reload in subframe state reloads the page.
+  ASSERT_NO_FATAL_FAILURE(insert_hung_subframe());
+  {
+    const int before_reqs = idle_requests->load();
+    const uint64_t before_reloads = view_->displayed_reload_starts_for_testing();
+    ASSERT_TRUE(controls.TabTo(@"Reload", nil));
+    controls.Key(ui::VKEY_RETURN);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return idle_requests->load() > before_reqs &&
+             view_->displayed_reload_starts_for_testing() > before_reloads &&
+             !page1->IsLoading() && !view_->displayed_loading_for_testing();
+    }));
+    expect_window2_unaffected();
+  }
+
+  // Keyboard Cmd+R in subframe state reloads the page.
+  ASSERT_NO_FATAL_FAILURE(insert_hung_subframe());
+  {
+    const int before_reqs = idle_requests->load();
+    const uint64_t before_reloads = view_->displayed_reload_starts_for_testing();
+    SendCmdR(window1);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return idle_requests->load() > before_reqs &&
+             view_->displayed_reload_starts_for_testing() > before_reloads &&
+             !page1->IsLoading() && !view_->displayed_loading_for_testing();
+    }));
+    expect_window2_unaffected();
+  }
+
+  // Keyboard Escape in subframe state stops the hung subframe load.
+  ASSERT_NO_FATAL_FAILURE(insert_hung_subframe());
+  ensure_page_focus();
+  controls.Key(ui::VKEY_ESCAPE);
+  ASSERT_TRUE(base::test::RunUntil([&] { return !page1->IsLoading(); }));
+  EXPECT_TRUE(Find(window1, @"Reload") != nil);
+  EXPECT_FALSE(Find(window1, @"Stop") != nil);
+  expect_window2_unaffected();
+
+  // --- State 4: Reload in flight ---
+  // Commit /reload-hung (request #1), then subsequent reloads hang until Stop
+  // or Escape cancels them.
+  ASSERT_TRUE(content::NavigateToURL(page1, reload_hung_url));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !page1->IsLoading() && !view_->displayed_loading_for_testing() &&
+           Find(window1, @"Reload") != nil;
+  }));
+  controls.Move(neutral_point);
+  Frames(450);
+
+  // Pointer click Reload -> reload in flight -> shows Stop -> pointer click
+  // Stop cancels the in-flight reload and returns Reload.
+  {
+    const uint64_t before_reloads = view_->displayed_reload_starts_for_testing();
+    ASSERT_NO_FATAL_FAILURE(
+        controls.Click(toolbar_target(@"Reload", false, true)));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return view_->displayed_reload_starts_for_testing() > before_reloads &&
+             page1->IsLoading() && page1->ShouldShowLoadingUI() &&
+             Find(window1, @"Stop") != nil;
+    }));
+    expect_window2_unaffected();
+
+    controls.Move(neutral_point);
+    ASSERT_NO_FATAL_FAILURE(
+        controls.Click(toolbar_target(@"Stop", true, false)));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return !page1->IsLoading() && !view_->displayed_loading_for_testing() &&
+             Find(window1, @"Reload") != nil && Find(window1, @"Stop") == nil;
+    }));
+    expect_window2_unaffected();
+  }
+
+  // Keyboard Cmd+R -> reload in flight -> second Cmd+R starts another reload
+  // -> Escape stops the in-flight reload and returns Reload.
+  {
+    const uint64_t r0 = view_->displayed_reload_starts_for_testing();
+    SendCmdR(window1);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return view_->displayed_reload_starts_for_testing() > r0 &&
+             page1->ShouldShowLoadingUI() && Find(window1, @"Stop") != nil;
+    }));
+    expect_window2_unaffected();
+
+    const uint64_t r1 = view_->displayed_reload_starts_for_testing();
+    SendCmdR(window1);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return view_->displayed_reload_starts_for_testing() > r1 &&
+             page1->IsLoading() && page1->ShouldShowLoadingUI();
+    }));
+    expect_window2_unaffected();
+
+    ensure_page_focus();
+    controls.Key(ui::VKEY_ESCAPE);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return !page1->IsLoading() && !view_->displayed_loading_for_testing() &&
+             Find(window1, @"Reload") != nil && Find(window1, @"Stop") == nil;
+    }));
+    expect_window2_unaffected();
+  }
+
+  if (view_->GetFocusManager()->GetFocusedView() == view_->chrome_pane()) {
+    EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_FOCUS_NEXT_PANE));
+  }
+  window1.level = saved_level;
+  ExpectSystemInvariants();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Appearance,
+    TangentStopReloadControlTest,
+    testing::Values(false, true),
+    [](const testing::TestParamInfo<bool>& info) {
+      return info.param ? "Light" : "Dark";
+    });
 
 }  // namespace tangent::presentation_test
