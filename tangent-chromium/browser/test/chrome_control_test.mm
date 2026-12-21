@@ -439,20 +439,26 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
   }
   SCOPED_TRACE(base::SysNSStringToUTF8(label));
   id initial = Locate(label);
-  if (!initial || ![initial isAccessibilityEnabled])
+  if (!initial || (view_ && ![initial isAccessibilityEnabled]))
     return false;
   if (!view_) {
     NSRect rect = [initial accessibilityFrame];
     NSView* button = Hit(
         window_, [window_ convertPointFromScreen:NSMakePoint(NSMidX(rect),
                                                              NSMidY(rect))]);
-    if (![button isKindOfClass:NSButton.class])
+    if (![button isKindOfClass:NSButton.class] ||
+        ![(NSButton*)button isEnabled])
       return false;
     for (int i = 0; i < 8; ++i) {
+      Key(ui::VKEY_TAB);
       if (window_.firstResponder == button)
         return true;
-      Key(ui::VKEY_TAB);
     }
+    ADD_FAILURE() << "Tab missed native control, accepts first responder "
+                  << bool(button.acceptsFirstResponder) << ", key view "
+                  << bool(button.canBecomeKeyView) << ", responder "
+                  << base::SysNSStringToUTF8(
+                         NSStringFromClass(window_.firstResponder.class));
     return false;
   }
   bool already_focused = [initial isAccessibilityFocused];
