@@ -520,15 +520,15 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
 
   void Footer(bool media, bool file) {
     Start();
-    // Entering the chrome pane publishes the live player. Do that before
-    // projecting neighbors for this geometry-only test, then require both
-    // neighbors to survive Tab, activation and the ensuing layout.
-    if (keyboard_)
-      ASSERT_TRUE(Controls().TabTo(kNotes, nil));
-    std::array<uint8_t, 16> id{1};
-    WindowSetMediaGpuiMac(view_->gpui_handle(), media ? &id : nullptr,
-                          profile_key_, "Song", true, false, false, {}, false,
-                          false);
+    // A focus change republishes the media controller. Use a real session
+    // so a synthetic player cannot disappear when keyboard focus moves.
+    if (media && !media_) {
+      ASSERT_NO_FATAL_FAILURE(StartPlayback());
+    } else if (!media && media_) {
+      ASSERT_NO_FATAL_FAILURE(TestPage());
+      ASSERT_TRUE(
+          base::test::RunUntil([&] { return !Find(window_, @"Pause"); }));
+    }
     std::vector<GpuiDownloadRowInfo> rows;
     if (file)
       rows.push_back({.filename = "File.pdf",
@@ -544,6 +544,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
 
   void CheckNeighbors() {
     EXPECT_EQ(Find(window_, @"Go to Song") != nil, media_);
+    EXPECT_EQ(Find(window_, @"Pause") != nil, media_);
     EXPECT_EQ(Find(window_, @"File.pdf · Downloading · 50%") != nil, file_);
   }
   void Both() { Footer(true, true); }
@@ -876,10 +877,15 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     auto* profile = browser()->GetProfile();
     if (!extension_dir_) {
       extension_dir_ = std::make_unique<extensions::TestExtensionDir>();
-      extension_dir_->WriteManifest(R"({
+      // The PRE_ profile can retain the earlier extension's shortcut.
+      // Give the second install a different accelerator.
+      std::string manifest = R"({
         "name":"Vault","version":"1","manifest_version":3,"action":{},
         "commands":{"_execute_action":{"suggested_key":{"default":"Ctrl+Shift+9"}}}
-      })");
+      })";
+      if (keyboard_)
+        manifest[manifest.find('9')] = '8';
+      extension_dir_->WriteManifest(manifest);
       extension_ = extensions::ChromeTestExtensionLoader(profile).LoadExtension(
           extension_dir_->UnpackedPath());
       ASSERT_TRUE(extension_);
@@ -907,16 +913,18 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_TRUE(Requests::SurfacesOf(page).empty());
     EXPECT_EQ(host_->tab_strip_model()->count(), count + 1);
     ASSERT_NE(view_->EffectiveActiveWebContents(), page);
+    // The WebUI redirects configureCommands to its canonical path.
+    ASSERT_TRUE(content::WaitForLoadStop(view_->EffectiveActiveWebContents()));
     EXPECT_EQ(view_->EffectiveActiveWebContents()->GetVisibleURL(),
-              GURL(std::string(chrome::kChromeUIExtensionsURL) +
-                   chrome::kExtensionConfigureCommandsSubPage));
+              GURL(chrome::kChromeUIExtensionsURL).Resolve("shortcuts"));
     EXPECT_FALSE(Find(second_, @"Manage shortcuts"));
   }
 
   void StartPlayback() {
     ASSERT_NO_FATAL_FAILURE(TestPage());
     ASSERT_TRUE(content::ExecJs(view_->EffectiveActiveWebContents(), R"JS(
-      document.title = "Loop";
+      document.title = "Song";
+      navigator.mediaSession.metadata = new MediaMetadata({title: "Song"});
       window.video = document.body.appendChild(document.createElement("video"));
       video.src = "/media/bigbuck.webm";
       video.loop = true;
