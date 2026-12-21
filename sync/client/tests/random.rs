@@ -13,6 +13,7 @@ use common::{DAY, Dice, HOUR, Net, START, Server, Store};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tangent_sync::crypto::{Master, random};
+use tangent_sync::record::days;
 use tangent_sync::wire::{Blob, Bytes, Record};
 use tangent_sync::{Choice, Contents, Device, Engine, Error, Key, Progress, Session};
 
@@ -36,6 +37,22 @@ struct Mac {
 }
 
 impl Mac {
+    /// Observe each row independently. Asking the engine for a list would hide all
+    /// the readable rows and schedule a full read if even one row is damaged.
+    fn observe(&self, kind: &str) -> Vec<(i64, Option<Contents>)> {
+        let engine = self.engine.as_ref().unwrap();
+        let session = engine.session();
+        let sql = "SELECT time, id, sealed FROM items WHERE kind = ? AND profile = 'p' ORDER BY time, id";
+        let mut query = engine.db().prepare_cached(sql).unwrap();
+        let mut rows = query.query([kind]).unwrap();
+        let mut items = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            let record = Record { id: Bytes(row.get(1).unwrap()), days: days(kind), sealed: Blob(row.get(2).unwrap()) };
+            items.push((row.get(0).unwrap(), Contents::open(&record, &session.account.0, &session.master).ok()));
+        }
+        items
+    }
+
     fn engine(&mut self) -> &mut Engine {
         self.engine.as_mut().unwrap()
     }
@@ -53,14 +70,18 @@ struct Story {
     /// Who wrote which version of an item, and which version it replaced.
     edits: Vec<(usize, Key, (i64, Value), Option<(i64, Value)>)>,
     joined: Vec<(usize, Value)>,
-    /// Values from joining devices that became part of the account. A later edit may win against them afterwards.
+    /// Once compared with the account, a joined value is an ordinary edit that can lose to a later one.
     adopted: HashSet<String>,
 }
 
 impl Story {
-    fn adopt(&mut self, mac: &mut Mac) {
-        let Ok(items) = mac.engine().list("password", "p") else { return }; // one can't be read until the next sync
-        self.adopted.extend(items.iter().filter(|c| c.time != 0).map(|c| plain(c.value.as_ref().unwrap()).to_string()));
+    fn adopt(&mut self, mac: &Mac) {
+        // The row time marks pending joins (0) and copies (-1). The sealed value already has its edit time.
+        for (time, item) in mac.observe("password") {
+            if time > 0 && let Some(value) = item.and_then(|c| c.value) {
+                self.adopted.insert(plain(&value).to_string());
+            }
+        }
     }
 }
 
@@ -213,9 +234,12 @@ fn history(seed: u64) -> Result<(), String> {
 /// With SEED set, prints what each device holds before every event.
 fn show(mac: &mut Mac, net: &Net, roll: usize) {
     let (number, server) = (mac.number, net.0.borrow());
-    let hours = |t: i64| if t == 0 { "own".into() } else { ((t - START) / HOUR).to_string() };
-    let items: Vec<String> = (["password", "x-desktop", "tabs"].iter().flat_map(|k| mac.engine().list_with_deletions(k, "p").unwrap_or_default()))
-        .map(|c| format!("{}={}@{}", c.key.name, c.value.clone().unwrap_or_default(), hours(c.time)))
+    let hours = |t: i64| if t <= 0 { "own".into() } else { ((t - START) / HOUR).to_string() };
+    let items: Vec<String> = (["password", "x-desktop", "tabs"].iter().flat_map(|k| mac.observe(k)))
+        .map(|(time, item)| match item {
+            Some(c) => format!("{}={}@{}", c.key.name, c.value.unwrap_or_default(), hours(time)),
+            None => "unreadable".into(),
+        })
         .collect();
     let waiting = mac.engine().waiting().unwrap();
     println!("{}h roll {roll} mac {number}: {waiting} waiting, store {}.{}: {}", hours(server.now), server.store.key, server.store.last, items.join("  "));
@@ -482,6 +506,42 @@ fn check(macs: &mut [Mac], server: &Server, story: &Story) -> Result<(), String>
         }
     }
     Ok(())
+}
+
+/// A later edit replaces the joined password before a full read repairs the other login.
+#[test]
+fn a_joined_password_can_be_replaced_while_another_is_unreadable() {
+    history(163_297_977).unwrap();
+}
+
+#[test]
+fn observing_a_join_neither_counts_pending_values_nor_requests_repair() {
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let mut mac = Mac { number: 0, engine: None, skew: 0, phone: false, format: 1 };
+    mac.restart(session.clone());
+    mac.engine().edit(key(2), json!("other"), START).unwrap();
+    mac.engine().sync(&net, &|| START).unwrap();
+    let mine = json!({"password":"6"});
+    mac.engine().join(vec![(key(0), mine.clone(), 0)], START).unwrap();
+    let mut story = Story::default();
+    story.adopt(&mac);
+    assert!(!story.adopted.contains(&mine.to_string()));
+
+    let spoil = "UPDATE items SET sealed = zeroblob(length(sealed)) WHERE id = ?";
+    assert_eq!(mac.engine().db().execute(spoil, [key(2).id(&session.master).0]), Ok(1));
+    show(&mut mac, &net, 0);
+    assert!(!mac.engine().must_read_everything(START).unwrap());
+    assert_eq!(mac.engine().step(&net, &|| START), Ok(Progress::More));
+    let account = newest(&net.0.borrow().store, u64::MAX, &session);
+    assert_eq!(account[&key(0).id(&session.master)].value.as_ref(), Some(&mine));
+    assert_eq!(account[&key(2).id(&session.master)].value, Some(json!("other")));
+    story.adopt(&mac);
+    assert!(story.adopted.contains(&mine.to_string()));
+    assert!(!mac.engine().must_read_everything(START).unwrap());
+    assert_eq!(mac.engine().get(&key(2)), Err(Error::Unreadable));
+    assert!(mac.engine().must_read_everything(START).unwrap());
 }
 
 #[test]
