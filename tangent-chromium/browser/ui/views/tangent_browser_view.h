@@ -219,6 +219,7 @@ class TangentBrowserView : public BrowserView,
   uint64_t displayed_reload_starts_for_testing() const {
     return displayed_reload_starts_;
   }
+  bool displayed_loading_for_testing() const { return last_loading_; }
 
   void HandleSavedTabActivatedForTesting(workspace::SavedTarget target);
   // Production tab-context command entries for the favorite-context browser

@@ -583,7 +583,7 @@ void TangentTabsProjection::SyncSavedTabs() {
             }
             info.peek_is_loading =
                 peek->phase == workspace::PeekPhase::kOpening ||
-                (peek_contents && peek_contents->IsLoading());
+                (peek_contents && peek_contents->ShouldShowLoadingUI());
             if (peek_contents) {
               content::NavigationEntry* entry =
                   peek_contents->GetController().GetLastCommittedEntry();
@@ -661,7 +661,7 @@ void TangentTabsProjection::SyncPeeks() {
     if (info.title.empty()) {
       info.title = info.url;
     }
-    info.is_loading = contents->IsLoading();
+    info.is_loading = contents->ShouldShowLoadingUI();
     info.is_audible = contents->IsCurrentlyAudible();
     info.is_muted = contents->IsAudioMuted();
     // The Peek's OWN history, so its bar is the frame's real URL bar rather

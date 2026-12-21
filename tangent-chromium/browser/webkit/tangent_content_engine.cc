@@ -144,7 +144,7 @@ gfx::NativeView TangentContentEngine::PresentedNativeView(
 // static
 bool TangentContentEngine::IsLoading(content::WebContents* contents) {
   if (!IsCarrier(contents)) {
-    return contents && contents->IsLoading();
+    return contents && contents->ShouldShowLoadingUI();
   }
   const Surface::PageFacts* facts = FactsOf(contents);
   return facts && facts->loading;

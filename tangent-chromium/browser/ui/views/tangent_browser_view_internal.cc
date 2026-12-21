@@ -825,19 +825,32 @@ void TangentBrowserView::DisplayedLoadingObserver::DidGetUserInteraction(
 // callback holding the fact.
 void TangentBrowserView::DisplayedLoadingObserver::DidStartNavigation(
     content::NavigationHandle* navigation_handle) {
-  if (!navigation_handle->IsInPrimaryMainFrame() ||
-      navigation_handle->GetReloadType() == content::ReloadType::NONE) {
+  if (!navigation_handle->IsInPrimaryMainFrame()) {
     return;
   }
-  view_->OnDisplayedLoadingChanged(/*loading=*/true, /*is_reload=*/true);
+  if (navigation_handle->GetReloadType() != content::ReloadType::NONE) {
+    view_->OnDisplayedLoadingChanged(/*loading=*/true, /*is_reload=*/true);
+    return;
+  }
+  if (!navigation_handle->IsSameDocument()) {
+    const bool loading = TangentContentEngine::IsLoading(web_contents());
+    if (loading != view_->last_loading_) {
+      view_->OnDisplayedLoadingChanged(loading, /*is_reload=*/false);
+    }
+  }
 }
 
 void TangentBrowserView::DisplayedLoadingObserver::DidStartLoading() {
-  view_->OnDisplayedLoadingChanged(/*loading=*/true, /*is_reload=*/false);
+  const bool loading = TangentContentEngine::IsLoading(web_contents());
+  if (loading != view_->last_loading_) {
+    view_->OnDisplayedLoadingChanged(loading, /*is_reload=*/false);
+  }
 }
 
 void TangentBrowserView::DisplayedLoadingObserver::DidStopLoading() {
-  view_->OnDisplayedLoadingChanged(false, false);
+  if (view_->last_loading_) {
+    view_->OnDisplayedLoadingChanged(false, false);
+  }
 }
 
 // content reports every tab-fullscreen edge here, on entry and again when an

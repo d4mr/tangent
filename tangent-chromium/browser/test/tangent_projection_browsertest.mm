@@ -2,6 +2,7 @@
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
 #include "tangent/browser/test/workspace_presentation_test.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
 
 namespace tangent::presentation_test {
 
@@ -190,6 +191,75 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   view_->OnGpuiEvent(TypedEvent("nav_stop"));
   ASSERT_TRUE(base::test::RunUntil([&] { return !displayed->IsLoading(); }))
       << "the stop X must stop the load";
+  ExpectSystemInvariants();
+}
+
+// Subframe navigations set WebContents::IsLoading() without setting
+// ShouldShowLoadingUI(). Tangent's chrome loading indicator must follow
+// ShouldShowLoadingUI() like Chromium's own tab strip so iframe-heavy pages
+// do not spin the 120 Hz loading animation continuously.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SubframeNavigationDoesNotTriggerLoadingUi) {
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url == "/hung") {
+          return std::make_unique<net::test_server::HungResponse>();
+        }
+        auto response =
+            std::make_unique<net::test_server::BasicHttpResponse>();
+        response->set_content_type("text/html");
+        response->set_content("<!doctype html><html><body>host</body></html>");
+        return response;
+      }));
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* space_host = AddBoundSpace(space_id);
+  ASSERT_NE(space_host, nullptr);
+  SelectSpace(space_id);
+  const std::string tab_id = AddTab(space_host, /*foreground=*/true);
+  SelectTab(tab_id);
+  base::RunLoop().RunUntilIdle();
+
+  content::WebContents* displayed =
+      TangentWorkspaceService::GetInstance()->DisplayedContents(
+          view_->viewport_id());
+  ASSERT_NE(displayed, nullptr);
+  ASSERT_TRUE(content::NavigateToURL(
+      displayed, embedded_test_server()->GetURL("/host")));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !displayed->IsLoading() && !view_->displayed_loading_for_testing();
+  }));
+
+  // Trigger a hung subframe load: IsLoading() turns true while
+  // ShouldShowLoadingUI() stays false.
+  const GURL hung_url = embedded_test_server()->GetURL("/hung");
+  ASSERT_TRUE(content::ExecJs(
+      displayed,
+      "const f = document.createElement('iframe'); f.src = '" +
+          hung_url.spec() + "'; document.body.appendChild(f);"));
+  ASSERT_TRUE(base::test::RunUntil([&] { return displayed->IsLoading(); }));
+  EXPECT_FALSE(displayed->ShouldShowLoadingUI());
+  EXPECT_FALSE(TangentContentEngine::IsLoading(displayed));
+  EXPECT_FALSE(view_->displayed_loading_for_testing())
+      << "subframe loads must not turn on the chrome loading indicator";
+
+  // A primary main-frame navigation while the subframe is still loading must
+  // still turn the chrome loading indicator on, and stopping it turns it off.
+  displayed->GetController().LoadURL(hung_url, content::Referrer(),
+                                     ui::PAGE_TRANSITION_TYPED, std::string());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return displayed->ShouldShowLoadingUI() &&
+           view_->displayed_loading_for_testing();
+  }));
+  EXPECT_TRUE(TangentContentEngine::IsLoading(displayed));
+
+  view_->OnGpuiEvent(TypedEvent("nav_stop"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !displayed->IsLoading() && !view_->displayed_loading_for_testing();
+  }));
   ExpectSystemInvariants();
 }
 

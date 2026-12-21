@@ -43,10 +43,9 @@ void TangentBrowserView::SyncDisplayedLoadingToGpui() {
     displayed = nullptr;
   }
   SyncDisplayedFullscreenToGpui();
-  if (displayed_loading_observer_->web_contents() == displayed) {
-    return;
+  if (displayed_loading_observer_->web_contents() != displayed) {
+    displayed_loading_observer_->ObserveDisplayedContents(displayed);
   }
-  displayed_loading_observer_->ObserveDisplayedContents(displayed);
   const bool loading = TangentContentEngine::IsLoading(displayed);
   if (loading != last_loading_) {
     OnDisplayedLoadingChanged(loading, false);
