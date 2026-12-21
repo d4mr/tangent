@@ -310,6 +310,7 @@ pub(super) fn status(cx: &mut Cx, host: &Rc<Host>) -> Option<El> {
             .padding_xy(10.0, 0.0).gap(9.0).align(Align::Center)
             .radius(11.0).squircle().fill(g.tile)
             .role(Role::Button).label(format!("{} · {detail}", dl.filename))
+            .focusable()
             .cursor(Cursor::Pointer)
             .hover(move |s| s.fill(g.tile_hover)).pressed(move |s| s.fill(g.tile_press))
             .on_press(move |_| host.request(RootRequest::OpenLibrary(LibrarySection::Downloads)))
