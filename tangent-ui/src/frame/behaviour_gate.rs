@@ -4104,6 +4104,35 @@ fn landing_rows_take_a_press_and_leave_on_escape() {
     assert_eq!(driver.rect_of_key(secant_landing::GLASS), Some(rest));
 }
 
+/// About opened from Landing's field, by a press or by Enter, holds the
+/// keyboard: the first Escape closes it.
+#[test]
+fn escape_closes_about_opened_from_landing() {
+    for by_press in [true, false] {
+        let mut driver = SecantDriver::mount_product(page_seed);
+        driver.host(|state| state.empty_state = true);
+        driver.command(Command::NewTab);
+        for key in ["a", "b", "o", "u", "t"] {
+            driver.key(&Keystroke::parse(key));
+        }
+        take_events();
+        if by_press {
+            let row = aim(&mut driver, &At::Named(Role::ListItem, "About Tangent")).expect("the row");
+            driver.mouse(0, row.0, row.1, 0, 0, 1);
+            driver.mouse(1, row.0, row.1, 0, 0, 1);
+        } else {
+            driver.key(&Keystroke::parse("enter"));
+        }
+        driver.settle();
+        assert!(driver.state.borrow().about_open, "by_press={by_press}");
+        let claims: Vec<bool> = events_of("keyboard_claim_changed").iter().map(|event| event["claimed"].as_bool().unwrap()).collect();
+        assert_ne!(claims.last(), Some(&false), "About lets the keyboard go, by_press={by_press}: {claims:?}");
+        driver.key(&Keystroke::parse("escape"));
+        assert!(!driver.state.borrow().about_open, "by_press={by_press}");
+        assert_eq!(events_of("keyboard_claim_changed").last().map(|event| event["claimed"].clone()), Some(false.into()));
+    }
+}
+
 /// The line under Landing's field runs its commands: a press on History
 /// opens the History panel.
 #[test]

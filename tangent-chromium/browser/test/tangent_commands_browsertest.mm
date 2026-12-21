@@ -5,6 +5,8 @@
 
 #include "chrome/browser/ui/view_ids.h"
 #include "tangent/browser/test/chrome_control_test.h"
+#include "base/strings/strcat.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/gfx/range/range.h"
@@ -1576,8 +1578,19 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   // The field lets the keyboard go before the sheet takes it, a frame later.
   Frames(500);
   controls.Save(@"empty-about-open");
+  const auto keyboard = [&] {
+    auto* focused = view_->GetFocusManager()->GetFocusedView();
+    return base::StrCat(
+        {"focused ", focused ? focused->GetClassName() : "nothing", ", first responder ",
+         base::SysNSStringToUTF8(NSStringFromClass(window.firstResponder.class)),
+         ", Stop ",
+         chrome::IsCommandEnabled(view_->browser(), IDC_STOP) ? "on" : "off"});
+  };
+  const std::string before = keyboard();
   controls.Key(ui::VKEY_ESCAPE);
-  EXPECT_TRUE(gone(@"Close About Tangent"));
+  Frames(400);
+  EXPECT_FALSE(Find(window, @"Close About Tangent"))
+      << "before " << before << "; after " << keyboard();
   window.level = level;
 }
 
