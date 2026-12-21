@@ -1077,16 +1077,28 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
 
   // Prime accessibility trees on both windows and let initial animations settle.
   ASSERT_TRUE(base::test::RunUntil([&] {
-    return Find(window1, @"Reload") != nil &&
-           Find(window1, @"Address") != nil &&
+    id nav1 = Find(window1, @"Navigation");
+    id nav2 = Find(window2, @"Navigation");
+    return nav1 != nil && nav2 != nil &&
+           Find(nav1, @"Reload") != nil &&
+           Find(nav1, @"Address") != nil &&
            Find(window1, @"Alpha Tab") != nil &&
-           Find(window2, @"Reload") != nil;
+           Find(nav2, @"Reload") != nil;
   }));
   Frames(500);
 
-  ChromeControl controls(view_, nil);
-  const NSRect reload_rect = [Find(window1, @"Reload") accessibilityFrame];
-  const NSRect address_rect = [Find(window1, @"Address") accessibilityFrame];
+  const auto find_nav1 = [&](NSString* label) -> id {
+    id nav = Find(window1, @"Navigation");
+    return nav ? Find(nav, label) : nil;
+  };
+  const auto find_nav2 = [&](NSString* label) -> id {
+    id nav = Find(window2, @"Navigation");
+    return nav ? Find(nav, label) : nil;
+  };
+
+  ChromeControl controls(view_, nil, @"Navigation");
+  const NSRect reload_rect = [find_nav1(@"Reload") accessibilityFrame];
+  const NSRect address_rect = [find_nav1(@"Address") accessibilityFrame];
   const NSRect tab_row_rect = [Find(window1, @"Alpha Tab") accessibilityFrame];
   ASSERT_FALSE(NSIsEmptyRect(reload_rect));
   ASSERT_FALSE(NSIsEmptyRect(address_rect));
@@ -1100,12 +1112,12 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
   const auto expect_window2_unaffected = [&] {
     EXPECT_FALSE(view2->displayed_loading_for_testing());
     EXPECT_FALSE(page2->IsLoading());
-    EXPECT_TRUE(Find(window2, @"Reload") != nil);
-    EXPECT_FALSE(Find(window2, @"Stop") != nil);
+    EXPECT_TRUE(find_nav2(@"Reload") != nil);
+    EXPECT_FALSE(find_nav2(@"Stop") != nil);
   };
   const auto toolbar_target = [&](NSString* label, bool ends_on_down,
                                   bool navigates) {
-    id el = Find(window1, label);
+    id el = find_nav1(label);
     NSRect rect = el ? [el accessibilityFrame] : reload_rect;
     control_test::Target target;
     target.label = label;
@@ -1133,8 +1145,8 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
   Frames(250);
   NSBitmapImageRep* idle_shot = controls.Save(nil);
   ASSERT_TRUE(idle_shot);
-  EXPECT_TRUE(Find(window1, @"Reload") != nil);
-  EXPECT_FALSE(Find(window1, @"Stop") != nil);
+  EXPECT_TRUE(find_nav1(@"Reload") != nil);
+  EXPECT_FALSE(find_nav1(@"Stop") != nil);
   expect_window2_unaffected();
 
   {
@@ -1147,7 +1159,7 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
              view_->displayed_reload_starts_for_testing() > before_reloads &&
              !page1->IsLoading() && !view_->displayed_loading_for_testing();
     }));
-    EXPECT_TRUE(Find(window1, @"Reload") != nil);
+    EXPECT_TRUE(find_nav1(@"Reload") != nil);
     expect_window2_unaffected();
   }
   {
@@ -1157,7 +1169,7 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
     controls.Key(ui::VKEY_ESCAPE);
     EXPECT_EQ(idle_requests->load(), before_reqs);
     EXPECT_FALSE(page1->IsLoading());
-    EXPECT_TRUE(Find(window1, @"Reload") != nil);
+    EXPECT_TRUE(find_nav1(@"Reload") != nil);
     // Cmd+R on an idle page reloads it.
     const uint64_t before_reloads = view_->displayed_reload_starts_for_testing();
     SendCmdR(window1);
@@ -1177,9 +1189,9 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
   ASSERT_TRUE(base::test::RunUntil([&] {
     return page1->IsLoading() && page1->ShouldShowLoadingUI() &&
            view_->displayed_loading_for_testing() &&
-           Find(window1, @"Stop") != nil;
+           find_nav1(@"Stop") != nil;
   }));
-  EXPECT_FALSE(Find(window1, @"Reload") != nil);
+  EXPECT_FALSE(find_nav1(@"Reload") != nil);
   expect_window2_unaffected();
 
   // Confirm the tab-row spinner and top loading gutter visually differ from
@@ -1197,7 +1209,7 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
   ASSERT_NO_FATAL_FAILURE(controls.Click(toolbar_target(@"Stop", true, false)));
   ASSERT_TRUE(base::test::RunUntil([&] {
     return !page1->IsLoading() && !view_->displayed_loading_for_testing() &&
-           Find(window1, @"Reload") != nil && Find(window1, @"Stop") == nil;
+           find_nav1(@"Reload") != nil && find_nav1(@"Stop") == nil;
   }));
   expect_window2_unaffected();
 
@@ -1205,13 +1217,13 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
   page1->GetController().LoadURL(hung_url, content::Referrer(),
                                  ui::PAGE_TRANSITION_TYPED, std::string());
   ASSERT_TRUE(base::test::RunUntil([&] {
-    return page1->ShouldShowLoadingUI() && Find(window1, @"Stop") != nil;
+    return page1->ShouldShowLoadingUI() && find_nav1(@"Stop") != nil;
   }));
   ensure_page_focus();
   controls.Key(ui::VKEY_ESCAPE);
   ASSERT_TRUE(base::test::RunUntil([&] {
     return !page1->IsLoading() && !view_->displayed_loading_for_testing() &&
-           Find(window1, @"Reload") != nil;
+           find_nav1(@"Reload") != nil;
   }));
   expect_window2_unaffected();
 
@@ -1219,7 +1231,7 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
   page1->GetController().LoadURL(hung_url, content::Referrer(),
                                  ui::PAGE_TRANSITION_TYPED, std::string());
   ASSERT_TRUE(base::test::RunUntil([&] {
-    return page1->ShouldShowLoadingUI() && Find(window1, @"Stop") != nil;
+    return page1->ShouldShowLoadingUI() && find_nav1(@"Stop") != nil;
   }));
   {
     const int before_reqs = idle_requests->load();
@@ -1230,14 +1242,14 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
              view_->displayed_reload_starts_for_testing() > before_reloads &&
              !page1->IsLoading() && !view_->displayed_loading_for_testing();
     }));
-    EXPECT_TRUE(Find(window1, @"Reload") != nil);
+    EXPECT_TRUE(find_nav1(@"Reload") != nil);
     expect_window2_unaffected();
   }
 
   // --- State 3: Main frame loaded while a sub-frame is hung ---
   // Shows Reload (never Stop), tab row spinner & loading gutter stay idle and
-  // stationary; pointer press, Tab+Return, and Cmd+R reload; Escape stops the
-  // hung subframe.
+  // stationary; pointer press, Tab+Return, and Cmd+R reload; Escape matches
+  // Chromium's ShouldShowLoadingUI-gated IDC_STOP (disabled -> no-op).
   controls.Move(neutral_point);
   Frames(450);
   idle_shot = controls.Save(nil);
@@ -1253,8 +1265,8 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
     EXPECT_FALSE(page1->ShouldShowLoadingUI());
     EXPECT_FALSE(TangentContentEngine::IsLoading(page1));
     EXPECT_FALSE(view_->displayed_loading_for_testing());
-    EXPECT_TRUE(Find(window1, @"Reload") != nil);
-    EXPECT_FALSE(Find(window1, @"Stop") != nil);
+    EXPECT_TRUE(find_nav1(@"Reload") != nil);
+    EXPECT_FALSE(find_nav1(@"Stop") != nil);
     expect_window2_unaffected();
   };
 
@@ -1285,7 +1297,7 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
              view_->displayed_reload_starts_for_testing() > before_reloads &&
              !page1->IsLoading() && !view_->displayed_loading_for_testing();
     }));
-    EXPECT_TRUE(Find(window1, @"Reload") != nil);
+    EXPECT_TRUE(find_nav1(@"Reload") != nil);
     expect_window2_unaffected();
   }
 
@@ -1304,8 +1316,21 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
     expect_window2_unaffected();
   }
 
-  // Keyboard Cmd+R in subframe state reloads the page.
+  // Keyboard Escape in subframe state: IDC_STOP follows ShouldShowLoadingUI()
+  // (false), so Escape leaves the loaded page and Reload button undisturbed.
   ASSERT_NO_FATAL_FAILURE(insert_hung_subframe());
+  EXPECT_FALSE(chrome::IsCommandEnabled(browser(), IDC_STOP));
+  ensure_page_focus();
+  controls.Key(ui::VKEY_ESCAPE);
+  Frames(100);
+  EXPECT_TRUE(page1->IsLoading());
+  EXPECT_FALSE(page1->ShouldShowLoadingUI());
+  EXPECT_TRUE(find_nav1(@"Reload") != nil);
+  EXPECT_FALSE(find_nav1(@"Stop") != nil);
+  expect_window2_unaffected();
+
+  // Keyboard Cmd+R in subframe state reloads the page and clears the hung
+  // subframe.
   {
     const int before_reqs = idle_requests->load();
     const uint64_t before_reloads = view_->displayed_reload_starts_for_testing();
@@ -1318,22 +1343,13 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
     expect_window2_unaffected();
   }
 
-  // Keyboard Escape in subframe state stops the hung subframe load.
-  ASSERT_NO_FATAL_FAILURE(insert_hung_subframe());
-  ensure_page_focus();
-  controls.Key(ui::VKEY_ESCAPE);
-  ASSERT_TRUE(base::test::RunUntil([&] { return !page1->IsLoading(); }));
-  EXPECT_TRUE(Find(window1, @"Reload") != nil);
-  EXPECT_FALSE(Find(window1, @"Stop") != nil);
-  expect_window2_unaffected();
-
   // --- State 4: Reload in flight ---
   // Commit /reload-hung (request #1), then subsequent reloads hang until Stop
   // or Escape cancels them.
   ASSERT_TRUE(content::NavigateToURL(page1, reload_hung_url));
   ASSERT_TRUE(base::test::RunUntil([&] {
     return !page1->IsLoading() && !view_->displayed_loading_for_testing() &&
-           Find(window1, @"Reload") != nil;
+           find_nav1(@"Reload") != nil;
   }));
   controls.Move(neutral_point);
   Frames(450);
@@ -1347,7 +1363,7 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
     ASSERT_TRUE(base::test::RunUntil([&] {
       return view_->displayed_reload_starts_for_testing() > before_reloads &&
              page1->IsLoading() && page1->ShouldShowLoadingUI() &&
-             Find(window1, @"Stop") != nil;
+             find_nav1(@"Stop") != nil;
     }));
     expect_window2_unaffected();
 
@@ -1356,7 +1372,7 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
         controls.Click(toolbar_target(@"Stop", true, false)));
     ASSERT_TRUE(base::test::RunUntil([&] {
       return !page1->IsLoading() && !view_->displayed_loading_for_testing() &&
-             Find(window1, @"Reload") != nil && Find(window1, @"Stop") == nil;
+             find_nav1(@"Reload") != nil && find_nav1(@"Stop") == nil;
     }));
     expect_window2_unaffected();
   }
@@ -1368,7 +1384,7 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
     SendCmdR(window1);
     ASSERT_TRUE(base::test::RunUntil([&] {
       return view_->displayed_reload_starts_for_testing() > r0 &&
-             page1->ShouldShowLoadingUI() && Find(window1, @"Stop") != nil;
+             page1->ShouldShowLoadingUI() && find_nav1(@"Stop") != nil;
     }));
     expect_window2_unaffected();
 
@@ -1384,7 +1400,7 @@ IN_PROC_BROWSER_TEST_P(TangentStopReloadControlTest,
     controls.Key(ui::VKEY_ESCAPE);
     ASSERT_TRUE(base::test::RunUntil([&] {
       return !page1->IsLoading() && !view_->displayed_loading_for_testing() &&
-             Find(window1, @"Reload") != nil && Find(window1, @"Stop") == nil;
+             find_nav1(@"Reload") != nil && find_nav1(@"Stop") == nil;
     }));
     expect_window2_unaffected();
   }
