@@ -379,5 +379,107 @@ IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest,
   }));
 }
 
+// Verifies that the native Blink selector-token fast paths and isolated-world
+// iframe-insertion observer produce identical cosmetic filtering and blocked
+// iframe collapsing without exposing any web-visible globals.
+IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest,
+                       CosmeticSurveyAndIframeCollapsingEquivalence) {
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response =
+            std::make_unique<net::test_server::BasicHttpResponse>();
+        response->set_content_type("text/html");
+        if (request.relative_url == "/ads/300.html") {
+          response->set_content("<!doctype html><html><body>ad</body></html>");
+          return response;
+        }
+        response->set_content(
+            "<!doctype html><html><body>"
+            "<div id='control' class='regular-card'>ok</div>"
+            "<div id='mut-id' class='regular-card'>mut-id</div>"
+            "<div id='mut-cls' class='regular-card'>mut-cls</div>"
+            "</body></html>");
+        return response;
+      }));
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  Profile* profile = browser()->GetProfile();
+  UBlockBridge* bridge = UBlockBridge::GetForProfile(profile);
+  ASSERT_NE(bridge, nullptr);
+  bridge->Refresh();
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return bridge->snapshot().ready &&
+           !bridge->snapshot().filter_lists.empty();
+  }));
+
+  content::WebContents* contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_NE(contents, nullptr);
+  ASSERT_TRUE(content::NavigateToURL(
+      contents, embedded_test_server()->GetURL("/page")));
+
+  // Main world must never observe either isolated-world binding.
+  EXPECT_EQ("undefined",
+            content::EvalJs(contents,
+                            "typeof window.__tangentObserveSelectorTokens"));
+  EXPECT_EQ("undefined",
+            content::EvalJs(contents,
+                            "typeof window.__tangentObserveInsertedIframes"));
+
+  // Churn 500 repeated-class non-ad elements, then insert ad elements matching
+  // EasyList generic cosmetic filters (###AD_300, ##.ADBox, ###AD_160,
+  // ##.ADBAR) and blocked iframes matching EasyList /ads/300.$subdocument
+  // (both direct appendChild and nested inside innerHTML).
+  const GURL blocked_iframe_url =
+      embedded_test_server()->GetURL("/ads/300.html");
+  ASSERT_TRUE(content::ExecJs(
+      contents,
+      "const frag = document.createDocumentFragment();"
+      "for (let i = 0; i < 500; ++i) {"
+      "  const li = document.createElement('li');"
+      "  li.className = 'todo-item toggle';"
+      "  li.textContent = 'row ' + i;"
+      "  frag.appendChild(li);"
+      "}"
+      "document.body.appendChild(frag);"
+      "const byId = document.createElement('div');"
+      "byId.id = 'AD_300';"
+      "document.body.appendChild(byId);"
+      "const byClass = document.createElement('div');"
+      "byClass.className = 'ADBox';"
+      "document.body.appendChild(byClass);"
+      "document.getElementById('mut-id').setAttribute('id', 'AD_160');"
+      "document.getElementById('mut-cls').setAttribute('class', 'ADBAR');"
+      "const directFrame = document.createElement('iframe');"
+      "directFrame.id = 'direct-ad-frame';"
+      "directFrame.src = '" + blocked_iframe_url.spec() + "';"
+      "document.body.appendChild(directFrame);"
+      "const wrap = document.createElement('div');"
+      "wrap.innerHTML = '<div><iframe id=\"nested-ad-frame\" src=\"" +
+          blocked_iframe_url.spec() + "\"></iframe></div>';"
+      "document.body.appendChild(wrap);"));
+
+  // Every ad element and blocked iframe must become display:none while the
+  // non-ad control stays visible.
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return content::EvalJs(
+               contents,
+               "getComputedStyle(document.getElementById('AD_300')).display === 'none' && "
+               "getComputedStyle(document.querySelector('.ADBox')).display === 'none' && "
+               "getComputedStyle(document.getElementById('AD_160')).display === 'none' && "
+               "getComputedStyle(document.querySelector('.ADBAR')).display === 'none' && "
+               "getComputedStyle(document.getElementById('direct-ad-frame')).display === 'none' && "
+               "getComputedStyle(document.getElementById('nested-ad-frame')).display === 'none'")
+        .ExtractBool();
+  }));
+  EXPECT_NE(
+      "none",
+      content::EvalJs(
+          contents,
+          "getComputedStyle(document.getElementById('control')).display")
+          .ExtractString());
+}
+
 }  // namespace
 }  // namespace tangent

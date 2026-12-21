@@ -6,8 +6,8 @@ Upstream copyright: Copyright (C) 2014-present Raymond Hill and contributors
 Upstream license: GNU General Public License v3.0 or later (see LICENSE.txt)
 Upstream source: https://github.com/gorhill/uBlock (tag 1.77.4)
 
-Modified by: Tangent contributors
-Modification date: 2026-12-16
+Modified by: The Tangent Authors
+Modification dates: 2026-12-16 and 2026-12-21
 
 Summary of modifications applied during Tangent Browser packaging:
 1. manifest.json
@@ -29,6 +29,12 @@ Summary of modifications applied during Tangent Browser packaging:
    - Wired vAPI.domSurveyor to prefer Tangent's isolated-world
      window.__tangentObserveSelectorTokens native selector-token observer when
      available, with automatic fallback to MutationObserver.
+   - Wired vAPI.domCollapser to prefer Tangent's isolated-world
+     window.__tangentObserveInsertedIframes native iframe-insertion observer
+     when available, and started vAPI.domWatcher's MutationObserver lazily
+     only when a listener registers onDOMChanged (such as procedural cosmetic
+     filters or the cosmetic logger), with automatic fallback to
+     MutationObserver.
 
 Corresponding Source (GPLv3 §6):
 This modified uBlock Origin component is licensed under GPL-3.0-or-later.
