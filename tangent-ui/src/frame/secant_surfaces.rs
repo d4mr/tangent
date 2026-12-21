@@ -580,15 +580,20 @@ fn chromium_buttons(cx: &Cx, wire: &Wire, id: SurfaceId, buttons: &[SurfaceButto
 }
 
 fn link(wire: &Wire, id: SurfaceId, action: SurfaceAction, choices: Vec<u64>, words: &str) -> El {
-    // Named by its own words.
-    text(words.to_string())
-        .font_size(12.5)
-        .line_height(1.35)
-        .ink(Ink::Accent)
-        .wrap()
+    // Keep the hit, focus and underline bounds on the words, even when
+    // the surrounding column stretches to the full card width.
+    let button = row()
         .role(Role::Link)
+        .label(words)
+        .focusable()
         .native_cursor(Cursor::Pointer)
-        .on_press_down(answer(wire, id, action, choices))
+        .group("surface-link")
+        .pressed(|s| s.opacity(0.62))
+        .child(text(words.to_string()).font_size(12.5).line_height(1.35).ink(Ink::Accent).wrap())
+        .child(el().left(0.).right(0.).bottom(0.).height(1.).fill(Ink::Accent)
+            .opacity(0.).group_hover("surface-link", |s| s.opacity(1.))
+            .decorative().pass_through());
+    row().child(press_down(button, answer(wire, id, action, choices)))
 }
 
 // --- The cards ----------------------------------------------------------------
