@@ -119,6 +119,9 @@ class Stream {
   void Stop();
 
   void Wait(Result expected = Result::kDelivered);
+  // Until the connection fails. It may report deliveries first, or none: a
+  // change notice that comes meanwhile makes it fetch again without a report.
+  void WaitForFailure();
 
   raw_ptr<Observed> trace = nullptr;
   raw_ptr<syncer::DataTypeController> controller = nullptr;

@@ -171,6 +171,20 @@ void Stream::Wait(Result expected) {
   tasks_->RunUntilIdle();
 }
 
+void Stream::WaitForFailure() {
+  while (results_.empty() || results_.front() == Result::kDelivered) {
+    if (!results_.empty()) {
+      results_.pop_front();
+      continue;
+    }
+    base::RunLoop loop;
+    waiting_ = loop.QuitClosure();
+    loop.Run();
+    ASSERT_FALSE(results_.empty());
+  }
+  Wait(Result::kFailed);
+}
+
 WebDataTest::WebDataTest() = default;
 WebDataTest::~WebDataTest() = default;
 

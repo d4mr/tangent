@@ -617,8 +617,7 @@ TEST_P(RecordedPayment, MarkerFailureRollsBackRemoteEdit) {
       }));
   tasks.RunUntilIdle();
   std::move(stream.trace->paused).Run();
-  stream.Wait(Result::kDelivered);
-  stream.Wait(Result::kFailed);
+  stream.WaitForFailure();
   Restart();
   Check(*store);
   EXPECT_EQ(Marker(), marker);
