@@ -15,6 +15,7 @@
 #include "base/run_loop.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -435,7 +436,15 @@ void ChromeControl::Click(Target target) {
   // under the previous pointer location has just been removed. Keep the
   // total dwell unchanged for disclosures.
   Move(NSMakePoint(screen.x - NSWidth(target.paint) / 4, screen.y), 32);
-  Move(screen, target.hover_ms - 32);
+  Move(screen, 0);
+  if (welcome_) {
+    // The browser window is still behind setup, and Views tells it that the
+    // pointer left whenever it likes. That is not setup's pointer.
+    ui::MouseEvent exited(ui::EventType::kMouseExited, gfx::Point(),
+                          gfx::Point(), base::TimeTicks::Now(), 0, 0);
+    view_->OnMouseEvent(&exited);
+  }
+  Frames(target.hover_ms - 32);
   EXPECT_TRUE([NSCursor.currentCursor isEqual:target.cursor])
       << base::SysNSStringToUTF8(NSCursor.currentCursor.description) << " hit "
       << base::SysNSStringToUTF8(NSStringFromClass(hit.class))
