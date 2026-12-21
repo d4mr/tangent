@@ -338,7 +338,17 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
       Controls().Key(ui::VKEY_ESCAPE);
       Frames();
     } else {
-      ASSERT_NO_FATAL_FAILURE(Press({kDismiss, @"close", Feedback::kCircle}));
+      control_test::Target close{kDismiss, @"close", Feedback::kCircle};
+      if (notice_.percent < 0 &&
+          (notice_.phase == "downloading" || notice_.phase == "preparing")) {
+        NSString* label =
+            notice_.phase == "preparing" ? @"Preparing…" : @"Downloading";
+        NSRect track = [Find(window_, label) accessibilityFrame];
+        ASSERT_FALSE(NSIsEmptyRect(track));
+        ASSERT_LE(NSHeight(track), 6);
+        close.moving_sibling = track;
+      }
+      ASSERT_NO_FATAL_FAILURE(Press(close));
     }
     ASSERT_TRUE(Controls().Save(@"closed"));
     NoCard();

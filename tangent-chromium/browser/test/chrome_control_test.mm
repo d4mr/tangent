@@ -92,6 +92,8 @@ void CheckPaint(NSBitmapImageRep* before,
         continue;
       }
       if (!inside) {
+        if (NSPointInRect(p, target.moving_sibling))
+          continue;
         outside += target.feedback == Feedback::kCircle
                        ? std::hypot(p.x - NSMidX(paint), p.y - NSMidY(paint)) >
                              NSWidth(paint) / 2 + 1.

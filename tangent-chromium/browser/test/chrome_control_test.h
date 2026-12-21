@@ -28,6 +28,9 @@ struct Target {
   NSRect guard = NSZeroRect;
   NSCursor* cursor = NSCursor.arrowCursor;
   int hover_ms = 200;
+  // An independently animating sibling may abut the target. Exclude
+  // only its measured frame, and only outside the expected paint.
+  NSRect moving_sibling = NSZeroRect;
 };
 
 class ChromeControl {
