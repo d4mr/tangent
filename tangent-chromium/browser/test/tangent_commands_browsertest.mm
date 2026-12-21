@@ -4,12 +4,92 @@
 #include "tangent/browser/test/workspace_presentation_test.h"
 
 #include "chrome/browser/ui/view_ids.h"
+#include "tangent/browser/test/chrome_control_test.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/gfx/range/range.h"
 #include "ui/views/focus/focus_manager.h"
 
 namespace tangent::presentation_test {
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, ChromeCursors) {
+  using control_test::Find;
+  using control_test::Frames;
+  const auto space = base::Uuid::GenerateRandomV4();
+  const auto id_string = space.AsLowercaseString();
+  auto* host = AddBoundSpace(id_string);
+  ASSERT_TRUE(host);
+  const auto tab =
+      AddTab(host, true, GURL("data:text/html,<title>Start</title>"));
+  SelectSpace(id_string);
+  SelectTab(tab);
+  auto* page = view_->EffectiveActiveWebContents();
+  ASSERT_TRUE(page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  // Leave Back enabled so its cursor is a test of an actionable button.
+  ASSERT_TRUE(content::NavigateToURL(
+      page, GURL("data:text/html,<title>Cursor page</title>")));
+  ASSERT_TRUE(page->GetController().CanGoBack());
+  auto* bridge = TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_TRUE(bridge && bridge->ready());
+  auto row = bridge->AddRow(space, "Test", GURL("https://favorite.test/"),
+                            u"Cursor favorite", std::nullopt,
+                            base::Uuid::GenerateRandomV4());
+  ASSERT_TRUE(row);
+  ASSERT_TRUE(bridge->SetFavorite(space, "Test", *row, true));
+  NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  [window orderFront:nil];
+  control_test::ChromeControl controls(
+      view_, NSProcessInfo.processInfo.environment[@"TANGENT_CURSOR_CAPTURE"]);
+  // Prime the lazy accessibility adapter, then let it publish the layout.
+  Find(window, @"Address");
+  Frames(600);
+  auto check = [&](NSString* label, NSCursor* expected, id root = nil) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(label));
+    id item = Find(root ?: window, label);
+    ASSERT_TRUE(item);
+    NSRect bounds = [item accessibilityFrame];
+    ASSERT_FALSE(NSIsEmptyRect(bounds));
+    NSPoint screen = NSMakePoint(NSMidX(bounds), NSMidY(bounds));
+    NSPoint point = [window convertPointFromScreen:screen];
+    ASSERT_TRUE(NSPointInRect(point, window.contentView.bounds));
+    // Approach each target from empty sidebar space. A previous hand must
+    // never satisfy the next assertion without a fresh cursor update.
+    controls.Move([window convertPointToScreen:NSMakePoint(90, 200)]);
+    EXPECT_TRUE([NSCursor.currentCursor isEqual:NSCursor.arrowCursor]);
+    controls.Move(screen);
+    NSCursor* actual = NSCursor.currentCursor;
+    const char* name = [actual isEqual:NSCursor.arrowCursor]          ? "arrow"
+                       : [actual isEqual:NSCursor.pointingHandCursor] ? "hand"
+                       : [actual isEqual:NSCursor.IBeamCursor]        ? "I-beam"
+                                                                      : "other";
+    fprintf(stderr, "Chrome cursor %s at %.1f,%.1f = %s\n",
+            base::SysNSStringToUTF8(label).c_str(), point.x, point.y, name);
+    EXPECT_TRUE([actual isEqual:expected]) << name;
+  };
+  controls.Save(@"chrome");
+  check(@"Cursor page", NSCursor.pointingHandCursor);
+  check(@"Cursor favorite", NSCursor.pointingHandCursor);
+  check(@"Back", NSCursor.pointingHandCursor);
+  check(@"Reload", NSCursor.pointingHandCursor);
+  check(@"Test space", NSCursor.pointingHandCursor, Find(window, @"Spaces"));
+  check(@"New Tab", NSCursor.pointingHandCursor);
+  check(@"Address", NSCursor.pointingHandCursor);
+
+  // The current URL is a button. Editing takes place in the command bar.
+  EXPECT_TRUE(view_->HandleBrowserCommand(IDC_FOCUS_LOCATION));
+  Frames(550);
+  controls.Save(@"editor");
+  // The current bridge only requests hands. Record the actual native
+  // cursor separately from the Text cursor declared by the editor.
+  check(@"Search or enter address", NSCursor.arrowCursor);
+  controls.Key(ui::VKEY_ESCAPE);
+  Frames(350);
+  EXPECT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+  Frames(700);
+  controls.Save(@"settings");
+  check(@"Privacy", NSCursor.arrowCursor, Find(window, @"Settings sections"));
+}
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        ReturningToWindowKeepsSpaceOnTheDisplayedPage) {
