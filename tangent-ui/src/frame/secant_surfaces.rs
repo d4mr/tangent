@@ -342,12 +342,20 @@ fn mark_button(craft: &Craft, face: El, size: f32, radius: f32, label: &str, ena
     }
 }
 
+// Secant consumes the release after an on_press_down. Return and Space
+// use on_press, so both routes need the same armed answer.
+fn press_down(button: El, press: impl Fn(&mut Act) + 'static) -> El {
+    let pointer = Rc::new(press);
+    let keyboard = pointer.clone();
+    button.on_press_down(move |act| pointer(act)).on_press(move |act| keyboard(act))
+}
+
 /// The corner X of a card that can be dismissed.
 fn dismiss(craft: &Craft, wire: &Wire, id: SurfaceId) -> El {
     // Set a hair into the corner, so the X itself keeps the card's margin.
-    mark_button(craft, mark(Mark::Close, 12.0, Ink::Quiet), 24.0, 12.0, "Dismiss", true)
-        .margin_sides([0.0, 2.0, -4.0, 0.0])
-        .on_press_down(answer(wire, id, SurfaceAction::Dismiss, Vec::new()))
+    let button = mark_button(craft, mark(Mark::Close, 12.0, Ink::Quiet), 24.0, 12.0, "Dismiss", true)
+        .margin_sides([0.0, 2.0, -4.0, 0.0]);
+    press_down(button, answer(wire, id, SurfaceAction::Dismiss, Vec::new()))
 }
 
 /// A card's header: its sign, its title with an optional line under it,
@@ -496,7 +504,7 @@ struct Answer {
 }
 
 fn look_button(cx: &Cx, label: &str, look: Look, press: impl Fn(&mut Act) + 'static) -> Answer {
-    Answer { letters: label.chars().count(), el: answer_face(cx.theme(), label, look).on_press_down(press) }
+    Answer { letters: label.chars().count(), el: press_down(answer_face(cx.theme(), label, look), press) }
 }
 
 /// The most letters a button of a pair holds on a card of the usual width.
@@ -598,6 +606,7 @@ fn permission_card(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &PermissionPromp
     });
     let answers = prompt.actions().into_iter().map(|action| (action, action_label(action).to_string())).collect();
     shell(cx, id, &label)
+        .shortcut("escape", answer(wire, id, SurfaceAction::Dismiss, Vec::new()))
         .child(header(medallion(&craft, Sign::Shield, Tone::Plain), title, under, Some(dismiss(&craft, wire, id))))
         .child(well_rows(&craft, MARKED_INSET, requests))
         .child(surface_buttons(cx, wire, id, answers))
@@ -633,7 +642,9 @@ fn extension_card(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &ExtensionInstall
         Some(bitmap) => image(&bitmap).size(28.0, 28.0).radius(7.0).squircle().decorative(),
         None => medallion(&craft, Sign::Puzzle, Tone::Plain),
     };
-    let mut card = shell(cx, id, &prompt.title).child(header(medal, title(prompt.title.clone()), None, Some(dismiss(&craft, wire, id))));
+    let mut card = shell(cx, id, &prompt.title)
+        .shortcut("escape", answer(wire, id, SurfaceAction::Dismiss, Vec::new()))
+        .child(header(medal, title(prompt.title.clone()), None, Some(dismiss(&craft, wire, id))));
     use crate::surfaces::InstallPhase;
     match prompt.phase {
         InstallPhase::Installing => {
