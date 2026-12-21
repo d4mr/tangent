@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <tuple>
+#include <utility>
 
 #include "base/logging.h"
 #include "base/run_loop.h"
@@ -480,7 +481,24 @@ void ChromeControl::Click(Target target) {
   Write(rest, [target.shot stringByAppendingString:@"-rest"]);
   Write(hover, [target.shot stringByAppendingString:@"-hover"]);
   Write(held, [target.shot stringByAppendingString:@"-pressed"]);
+  const auto* result =
+      testing::UnitTest::GetInstance()->current_test_info()->result();
+  const int parts = result->total_part_count();
   CheckPaint(rest, hover, window_.frame, target, false);
+  // A missing hover and one that was there before look the same in numbers.
+  NSString* failures =
+      NSProcessInfo.processInfo.environment[@"TANGENT_FAILED_CAPTURE"];
+  if (failures && result->total_part_count() > parts) {
+    for (auto [rep, state] : {std::pair(rest, @"rest"),
+                              std::pair(hover, @"hover"),
+                              std::pair(held, @"pressed")}) {
+      [[rep representationUsingType:NSBitmapImageFileTypePNG
+                         properties:@{}]
+          writeToFile:[NSString stringWithFormat:@"%@-%@-%@.png", failures,
+                                                 target.label, state]
+           atomically:YES];
+    }
+  }
   if (target.ends_on_down || target.navigates) {
     // Still require visible change across the target. Do not interpret
     // removal of the rest of the card as a hover spill.

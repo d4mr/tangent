@@ -1496,17 +1496,28 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     });
   };
 
+  // The best row is lit already. Light the one below it, so the pointer's own
+  // light can be seen moving up, then press. A row opens on the way down.
+  const auto press = [&](NSString* label, NSString* shot) {
+    controls.Key(ui::VKEY_DOWN);
+    Frames(400);
+    id row = Find(window, label);
+    ASSERT_TRUE(row);
+    const NSRect frame = [row accessibilityFrame];
+    controls.Click(
+        {.label = label,
+         .shot = shot,
+         .moving_sibling = NSInsetRect(
+             NSOffsetRect(frame, 0, -NSHeight(frame)), -4, -4),
+         .navigates = true});
+  };
+
   open(u"about");
   ASSERT_TRUE(shown(@"About Tangent"));
   controls.Save(@"about");
   // The first row, not the last.
   EXPECT_LT(below(@"Search or enter address", @"About Tangent"), 70);
-  // The best row is lit already. Arm another one, so the pointer's own light
-  // can be seen, then press. A row opens on the way down.
-  controls.Key(ui::VKEY_DOWN);
-  controls.Click({.label = @"About Tangent",
-                  .shot = @"about-row",
-                  .navigates = true});
+  press(@"About Tangent", @"about-row");
   ASSERT_TRUE(shown(@"Close About Tangent"));
   Frames(500);
   controls.Save(@"about-open");
@@ -1540,10 +1551,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   open(u"passwords");
   controls.Save(@"passwords");
   EXPECT_LT(below(@"Search or enter address", @"Saved Passwords"), 70);
-  controls.Key(ui::VKEY_DOWN);
-  controls.Click({.label = @"Saved Passwords",
-                  .shot = @"passwords-row",
-                  .navigates = true});
+  press(@"Saved Passwords", @"passwords-row");
   EXPECT_TRUE(gone(@"Search or enter address"));
   EXPECT_TRUE(base::test::RunUntil([&] {
     auto* page = view_->EffectiveActiveWebContents();
@@ -1563,7 +1571,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   type(u"about");
   controls.Save(@"empty-about");
   ASSERT_TRUE(shown(@"About Tangent"));
-  controls.Click({.label = @"About Tangent", .shot = @"empty-about-row"});
+  press(@"About Tangent", @"empty-about-row");
   EXPECT_TRUE(shown(@"Close About Tangent"));
   controls.Key(ui::VKEY_ESCAPE);
   EXPECT_TRUE(gone(@"Close About Tangent"));
