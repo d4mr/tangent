@@ -504,7 +504,7 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
             .focusable()
             .disabled(!active)
             .opacity(if installed { 1. } else { (2. * reveal - 1.).max(0.) })
-            .cursor(if active { Cursor::Pointer } else { Cursor::Default })
+            .native_cursor(if active { Cursor::Pointer } else { Cursor::Default })
             .on_press(notes(host))
             .group("update-link")
             .pressed(|s| s.opacity(0.62))
@@ -1233,6 +1233,8 @@ mod tests {
                 ui.input(Input::PointerMove { x, y });
                 ui.settle(200., HEIGHT, 1. / 60., 10);
                 assert_eq!(ui.cursor(), Cursor::Pointer, "{phase:?} {target}");
+                let native = if target == "update-notes" { Cursor::Pointer } else { Cursor::Default };
+                assert_eq!(ui.native_cursor_at(x, y), native, "{phase:?} {target}");
                 let hover = ui.scene().clone();
                 ui.input(Input::PointerDown { x, y });
                 ui.settle(200., HEIGHT, 1. / 60., 10);

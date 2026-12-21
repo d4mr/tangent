@@ -579,7 +579,7 @@ fn link(wire: &Wire, id: SurfaceId, action: SurfaceAction, choices: Vec<u64>, wo
         .ink(Ink::Accent)
         .wrap()
         .role(Role::Link)
-        .cursor(Cursor::Pointer)
+        .native_cursor(Cursor::Pointer)
         .on_press_down(answer(wire, id, action, choices))
 }
 

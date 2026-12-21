@@ -243,7 +243,12 @@ IN_PROC_BROWSER_TEST_F(TangentUpdateCardTest, PRE_Installed) {
   ASSERT_FALSE(NSIsEmptyRect(link));
   NSRect guard =
       NSMakeRect(NSMinX(link) - 50, NSMinY(link) - 10, NSWidth(link) + 95, 58);
-  controls.Click({kNotes, @"link", Feedback::kUnderline, link, guard});
+  controls.Click({.label = kNotes,
+                  .shot = @"link",
+                  .feedback = Feedback::kUnderline,
+                  .paint = link,
+                  .guard = guard,
+                  .cursor = NSCursor.pointingHandCursor});
   ExpectNotes();
   EXPECT_TRUE(Find(second, kDismiss));
   controls.Move([window_ convertPointToScreen:NSMakePoint(100, 200)]);

@@ -11,6 +11,7 @@ tests=(
     TangentRemoteTabsTest.Space
     TangentRemoteTabsTest.Return
     TangentRemoteTabsTest.ReportsLeaveLocalStateAlone
+    TangentWorkspacePresentationTest.ChromeCursors
     TangentUpdateCardTest.Installed
     TangentUpdateCardTest.Available
     TangentUpdateCardTest.Ready

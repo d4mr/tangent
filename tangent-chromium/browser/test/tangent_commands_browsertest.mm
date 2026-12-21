@@ -68,13 +68,13 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, ChromeCursors) {
     EXPECT_TRUE([actual isEqual:expected]) << name;
   };
   controls.Save(@"chrome");
-  check(@"Cursor page", NSCursor.pointingHandCursor);
-  check(@"Cursor favorite", NSCursor.pointingHandCursor);
-  check(@"Back", NSCursor.pointingHandCursor);
-  check(@"Reload", NSCursor.pointingHandCursor);
-  check(@"Test space", NSCursor.pointingHandCursor, Find(window, @"Spaces"));
-  check(@"New Tab", NSCursor.pointingHandCursor);
-  check(@"Address", NSCursor.pointingHandCursor);
+  check(@"Cursor page", NSCursor.arrowCursor);
+  check(@"Cursor favorite", NSCursor.arrowCursor);
+  check(@"Back", NSCursor.arrowCursor);
+  check(@"Reload", NSCursor.arrowCursor);
+  check(@"Test space", NSCursor.arrowCursor, Find(window, @"Spaces"));
+  check(@"New Tab", NSCursor.arrowCursor);
+  check(@"Address", NSCursor.arrowCursor);
 
   // The current URL is a button. Editing takes place in the command bar.
   EXPECT_TRUE(view_->HandleBrowserCommand(IDC_FOCUS_LOCATION));

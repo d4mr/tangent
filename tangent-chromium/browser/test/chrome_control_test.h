@@ -26,7 +26,7 @@ struct Target {
   Feedback feedback = Feedback::kFill;
   NSRect paint = NSZeroRect;
   NSRect guard = NSZeroRect;
-  NSCursor* cursor = NSCursor.pointingHandCursor;
+  NSCursor* cursor = NSCursor.arrowCursor;
   int hover_ms = 200;
 };
 

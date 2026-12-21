@@ -5608,7 +5608,9 @@ pub extern "C" fn tangent_gpui_window_points_at_control(window: *mut c_void, x: 
                 .and_then(|handle| handle.secant_overlay())
                 .is_some_and(|overlay| {
                     overlay.try_borrow().is_ok_and(|surface| {
-                        surface.read_ui().cursor_at(x as f32, y as f32) == secant::Cursor::Pointer
+                        // Only text links opt into a native hand. Using cursor_at here
+                        // would also apply every ordinary button's Secant cursor.
+                        surface.read_ui().native_cursor_at(x as f32, y as f32) == secant::Cursor::Pointer
                     })
                 })
         },
