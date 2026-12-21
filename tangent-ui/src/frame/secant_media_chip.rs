@@ -203,7 +203,13 @@ fn icon_button(
     host: &Rc<Host>,
 ) -> El {
     let host = host.clone();
-    let hover = paint(model.hover);
+    // The muted speaker already has the normal hover wash at rest.
+    let hover = if key == "media-mute" && model.player_muted == Some(true) {
+        if model.dark { Paint::white(0.22) } else { Paint::black(0.16) }
+    } else {
+        paint(model.hover)
+    };
+    let activate = move |_: &mut Act| host.emit(press.clone());
     let tip_theme = cx.theme().clone();
     let tip_label = label.to_string();
     let mut button = column()
@@ -221,7 +227,9 @@ fn icon_button(
         .pressed(|s| s.fill(Tok::Press))
         .press_scale(0.94)
         .press_keeps_focus()
-        .on_press_down(move |_| host.emit(press.clone()))
+        .focusable()
+        .on_press_down(activate.clone())
+        .on_press(activate)
         .on_context_menu(right_press)
         .menu_press(MenuPress::Through);
     if let Some(g) = glyph_icon {
