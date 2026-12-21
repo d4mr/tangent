@@ -370,10 +370,6 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
       Frames();
     } else {
       control_test::Target close{kDismiss, @"close", Feedback::kCircle};
-      // Retry removes the neighboring button while this row is under
-      // the pointer. Allow the replacement frame to present before sampling.
-      if (notice_.phase == "quit-requested")
-        close.hover_ms = 350;
       if (notice_.percent < 0 &&
           (notice_.phase == "downloading" || notice_.phase == "preparing")) {
         NSString* label =
@@ -521,8 +517,11 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
 
   void Footer(bool media, bool file) {
     Start();
-    // Only the neighbors' geometry is under test here. They carry no
-    // live player or download authority and must never be activated.
+    // Entering the chrome pane publishes the live player. Do that before
+    // projecting neighbors for this geometry-only test, then require both
+    // neighbors to survive Tab, activation and the ensuing layout.
+    if (keyboard_)
+      ASSERT_TRUE(Controls().TabTo(kNotes, nil));
     std::array<uint8_t, 16> id{1};
     WindowSetMediaGpuiMac(view_->gpui_handle(), media ? &id : nullptr,
                           profile_key_, "Song", true, false, false, {}, false,

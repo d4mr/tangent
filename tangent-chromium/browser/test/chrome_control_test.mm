@@ -334,7 +334,11 @@ void ChromeControl::Click(Target target) {
   // Keep PNG encoding and comparisons off the input path. A disclosure
   // may have a dwell timer, so sample its hover before that timer expires.
   auto* rest = Save(nil);
-  Move(screen, target.hover_ms);
+  // Deliver entry and motion within the target, including after the view
+  // under the previous pointer location has just been removed. Keep the
+  // total dwell unchanged for disclosures.
+  Move(NSMakePoint(screen.x - NSWidth(target.paint) / 4, screen.y), 32);
+  Move(screen, target.hover_ms - 32);
   EXPECT_TRUE([NSCursor.currentCursor isEqual:target.cursor])
       << base::SysNSStringToUTF8(NSCursor.currentCursor.description);
   auto* hover = Save(nil);
