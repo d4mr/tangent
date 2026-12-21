@@ -1491,7 +1491,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     return base::test::RunUntil([&] {
       id sections = Find(window, @"Settings sections");
       id item = sections ? Find(sections, label) : nil;
-      return item && [item isAccessibilitySelected];
+      // AppKit reads a chosen tab from its value.
+      return item && [[item accessibilityValue] intValue] == 1;
     });
   };
 
@@ -1500,7 +1501,12 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   controls.Save(@"about");
   // The first row, not the last.
   EXPECT_LT(below(@"Search or enter address", @"About Tangent"), 70);
-  controls.Click({.label = @"About Tangent", .shot = @"about-row"});
+  // The best row is lit already. Arm another one, so the pointer's own light
+  // can be seen, then press. A row opens on the way down.
+  controls.Key(ui::VKEY_DOWN);
+  controls.Click({.label = @"About Tangent",
+                  .shot = @"about-row",
+                  .navigates = true});
   ASSERT_TRUE(shown(@"Close About Tangent"));
   Frames(500);
   controls.Save(@"about-open");
@@ -1517,7 +1523,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   open(u"addr");
   ASSERT_TRUE(shown(@"Saved Addresses"));
   controls.Save(@"addr");
-  EXPECT_LT(below(@"Search or enter address", @"Saved Addresses"), 200);
+  EXPECT_LT(below(@"Search or enter address", @"Saved Addresses"), 110);
   controls.Key(ui::VKEY_ESCAPE);
   ASSERT_TRUE(gone(@"Search or enter address"));
 
@@ -1534,7 +1540,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   open(u"passwords");
   controls.Save(@"passwords");
   EXPECT_LT(below(@"Search or enter address", @"Saved Passwords"), 70);
-  controls.Click({.label = @"Saved Passwords", .shot = @"passwords-row"});
+  controls.Key(ui::VKEY_DOWN);
+  controls.Click({.label = @"Saved Passwords",
+                  .shot = @"passwords-row",
+                  .navigates = true});
   EXPECT_TRUE(gone(@"Search or enter address"));
   EXPECT_TRUE(base::test::RunUntil([&] {
     auto* page = view_->EffectiveActiveWebContents();

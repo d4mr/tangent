@@ -1003,8 +1003,12 @@ pub fn rank(offered: Vec<Command>, query_lc: &str) -> Ranked {
     let (mut near, far): (Vec<_>, Vec<_>) = rest
         .filter(|command| command.matches(query_lc) || command.is_near(query_lc))
         .partition(|command| command.is_near(query_lc));
-    // A label that starts with the query is what it most likely means.
-    near.sort_by_key(|command| !row(*command).label_str().to_lowercase().starts_with(query_lc));
+    // The words a row shows say more than its other names: a label that starts
+    // with the query, then one with a word that does.
+    near.sort_by_key(|command| {
+        let label = row(*command).label_str().to_lowercase();
+        (!label.starts_with(query_lc), !begins_a_word(&label, query_lc))
+    });
     ranked.far = near.split_off(near.len().min(NEAR_COMMANDS));
     ranked.far.extend(far);
     ranked.near = near;
@@ -1411,6 +1415,14 @@ mod tests {
             assert_eq!(ranked.named, None, "{typed:?} still searches on Enter");
             assert!(ranked.near.contains(&command), "{typed:?} finds {:?}", ranked.near);
         }
+    }
+
+    /// A word on the row says more than a name nobody sees.
+    #[test]
+    fn a_word_of_the_label_comes_before_another_name() {
+        let ranked = found("addr");
+        assert_eq!(ranked.near.first(), Some(&Command::SavedData(SavedData::Addresses)), "{ranked:?}");
+        assert!(ranked.near.contains(&Command::ToggleUrlBarPlacement), "{ranked:?}");
     }
 
     /// Every offered command's own label finds it in sight, and no query

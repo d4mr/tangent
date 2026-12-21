@@ -10,6 +10,7 @@
 #include <cmath>
 #include <tuple>
 
+#include "base/logging.h"
 #include "base/run_loop.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -142,6 +143,39 @@ void CheckPaint(NSBitmapImageRep* before,
   EXPECT_GT(last - first + 1, NSWidth(paint) * scale * 0.70)
       << "partial feedback";
 }
+// Whether anything inside the control differs between two captures.
+bool Painted(NSBitmapImageRep* before,
+             NSBitmapImageRep* after,
+             NSRect frame,
+             NSRect paint) {
+  if (!before || !after || before.pixelsWide != after.pixelsWide ||
+      before.pixelsHigh != after.pixelsHigh)
+    return false;
+  const double scale = before.pixelsWide / NSWidth(frame);
+  int changed = 0, inner = 0;
+  for (int y = std::max(0, int((NSMaxY(frame) - NSMaxY(paint)) * scale));
+       y < std::min<int>(before.pixelsHigh,
+                         (NSMaxY(frame) - NSMinY(paint)) * scale);
+       ++y) {
+    for (int x = std::max(0, int((NSMinX(paint) - NSMinX(frame)) * scale));
+         x < std::min<int>(before.pixelsWide,
+                           (NSMaxX(paint) - NSMinX(frame)) * scale);
+         ++x) {
+      std::array<NSUInteger, 5> a{}, b{};
+      [before getPixel:a.data() atX:x y:y];
+      [after getPixel:b.data() atX:x y:y];
+      ++inner;
+      for (size_t c = 0; c < 4; ++c) {
+        if (std::abs(int(a[c]) - int(b[c])) >= 4) {
+          ++changed;
+          break;
+        }
+      }
+    }
+  }
+  return changed > inner * 0.02;
+}
+
 // The AX focus bit alone is insufficient. Secant paints a two-point
 // keyboard ring in the three points immediately outside the hit box.
 // Compare only that perimeter, excluding animated button interiors.
@@ -411,6 +445,21 @@ void ChromeControl::Click(Target target) {
                  std::floor(point.x),
                  std::floor(NSHeight(window_.contentView.bounds) - point.y)));
   auto* hover = Save(nil);
+  // A lost hover and a late capture look the same in one picture. Leave the
+  // pointer where it is and look again, so only a hover that never arrives
+  // fails. A disclosure with a dwell timer keeps its single sample.
+  if (target.hover_ms >= 500) {
+    int late = 0;
+    while (late < 1000 && !Painted(rest, hover, window_.frame, target.paint)) {
+      Frames(50);
+      late += 50;
+      hover = Save(nil);
+    }
+    if (late) {
+      LOG(WARNING) << "Hover of " << base::SysNSStringToUTF8(target.label)
+                   << " painted " << late << " ms after the dwell";
+    }
+  }
   auto stable = [&] {
     id current = Locate(target.label);
     EXPECT_TRUE(current && [current isEqual:control]);
