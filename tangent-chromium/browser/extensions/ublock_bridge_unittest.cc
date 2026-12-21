@@ -41,7 +41,8 @@ TEST(UBlockBridgeTest, ParsesUserSettingsListsWhitelistAndLocalData) {
     "suspendUntilListsAreLoaded": false,
     "parseAllABPHideFilters": false,
     "ignoreGenericCosmeticFilters": true
-  })JSON");
+  })JSON",
+                                                  base::JSON_PARSE_RFC);
   ASSERT_TRUE(user_settings.has_value());
   ParseUBlockUserSettings(*user_settings, &snapshot);
 
@@ -110,7 +111,8 @@ TEST(UBlockBridgeTest, ParsesUserSettingsListsWhitelistAndLocalData) {
         "group": "internal"
       }
     }
-  })JSON");
+  })JSON",
+                                          base::JSON_PARSE_RFC);
   ASSERT_TRUE(lists.has_value());
   ParseUBlockLists(*lists, &snapshot);
 
@@ -125,7 +127,8 @@ TEST(UBlockBridgeTest, ParsesUserSettingsListsWhitelistAndLocalData) {
 
   auto whitelist = base::JSONReader::ReadDict(R"JSON({
     "whitelist": ["chrome-extension-scheme", " example.org ", ""]
-  })JSON");
+  })JSON",
+                                              base::JSON_PARSE_RFC);
   ASSERT_TRUE(whitelist.has_value());
   ParseUBlockWhitelist(*whitelist, &snapshot);
   ASSERT_EQ(snapshot.trusted_sites.size(), 2u);
@@ -135,7 +138,8 @@ TEST(UBlockBridgeTest, ParsesUserSettingsListsWhitelistAndLocalData) {
     "storageUsed": 204800,
     "cloudStorageSupported": true,
     "privacySettingsSupported": true
-  })JSON");
+  })JSON",
+                                               base::JSON_PARSE_RFC);
   ASSERT_TRUE(local_data.has_value());
   ParseUBlockLocalData(*local_data, &snapshot);
   EXPECT_EQ(snapshot.storage_used_bytes, 204800);
