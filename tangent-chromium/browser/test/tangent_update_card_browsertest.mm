@@ -339,6 +339,10 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
       Frames();
     } else {
       control_test::Target close{kDismiss, @"close", Feedback::kCircle};
+      // Retry removes the neighboring button while this row is under
+      // the pointer. Allow the replacement frame to present before sampling.
+      if (notice_.phase == "quit-requested")
+        close.hover_ms = 350;
       if (notice_.percent < 0 &&
           (notice_.phase == "downloading" || notice_.phase == "preparing")) {
         NSString* label =
@@ -582,7 +586,12 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     other_ = AddViewport();
     second_ = other_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
     Find(second_, @"Address");
-    Frames();
+    Find(window_, @"Address");
+    // Focus changes refresh the real media controller. Settle that
+    // publication before installing any synthetic footer neighbors.
+    [window_ makeKeyWindow];
+    Frames(400);
+    ASSERT_TRUE(window_.isKeyWindow);
     if (installed && keyboard) {
       Start();
       Close(true, true);
