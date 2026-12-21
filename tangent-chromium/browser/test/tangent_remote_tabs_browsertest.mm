@@ -23,9 +23,9 @@ class TangentRemoteTabsTest : public TangentWorkspacePresentationTest {
     TangentWorkspacePresentationTest::SetUpOnMainThread();
     host_resolver()->AddRule("*", "127.0.0.1");
     space_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
-    auto* host = AddBoundSpace(space_);
-    ASSERT_TRUE(host);
-    strip_ = host->tab_strip_model();
+    host_ = AddBoundSpace(space_);
+    ASSERT_TRUE(host_);
+    strip_ = host_->tab_strip_model();
     if (getenv("TANGENT_REMOTE_LIGHT")) {
       base::test::TestFuture<Status> changed;
       service_->SetSpaceTheme(space_, {"#b2bef5"}, 0, 1, 0,
@@ -33,9 +33,9 @@ class TangentRemoteTabsTest : public TangentWorkspacePresentationTest {
       ASSERT_EQ(changed.Get(), Status::kOk);
     }
     auto first =
-        AddTab(host, true, GURL("data:text/html,<title>Local</title>"));
+        AddTab(host_, true, GURL("data:text/html,<title>Local</title>"));
     auto second =
-        AddTab(host, false, GURL("data:text/html,<title>Other</title>"));
+        AddTab(host_, false, GURL("data:text/html,<title>Other</title>"));
     SelectSpace(space_);
     SelectTab(first);
     other_ = AddViewport();
@@ -63,6 +63,7 @@ class TangentRemoteTabsTest : public TangentWorkspacePresentationTest {
     window_.level = level_;
     peer_tab_ = nullptr;
     strip_ = nullptr;
+    host_ = nullptr;
     other_ = nullptr;
     TangentWorkspacePresentationTest::TearDownOnMainThread();
   }
@@ -135,12 +136,17 @@ class TangentRemoteTabsTest : public TangentWorkspacePresentationTest {
     auto* copy = view_->EffectiveActiveWebContents();
     ASSERT_TRUE(copy);
     EXPECT_EQ(copy->GetVisibleURL(), GURL("https://notes.test/"));
+    ASSERT_TRUE(window_.isKeyWindow);
+    ASSERT_TRUE(Record());
+    EXPECT_TRUE(Record()->focused);
+    const auto* id = TangentTabId::Get(copy);
+    ASSERT_TRUE(id);
+    ExpectSingle(space_, id->AsLowercaseString(), host_);
     EXPECT_EQ(copy, strip_->GetActiveWebContents());
     EXPECT_EQ(other_->EffectiveActiveWebContents(), peer_tab_);
     EXPECT_TRUE(Find(window_, kLink));
     EXPECT_TRUE(Find(peer_, kLink));
-    ASSERT_TRUE(service_->CloseTab(
-        TabTarget(TangentTabId::GetOrCreate(copy).AsLowercaseString())));
+    ASSERT_TRUE(service_->CloseTab(TabTarget(id->AsLowercaseString())));
     Frames();
     EXPECT_EQ(strip_->count(), 2);
     EXPECT_TRUE(Find(window_, kLink));
@@ -148,6 +154,7 @@ class TangentRemoteTabsTest : public TangentWorkspacePresentationTest {
   }
 
   std::string space_;
+  raw_ptr<Browser> host_ = nullptr;
   raw_ptr<content::WebContents> peer_tab_ = nullptr;
   raw_ptr<TabStripModel> strip_ = nullptr;
   raw_ptr<TangentBrowserView> other_ = nullptr;
@@ -157,6 +164,28 @@ class TangentRemoteTabsTest : public TangentWorkspacePresentationTest {
 };
 
 IN_PROC_BROWSER_TEST_F(TangentRemoteTabsTest, Pointer) {
+  // Frontmost and focused are different facts in ScopedFakeNSWindowFocus.
+  // Reproduce the old setup with the peer key. Only the focused viewport
+  // drives host activation, even though both have a displayed tab.
+  [window_ makeKeyWindow];
+  Frames();
+  [peer_ makeKeyWindow];
+  [window_ orderFront:nil];
+  Frames();
+  ASSERT_TRUE(peer_.isKeyWindow);
+  ASSERT_TRUE(Record());
+  ASSERT_FALSE(Record()->focused);
+  const auto* focused = service_->state().FindViewport(
+      ViewportId(other_->viewport_id()));
+  ASSERT_TRUE(focused && focused->focused);
+  ASSERT_EQ(peer_tab_, strip_->GetActiveWebContents());
+  ASSERT_NE(view_->EffectiveActiveWebContents(), strip_->GetActiveWebContents());
+
+  [window_ makeKeyWindow];
+  Frames();
+  ASSERT_TRUE(window_.isKeyWindow);
+  ASSERT_TRUE(Record()->focused);
+  ASSERT_EQ(view_->EffectiveActiveWebContents(), strip_->GetActiveWebContents());
   auto controls = Controls();
   Reports();
   ASSERT_TRUE(Find(peer_, kHeader));
