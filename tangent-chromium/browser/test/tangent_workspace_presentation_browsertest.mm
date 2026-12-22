@@ -4,6 +4,10 @@
 #include "tangent/browser/test/workspace_presentation_test.h"
 
 #include "components/tabs/public/split_tab_data.h"
+#include "content/public/browser/render_process_host.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "content/public/test/no_renderer_crashes_assertion.h"
+#include "tangent/browser/test/chrome_control_test.h"
 
 namespace tangent::presentation_test {
 
@@ -960,6 +964,183 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   destroyed.Wait();
   ASSERT_TRUE(base::test::RunUntil([&] { return !window.attachedSheet; }))
       << "the closed tab's dialog left its sheet behind";
+  ExpectSystemInvariants();
+}
+
+// A page on screen that waits for the answer to confirm('Sure?'), with a second
+// question queued behind its sheet. Chromium cancels the page's dialog itself
+// when its renderer goes or another page commits, and forbids destroying the
+// page meanwhile (a CHECK since 160.0.8195.45).
+class TangentPageDialogCancelTest : public TangentWorkspacePresentationTest {
+protected:
+  void SetUpOnMainThread() override {
+    TangentWorkspacePresentationTest::SetUpOnMainThread();
+    host_resolver()->AddRule("*", "127.0.0.1");
+    ASSERT_TRUE(embedded_test_server()->Start());
+    const std::string space_id =
+        base::Uuid::GenerateRandomV4().AsLowercaseString();
+    host_ = AddBoundSpace(space_id);
+    ASSERT_NE(host_, nullptr);
+    AddTab(host_, /*foreground=*/true,
+           embedded_test_server()->GetURL("a.test", "/title1.html"));
+    page_ = host_->tab_strip_model()->GetActiveWebContents();
+    ASSERT_TRUE(content::WaitForLoadStop(page_));
+    SelectSpace(space_id);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return GetLastActiveBrowserWindowInterfaceWithAnyProfile() == browser();
+    }));
+    content::ExecuteScriptAsync(page_.get(), "confirm('Sure?')");
+    ASSERT_TRUE(base::test::RunUntil([&] { return SheetSays(@"Sure?"); }));
+    surfaces::WindowConfirmation::AskOnce(
+        view_, {GpuiConfirm::kReloadForExtensions, {"Vault"}},
+        base::BindLambdaForTesting(
+            [this](bool confirmed, bool, const std::string &) {
+              second_answer_ = confirmed;
+            }));
+    ASSERT_TRUE(SheetSays(@"Sure?")) << "the second question has to wait";
+  }
+
+  void TearDownOnMainThread() override {
+    page_ = nullptr;
+    host_ = nullptr;
+    TangentWorkspacePresentationTest::TearDownOnMainThread();
+  }
+
+  NSWindow *Sheet() {
+    return view_->GetWidget()
+        ->GetNativeWindow()
+        .GetNativeNSWindow()
+        .attachedSheet;
+  }
+  bool SheetSays(NSString *text) {
+    return Sheet() && ViewSays(Sheet().contentView, text);
+  }
+
+  // The page's sheet made room for the second question, which still answers.
+  void PressReloadOnTheSecondSheet() {
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return SheetSays(@"Reload this page?"); }));
+    EXPECT_FALSE(second_answer_);
+    NSButton *reload = ButtonTitled(Sheet().contentView, @"Reload");
+    ASSERT_NE(reload, nil);
+    [reload performClick:nil];
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return second_answer_.has_value() && !Sheet(); }));
+    EXPECT_TRUE(*second_answer_);
+  }
+
+  raw_ptr<Browser> host_ = nullptr;
+  raw_ptr<content::WebContents> page_ = nullptr;
+  std::optional<bool> second_answer_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentPageDialogCancelTest,
+                       ACrashEndsAPagesDialogSheet) {
+  content::CrashTab(page_);
+  PressReloadOnTheSecondSheet();
+  EXPECT_NE(host_->tab_strip_model()->GetIndexOfWebContents(page_),
+            TabStripModel::kNoTab);
+  EXPECT_TRUE(page_->IsCrashed());
+  const auto cards = surfaces::TangentTabSurfaces::SurfacesOf(page_);
+  ASSERT_EQ(cards.size(), 1u);
+  EXPECT_TRUE(std::holds_alternative<surfaces::SadTabFacts>(cards[0].facts));
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPageDialogCancelTest,
+                       ANavigationEndsAPagesDialogSheet) {
+  const GURL next = embedded_test_server()->GetURL("b.test", "/title2.html");
+  ASSERT_TRUE(content::NavigateToURL(page_, next));
+  PressReloadOnTheSecondSheet();
+  EXPECT_EQ(page_->GetLastCommittedURL(), next);
+  EXPECT_EQ(host_->tab_strip_model()->GetActiveWebContents(), page_);
+  ExpectSystemInvariants();
+}
+
+// Finished loads of a tab's own page.
+class PageLoads : public content::WebContentsObserver {
+public:
+  explicit PageLoads(content::WebContents *page)
+      : content::WebContentsObserver(page) {}
+  int count() const { return count_; }
+
+private:
+  void DidFinishNavigation(content::NavigationHandle *navigation) override {
+    count_ += navigation->IsInPrimaryMainFrame();
+  }
+  int count_ = 0;
+};
+
+// A tab with a frame whose renderer went while the tab was hidden is loaded
+// again when it's shown: once, whether Chromium starts that at once or in a
+// later task (since 160.0.8195.45).
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       AHiddenPageWithACrashedFrameLoadsOnceWhenShown) {
+  host_resolver()->AddRule("*", "127.0.0.1");
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string front = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+
+  for (const bool in_split : {false, true}) {
+    SCOPED_TRACE(in_split ? "in a split" : "alone");
+    SelectTab(front);
+    const std::string hidden =
+        AddTab(host, /*foreground=*/false,
+               embedded_test_server()->GetURL("a.test", "/iframe.html"));
+    content::WebContents *page = service_->Resolve(TabTarget(hidden)).contents;
+    ASSERT_NE(page, nullptr);
+    ASSERT_TRUE(content::WaitForLoadStop(page));
+    ASSERT_TRUE(content::NavigateIframeToURL(
+        page, "test", embedded_test_server()->GetURL("b.test", "/title1.html")));
+    ASSERT_EQ(page->GetVisibility(), content::Visibility::HIDDEN);
+
+    content::RenderProcessHost *process =
+        content::ChildFrameAt(page->GetPrimaryMainFrame(), 0)->GetProcess();
+    ASSERT_NE(process, page->GetPrimaryMainFrame()->GetProcess());
+    {
+      content::ScopedAllowRendererCrashes allow(process);
+      content::RenderProcessHostWatcher gone(
+          process, content::RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+      ASSERT_TRUE(process->Shutdown(0));
+      gone.Wait();
+    }
+    ASSERT_TRUE(page->GetController().NeedsReload());
+
+    PageLoads loads(page);
+    if (in_split) {
+      view_->HandleSplitCreateForTesting(TabTarget(hidden));
+    } else {
+      // The tab's own row in the sidebar.
+      NSWindow *window =
+          view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+      [window orderFront:nil];
+      id row = nil;
+      ASSERT_TRUE(base::test::RunUntil([&] {
+        row = control_test::Find(window, @"iframe test");
+        return row && !NSIsEmptyRect([row accessibilityFrame]);
+      }));
+      control_test::Frames(500);
+      const NSRect frame = [row accessibilityFrame];
+      const NSPoint middle = NSMakePoint(NSMidX(frame), NSMidY(frame));
+      control_test::ChromeControl(view_, nil)
+          .Drag(middle, middle, /*steps=*/0, [](int) {});
+    }
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return service_->IsTabDisplayedInAnyViewport(page) && loads.count() > 0;
+    }));
+    ASSERT_TRUE(content::WaitForLoadStop(page));
+    base::RunLoop().RunUntilIdle();
+    EXPECT_EQ(loads.count(), 1);
+    EXPECT_FALSE(page->GetController().NeedsReload());
+    EXPECT_TRUE(content::ChildFrameAt(page->GetPrimaryMainFrame(), 0)
+                    ->IsRenderFrameLive());
+    EXPECT_TRUE(surfaces::TangentTabSurfaces::SurfacesOf(page).empty());
+    EXPECT_EQ(view_->transplant_controller()->pane_count(), in_split ? 2u : 1u);
+  }
   ExpectSystemInvariants();
 }
 
