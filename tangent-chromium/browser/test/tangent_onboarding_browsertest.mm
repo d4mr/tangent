@@ -710,8 +710,16 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           ASSERT_TRUE(base::test::RunUntil([&] {
             return parent.attachedSheet == sheet && code.currentEditor;
           }));
-          if (light && !create)
-            EXPECT_FALSE(input->GetTextInputClient());
+          if (light && !create) {
+            // Settings loses its Views focus. The welcome can already have
+            // reclaimed its own key host. A blurred chrome pane must never
+            // leave an input client behind with no focused view.
+            EXPECT_FALSE(view->chrome_pane()->HasFocus());
+            if (input->GetTextInputClient()) {
+              EXPECT_FALSE(settings);
+              EXPECT_TRUE(view->gpui_host()->HasFocus());
+            }
+          }
           EXPECT_EQ([sheet valueForKey:@"first"], code);
           EXPECT_TRUE([code.stringValue isEqual:@"12"]);
           EXPECT_TRUE([[sheet valueForKey:@"email"] isEqual:email]);
