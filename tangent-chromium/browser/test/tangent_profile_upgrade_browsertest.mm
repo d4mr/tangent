@@ -448,7 +448,8 @@ class TangentProfileFoldersTest : public TangentWorkspacePresentationTest {
       login.username_value = user;
       login.username_element = u"user";
       login.password_element = u"secret";
-      login.password_value = password_manager::PasswordString(secret);
+      login.password_value =
+          password_manager::PasswordString(std::u16string(secret));
       login.date_last_used = base::Time::Now() - base::Days(2);
       login.times_used_in_html_form = 7;
       login.SetPasswordNote(u"note of " + user + u"\nline 2 📝");
@@ -1025,7 +1026,10 @@ class TangentProfileFoldersTest : public TangentWorkspacePresentationTest {
       one.Set("priority", static_cast<int>(cookie.Priority()));
       one.Set("scheme", static_cast<int>(cookie.SourceScheme()));
       one.Set("port", cookie.SourcePort());
-      one.Set("partition", key ? key->GetDebugString() : "");
+      if (key) {
+        const auto text = net::CookiePartitionKey::Serialize(key);
+        one.Set("partition", text.has_value() ? text->GetDebugString() : "?");
+      }
       cookies.insert(base::WriteJson(one).value());
     }
     all.Set("cookies", Sorted(cookies));
