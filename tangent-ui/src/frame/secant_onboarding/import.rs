@@ -54,9 +54,16 @@ fn left_reason(left: &Left, browser: &str) -> String {
     }
 }
 
+/// Said wherever the choices or the result would otherwise lack passwords
+/// without a word.
+fn no_passwords(browser: &str) -> String {
+    format!("{browser} doesn’t save passwords, so there are none to bring.")
+}
+
 fn keychain_label(browser: &str) -> String {
     match browser {
         "Edge" => "Microsoft Edge Safe Storage".into(),
+        "Helium" => "Helium Storage Key".into(),
         other => format!("{other} Safe Storage"),
     }
 }
@@ -424,6 +431,8 @@ fn summary(t: &Transfer, mut list: El, sink: &ActionSink) -> El {
             Some(t.passwords),
             sink,
         ));
+    } else if t.current().is_some_and(|s| !s.saves_passwords()) {
+        list = list.child(option("Saved passwords", &no_passwords(t.browser()), "key", None, None, sink));
     }
     if t.has_sessions() {
         list = list.child(option(
@@ -1066,12 +1075,15 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, prompt: Option<[f32; 4]>, w: f32,
                 ));
             }
             let logins = t.current().is_some_and(|s| s.logins);
+            let never = t.current().is_some_and(|s| !s.saves_passwords());
             list = list.child(option(
                 "Saved passwords",
-                if logins {
-                    "Passwords you already have in Tangent stay unchanged."
+                &if logins {
+                    "Passwords you already have in Tangent stay unchanged.".into()
+                } else if never {
+                    no_passwords(source)
                 } else {
-                    "No saved passwords found in this profile."
+                    "No saved passwords found in this profile.".into()
                 },
                 "key",
                 logins.then_some(Choice::Passwords),
@@ -1282,6 +1294,9 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, prompt: Option<[f32; 4]>, w: f32,
                     "{} already in Tangent, left as they were.",
                     count(r.passwords_kept, "password")
                 )));
+            }
+            if r.passwords == 0 && t.current().is_some_and(|s| !s.saves_passwords()) {
+                list = list.child(caption(&no_passwords(source)));
             }
             if t.password_file {
                 list = list.child(caption("Remember to delete the password file."));

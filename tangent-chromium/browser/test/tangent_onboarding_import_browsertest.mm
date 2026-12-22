@@ -181,10 +181,15 @@ class TangentImportFlowTest : public TangentWorkspacePresentationTest {
       return "Firefox/Profiles";
     if (browser == "Zen")
       return "zen/Profiles";
+    if (browser == "Helium")
+      return "net.imput.helium";
     return std::string(browser);
   }
   static bool Gecko(std::string_view browser) {
     return browser == "Firefox" || browser == "Zen";
+  }
+  static bool SavesPasswords(std::string_view browser) {
+    return browser != "Helium";
   }
   void Write(const base::FilePath& path, std::string_view bytes) {
     ASSERT_TRUE(base::CreateDirectory(path.DirName()));
@@ -211,10 +216,14 @@ class TangentImportFlowTest : public TangentWorkspacePresentationTest {
       import_test::CopyTestData("gecko_logins.json",
                                 path.Append("logins.json"));
     } else {
-      import_test::WriteLogins(
-          path.Append("Login Data"),
-          {{base::StrCat({"https://", site, ".test/"}), u"ann", u"word-1"},
-           {"https://bank.test/", u"ben", u"word-2", 1, u"note"}});
+      std::vector<import_test::Login> logins;
+      if (SavesPasswords(browser)) {
+        logins = {
+            {base::StrCat({"https://", site, ".test/"}), u"ann", u"word-1"},
+            {"https://bank.test/", u"ben", u"word-2", 1, u"note"}};
+      }
+      // Helium has the file as well, without anything in it.
+      import_test::WriteLogins(path.Append("Login Data"), logins);
       import_test::WriteCookies(path, cookies);
     }
     if (browser == "Firefox") {
@@ -261,6 +270,27 @@ class TangentImportFlowTest : public TangentWorkspacePresentationTest {
       import_test::WriteSession(path, Tabs(), /*encrypted=*/true);
       import_test::WriteEncryptedBookmarks(path.Append("EncryptedBookmarks2"),
                                            import_test::BookmarksJson(bookmarks));
+    } else if (browser == "Helium") {
+      // Two windows, which show the same pin, and a tab in a container.
+      import_test::WriteSession(
+          path,
+          {{.url = "https://pin.test/elsewhere",
+            .title = u"Elsewhere",
+            .pinned = true,
+            .pin_id = "a",
+            .pin_url = "https://pin.test/"},
+           {"https://paper.test/", u"Paper", false, u"Research"},
+           {.url = "https://pin.test/",
+            .title = u"Pin",
+            .pinned = true,
+            .window = 1,
+            .pin_id = "a",
+            .pin_url = "https://pin.test/"},
+           {.url = "containers+1b2c:https://loose.test/",
+            .title = u"Loose",
+            .window = 1}},
+          /*encrypted=*/false);
+      Write(path.Append("Bookmarks"), import_test::BookmarksJson(bookmarks));
     } else {
       import_test::WriteSession(path, Tabs(), /*encrypted=*/false,
                                 browser == "Vivaldi");
@@ -316,14 +346,17 @@ class TangentImportFlowTest : public TangentWorkspacePresentationTest {
     const auto reply = Ask(DictValue().Set("action", "discover"));
     std::vector<int> out;
     int index = 0;
+    logins_.clear();
     for (const auto& source : *reply.FindList("sources")) {
+      logins_.push_back(*source.GetDict().FindBool("logins"));
       if (*source.GetDict().FindString("browser") == browser)
         out.push_back(index);
       ++index;
     }
     return out;
   }
-  // What the summary offers by itself: everything except history.
+  // What the summary offers by itself: everything the last SourcesOf() found
+  // except history.
   DictValue Everything(int source, std::string profile = "new") {
     const auto preview =
         Ask(DictValue().Set("action", "preview").Set("source", source));
@@ -341,7 +374,7 @@ class TangentImportFlowTest : public TangentWorkspacePresentationTest {
         .Set("space", "split")
         .Set("groups", std::move(groups))
         .Set("history", false)
-        .Set("passwords", true)
+        .Set("passwords", static_cast<bool>(logins_.at(source)))
         .Set("password_file", false)
         .Set("sessions", true)
         .Set("fresh", true);
@@ -446,6 +479,7 @@ class TangentImportFlowTest : public TangentWorkspacePresentationTest {
   base::FilePath support_;
   std::optional<SourceKeychain> keychain_;
   std::vector<DictValue> replies_;
+  std::vector<bool> logins_;
 };
 
 struct Case {
@@ -502,15 +536,18 @@ IN_PROC_BROWSER_TEST_P(TangentImportEveryBrowserTest, EverythingOnce) {
   ASSERT_EQ(NewProfiles().size(), 1u);
   Profile* profile = NewProfiles()[0];
   EXPECT_EQ(Saved(profile), test.saved);
+  const bool saves = SavesPasswords(test.browser);
+  EXPECT_EQ(logins_.at(sources[0]), saves);
   const std::string passwords =
-      gecko ? "https://first.test/ ann aes-Kennwort-ü\n"
+      !saves ? ""
+      : gecko ? "https://first.test/ ann aes-Kennwort-ü\n"
               "https://no-name.test/  only-a-word\n"
               "https://second.test/ ben des-word\n"
             : "https://bank.test/ ben word-2 | note\n"
               "https://shop.test/ ann word-1\n";
   EXPECT_EQ(Passwords(profile), passwords);
   EXPECT_EQ(Cookies(profile), ".shop.test sid=cookie-value\n");
-  EXPECT_EQ(done.FindInt("passwords"), gecko ? 3 : 2);
+  EXPECT_EQ(done.FindInt("passwords"), !saves ? 0 : gecko ? 3 : 2);
   EXPECT_EQ(done.FindInt("sessions"), 1);
   EXPECT_EQ(done.FindInt("spaces"), test.spaces);
   EXPECT_TRUE(*done.FindBool("profile"));
@@ -530,12 +567,17 @@ IN_PROC_BROWSER_TEST_P(TangentImportEveryBrowserTest, EverythingOnce) {
   EXPECT_EQ(done.FindInt("favorites"), 0);
   EXPECT_EQ(done.FindInt("spaces"), 0);
   EXPECT_EQ(done.FindInt("passwords"), 0);
-  EXPECT_EQ(done.FindInt("passwords_kept"), gecko ? 3 : 2);
+  EXPECT_EQ(done.FindInt("passwords_kept"), !saves ? 0 : gecko ? 3 : 2);
   EXPECT_EQ(NewProfiles().size(), 1u);
   EXPECT_EQ(Saved(profile), test.saved);
   EXPECT_EQ(Passwords(profile), passwords);
   EXPECT_EQ(import_test::Contents(support_), before);
   EXPECT_EQ(TangentTestOpenPanel.shown, 0);
+
+  // Without its data a browser isn't offered.
+  ASSERT_TRUE(
+      base::DeletePathRecursively(support_.Append(Folder(test.browser))));
+  EXPECT_TRUE(SourcesOf(test.browser).empty());
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -572,6 +614,7 @@ INSTANTIATE_TEST_SUITE_P(
         Case{"Brave", "Brave Safe Storage", Untitled("Brave"), 1},
         Case{"Edge", "Microsoft Edge Safe Storage", Untitled("Edge"), 1},
         Case{"Vivaldi", "Vivaldi Safe Storage", Untitled("Vivaldi"), 1},
+        Case{"Helium", "Helium Storage Key", Untitled("Helium"), 1},
         Case{"Firefox", nullptr, Titled("Firefox", "Main", kTabRows), 1},
         Case{"Zen", nullptr,
              base::StrCat({"Studio\n  From Zen · Main · Studio/\n", kTabRows,
@@ -945,6 +988,24 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, GuideKnowsWhereThePromptIs) {
   EXPECT_TRUE(replies_.empty());
 }
 
+// Whether a text that isn't a control is on the screen. Its words are its
+// value, not its label.
+bool Reads(id node, NSString* text, int depth = 0) {
+  if (depth > 64 ||
+      ![node respondsToSelector:@selector(accessibilityChildren)]) {
+    return false;
+  }
+  if ([node respondsToSelector:@selector(accessibilityValue)] &&
+      [[node accessibilityValue] isEqual:text]) {
+    return true;
+  }
+  for (id child in [node accessibilityChildren]) {
+    if (Reads(child, text, depth + 1))
+      return true;
+  }
+  return false;
+}
+
 // The same through the real screens, with real presses.
 struct Look {
   const char* browser;
@@ -1084,9 +1145,11 @@ class TangentImportControlsTest : public TangentImportFlowTest,
   }
 
   std::string Source() const { return GetParam().browser; }
+  // Whose person has two profiles.
+  bool Several() const { return Source() == "Chrome" || Source() == "Helium"; }
   void ReachSummary() {
     MakeProfile(Source());
-    if (Source() == "Chrome") {
+    if (Several()) {
       MakeProfile(Source(), "Profile 1", "office");
       NameProfiles(Source(),
                    R"({"Default":{"name":"Personal"},"Profile 1":{
@@ -1112,7 +1175,7 @@ IN_PROC_BROWSER_TEST_P(TangentImportControlsTest, Customize) {
   ASSERT_TRUE(Find(panel_, @"Customize"));
 
   ASSERT_NO_FATAL_FAILURE(Press(@"Customize"));
-  if (Source() == "Chrome") {
+  if (Several()) {
     ASSERT_NO_FATAL_FAILURE(Shot(@"3-profiles"));
     ASSERT_NO_FATAL_FAILURE(PressRow(@"Personal"));
   }
@@ -1166,6 +1229,13 @@ IN_PROC_BROWSER_TEST_P(TangentImportControlsTest, FromChoiceToResult) {
     ASSERT_NO_FATAL_FAILURE(PressRow(@"Try again"));
     ASSERT_TRUE(base::test::RunUntil(
         [&] { return keychain_->asked().size() == 2u; }));
+    if (!GetParam().narrow) {
+      // The guide names the item that macOS is asking about.
+      NSString* const title = base::SysUTF8ToNSString(
+          base::StrCat({"Look for “", keychain_->asked().back(), "”"}));
+      EXPECT_TRUE(
+          base::test::RunUntil([&] { return Reads(panel_, title); }));
+    }
     ASSERT_NO_FATAL_FAILURE(Shot(@"8-waiting"));
     const NSRect host = [panel_ convertRectToScreen:Host().frame];
     const int top = NSMaxY(NSScreen.screens.firstObject.frame) - NSMaxY(host);
@@ -1185,15 +1255,18 @@ IN_PROC_BROWSER_TEST_P(TangentImportControlsTest, FromChoiceToResult) {
   }
   EXPECT_FALSE(Find(panel_, @"Try again"));
   ASSERT_NO_FATAL_FAILURE(Shot(@"a-result"));
+  EXPECT_EQ(Reads(panel_, @"Helium doesn’t save passwords, so there are none "
+                          @"to bring."),
+            !SavesPasswords(Source()));
   EXPECT_EQ(TangentTestOpenPanel.shown, 0);
 
   std::vector<Profile*> profiles = NewProfiles();
-  EXPECT_EQ(profiles.size(), Source() == "Chrome" ? 2u : 0u);
+  EXPECT_EQ(profiles.size(), Several() ? 2u : 0u);
   if (profiles.empty())
     profiles.push_back(this->browser()->GetProfile());
   for (Profile* profile : profiles) {
     EXPECT_NE(Saved(profile), "");
-    EXPECT_NE(Passwords(profile), "");
+    EXPECT_EQ(Passwords(profile) != "", SavesPasswords(Source()));
     EXPECT_NE(Cookies(profile), "");
   }
   // On to the next browser, and out of the import.
@@ -1212,6 +1285,8 @@ INSTANTIATE_TEST_SUITE_P(
                     Look{"Dia", true, true, true},
                     Look{"Chrome", true, false, false},
                     Look{"Chrome", false, true, true},
+                    Look{"Helium", true, false, false},
+                    Look{"Helium", false, true, true},
                     Look{"Firefox", false, false, true},
                     Look{"Firefox", true, true, false}),
     [](const auto& info) {

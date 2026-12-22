@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/files/file_path.h"
@@ -79,7 +80,7 @@ struct ChromiumSession {
 // Blocking. The session is read into memory. Nothing is copied to a file, so
 // a decrypted one never reaches the disk. `key` may be null.
 ChromiumSession ReadChromiumSession(const base::FilePath& profile,
-                                    bool vivaldi,
+                                    std::string_view browser,
                                     const SafeStorageKey* key);
 // Main thread only. Chromium's replay makes session ids, and the last one is
 // kept in a preference.

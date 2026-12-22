@@ -104,6 +104,8 @@ IN_PROC_BROWSER_TEST_F(TangentImportSecretsTest, ChromiumPasswords) {
                             {"https://account.test/", u"cleo", u"synced"}});
   const auto before = Contents(profile_);
   EXPECT_TRUE(HasLoginStore(From("Chrome")));
+  // Helium has the file and never saves a password in it.
+  EXPECT_FALSE(HasLoginStore(From("Helium")));
   for (const char* browser :
        {"Arc", "Dia", "Chrome", "Brave", "Edge", "Vivaldi"}) {
     SCOPED_TRACE(browser);

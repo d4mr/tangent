@@ -1613,6 +1613,48 @@ mod tests {
     }
 
     #[test]
+    fn helium_names_its_own_key_and_says_why_no_passwords_come() {
+        use crate::onboarding::transfer::fixtures;
+        let mut model = OnboardingViewModel::from(&OnboardingController::new(false, 0.));
+        model.beat = Beat::Import;
+        model.transfer.reply(fixtures::helium_sources());
+        model.transfer.choose(Choice::Browser(0));
+        model.transfer.reply(fixtures::preview());
+        let summary = model.clone();
+        let mut data = model.clone();
+        data.transfer.choose(Choice::Manual);
+        data.transfer.reply(fixtures::preview());
+        data.transfer.choose(Choice::Data);
+        assert_eq!(data.transfer.page, Page::Data);
+        model.transfer.choose(Choice::Commit);
+        let approval = model.clone();
+        model.transfer.choose(Choice::ConfirmKeychain);
+        let waiting = model.clone();
+        model.transfer.reply(fixtures::finished());
+        assert_eq!(model.transfer.page, Page::Done);
+        let none = "Helium doesn’t save passwords, so there are none to bring.";
+        let key = "“Helium Storage Key”";
+        for (view, expected) in
+            [(summary, none), (data, none), (approval, key), (waiting, key), (model, none)]
+        {
+            for (w, h) in [(1040., 660.), (700., 640.)] {
+                let page = view.transfer.page;
+                let view = view.clone();
+                let sink: ActionSink = Rc::new(|_| {});
+                let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
+                    element(cx, &view, &sink, w, h)
+                });
+                ui.set_reduced_motion(true);
+                ui.frame_at(w, h, 0.);
+                ui.frame_at(w, h, 1.);
+                let tree = ui.tree_json().to_string();
+                assert!(tree.contains(expected), "{page:?} at {w}x{h}");
+                assert!(!tree.contains("Safe Storage"), "{page:?} at {w}x{h}");
+            }
+        }
+    }
+
+    #[test]
     fn keychain_handoff_and_companion_frame_layout() {
         use crate::onboarding::transfer::fixtures;
         let mut model = OnboardingViewModel::from(&OnboardingController::new(false, 0.));
@@ -1674,6 +1716,7 @@ mod tests {
             (540., 419., "Dia", ""),
             (480., 420., "Brave", ""),
             (559., 599., "Vivaldi", ""),
+            (700., 640., "Helium", ""),
             (560., 600., "Edge", ""),
             (999., 615., "Chrome", ""),
             (1480., 920., "Edge", ""),

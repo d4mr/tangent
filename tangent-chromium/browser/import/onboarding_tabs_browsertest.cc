@@ -105,7 +105,7 @@ IN_PROC_BROWSER_TEST_F(TangentImportTabsTest, PlainSessionOfEveryBrowser) {
   // The browser is running and has written half of its next command.
   ASSERT_TRUE(base::AppendToFile(file, std::string_view("\x40\x00\x06", 3)));
   const auto before = Contents(profile_);
-  for (const char* browser : {"Chrome", "Brave", "Edge"}) {
+  for (const char* browser : {"Chrome", "Brave", "Edge", "Helium"}) {
     SCOPED_TRACE(browser);
     const auto preview = ReadBrowserPreview(From(browser));
     EXPECT_EQ(preview.warning, "");
@@ -181,6 +181,76 @@ IN_PROC_BROWSER_TEST_F(TangentImportTabsTest, UnknownSessionsAreReported) {
   EXPECT_EQ(preview.warning, "Chrome’s tabs couldn’t be read. ");
   ASSERT_TRUE(base::WriteFile(file, "not a session"));
   EXPECT_NE(ReadBrowserPreview(From("Chrome")).warning, "");
+}
+
+// Current Helium shows its pins in every window and remembers where each
+// belongs. Older versions have pins like Chrome's, see PlainSession above.
+IN_PROC_BROWSER_TEST_F(TangentImportTabsTest, HeliumPinsAndContainers) {
+  const std::vector<Tab> tabs = {
+      // Moved on in the first window, still at home in the second.
+      {.url = "https://mail.test/thread/7",
+       .title = u"Thread",
+       .pinned = true,
+       .pin_id = "a",
+       .pin_url = "https://mail.test/"},
+      {.url = "https://docs.test/",
+       .title = u"Docs",
+       .pinned = true,
+       .pin_id = "b",
+       .pin_url = "https://docs.test/"},
+      // Every tab has been here before, so this pin's title is known.
+      {.url = "https://later.test/",
+       .title = u"Later",
+       .pinned = true,
+       .pin_id = "c",
+       .pin_url = "https://earlier.test/"},
+      {"containers+1b2c:https://bank.test/a?b=c#d", u"Bank"},
+      {.url = "https://mail.test/",
+       .title = u"Mail",
+       .pinned = true,
+       .window = 1,
+       .pin_id = "a",
+       .pin_url = "https://mail.test/"},
+      {.url = "https://docs.test/",
+       .title = u"Docs",
+       .pinned = true,
+       .window = 1,
+       .pin_id = "b",
+       .pin_url = "https://docs.test/"},
+      // Two pins may have one address. Neither is lost.
+      {.url = "https://docs.test/",
+       .title = u"Docs again",
+       .pinned = true,
+       .window = 1,
+       .pin_id = "d",
+       .pin_url = "https://docs.test/"},
+      {.url = "https://loose.test/", .title = u"Loose", .window = 1},
+      // No longer pinned. What's left of the pin doesn't count.
+      {.url = "https://docs.test/free",
+       .title = u"Free",
+       .window = 1,
+       .pin_id = "b",
+       .pin_url = "https://docs.test/"},
+  };
+  constexpr char kLayout[] =
+      "Mail https://mail.test/\n"
+      "Docs https://docs.test/\n"
+      "Earlier https://earlier.test/\n"
+      "Open tabs/Bank https://bank.test/a?b=c#d\n"
+      "Docs again https://docs.test/\n"
+      "Open tabs/Loose https://loose.test/\n"
+      "Open tabs/Free https://docs.test/free\n";
+  import_test::WriteSession(profile_, tabs, false);
+  const auto preview = ReadBrowserPreview(From("Helium"));
+  EXPECT_EQ(preview.warning, "");
+  ASSERT_EQ(preview.collections.size(), 1u);
+  EXPECT_EQ(Layout(preview.collections[0]), kLayout);
+
+  import_test::WriteSession(profile_, tabs, true);
+  const auto opened = ReadProtected(From("Helium"), Protected::kTabs, Key());
+  EXPECT_EQ(opened.status, ProtectedStatus::kOk);
+  ASSERT_EQ(opened.collections.size(), 1u);
+  EXPECT_EQ(Layout(opened.collections[0]), kLayout);
 }
 
 // Vivaldi numbers later commands differently and keeps stacks and workspaces

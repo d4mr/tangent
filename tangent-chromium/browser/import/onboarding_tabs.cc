@@ -112,7 +112,7 @@ PreviewFiles ReadPreviewFiles(const Source& source) {
     return out;
   }
   out.session = std::make_unique<ChromiumSession>(ReadChromiumSession(
-      source.path, source.browser == "Vivaldi", nullptr));
+      source.path, source.browser, nullptr));
   return out;
 }
 
@@ -169,7 +169,7 @@ ProtectedResult ReadProtectedFiles(const Source& source,
   if (what == Protected::kTabs) {
     ProtectedResult out;
     out.session = std::make_unique<ChromiumSession>(
-        ReadChromiumSession(source.path, source.browser == "Vivaldi", &key));
+        ReadChromiumSession(source.path, source.browser, &key));
     return out;
   }
   ProtectedResult out(ProtectedStatus::kNone);

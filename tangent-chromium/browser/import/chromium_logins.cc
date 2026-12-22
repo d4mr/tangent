@@ -109,6 +109,9 @@ LoginResult& LoginResult::operator=(LoginResult&&) = default;
 LoginResult::~LoginResult() = default;
 
 bool HasLoginStore(const Source& source) {
+  // Helium turns its password manager off and never fills the file it has.
+  if (source.browser == "Helium")
+    return false;
   const bool gecko = source.browser == "Firefox" || source.browser == "Zen";
   auto has = [&](const char* name) {
     const auto path = source.path.Append(name);

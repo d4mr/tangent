@@ -9,6 +9,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -40,6 +41,11 @@ constexpr uint32_t kProtectedVersion = 5;
 constexpr uint8_t kMarker = 255;
 constexpr uint8_t kVivaldiTabData = 21;
 constexpr uint8_t kVivaldiWindowData = 22;
+// Chromium's command for data about a tab under a name of its own. Helium
+// says there which pin a tab shows. Replay fills SessionTab::extra_data.
+constexpr uint8_t kTabExtraData = 33;
+constexpr char kHeliumPinId[] = "helium.pinned_tab_id";
+constexpr char kHeliumPinUrl[] = "helium.pinned_tab_url";
 
 struct SessionFile {
   base::FilePath path;
@@ -115,6 +121,40 @@ std::map<std::string, std::string> VivaldiWorkspaces(
       names[base::NumberToString(*id)] = *name;
   }
   return names;
+}
+
+// Helium and Brave save a tab of a container as
+// "containers+<id>:https://example.com/".
+GURL WithoutContainer(const GURL& url) {
+  return url.scheme().starts_with("containers+")
+             ? GURL(url.spec().substr(url.scheme().size() + 1))
+             : url;
+}
+
+std::string ExtraData(const sessions::SessionTab& tab, const char* key) {
+  const auto it = tab.extra_data.find(key);
+  return it == tab.extra_data.end() ? std::string() : it->second;
+}
+
+// Helium shows its pins in every window. The title of a pinned page can come
+// from any of them, and from before the tab moved on to another page.
+std::map<std::string, std::u16string> HeliumPinTitles(
+    const std::vector<std::unique_ptr<sessions::SessionWindow>>& windows) {
+  std::map<std::string, std::u16string> out;
+  for (const auto& window : windows) {
+    for (const auto& tab : window->tabs) {
+      const std::string pin = ExtraData(*tab, kHeliumPinId);
+      if (pin.empty())
+        continue;
+      const GURL pinned(ExtraData(*tab, kHeliumPinUrl));
+      for (const auto& nav : tab->navigations) {
+        if (!nav.title().empty() &&
+            WithoutContainer(nav.virtual_url()) == pinned)
+          out[pin] = nav.title();
+      }
+    }
+  }
+  return out;
 }
 
 struct Read {
@@ -232,8 +272,9 @@ bool ImportedTabs::Add(Collection& where,
 }
 
 ChromiumSession ReadChromiumSession(const base::FilePath& profile,
-                                    bool vivaldi,
+                                    std::string_view browser,
                                     const SafeStorageKey* key) {
+  const bool vivaldi = browser == "Vivaldi";
   ChromiumSession out;
   std::vector<SessionFile> files;
   for (bool protected_dir : {false, true}) {
@@ -293,7 +334,8 @@ ChromiumSession ReadChromiumSession(const base::FilePath& profile,
       continue;
     }
     const int id = vivaldi ? FromVivaldi(command->id()) : command->id();
-    if (id >= 0 && Needed(static_cast<uint8_t>(id)))
+    if (id >= 0 && (Needed(static_cast<uint8_t>(id)) ||
+                    (browser == "Helium" && id == kTabExtraData)))
       out.commands.push_back(
           WithId(std::move(command), static_cast<uint8_t>(id)));
   }
@@ -326,6 +368,8 @@ ImportedTabs ReplayChromiumSession(ChromiumSession session) {
     std::vector<std::u16string> path;
   };
   std::vector<Found> found;
+  std::set<std::string> pins;
+  const auto pin_titles = HeliumPinTitles(windows);
   for (const auto& window : windows) {
     // Installed web apps, pop-ups and developer tools are windows too.
     if (window->type != sessions::SessionWindow::TYPE_NORMAL)
@@ -337,6 +381,22 @@ ImportedTabs ReplayChromiumSession(ChromiumSession session) {
       if (tab->navigations.empty())
         continue;
       const auto& nav = tab->navigations[tab->normalized_navigation_index()];
+      GURL url = WithoutContainer(nav.virtual_url());
+      std::u16string title = nav.title();
+      // Each pin is one saved tab, at the address it was pinned with, wherever
+      // its page has gone since.
+      const std::string pin =
+          tab->pinned ? ExtraData(*tab, kHeliumPinId) : std::string();
+      if (!pin.empty()) {
+        if (!pins.insert(pin).second)
+          continue;
+        const GURL pinned(ExtraData(*tab, kHeliumPinUrl));
+        if (pinned.is_valid() && pinned != url) {
+          url = pinned;
+          const auto known = pin_titles.find(pin);
+          title = known == pin_titles.end() ? std::u16string() : known->second;
+        }
+      }
       std::u16string group;
       if (tab->group) {
         const auto it = groups.find(*tab->group);
@@ -378,7 +438,7 @@ ImportedTabs ReplayChromiumSession(ChromiumSession session) {
       else if (!tab->pinned)
         path.emplace_back(kOpenTabsFolder);
       found.push_back(
-          {space, nav.virtual_url(), nav.title(), std::move(path)});
+          {space, std::move(url), std::move(title), std::move(path)});
     }
   }
   for (auto& tab : found) {

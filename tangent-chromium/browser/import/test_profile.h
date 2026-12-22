@@ -57,6 +57,11 @@ struct Tab {
   bool pinned = false;
   std::u16string group;
   bool closed = false;
+  // Tabs of one number share a window.
+  int window = 0;
+  // What Helium adds to a pinned tab: which pin it is and where it belongs.
+  std::string pin_id;
+  std::string pin_url;
 };
 // Returns the file. Its folder depends on whether it is encrypted. Vivaldi
 // gives groups other command numbers than Chromium.

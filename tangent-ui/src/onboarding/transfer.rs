@@ -51,6 +51,10 @@ impl Source {
     pub fn uses_keychain(&self) -> bool {
         !matches!(self.browser.as_str(), "Firefox" | "Zen")
     }
+    /// Helium turns its password manager off, so it has no passwords to bring.
+    pub fn saves_passwords(&self) -> bool {
+        self.browser != "Helium"
+    }
     /// What a person calls this profile. A lone unnamed one is the browser.
     pub fn label(&self) -> &str {
         if self.name == "Default" { &self.browser } else { &self.name }
@@ -985,6 +989,14 @@ pub(crate) mod fixtures {
         ]}"#,
         )
     }
+    /// Helium reports no password store, whatever its files are.
+    pub fn helium_sources() -> Reply {
+        json(
+            r#"{"kind":"sources","sources":[
+          {"browser":"Helium","name":"Default","history":true,"sessions":true,"logins":false}
+        ]}"#,
+        )
+    }
     /// Current Chrome and Dia encrypt their tabs. Bookmarks may be plain.
     pub fn locked_preview() -> Reply {
         json(
@@ -1293,6 +1305,24 @@ pub(crate) mod fixtures {
         assert!(t.pending().next().is_none());
         assert!(t.choose(Choice::Commit).is_none());
         assert_eq!(t.page, Page::Summary);
+    }
+
+    #[test]
+    fn helium_asks_for_its_key_for_sign_ins_and_never_for_passwords() {
+        let mut t = open(helium_sources(), 0, vec![preview()]);
+        assert!(!t.has_logins() && !t.passwords && t.sessions);
+        assert!(t.needs_keychain_handoff());
+        assert_eq!(t.protected_items(), [Item::SignIns]);
+        // Its open tabs become one space, as from Chrome.
+        assert!(!has_own_spaces(t.browser()));
+        t.choose(Choice::Passwords);
+        assert!(!t.passwords);
+        t.choose(Choice::Sessions);
+        assert!(!t.needs_keychain());
+        assert!(matches!(
+            t.choose(Choice::Commit),
+            Some(Request::Commit { passwords: false, sessions: false, .. })
+        ));
     }
 
     #[test]

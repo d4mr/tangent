@@ -269,6 +269,7 @@ std::vector<Source> Discover(const Path& support) {
         {"Brave", "BraveSoftware/Brave-Browser"},
         {"Edge", "Microsoft Edge"},
         {"Vivaldi", "Vivaldi"},
+        {"Helium", "net.imput.helium"},
         {"Zen", "zen/Profiles"}}) {
     const Path root = support.Append(subdir);
     const bool gecko = std::string_view(browser) == "Firefox" ||
@@ -503,6 +504,9 @@ std::optional<SafeStorageKeychainSpec> SafeStorageKeychainForBrowser(
   }
   if (browser == "Vivaldi") {
     return SafeStorageKeychainSpec{"Vivaldi Safe Storage", "Vivaldi"};
+  }
+  if (browser == "Helium") {
+    return SafeStorageKeychainSpec{"Helium Storage Key", "Helium"};
   }
   return std::nullopt;
 }

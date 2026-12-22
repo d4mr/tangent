@@ -118,15 +118,23 @@ base::FilePath WriteSession(const base::FilePath& profile,
       sessions::CommandStorageManager::SessionType::kSessionRestore,
       encrypted ? EncryptorFor() : nullptr);
   std::vector<std::unique_ptr<sessions::SessionCommand>> commands;
-  const auto window = SessionID::NewUnique();
-  commands.push_back(sessions::CreateSetWindowTypeCommand(
-      window, sessions::SessionWindow::TYPE_NORMAL));
+  struct Window {
+    SessionID id = SessionID::NewUnique();
+    int tabs = 0;
+  };
+  std::map<int, Window> windows;
   std::map<std::u16string, tab_groups::TabGroupId> groups;
-  int index = 0;
   for (const auto& tab : tabs) {
+    const auto [at, added] = windows.try_emplace(tab.window);
+    Window& window = at->second;
+    if (added) {
+      commands.push_back(sessions::CreateSetWindowTypeCommand(
+          window.id, sessions::SessionWindow::TYPE_NORMAL));
+    }
     const auto id = SessionID::NewUnique();
-    commands.push_back(sessions::CreateSetTabWindowCommand(window, id));
-    commands.push_back(sessions::CreateSetTabIndexInWindowCommand(id, index++));
+    commands.push_back(sessions::CreateSetTabWindowCommand(window.id, id));
+    commands.push_back(
+        sessions::CreateSetTabIndexInWindowCommand(id, window.tabs++));
     // The page before the current one must not arrive.
     for (int i = 0; i < 2; ++i) {
       sessions::SerializedNavigationEntry nav;
@@ -139,6 +147,12 @@ base::FilePath WriteSession(const base::FilePath& profile,
         sessions::CreateSetSelectedNavigationIndexCommand(id, 1));
     if (tab.pinned)
       commands.push_back(sessions::CreatePinnedStateCommand(id, true));
+    if (!tab.pin_id.empty()) {
+      commands.push_back(sessions::CreateAddTabExtraDataCommand(
+          id, "helium.pinned_tab_id", tab.pin_id));
+      commands.push_back(sessions::CreateAddTabExtraDataCommand(
+          id, "helium.pinned_tab_url", tab.pin_url));
+    }
     if (!tab.group.empty()) {
       auto it = groups.find(tab.group);
       if (it == groups.end()) {
