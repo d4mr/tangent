@@ -65,6 +65,7 @@ COOKIES = [
     ('sign-in goes out before its cookies', 'cookies.rs', 'edits.push((Key::new(kind, self.profile, site), json!({"id": id})));', 'edits.insert(0, (Key::new(kind, self.profile, site), json!({"id": id})));'),
 ]
 ENGINE = [
+    ("an upload is followed by another look", "engine.rs", "        self.confirmed.clear();\n        Ok(Progress::Idle)\n", "        self.confirmed.clear();\n        Ok(Progress::More)\n"),
     ('an older recorded edit wins', 'engine.rs', '!wins(&new.key.kind, (new.deleted, time), c)', 'time == c.time'),
     ('a recorded edit wins a tie', 'engine.rs', '!wins(&new.key.kind, (new.deleted, time), c)', 'time < c.time'),
     ('the recorder ignores the base time', 'engine.rs', '.max(base.unwrap_or(0) + 1)', '.max(1)'),
@@ -113,7 +114,6 @@ LIVE = [
     ("what waits for its time is only sent with something urgent", "live.rs", "self.sync_when_due(self.engine.held_until(), Duration::ZERO);\n                let newer", "let newer"),
     ("signing out leaves what was only waiting for its time", "live.rs", "while !self.signed_out && self.step(true) {}", ""),
     ("a connected device looks before each upload", "live.rs", "let complete = connected && self.complete &&", "let complete = false && connected && self.complete &&"),
-    ("an upload is followed by another look", "engine.rs", "        self.confirmed.clear();\n        Ok(Progress::Idle)\n", "        self.confirmed.clear();\n        Ok(Progress::More)\n"),
     ("a device that was turned away doesn't look", "engine.rs", "Err(Error::Behind) => Ok((Progress::More, false)),", "Err(Error::Behind) => Ok((Progress::More, true)),"),
     ("the time starts again with every start", "engine.rs", 'tx.execute("DELETE FROM held WHERE id NOT IN (SELECT id FROM items WHERE waiting)", [])?;', 'tx.execute("DELETE FROM held", [])?;'),
     ("something urgent waits with the history", "live.rs", "self.due.map_or(at, |d| d.min(at))", "self.due.unwrap_or(at)"),

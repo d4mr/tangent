@@ -406,7 +406,11 @@ fn a_cookie_that_was_just_sent_waits_but_nothing_else_does() {
     std::thread::sleep(ms(1000));
     assert!(b.sees("other", 5));
 
-    // Removing a cookie doesn't wait. If the site keeps setting and removing it, that does.
+    // Removing a cookie doesn't wait, however short ago it was sent. If the site keeps setting and removing it, that does.
+    a.set("short", 1);
+    soon("a new cookie arrives", &|| b.sees("short", 1));
+    a.cookie(Cause::Expired, "short", "1");
+    soon("it's removed again", &|| b.sees("short", ""));
     a.cookie(Cause::Expired, "other", "6");
     soon("it's removed", &|| b.sees("other", ""));
     let before = a.uploads();
@@ -532,6 +536,15 @@ fn nothing_is_missed() {
     assert_eq!(b.has("item", "lost"), None);
     a.edit(When::AtOnce, "item", "after it", json!(1));
     arrives("lost", 1000);
+
+    // Or its own upload does, because the server turns it away.
+    until("the next number is known", ms(1000), || b.has("item", "after it").is_some());
+    b.computer.skip.store(true, Relaxed);
+    a.edit(When::AtOnce, "item", "lost again", json!(1));
+    until("the message is lost", ms(1000), || !b.computer.skip.load(Relaxed));
+    b.edit(When::AtOnce, "item", "its own", json!(1));
+    arrives("lost again", 1000);
+    until("its own upload arrives", ms(1000), || a.has("item", "its own").is_some());
 
     // The socket breaks. It opens again long before a missing pong would show it.
     let before = sockets();

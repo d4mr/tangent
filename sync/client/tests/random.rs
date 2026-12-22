@@ -273,6 +273,7 @@ fn step(mac: &mut Mac, net: &Net, master: &Session) -> Result<(), String> {
 fn settle(macs: &mut [Mac], net: &Net, master: &Session, story: &mut Story) -> Result<(), String> {
     for _ in 0..80 {
         let mut quiet = true;
+        let last = net.0.borrow().store.last;
         for mac in macs.iter_mut() {
             for _ in 0..30 {
                 let skew = mac.skew;
@@ -280,16 +281,18 @@ fn settle(macs: &mut [Mac], net: &Net, master: &Session, story: &mut Story) -> R
                 if std::env::var("SEED").is_ok() {
                     show(mac, net, 0);
                 }
-                match common::step(mac.engine(), net, &clock) {
+                let result = common::step(mac.engine(), net, &clock);
+                // Also after the last step, which can be the upload of a joined value that another device replaces next.
+                story.adopt(mac);
+                match result {
                     Ok(Progress::Idle) => break,
                     Ok(_) => quiet = false,
                     Err(Error::SignedOut) => mac.restart(master.clone()),
                     Err(e) => return Err(format!("{e:?}")),
                 }
-                story.adopt(mac);
             }
         }
-        if quiet {
+        if quiet && net.0.borrow().store.last == last {
             return Ok(());
         }
     }
@@ -512,6 +515,12 @@ fn check(macs: &mut [Mac], server: &Server, story: &Story) -> Result<(), String>
 #[test]
 fn a_joined_password_can_be_replaced_while_another_is_unreadable() {
     history(163_297_977).unwrap();
+}
+
+/// A joined password is sent, and only then replaced by a later deletion on another device.
+#[test]
+fn a_joined_password_can_be_deleted_after_it_was_sent() {
+    history(725).unwrap();
 }
 
 #[test]
