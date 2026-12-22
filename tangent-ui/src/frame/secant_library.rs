@@ -899,7 +899,9 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
             g, dark, 28.0,
             icon(&glyph(Glyph::Back)).size(16.0, 16.0).ink(Ink::Quiet).decorative(),
             lib::LIBRARY_BACK_LABEL.to_string(),
-        ),
+        )
+        .focusable()
+        .press_keeps_focus(),
         ask(host, LibraryPress::Close),
     );
 
@@ -938,7 +940,9 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
             .grow_by(label.len() as f32 + 4.0)
             .fill_height()
             .radius(12.0)
-            .role(Role::Tab);
+            .role(Role::Tab)
+            .focusable()
+            .press_keeps_focus();
         seg = seg.child(on_down(tab, ask(host, LibraryPress::Section(section))));
     }
 
@@ -1934,6 +1938,17 @@ mod tests {
         assert_eq!(panel.key(secant::Key::Enter), [r#"{"type":"archive_remove","id":"row-1"}"#]);
         panel.tab_to("How tides work");
         assert_eq!(panel.key(secant::Key::Char(' '))[0], r#"{"type":"archive_open","id":"row-0"}"#);
+
+        // To another section, and out of the Library, with nothing in it.
+        let mut panel = ArchivePanel::new(Appearance::Dark, 340., |_| {});
+        let section = |panel: &ArchivePanel| panel.state.borrow().library.as_ref().unwrap().section;
+        panel.tab_to("Media");
+        panel.key(secant::Key::Enter);
+        assert_eq!(section(&panel), LibrarySection::Media);
+        let mut panel = ArchivePanel::new(Appearance::Dark, 340., |_| {});
+        panel.tab_to("Back to tabs");
+        panel.key(secant::Key::Enter);
+        assert!(!panel.state.borrow().library.as_ref().is_some_and(|library| library.is_open()));
 
         // The search field's own keys: arrows arm a row, Command-Delete
         // removes it and Return opens it.

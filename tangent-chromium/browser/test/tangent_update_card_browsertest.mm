@@ -1089,6 +1089,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
       return false;
     }
     if ([[node accessibilityLabel] isEqual:words] ||
+        [[node accessibilityTitle] isEqual:words] ||
         ([node respondsToSelector:@selector(accessibilityValue)] &&
          [[node accessibilityValue] isEqual:words])) {
       return true;
