@@ -57,27 +57,26 @@ std::vector<uint8_t> FaviconPngForAppearance(const gfx::Image& image,
 
 // Hi-res favicon supply for one Tangent window's GPUI pushes, split off
 // TangentBrowserView (the ReadingListBridge shape: owned unique_ptr, raw_ptr
-// back-reference). The NavigationEntry favicon Chromium tracks on desktop is
-// the 16-DIP handler's pick — upscaled into the sidebar's 32-56px tiles it
-// reads blurry. This controller finds something better per page HOST, in two
-// async stages:
+// back-reference). It keeps two kinds of icon, per profile and host:
 //
-//   1. FaviconService::GetLargestRawFaviconForPageURL — largest local-DB
-//      bitmap preferring manifest > touch > favicon rows (32px on 2x Macs
-//      from browsing; bigger when mobile sync populated the DB).
-//   2. When stage 1 lands below 64px and the tab is live, download the
-//      page's own best declared icon (apple-touch-icon / sized PNG link
-//      rel=icon) via WebContents::DownloadImage — the WebAppIconDownloader
-//      shape, no Google favicon server involved.
+//   A page's icon, for a live tab: the icon the page asks for now
+//   (FaviconStatus), and no other. A site says things with it, such as a dot
+//   for unread messages, that its home-screen icon doesn't show. It is drawn
+//   at once from Chromium's own copy; one download of the same address then
+//   finds a sharper bitmap of the same icon. Each address has an entry of its
+//   own, so tabs of one site can differ without taking an entry from each
+//   other.
 //
-// Results are cached per profile, host and icon (raw icon + per-appearance
-// processed PNG, lazily encoded once per appearance); when a better icon lands the
+//   The site's icon, for a row with no live tab: the largest bitmap in the
+//   local favicon DB, else the first icon a page of the site showed. It also
+//   stands in for a page's icon that has no bitmap of 32px, which would be
+//   blurred, but only for the first icon the site shows: a later one is news.
+//   For that the page's touch icon is downloaded (the WebAppIconDownloader
+//   shape, no Google favicon server involved).
+//
+// PNGs are encoded once per appearance; when a better icon lands the
 // controller re-runs the tab/saved-tab syncs, which pick the bytes up on
-// their normal pull path. Tabs of one host can show different icons (a
-// document and a sheet, an unread count): the host's entry belongs to the
-// first icon its tabs show, and every other icon has an entry of its own,
-// resolved once. One entry for all would be resolved again on every push,
-// each tab taking it from the other, without end.
+// their normal pull path.
 class TangentFaviconController {
  public:
   explicit TangentFaviconController(TangentBrowserView* view);
@@ -85,13 +84,10 @@ class TangentFaviconController {
   TangentFaviconController& operator=(const TangentFaviconController&) = delete;
   ~TangentFaviconController();
 
-  // Appearance-processed PNG of the best icon known for `page_url`'s host,
-  // or empty when nothing beats the caller's 16px fallback yet (caller keeps
-  // its existing NavigationEntry/SavedTabGroupTab favicon path). Side
-  // effect: schedules the async resolution on first sight of a host and
-  // re-schedules it when the live favicon signal changes. `contents` (may be
-  // null: saved rows) enables the stage-2 page download and supplies the
-  // change signal; `profile` selects the FaviconService.
+  // Appearance-processed PNG of the icon `contents` shows, or of the site's
+  // icon when `contents` is null (saved rows). Empty while none is known; the
+  // caller keeps its own fallback. Side effect: schedules the async lookups on
+  // first sight. `profile` selects the FaviconService.
   std::vector<uint8_t> HiResFaviconPngFor(Profile* profile,
                                           const GURL& page_url,
                                           content::WebContents* contents,
@@ -121,10 +117,15 @@ class TangentFaviconController {
     GURL favorite_page;
     base::TimeTicks lookup_started;
 
-    // The NavigationEntry favicon URL observed when the current resolution
-    // was scheduled — the re-resolve signal (empty until the page's 16-DIP
-    // handler picks an icon; transitions re-trigger the lookup).
-    GURL signal_icon_url;
+    // The site's icon only: whether it was looked for, and also on a page.
+    bool looked_up = false;
+    bool asked_page = false;
+
+    // The site's icon only: the first icon a page of the site showed.
+    GURL first_shown;
+
+    // A page's icon only: the site has no bitmap of it that is sharp in a row.
+    bool small = false;
 
     // Best icon found so far (empty = nothing better than the caller's
     // fallback) and its smaller pixel dimension. `pixel_size` resets to 0
@@ -133,11 +134,9 @@ class TangentFaviconController {
     gfx::Image image;
     int pixel_size = 0;
 
-    // Round acceptance floor. A re-resolve triggered by the favicon signal
-    // merely LANDING (empty -> set: our first round raced the page's own
-    // 16-DIP pick) keeps the served icon's size as the floor, so a smaller
-    // fresh DB hit cannot transiently downgrade an already-served hi-res
-    // icon.
+    // Round acceptance floor: a second round (the page is asked too, or the
+    // first one died) keeps the served icon's size as the floor, so a smaller
+    // DB hit cannot downgrade it.
     int min_accept = 0;
 
     // When a row last asked for this icon.
@@ -149,11 +148,24 @@ class TangentFaviconController {
     std::array<bool, 2> processed_done = {false, false};
   };
 
-  // Where the icon at `signal` is kept: in the host's entry while that is
-  // the host's only icon, or none is known yet.
-  std::string IconKey(const std::string& host_key, const GURL& signal) const;
+  // The icon the live page shows. `site_icon_does` says that the site's icon
+  // stands in for it if there is a sharp one.
+  std::vector<uint8_t> PageIconPng(const std::string& site_key,
+                                   content::WebContents* contents,
+                                   bool dark_background,
+                                   bool* site_icon_does);
 
-  // Forgets icons beside their host's own that no row asked for `since`.
+  void OnShownIconDownloaded(const std::string& cache_key,
+                             int id,
+                             int http_status_code,
+                             const GURL& image_url,
+                             const std::vector<SkBitmap>& bitmaps,
+                             const std::vector<gfx::Size>& sizes);
+
+  static void SetImage(HostIcon& entry, const SkBitmap& bitmap);
+  static std::vector<uint8_t> Processed(HostIcon& entry, bool dark_background);
+
+  // Forgets pages' icons that no row asked for `since`.
   void DropUnusedIcons(base::TimeTicks since);
 
   // Kicks stage 1 for `host`. `contents` may be null (no stage 2 then).
@@ -204,7 +216,7 @@ class TangentFaviconController {
 
   raw_ptr<TangentBrowserView> view_;
 
-  // Profile key + host (and icon, IconKey) -> best-known icon. TangentTabId
+  // Profile key + host (and a page's icon address) -> best-known icon. TangentTabId
   // and authenticated page state are profile-scoped; equal hosts in two profiles must never
   // share bytes or an in-flight lookup. Session-scoped and bounded by browsing.
   std::map<std::string, HostIcon> cache_;

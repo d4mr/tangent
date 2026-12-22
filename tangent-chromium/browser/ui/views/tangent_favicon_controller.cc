@@ -27,6 +27,7 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_user_data.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/data_decoder/public/cpp/data_decoder.h"
@@ -42,6 +43,8 @@
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/geometry/size.h"
+#include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/image/image_skia_rep.h"
 
 namespace tangent {
 
@@ -73,19 +76,33 @@ int MinDimension(const gfx::Size& size) {
   return std::min(size.width(), size.height());
 }
 
-// The live favicon signal for re-resolves: the URL of the icon the 16-DIP
-// FaviconHandler picked for the visible entry. It flips empty -> set when a
-// fresh page's icon lands (our DB lookup may have raced it) and changes when
-// a site swaps icons; both must schedule a new resolution.
-GURL FaviconSignalUrl(content::WebContents* contents) {
-  if (!contents) {
-    return GURL();
-  }
-  content::NavigationEntry* entry = contents->GetController().GetVisibleEntry();
-  if (!entry || !entry->GetFavicon().valid) {
-    return GURL();
-  }
-  return entry->GetFavicon().url;
+// The icon a page showed last. While the next page of the same site loads it
+// has no icon yet, and the tab keeps this one rather than blink.
+struct ShownIcon : content::WebContentsUserData<ShownIcon> {
+  explicit ShownIcon(content::WebContents* contents)
+      : content::WebContentsUserData<ShownIcon>(*contents) {}
+  std::string site_key;
+  GURL url;
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+WEB_CONTENTS_USER_DATA_KEY_IMPL(ShownIcon);
+
+const content::FaviconStatus* PageFavicon(content::WebContents* contents) {
+  content::NavigationEntry* entry =
+      contents->GetController().GetLastCommittedEntry();
+  return entry && entry->GetFavicon().valid &&
+                 !entry->GetFavicon().image.IsEmpty()
+             ? &entry->GetFavicon()
+             : nullptr;
+}
+
+// Whether the page names an icon of its own, which will arrive if it hasn't.
+bool DeclaresIcon(content::WebContents* contents) {
+  return std::ranges::any_of(
+      contents->GetFaviconURLs(), [](const blink::mojom::FaviconURLPtr& icon) {
+        return icon && !icon->is_default_icon &&
+               icon->icon_type == blink::mojom::FaviconIconType::kFavicon;
+      });
 }
 
 }  // namespace
@@ -232,33 +249,44 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
     return {};
   }
 
-  const GURL signal = FaviconSignalUrl(contents);
-  const std::string cache_key = IconKey(
-      ProfileScopedProjectionKey(profile->GetBaseName().AsUTF8Unsafe(), host),
-      signal);
-  auto [it, inserted] = cache_.try_emplace(cache_key);
-  HostIcon& entry = it->second;
-  entry.asked = base::TimeTicks::Now();
+  const std::string cache_key =
+      ProfileScopedProjectionKey(profile->GetBaseName().AsUTF8Unsafe(), host);
+  std::vector<uint8_t> shown;
+  if (contents) {
+    bool site_icon_does = false;
+    shown = PageIconPng(cache_key, contents, dark_background, &site_icon_does);
+    if (!shown.empty() && !site_icon_does) {
+      return shown;
+    }
+    // Its touch icon is worth a download only when no icon is coming.
+    if (shown.empty() && (contents->IsLoading() || DeclaresIcon(contents))) {
+      contents = nullptr;
+    }
+  }
+
+  HostIcon& entry = cache_[cache_key];
   // A DownloadImage whose WebContents died mid-flight never runs its
   // callback; treat a long-running lookup as dead so the host can retry.
   const bool lookup_stale =
       entry.lookup_running &&
       base::TimeTicks::Now() - entry.lookup_started > base::Seconds(15);
-  const bool signal_changed =
-      !signal.is_empty() && signal != entry.signal_icon_url;
-  if (inserted || lookup_stale || (signal_changed && !entry.lookup_running)) {
-    // A signal landing (empty -> set, our first round raced the page's own
-    // pick) or a stale retry keeps the served size as the floor, so a
-    // smaller fresh DB hit cannot transiently downgrade the icon. Another
-    // icon of the host has an entry of its own (IconKey).
+  if (!entry.looked_up || lookup_stale ||
+      (contents && !entry.asked_page && !entry.lookup_running)) {
     entry.min_accept =
         entry.image.IsEmpty()
             ? 0
             : std::min(entry.image.Width(), entry.image.Height());
-    entry.signal_icon_url = signal;
+    entry.looked_up = true;
+    entry.asked_page |= contents != nullptr;
     StartLookup(cache_key, host, page_url, profile, contents);
   }
 
+  if (!shown.empty() &&
+      (entry.image.IsEmpty() ||
+       std::min(entry.image.Width(), entry.image.Height()) <=
+           kMinUpgradePixelSize)) {
+    return shown;
+  }
   if (entry.image.IsEmpty()) {
     if (visible_favorite && !entry.tried_origin && !profile->IsOffTheRecord()) {
       entry.favorite_profile = profile->GetWeakPtr();
@@ -269,6 +297,118 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
     }
     return {};
   }
+  return Processed(entry, dark_background);
+}
+
+std::vector<uint8_t> TangentFaviconController::PageIconPng(
+    const std::string& site_key,
+    content::WebContents* contents,
+    bool dark_background,
+    bool* site_icon_does) {
+  ShownIcon::CreateForWebContents(contents);
+  ShownIcon* shown = ShownIcon::FromWebContents(contents);
+  const content::FaviconStatus* favicon = PageFavicon(contents);
+  if (favicon) {
+    shown->site_key = site_key;
+    shown->url = favicon->url;
+  } else if (shown->site_key != site_key) {
+    return {};
+  }
+  // A data URL can be long: its hash names it as well.
+  const std::string cache_key =
+      base::StrCat({site_key, "\n",
+                    base::NumberToString(base::FastHash(shown->url.spec()))});
+  auto it = cache_.find(cache_key);
+  if (it == cache_.end()) {
+    if (!favicon) {
+      return {};
+    }
+    // The bitmap for a 2x display. AsBitmap() would be the 16px one.
+    const SkBitmap bitmap =
+        favicon->image.AsImageSkia().GetRepresentation(2.0f).GetBitmap();
+    if (!IsBitmapSafeForIngest(bitmap, ImageIngestKind::kFavicon)) {
+      return {};
+    }
+    it = cache_.try_emplace(cache_key).first;
+    SetImage(it->second, bitmap);
+    it->second.lookup_running = true;
+    contents->DownloadImage(
+        shown->url, /*is_favicon=*/true,
+        /*preferred_size=*/gfx::Size(kDesiredPixelSize, kDesiredPixelSize),
+        kMaxDownloadPixelSize, /*bypass_cache=*/false,
+        base::BindOnce(&TangentFaviconController::OnShownIconDownloaded,
+                       weak_factory_.GetWeakPtr(), cache_key));
+  }
+  HostIcon& entry = it->second;
+  entry.asked = base::TimeTicks::Now();
+  HostIcon& site = cache_[site_key];
+  if (site.first_shown.is_empty()) {
+    site.first_shown = shown->url;
+  }
+  if (site.image.IsEmpty()) {
+    site.image = entry.image;
+    site.pixel_size = entry.pixel_size;
+    site.processed_done.fill(false);
+  }
+  *site_icon_does = entry.small && site.first_shown == shown->url;
+  return Processed(entry, dark_background);
+}
+
+void TangentFaviconController::OnShownIconDownloaded(
+    const std::string& cache_key,
+    int id,
+    int http_status_code,
+    const GURL& image_url,
+    const std::vector<SkBitmap>& bitmaps,
+    const std::vector<gfx::Size>& sizes) {
+  auto it = cache_.find(cache_key);
+  if (it == cache_.end()) {
+    return;
+  }
+  HostIcon& entry = it->second;
+  entry.lookup_running = false;
+  // The smallest that is sharp everywhere, else the largest.
+  const SkBitmap* best = nullptr;
+  int best_size = 0;
+  bool exact = false;
+  for (const SkBitmap& bitmap : bitmaps) {
+    if (!IsBitmapSafeForIngest(bitmap, ImageIngestKind::kFavicon)) {
+      continue;
+    }
+    const int size = std::min(bitmap.width(), bitmap.height());
+    exact |= size == kMinUpgradePixelSize;
+    if (best_size < kDesiredPixelSize
+            ? size > best_size
+            : size >= kDesiredPixelSize && size < best_size) {
+      best_size = size;
+      best = &bitmap;
+    }
+  }
+  if (!best) {
+    return;
+  }
+  if (best_size < kMinUpgradePixelSize) {
+    entry.small = true;
+  } else if (best_size > entry.pixel_size &&
+             (best_size >= kDesiredPixelSize || !exact)) {
+    SetImage(entry, *best);
+  } else {
+    return;
+  }
+  ResyncFavicons();
+}
+
+// static
+void TangentFaviconController::SetImage(HostIcon& entry,
+                                        const SkBitmap& bitmap) {
+  entry.image = gfx::Image::CreateFrom1xBitmap(bitmap);
+  entry.pixel_size = std::min(bitmap.width(), bitmap.height());
+  entry.processed_done.fill(false);
+}
+
+// static
+std::vector<uint8_t> TangentFaviconController::Processed(HostIcon& entry,
+                                                         bool dark_background) {
   const size_t appearance = dark_background ? 1 : 0;
   if (!entry.processed_done.at(appearance)) {
     entry.processed_png.at(appearance) =
@@ -278,26 +418,13 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
   return entry.processed_png.at(appearance);
 }
 
-std::string TangentFaviconController::IconKey(const std::string& host_key,
-                                              const GURL& signal) const {
-  const auto host = cache_.find(host_key);
-  if (signal.is_empty() || host == cache_.end() ||
-      host->second.signal_icon_url.is_empty() ||
-      host->second.signal_icon_url == signal) {
-    return host_key;
-  }
-  // A data URL can be long: its hash names it as well.
-  return base::StrCat({host_key, "\n",
-                       base::NumberToString(base::FastHash(signal.spec()))});
-}
-
 void TangentFaviconController::DropUnusedIcons(base::TimeTicks since) {
   if (cache_.size() <= kKeptIcons) {
     return;
   }
   std::erase_if(cache_, [since](const auto& item) {
     return item.first.find('\n') != std::string::npos &&
-           item.second.asked < since && !item.second.lookup_running;
+           item.second.asked < since;
   });
 }
 

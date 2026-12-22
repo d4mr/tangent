@@ -719,10 +719,9 @@ std::optional<workspace::PeekCommandTarget> ParsePeekCommandTarget(
       workspace::TabId(peek.AsLowercaseString())};
 }
 
-// A live tab's icon: the favicon controller's hi-res icon (largest
-// local-DB bitmap, else the page's own declared touch/manifest-sized icon),
-// else the visible entry's 16-DIP pick, so a tab never renders iconless while
-// the async, per-host-cached hi-res lookup runs.
+// A live tab's icon: what the page asks for now, as sharp as the favicon
+// controller has it, else the visible entry's 16-DIP pick (pages without a
+// host).
 std::vector<uint8_t> LiveFaviconPng(TangentFaviconController* controller,
                                     content::WebContents* contents,
                                     bool dark_background) {
