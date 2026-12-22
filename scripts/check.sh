@@ -94,6 +94,7 @@ python3 scripts/check-wiring-complete.py
 python3 scripts/stage_ui_dylib_test.py
 # Tests run from build snapshots outside the lock; who may make, use and delete one.
 python3 scripts/build_snapshot_test.py
+python3 scripts/test_nightly_test.py
 python3 scripts/test_entrypoint_order_test.py
 python3 scripts/build_ui_live_dylib_guard_test.py
 python3 scripts/reset_tangent_state_test.py

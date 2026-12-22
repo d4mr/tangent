@@ -62,6 +62,8 @@ TRASH = ".Tangent-snap-trash-"
 META = "tangent-snapshot"
 MANIFEST = "manifest.json"
 DYLIB = "libtangent_ui.dylib"
+# Settings of a lab build that end up inside the binaries.
+LAB = ("TANGENT_LOCAL_LAB", "TANGENT_SYNC_ORIGIN")
 DEFAULT_MAX_AGE_HOURS = 12.0
 DEFAULT_KEEP = 2
 DEFAULT_MIN_FREE_GB = 15.0
@@ -143,6 +145,38 @@ def in_use(snapshot: Path) -> bool:
                           ).returncode == 0
 
 
+def inputs(checkout: Path) -> dict:
+    """What else than the checkout's revision ends up in the binaries."""
+    secant = checkout.parent / "secant"
+    version = shared_chromium_dir(checkout) / "src" / "chrome" / "VERSION"
+    return {
+        "secant": git(secant, "rev-parse", "HEAD") if (secant / ".git").exists() else None,
+        "secant_dirty": (secant / ".git").exists()
+        and bool(git(secant, "status", "--porcelain", "--untracked-files=no")),
+        "chromium": ".".join(line.partition("=")[2] for line in version.read_text().split()),
+        "xcode": os.environ.get("TANGENT_XCODE", ""),
+        "lab": {name: os.environ[name] for name in LAB if os.environ.get(name)},
+    }
+
+
+def current(checkout: Path, targets: list[str]) -> Path | None:
+    """The newest snapshot that holds what a build of TARGETS would give now.
+
+    None if anything is uncommitted, because then a revision doesn't name it.
+    """
+    checkout = checkout.resolve()
+    now = inputs(checkout)
+    if now["secant_dirty"] or git(checkout, "status", "--porcelain", "--untracked-files=no"):
+        return None
+    head = git(checkout, "rev-parse", "HEAD")
+    for path, manifest in reversed(snapshots(out_dir(checkout))):
+        if (Path(manifest["checkout"]) == checkout and manifest["head"] == head
+                and not manifest["dirty"] and manifest.get("inputs") == now
+                and set(targets) <= set(manifest["targets"])):
+            return path
+    return None
+
+
 def create(checkout: Path, build_dir: str, targets: list[str]) -> Path:
     require_build_lock()
     checkout = checkout.resolve()
@@ -179,6 +213,7 @@ def create(checkout: Path, build_dir: str, targets: list[str]) -> Path:
             "tangent_chromium": str(checkout / "tangent-chromium"),
             "build_dir": build_dir,
             "targets": targets,
+            "inputs": inputs(checkout),
             "dylib": str(meta / DYLIB) if dylib.is_file() else None,
             "created": created.isoformat(timespec="seconds"),
             "clone_seconds": round(time.monotonic() - started, 2),
@@ -278,6 +313,9 @@ def main() -> int:
     p = sub.add_parser("resolve")
     p.add_argument("--checkout", type=Path, required=True)
     p.add_argument("snapshot")
+    p = sub.add_parser("current")
+    p.add_argument("--checkout", type=Path, required=True)
+    p.add_argument("targets", nargs="*")
     p = sub.add_parser("field")
     p.add_argument("snapshot", type=Path)
     p.add_argument("key")
@@ -298,6 +336,8 @@ def main() -> int:
             print(create(args.checkout, args.build_dir, args.targets))
         elif args.command == "resolve":
             print(resolve(args.checkout, args.snapshot))
+        elif args.command == "current":
+            print(current(args.checkout, args.targets) or "")
         elif args.command == "field":
             value = read_manifest(args.snapshot)[args.key]
             print("" if value is None else value)

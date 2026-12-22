@@ -2079,14 +2079,14 @@ if [ -n "${TANGENT_SPARKLE_FRAMEWORK:-}${TANGENT_SPARKLE_FRAMEWORK_SHA256:-}${TA
             exit 2
         fi
     done
-    echo "==> Gate: operator-supplied Sparkle framework (before the build)"
+    echo "==> $(date +%H:%M:%S) Gate: operator-supplied Sparkle framework (before the build)"
     python3 "$STAGE_SPARKLE" check-framework \
         --framework "$TANGENT_SPARKLE_FRAMEWORK" \
         --sha256 "$TANGENT_SPARKLE_FRAMEWORK_SHA256" --arch "$ARCH"
     SPARKLE_ENABLED=1
 fi
 
-echo "==> Gate: built-tree branding and version authorities"
+echo "==> $(date +%H:%M:%S) Gate: built-tree branding and version authorities"
 run_source_authority_gates "$SOURCE_ROOT" "$CHANNEL" "$SHIPPED_VERSION" \
     "$SHIPPED_BUILD"
 VERSION="$(python3 "$SOURCE_ROOT/scripts/tangent-version.py")"
@@ -2103,13 +2103,13 @@ BUNDLE_VERSION="$(
     || { fail "tangent_config.py does not say what the $CHANNEL app is"; exit 1; }
 echo "Channel $CHANNEL: $CHANNEL_APP_NAME.app, $CHANNEL_BUNDLE_ID, profile directory '$CHANNEL_PRODUCT_DIRNAME'"
 
-echo "==> Gate: committed source authority"
+echo "==> $(date +%H:%M:%S) Gate: committed source authority"
 require_clean_revision "$SOURCE_ROOT" "source tree"
 if [ "$PIPELINE_ROOT" != "$SOURCE_ROOT" ]; then
     require_clean_revision "$PIPELINE_ROOT" "pipeline tree"
 fi
 
-echo "==> Gate: captured Chromium wiring"
+echo "==> $(date +%H:%M:%S) Gate: captured Chromium wiring"
 python3 "$SOURCE_ROOT/scripts/check-wiring-complete.py"
 
 if pgrep -f "$CHROMIUM_SRC/out/.*/.*\\.app/Contents/MacOS/" \
@@ -2118,7 +2118,7 @@ if pgrep -f "$CHROMIUM_SRC/out/.*/.*\\.app/Contents/MacOS/" \
     exit 1
 fi
 
-echo "==> Gate: complete repository test pyramid"
+echo "==> $(date +%H:%M:%S) Gate: complete repository test pyramid"
 trap stop_release_test_gate EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -2184,8 +2184,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-echo "==> Build: Rust snapshot then Chromium official bundle (W6 gateway)"
-# W6's build-chromium.sh owns the Rust -> install-name verification -> GN
+echo "==> $(date +%H:%M:%S) Build: Rust snapshot then Chromium official bundle"
+# build-chromium.sh owns the Rust -> install-name verification -> GN
 # snapshot -> Chromium order. TANGENT_BUILD_DIR only selects the isolated
 # release output directory; it does not create a second Rust build path.
 # The browser itself knows its build only from this. Sync reads everything
@@ -2222,7 +2222,7 @@ This is an unsigned Chromium build input. Only scripts/package-release.sh may
 produce the signed, notarised, stapled, Gatekeeper-assessed DMG.
 EOF
 
-echo "==> Bundle: private copy, authoritative version stamp, W6 receipts"
+echo "==> $(date +%H:%M:%S) Bundle: private copy, authoritative version stamp, layout checks"
 INPUT_DIR="$PRIVATE_INPUT_ROOT"
 SIGNED_DIR="$TRANSACTION_DIR"
 ditto "$OUT_DIR/$APP_NAME" "$INPUT_DIR/$APP_NAME"
@@ -2256,7 +2256,7 @@ install_dmg_window "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT" "$CHROMIUM_SRC" \
 install_dmg_cleaner "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT"
 
 check_release_test_gate
-echo "==> Sign: Developer ID (D1 gate)"
+echo "==> $(date +%H:%M:%S) Sign: Developer ID"
 require_signing_authority "$SOURCE_ROOT"
 export TANGENT_RELEASE_VERSION="$VERSION"
 export TANGENT_RELEASE_BUNDLE_VERSION="$BUNDLE_VERSION"
@@ -2283,7 +2283,7 @@ done < <(find "$SIGNED_DIR" -type f -name '*.dmg' -print0)
     || { fail "expected exactly one DMG after mandatory packaging; found ${#DMGS[@]}"; exit 1; }
 DMG="${DMGS[0]}"
 
-echo "==> Verify: DMG, contained app, nested signatures, W6 dylib, Gatekeeper"
+echo "==> $(date +%H:%M:%S) Verify: DMG, contained app, nested signatures, UI dylib, Gatekeeper"
 xcrun stapler validate "$DMG"
 spctl --assess --type open --context context:primary-signature --verbose "$DMG"
 
@@ -2336,10 +2336,10 @@ verify_dmg_window "$DMG_MOUNT" "$INPUT_DIR/$PACKAGING_NAME"
 
 cleanup_dmg_mount
 
-echo "==> Gate: the tests that ran beside the build"
+echo "==> $(date +%H:%M:%S) Gate: the tests that ran beside the build"
 finish_release_test_gate
 
-echo "==> Manifest: generate and validate the local candidate"
+echo "==> $(date +%H:%M:%S) Manifest: generate and validate the local candidate"
 MANIFEST="$SIGNED_DIR/manifest.$CHANNEL.json"
 make_manifest "$DMG" "$MANIFEST" "$VERSION" "$ARCH" "$CHANNEL" \
     "$ARTIFACT_BASE_URL"

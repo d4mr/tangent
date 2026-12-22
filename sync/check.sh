@@ -29,11 +29,18 @@ checked_tests() {
 }
 cargo_test() { (cd client && checked_tests "$@"); }
 
+# These limit how long something takes, so they run last and alone.
+timed=(renaming_one_of_ten_thousand_bookmarks_stays_quick importing_while_signed_in deleting_a_hundred_pages_from_fifty_thousand_visits)
+speed() {
+  say "Speed, with nothing beside it"
+  cargo_test --test speed
+  (cd chromium && checked_tests --test browsers "${timed[@]/#/recorded::}")
+}
+
 histories() {
   say "Library, $1 device histories, $2 cookie histories and $(($1 / 5)) restores"
   cargo_test --lib --test stop_gate
   RUNS="$1" cargo_test --test random
-  cargo_test --test speed
   RUNS="$2" cargo_test --test cookies
   RUNS="$(($1 / 5))" cargo_test --test history
 }
@@ -60,6 +67,7 @@ browsers() (
   shift
   say "Browser histories with crashes, lost files and an older version"
   cd chromium
+  if [[ "${1:-}" != --test ]]; then set -- -- $(printf -- '--skip recorded::%s ' "${timed[@]}"); fi
   checked_tests "$@"
 )
 
@@ -90,6 +98,7 @@ quick() {
     decisions "$1" "$5"
     browsers "$4"
     integration "$3"
+    speed
     return
   fi
   local -x CARGO_BUILD_JOBS=1
@@ -107,7 +116,7 @@ quick() {
   for pid in "${pids[@]}"; do
     wait "$pid" || failed=1
   done
-  return "$failed"
+  [ "$failed" = 0 ] && speed
 }
 
 rules() {

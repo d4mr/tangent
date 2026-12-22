@@ -32,6 +32,7 @@ class SnapshotTest(unittest.TestCase):
         self.src = self.chromium / "src"
         self.build = self.src / "out" / "Tangent"
         self.build.mkdir(parents=True)
+        self.version("160.0.1.2")
         (self.build / "build.ninja").write_text("rule x\n")
         unit = self.build / "unit_tests"
         unit.write_text("#!/bin/sh\necho \"unit_tests ran from $0 with $*\"\n")
@@ -46,7 +47,7 @@ class SnapshotTest(unittest.TestCase):
         self.lock.touch()
         self.env = {**os.environ, "TANGENT_CHROMIUM_DIR": str(self.chromium),
                     "TANGENT_BUILD_LOCK": str(self.lock)}
-        for key in ("TANGENT_UPGRADE_FROM", "TANGENT_UPGRADE_TO"):
+        for key in ("TANGENT_UPGRADE_FROM", "TANGENT_UPGRADE_TO", *build_snapshot.LAB):
             self.env.pop(key, None)
 
     def make_checkout(self, name: str) -> Path:
@@ -60,6 +61,17 @@ class SnapshotTest(unittest.TestCase):
         git(checkout, "add", "README")
         git(checkout, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", name)
         return checkout
+
+    def version(self, version: str) -> None:
+        (self.src / "chrome").mkdir(exist_ok=True)
+        (self.src / "chrome" / "VERSION").write_text("".join(
+            f"{name}={part}\n" for name, part in
+            zip(("MAJOR", "MINOR", "BUILD", "PATCH"), version.split("."))))
+
+    def current(self, *targets: str) -> str:
+        result = self.run_py("current", "--checkout", str(self.mine), *targets)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
 
     def serve(self, checkout: Path) -> None:
         link = self.src / "tangent"
@@ -106,6 +118,42 @@ class SnapshotTest(unittest.TestCase):
     def test_dirty_checkout_is_named_dirty(self) -> None:
         (self.mine / "README").write_text("edited")
         self.assertIn("-dirty-", self.create(self.mine).name)
+
+    def test_current_is_the_snapshot_of_exactly_this_code(self) -> None:
+        secant = self.root / "secant"
+        secant.mkdir()
+        (secant / "lib.rs").write_text("one")
+        commit = ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "x")
+        git(secant, "init", "-q")
+        git(secant, "add", "lib.rs")
+        git(secant, *commit)
+        self.assertEqual(self.current("unit_tests"), "")
+        snapshot = str(self.create(self.mine))
+        self.assertEqual(self.current("unit_tests"), snapshot)
+        self.assertEqual(self.current("unit_tests", "chrome"), "")
+
+        self.env["TANGENT_SYNC_ORIGIN"] = "http://localhost"
+        self.assertEqual(self.current("unit_tests"), "", "another server is compiled in")
+        del self.env["TANGENT_SYNC_ORIGIN"]
+        self.env["TANGENT_XCODE"] = "/Applications/Other.app"
+        self.assertEqual(self.current("unit_tests"), "", "another Xcode")
+        del self.env["TANGENT_XCODE"]
+        self.version("160.0.1.3")
+        self.assertEqual(self.current("unit_tests"), "", "another Chromium")
+        self.version("160.0.1.2")
+        self.assertEqual(self.current("unit_tests"), snapshot)
+
+        (secant / "lib.rs").write_text("two")
+        self.assertEqual(self.current("unit_tests"), "", "Secant has an uncommitted change")
+        git(secant, *commit)
+        self.assertEqual(self.current("unit_tests"), "", "another Secant")
+        git(secant, "reset", "-q", "--hard", "HEAD~1")
+        self.assertEqual(self.current("unit_tests"), snapshot)
+
+        (self.mine / "README").write_text("edited")
+        self.assertEqual(self.current("unit_tests"), "", "an uncommitted change")
+        git(self.mine, *commit)
+        self.assertEqual(self.current("unit_tests"), "", "another commit")
 
     def test_create_refuses_without_the_build_lock(self) -> None:
         result = self.run_py("create", "--checkout", str(self.mine))

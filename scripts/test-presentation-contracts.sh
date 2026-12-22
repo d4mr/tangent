@@ -3,6 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 snapshot="${1:?Pass the snapshot from scripts/build-chromium.sh --snapshot tangent_browser_tests}"
+# "routing" or "rare" runs one of the two parts.
+part="${2:-all}"
+case "$part" in all | routing | rare) ;; *) echo "Unknown part: $part" >&2; exit 2 ;; esac
+# Includes the update card drag and relaunch regressions in both appearances.
+rare() { python3 scripts/rare_states.py --snapshot "$snapshot"; }
+[ "$part" != rare ] || { rare; exit; }
 python3 scripts/run_tangent_test.py
 python3 scripts/fuzz_tangent_test.py
 
@@ -83,5 +89,4 @@ for name in sys.argv[2:]:
         sys.exit(f"Missing or unsuccessful presentation regression: {name}")
 PY
 
-# Includes the update card drag and relaunch regressions in both appearances.
-python3 scripts/rare_states.py --snapshot "$snapshot"
+[ "$part" = routing ] || rare
