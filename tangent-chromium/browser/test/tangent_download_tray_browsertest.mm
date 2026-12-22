@@ -1,6 +1,8 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
+#include "base/files/scoped_temp_dir.h"
+#include "base/threading/thread_restrictions.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
 
@@ -14,18 +16,36 @@ class TangentDownloadTrayTest : public TangentWorkspacePresentationTest {
  protected:
   // The controller supplies up to four finished files and every transfer.
   // Exercise the real marshaller without ever opening a file or launching
-  // a download. FileIconPng uses the extension of these synthetic paths.
+  // a download. The PNGs take the thumbnail path, PDFs the type icon.
   void Files(int count) {
+    base::ScopedAllowBlockingForTesting allow;
+    base::ScopedTempDir dir;
+    ASSERT_TRUE(dir.CreateUniqueTempDir());
     std::vector<GpuiDownloadRowInfo> complete, active;
     for (int i = 0; i < count; ++i) {
       std::string name = "Tray-" + base::NumberToString(i) +
                          (i % 2 ? ".pdf" : ".png");
+      auto path = dir.GetPath().AppendASCII(name);
+      if (i < 4 && i % 2 == 0) {
+        NSImage* image = [NSImage imageWithSize:NSMakeSize(128, 128)
+                                       flipped:NO
+                                drawingHandler:^BOOL(NSRect r) {
+                                  [(i ? NSColor.blueColor : NSColor.redColor) setFill];
+                                  NSRectFill(r);
+                                  return YES;
+                                }];
+        auto* bitmap = [NSBitmapImageRep imageRepWithData:image.TIFFRepresentation];
+        NSData* png = [bitmap representationUsingType:NSBitmapImageFileTypePNG
+                                            properties:@{}];
+        ASSERT_TRUE([png writeToFile:base::SysUTF8ToNSString(path.value())
+                          atomically:YES]);
+      }
       auto state = i < 4 ? GpuiDownloadState::kComplete
                          : i == 4 ? GpuiDownloadState::kInProgress
                                   : GpuiDownloadState::kPaused;
       (i < 4 ? complete : active).push_back(
           {.filename = name,
-           .path = name,
+           .path = path.value(),
            .id = static_cast<uint32_t>(100 + i),
            .received_bytes = i < 4 ? 100 : 50,
            .total_bytes = 100,
