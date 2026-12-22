@@ -1792,6 +1792,11 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
         for (int i = 0; i < 60; ++i) {
           InWindow().Key(ui::VKEY_TAB);
           id at = Focused(Window());
+          const auto* view =
+              view_->GetWidget()->GetFocusManager()->GetFocusedView();
+          LOG(INFO) << (view ? view->GetClassName() : "none") << " active "
+                    << view_->GetWidget()->IsActive() << " key "
+                    << Window().keyWindow << " app " << NSApp.active;
           LOG(INFO) << "Tab goes to "
                     << base::SysNSStringToUTF8([at accessibilityLabel] ?: @"-");
         }
@@ -1803,6 +1808,7 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
       InWindow().Move(NSMakePoint(NSMidX(Window().frame),
                                   NSMinY(Window().frame) + 4),
                       450);
+      InWindow().Save(@"away");
       control_test::Target target{kRow, nil};
       target.hover_ms = 500;
       InWindow().Click(target);
