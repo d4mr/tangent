@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "base/memory/raw_ptr_exclusion.h"
 #include "ui/gfx/geometry/rect.h"
 
 namespace tangent {
@@ -21,10 +22,12 @@ namespace tangent {
 // must be whichever of them the screen shows.
 class PagePlacements {
  public:
-  // One card's page: where it is, and which page. `page` is only compared.
+  // One card's page: where it is, and which page.
   struct Card {
     gfx::Rect rect;
-    const void* page = nullptr;
+    // RAW_PTR_EXCLUSION: Only compared, never followed, and it may outlive its
+    // page.
+    RAW_PTR_EXCLUSION const void* page = nullptr;
     bool operator==(const Card&) const = default;
   };
   using Placement = std::vector<Card>;
