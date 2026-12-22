@@ -409,19 +409,22 @@ fn open_tabs_and_cookies_share_their_uploads() {
     a.live().with(When::AtOnce, move |e| e.delete(key, now).unwrap());
     until("the list is gone", ms(700), || b.has("tabs", "a").is_none());
 
+    // Four spaces and a page, which begin one after the other. With a time for each, they'd need an upload each.
     a.settle();
+    let name = |space: usize| format!("space {space}");
     let (start, before) = (Instant::now(), a.uploads());
-    for i in 0..300 {
-        tabs(i);
-        a.set(["one", "two", "three", "four"][i % 4], i);
-        std::thread::sleep(ms(20));
+    for i in 0..375 {
+        (0..4).filter(|space| i >= space * 15).for_each(|space| a.edit(When::AtOnce, "tabs", &name(space), json!(i)));
+        if i >= 60 {
+            a.set("busy", i);
+        }
+        std::thread::sleep((start + ms(20) * (i as u32 + 1)).saturating_duration_since(Instant::now()));
     }
     let uploads = a.uploads() - before;
-    // Each of the five may go at once the first time.
-    let most = 5 + 1 + start.elapsed().as_millis() as usize / 1500;
+    let most = 5 + 1 + start.elapsed().as_millis() as usize / 1500; // each goes at once the first time
     println!("{uploads} uploads, at most {most}");
     assert!(uploads <= most, "{uploads} uploads, at most {most}");
-    until("the last values arrive", ms(2500), || sees(299) && b.sees("one", 296) && b.sees("two", 297) && b.sees("three", 298) && b.sees("four", 299));
+    until("the last values arrive", ms(2500), || (0..4).all(|space| b.has("tabs", &name(space)) == Some(json!(374))) && b.sees("busy", 374));
 }
 
 /// Nothing may arrive in a space after the space is gone. So what was waiting goes with it.

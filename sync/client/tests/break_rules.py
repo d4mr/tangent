@@ -115,7 +115,6 @@ LIVE = [
     ("setting and removing a cookie over and over is sent each time", "engine.rs", "(*removed || !removes)", "(!*removed && !removes)"),
     ("another change starts the time again", "engine.rs", "earlier.map_or(due, |earlier| earlier.min(due))", "earlier.map_or(due, |_| now + self.patience)"),
     ("a cookie that went along with another one goes again", "engine.rs", 'tx.execute("INSERT OR REPLACE INTO cookies_sent VALUES (?, ?, ?)", params![record.id.0, at, removed])?;', 'tx.execute("INSERT OR IGNORE INTO cookies_sent VALUES (?, ?, ?)", params![record.id.0, at, removed])?;'),
-    ("what waits for its time goes with the next look", "engine.rs", "if !all && !self.is_due(now())? {", "if false && !all {"),
     ("what waits for its time is only sent with something urgent", "live.rs", "self.sync_when_due(self.engine.held_until(), Duration::ZERO);\n                let newer", "let newer"),
     ("signing out leaves what was only waiting for its time", "live.rs", "while !self.signed_out && self.step(true) {}", ""),
     ("a connected device looks before each upload", "live.rs", "let complete = connected && self.complete &&", "let complete = false && connected && self.complete &&"),

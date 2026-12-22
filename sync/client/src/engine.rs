@@ -935,10 +935,6 @@ impl Engine {
         if self.must_read_everything(now())? {
             return Ok(Progress::More);
         }
-        if !all && !self.is_due(now())? {
-            self.confirmed.clear();
-            return Ok(Progress::Idle);
-        }
         if let Some(ask) = self.many_deletes()? {
             return Ok(Progress::AskAboutDeletes(ask));
         }
