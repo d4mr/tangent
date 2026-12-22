@@ -551,34 +551,6 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, WhatIsInUseStays) {
   ExpectSystemInvariants();
 }
 
-// The page's renderer goes while the page asks whether to leave. Chromium
-// takes the question back, so the tab stays, and its record goes.
-IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest,
-                       ACrashDuringLeavePageKeepsTheTab) {
-  ShowSpace();
-  const std::string asks = Open("asks");
-  SelectTab(asks);
-  content::WebContents* const page = Page(asks);
-  ASSERT_TRUE(content::ExecJs(
-      page, "onbeforeunload = event => event.preventDefault()"));
-  ASSERT_TRUE(
-      base::test::RunUntil([&] { return page->NeedToFireBeforeUnload(); }));
-  content::PrepContentsForBeforeUnloadTest(page);
-
-  ChooseInTabMenu(asks, u"Archive Tab");
-  auto* const question = ui_test_utils::WaitForAppModalDialog();
-  ASSERT_TRUE(question && question->is_before_unload_dialog());
-  ASSERT_TRUE(IsArchived(asks));
-
-  content::CrashTab(page);
-  ASSERT_TRUE(base::test::RunUntil([&] { return !IsArchived(asks); }));
-  Settle();
-  EXPECT_EQ(Page(asks), page);
-  EXPECT_TRUE(page->IsCrashed());
-  EXPECT_FALSE(Window().attachedSheet);
-  ExpectSystemInvariants();
-}
-
 IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, AVideoInPictureInPictureStays) {
   ShowSpace();
   const std::string watched =

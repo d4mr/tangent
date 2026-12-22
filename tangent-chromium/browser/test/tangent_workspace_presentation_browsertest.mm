@@ -3,6 +3,7 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "components/javascript_dialogs/app_modal_dialog_queue.h"
 #include "components/tabs/public/split_tab_data.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -967,16 +968,24 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ExpectSystemInvariants();
 }
 
-// A page on screen that waits for the answer to confirm('Sure?'), with a second
-// question queued behind its sheet. Chromium cancels the page's dialog itself
-// when its renderer goes or another page commits, and forbids destroying the
-// page meanwhile (a CHECK since 160.0.8195.45).
-class TangentPageDialogCancelTest : public TangentWorkspacePresentationTest {
+// Chromium cancels a page's dialogs itself when its renderer goes or another
+// page commits, and forbids destroying the page meanwhile (a CHECK since
+// 160.0.8195.45).
+class TangentPageCrashTest : public TangentWorkspacePresentationTest {
 protected:
   void SetUpOnMainThread() override {
     TangentWorkspacePresentationTest::SetUpOnMainThread();
     host_resolver()->AddRule("*", "127.0.0.1");
     ASSERT_TRUE(embedded_test_server()->Start());
+  }
+
+  void TearDownOnMainThread() override {
+    page_ = nullptr;
+    host_ = nullptr;
+    TangentWorkspacePresentationTest::TearDownOnMainThread();
+  }
+
+  void ShowPage() {
     const std::string space_id =
         base::Uuid::GenerateRandomV4().AsLowercaseString();
     host_ = AddBoundSpace(space_id);
@@ -989,6 +998,11 @@ protected:
     ASSERT_TRUE(base::test::RunUntil([&] {
       return GetLastActiveBrowserWindowInterfaceWithAnyProfile() == browser();
     }));
+  }
+
+  // The page waits for the answer to confirm('Sure?'), and a second question
+  // is queued behind its sheet.
+  void AskTwice() {
     content::ExecuteScriptAsync(page_.get(), "confirm('Sure?')");
     ASSERT_TRUE(base::test::RunUntil([&] { return SheetSays(@"Sure?"); }));
     surfaces::WindowConfirmation::AskOnce(
@@ -998,12 +1012,6 @@ protected:
               second_answer_ = confirmed;
             }));
     ASSERT_TRUE(SheetSays(@"Sure?")) << "the second question has to wait";
-  }
-
-  void TearDownOnMainThread() override {
-    page_ = nullptr;
-    host_ = nullptr;
-    TangentWorkspacePresentationTest::TearDownOnMainThread();
   }
 
   NSWindow *Sheet() {
@@ -1029,32 +1037,60 @@ protected:
     EXPECT_TRUE(*second_answer_);
   }
 
+  void ExpectCrashedTabStays() {
+    EXPECT_NE(host_->tab_strip_model()->GetIndexOfWebContents(page_),
+              TabStripModel::kNoTab);
+    EXPECT_TRUE(page_->IsCrashed());
+    const auto cards = surfaces::TangentTabSurfaces::SurfacesOf(page_);
+    ASSERT_EQ(cards.size(), 1u);
+    EXPECT_TRUE(std::holds_alternative<surfaces::SadTabFacts>(cards[0].facts));
+    ExpectSystemInvariants();
+  }
+
   raw_ptr<Browser> host_ = nullptr;
   raw_ptr<content::WebContents> page_ = nullptr;
   std::optional<bool> second_answer_;
 };
 
-IN_PROC_BROWSER_TEST_F(TangentPageDialogCancelTest,
-                       ACrashEndsAPagesDialogSheet) {
+IN_PROC_BROWSER_TEST_F(TangentPageCrashTest, ACrashEndsAPagesDialogSheet) {
+  ShowPage();
+  AskTwice();
   content::CrashTab(page_);
   PressReloadOnTheSecondSheet();
-  EXPECT_NE(host_->tab_strip_model()->GetIndexOfWebContents(page_),
-            TabStripModel::kNoTab);
-  EXPECT_TRUE(page_->IsCrashed());
-  const auto cards = surfaces::TangentTabSurfaces::SurfacesOf(page_);
-  ASSERT_EQ(cards.size(), 1u);
-  EXPECT_TRUE(std::holds_alternative<surfaces::SadTabFacts>(cards[0].facts));
-  ExpectSystemInvariants();
+  ExpectCrashedTabStays();
 }
 
-IN_PROC_BROWSER_TEST_F(TangentPageDialogCancelTest,
+IN_PROC_BROWSER_TEST_F(TangentPageCrashTest,
                        ANavigationEndsAPagesDialogSheet) {
+  ShowPage();
+  AskTwice();
   const GURL next = embedded_test_server()->GetURL("b.test", "/title2.html");
   ASSERT_TRUE(content::NavigateToURL(page_, next));
   PressReloadOnTheSecondSheet();
   EXPECT_EQ(page_->GetLastCommittedURL(), next);
   EXPECT_EQ(host_->tab_strip_model()->GetActiveWebContents(), page_);
   ExpectSystemInvariants();
+}
+
+// The page asks whether to leave it on a reload, and goes while it asks.
+IN_PROC_BROWSER_TEST_F(TangentPageCrashTest, ACrashEndsAPagesLeaveQuestion) {
+  ShowPage();
+  ASSERT_TRUE(content::ExecJs(
+      page_, "onbeforeunload = event => event.preventDefault()"));
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return page_->NeedToFireBeforeUnload(); }));
+  content::PrepContentsForBeforeUnloadTest(page_);
+  EXPECT_TRUE(view_->HandleBrowserCommand(IDC_RELOAD));
+  auto *const question = ui_test_utils::WaitForAppModalDialog();
+  ASSERT_TRUE(question && question->is_before_unload_dialog());
+
+  content::CrashTab(page_);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !javascript_dialogs::AppModalDialogQueue::GetInstance()
+                ->HasActiveDialog() &&
+           !Sheet();
+  }));
+  ExpectCrashedTabStays();
 }
 
 // Finished loads of a tab's own page.
@@ -1074,10 +1110,8 @@ private:
 // A tab with a frame whose renderer went while the tab was hidden is loaded
 // again when it's shown: once, whether Chromium starts that at once or in a
 // later task (since 160.0.8195.45).
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+IN_PROC_BROWSER_TEST_F(TangentPageCrashTest,
                        AHiddenPageWithACrashedFrameLoadsOnceWhenShown) {
-  host_resolver()->AddRule("*", "127.0.0.1");
-  ASSERT_TRUE(embedded_test_server()->Start());
   const std::string space_id =
       base::Uuid::GenerateRandomV4().AsLowercaseString();
   Browser *host = AddBoundSpace(space_id);
