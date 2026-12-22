@@ -108,6 +108,8 @@ pub(crate) struct SecantUnderlay {
     ui: Ui,
     schedule: Schedule<UnderlayFacts>,
     layer: HostLayer,
+    /// The layer still holds the window-sized texture it drew into.
+    staged: bool,
 }
 
 impl SecantUnderlay {
@@ -123,7 +125,7 @@ impl SecantUnderlay {
     pub(crate) unsafe fn attach(view: NonNull<c_void>, width: f64, height: f64, scale: f32) -> Result<Self, String> {
         // Safety: forwarded from the caller.
         let layer = unsafe { HostLayer::attach("under", view, width, height, scale) }?;
-        Ok(Self { ui: new_ui(scale), schedule: Schedule::default(), layer })
+        Ok(Self { ui: new_ui(scale), schedule: Schedule::default(), layer, staged: false })
     }
 
     /// The host resized the window or moved it to another display.
@@ -147,14 +149,15 @@ impl SecantUnderlay {
         let tick = if self.schedule.wants(&facts, now) {
             self.ui.provide(paint_spec);
             let presented = self.layer.present(&mut self.ui, now);
-            if presented {
-                // Underlay paints a single full-window gradient + plate on
-                // resize/theme/peek; drop the full-window staging texture once
-                // copied into the drawable.
-                self.layer.trim();
-            }
+            self.staged = true;
             self.schedule.done(facts, presented, now, self.ui.wake_in())
         } else {
+            // At rest the underlay needs no window-sized texture. While it
+            // moves, making one anew for every frame costs more than the
+            // drawing; a drawn tick always asks for the one that ends here.
+            if std::mem::take(&mut self.staged) {
+                self.layer.trim();
+            }
             Tick::Clean
         };
         report(tick, self.schedule.demand(now))
