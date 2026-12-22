@@ -399,6 +399,21 @@ static void ForgetPointer(void* handle) {
   [_browser performClose:sender];
 }
 
+// Command-W reaches the panel as the menu's Close Window. AppKit does nothing
+// for a window without a title bar, and leaves the item gray.
+- (void)performClose:(id)sender {
+  [self closeWelcome:sender];
+}
+
+- (BOOL)validateMenuItem:(NSMenuItem*)item {
+  return item.action == @selector(performClose:) ||
+         [super validateMenuItem:item];
+}
+
+- (BOOL)validateUserInterfaceItem:(id<NSValidatedUserInterfaceItem>)item {
+  return item.action == @selector(performClose:) ||
+         [super validateUserInterfaceItem:item];
+}
 - (void)sendEvent:(NSEvent*)event {
   if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp) {
     const bool down = event.type == NSEventTypeKeyDown;

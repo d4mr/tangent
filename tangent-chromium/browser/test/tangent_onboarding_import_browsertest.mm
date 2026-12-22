@@ -1830,21 +1830,26 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
     [NSApp postEvent:mouse(NSEventTypeLeftMouseUp) atStart:NO];
     [NSApp sendEvent:mouse(NSEventTypeLeftMouseDown)];
   }
-  // Through the app, so the menu's own Command-W has its chance too.
+  // The menu has its own Command-W, which AppKit asks before the window.
   void PressCommandW() {
     ASSERT_TRUE(panel_.isKeyWindow);
     for (auto type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
-      [NSApp sendEvent:[NSEvent keyEventWithType:type
-                                        location:NSZeroPoint
-                                   modifierFlags:NSEventModifierFlagCommand
-                                       timestamp:NSProcessInfo.processInfo
-                                                     .systemUptime
-                                    windowNumber:panel_.windowNumber
-                                         context:nil
-                                      characters:@"w"
-                     charactersIgnoringModifiers:@"w"
-                                       isARepeat:NO
-                                         keyCode:13]];
+      NSEvent* event =
+          [NSEvent keyEventWithType:type
+                                 location:NSZeroPoint
+                            modifierFlags:NSEventModifierFlagCommand
+                                timestamp:NSProcessInfo.processInfo.systemUptime
+                             windowNumber:panel_.windowNumber
+                                  context:nil
+                               characters:@"w"
+              charactersIgnoringModifiers:@"w"
+                                isARepeat:NO
+                                  keyCode:13];
+      const bool by_menu = type == NSEventTypeKeyDown &&
+                           [NSApp.mainMenu performKeyEquivalent:event];
+      LOG(INFO) << "Command-W went to the " << (by_menu ? "menu" : "panel");
+      if (!by_menu)
+        [panel_ sendEvent:event];
     }
   }
   // The same window with Settings where it was.
@@ -1946,6 +1951,7 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, LeavingChangesNothing) {
   ASSERT_NO_FATAL_FAILURE(UseTangent());
   for (NSString* way in @[ @"Escape", @"Back", @"Red button", @"Command-W" ]) {
     SCOPED_TRACE(base::SysNSStringToUTF8(way));
+    LOG(INFO) << "Leaving with " << base::SysNSStringToUTF8(way);
     ASSERT_NO_FATAL_FAILURE(OpenImport());
     ASSERT_NO_FATAL_FAILURE(ScrollTo(@"Helium"));
     if ([way isEqual:@"Escape"])
