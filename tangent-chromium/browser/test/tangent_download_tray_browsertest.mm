@@ -97,6 +97,10 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, FooterAndRecentFiles) {
   NSPoint over = NSMakePoint(NSMidX(rect), NSMidY(rect));
   controls.Move(over, 450);
   ASSERT_TRUE(Find(window, @"Recent downloads"));
+  ASSERT_TRUE(ForwardScrollEventGpuiMac(view_->gpui_handle(),
+                                        kGpuiScrollKindUpdate, 90, 350, 0,
+                                        -560, 0));
+  Frames(350);
   LOG(INFO) << "TrayTrace press";
   for (auto type : {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
     [NSApp sendEvent:[NSEvent mouseEventWithType:type
@@ -119,6 +123,78 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, FooterAndRecentFiles) {
   LOG(INFO) << "TrayTrace end";
   EXPECT_FALSE(Find(window, @"Back to tabs"));
   EXPECT_FALSE(Find(window, @"Recent downloads"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ControlsAndWindowIsolation) {
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const auto tab = AddTab(host, true, GURL("data:text/html,<title>Tray</title>"));
+  SelectSpace(space);
+  SelectTab(tab);
+  auto* second = AddViewport();
+  NSWindow* other = second->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  window.level = NSFloatingWindowLevel;
+  [window orderFront:nil];
+  [window makeKeyWindow];
+  control_test::ChromeControl controls(view_, nil);
+  Frames(500);
+  auto point = [&](NSString* label) {
+    id item = Find(window, label);
+    EXPECT_TRUE(item);
+    NSRect r = [item accessibilityFrame];
+    return NSMakePoint(NSMidX(r), NSMidY(r));
+  };
+  // Drag the real handle past its minimum and check the resulting tray.
+  auto at = [&](double x) {
+    return [window convertPointToScreen:NSMakePoint(x, 380)];
+  };
+  controls.Drag(at(200), at(135), 5, [](int) { Frames(30); });
+  for (int appearance : {1, 2}) {
+    base::test::TestFuture<Status> changed;
+    service_->SetSpaceTheme(space, {"#b2bef5"}, 0, appearance, 0,
+                            changed.GetCallback());
+    ASSERT_EQ(changed.Get(), Status::kOk);
+    Files(5);
+    const auto over = point(@"Downloads");
+    const auto away = point(@"New Space");
+    controls.Move(over, 500);
+    id group = Find(window, @"Recent downloads");
+    ASSERT_TRUE(group);
+    EXPECT_EQ(NSWidth([group accessibilityFrame]), 160);
+    EXPECT_FALSE(Find(other, @"Recent downloads"));
+    controls.Move(away, 105);
+    EXPECT_FALSE(Find(window, @"Recent downloads"));
+    controls.Move(over, 450);
+    ASSERT_TRUE(Find(window, @"Recent downloads"));
+    controls.Key(ui::VKEY_ESCAPE);
+    Frames(400);
+    EXPECT_FALSE(Find(window, @"Recent downloads"));
+    controls.Move(away);
+    controls.Move(over, 550);
+    ASSERT_TRUE(Find(window, @"Tray-4.png"));
+    controls.Click({.label = @"Tray-4.png",
+                    .shot = @"running",
+                    .cursor = NSCursor.pointingHandCursor});
+    EXPECT_TRUE(Find(window, @"Back to tabs"));
+    EXPECT_FALSE(Find(other, @"Back to tabs"));
+    controls.Move(away);
+    controls.Key(ui::VKEY_ESCAPE);
+    Frames(450);
+    EXPECT_FALSE(Find(window, @"Back to tabs"));
+    Files(5);
+    controls.Move(over, 550);
+    ASSERT_TRUE(controls.TabTo(@"Tray-4.png", @"running"));
+    controls.Key(appearance == 1 ? ui::VKEY_RETURN : ui::VKEY_SPACE);
+    Frames(400);
+    EXPECT_TRUE(Find(window, @"Back to tabs"));
+    controls.Move(away);
+    controls.Key(ui::VKEY_ESCAPE);
+    Frames(400);
+    EXPECT_FALSE(Find(window, @"Back to tabs"));
+    EXPECT_FALSE(Find(other, @"Recent downloads"));
+  }
 }
 
 }  // namespace
