@@ -91,8 +91,15 @@ class TangentThemePickerTest : public TangentWorkspacePresentationTest {
     }
     Pointer(ui::EventType::kMouseReleased, p);
     Frames();
-    const NSPoint result = Centre(label);
-    EXPECT_LT(std::hypot(result.x - p.x, result.y - p.y), 17.0);
+    // The host can commit before AccessKit publishes the last drag frame.
+    // Wait for that frame without sending another input or changing the goal.
+    auto distance = [&] {
+      const NSPoint result = Centre(label);
+      return std::hypot(result.x - p.x, result.y - p.y);
+    };
+    for (int i = 0; i < 20 && distance() >= 17.0; ++i)
+      Frames(50);
+    EXPECT_LT(distance(), 17.0);
   }
 
   workspace::SpaceRecord Record() {
@@ -226,7 +233,14 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, PointerFeedback) {
          @"Merlot", @"Slate", @"Mauve", @"Sage", @"Clay", @"Linen", @"Shell",
          @"Graphite", @"Fog", @"Midnight"
        ]) {
-    camera.Move(padding, 80);
+    SCOPED_TRACE(base::SysNSStringToUTF8(label));
+    // The native host receives moves over the page without a Views move.
+    // Give Views distinct entry and motion points, like ChromeControl::Click.
+    // Otherwise it can see the exact same padding point twice in a row.
+    camera.Move(NSMakePoint(padding.x + 280, padding.y), 100);
+    EXPECT_TRUE([NSCursor.currentCursor isEqual:NSCursor.arrowCursor]);
+    camera.Move(NSMakePoint(padding.x + 6, padding.y), 32);
+    camera.Move(padding);
     EXPECT_TRUE([NSCursor.currentCursor isEqual:NSCursor.arrowCursor]);
     camera.Move(Centre(label));
     EXPECT_TRUE([NSCursor.currentCursor isEqual:NSCursor.pointingHandCursor])
