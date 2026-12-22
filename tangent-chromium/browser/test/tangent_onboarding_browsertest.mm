@@ -526,12 +526,17 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           EXPECT_FALSE([account_owner valueForKey:@"record"][@"session"]);
           ASSERT_NO_FATAL_FAILURE(fill(@"first", @"12"));
           if (scenario == "close") {
-            for (NSString* label in @[@"Show sign-in code", @"Hide sign-in code"]) {
-              ASSERT_NO_FATAL_FAILURE(form.Click({
-                  .label = label, .shot = nil, .cursor = NSCursor.pointingHandCursor}));
+            for (bool hide : {false, true}) {
+              if (hide) {
+                ASSERT_TRUE(form.TabTo(@"Hide sign-in code", nil));
+                form.Key(ui::VKEY_SPACE);
+              } else {
+                ASSERT_NO_FATAL_FAILURE(form.Click({
+                    .label = @"Show sign-in code", .shot = nil,
+                    .cursor = NSCursor.pointingHandCursor}));
+              }
               NSTextField* field = [sheet valueForKey:@"first"];
-              EXPECT_EQ([field isKindOfClass:NSSecureTextField.class],
-                        [label hasPrefix:@"Hide"]);
+              EXPECT_EQ(bool([field isKindOfClass:NSSecureTextField.class]), hide);
               EXPECT_TRUE([field.stringValue isEqual:@"12"]);
               EXPECT_TRUE(field.currentEditor);
               EXPECT_TRUE(Find(sheet, @"Browse for code"));
