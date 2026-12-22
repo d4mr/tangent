@@ -14,9 +14,11 @@
 #include "base/run_loop.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
+#include "base/test/test_future.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_path_override.h"
 #include "base/threading/thread_restrictions.h"
@@ -36,6 +38,8 @@
 #include "components/os_crypt/async/browser/keychain_key_provider.h"
 #include "components/os_crypt/common/os_crypt_switches.h"
 #include "components/prefs/pref_service.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
@@ -635,6 +639,27 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           ASSERT_EQ(copied, base::UTF8ToUTF16(digits.substr(0, 3) +
                                               (light ? " " : "-") + digits.substr(3)));
           Frames(500);
+          // The WindowServer capture can omit Chromium's remote layer.
+          // Check that the inbox actually painted text above the fold.
+          auto* renderer = page->GetRenderWidgetHostView();
+          ASSERT_TRUE(renderer && renderer->IsShowing());
+          base::test::TestFuture<content::CopyFromSurfaceResult> picture;
+          renderer->CopyFromSurface(
+              gfx::Rect(), gfx::Size(), base::Seconds(2),
+              base::BindPostTaskToCurrentDefault(
+                  picture.GetCallback<const content::CopyFromSurfaceResult&>()));
+          const auto& result = picture.Get();
+          ASSERT_TRUE(result.has_value());
+          const SkBitmap& bitmap = result->bitmap;
+          ASSERT_FALSE(bitmap.drawsNothing());
+          int ink = 0;
+          for (int y = 0; y < bitmap.height() / 2; ++y) {
+            for (int x = 0; x < bitmap.width(); ++x) {
+              if (SkColorGetR(bitmap.getColor(x, y)) < 128)
+                ++ink;
+            }
+          }
+          EXPECT_GT(ink, 100);
           const NSRect original_frame = owner.frame;
           [owner setContentSize:NSMakeSize(600, 400)];
           Frames(500);
@@ -656,6 +681,8 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           ASSERT_TRUE(base::test::RunUntil([&] {
             return parent.attachedSheet == sheet && code.currentEditor;
           }));
+          if (light && !create)
+            EXPECT_FALSE(input->GetTextInputClient());
           EXPECT_EQ([sheet valueForKey:@"first"], code);
           EXPECT_TRUE([code.stringValue isEqual:@"12"]);
           EXPECT_TRUE([[sheet valueForKey:@"email"] isEqual:email]);
