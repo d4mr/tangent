@@ -3232,7 +3232,10 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Archived) {
   }
   ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
   ASSERT_TRUE(Until([&] { return Archived("early"); }));
-  EXPECT_EQ(Archived("early")->space_id, kOffice);
+  // Each Mac has its own ID for a space from before.
+  const auto office = Space(Archived("early")->space_id);
+  ASSERT_TRUE(office);
+  EXPECT_EQ(office->name, "Test space");
   Browser* school = a() ? AddBoundSpace(kSchool) : nullptr;
   ASSERT_TRUE(Until([&] { return Space(kSchool).has_value(); }));
   Meet("ready to archive");
