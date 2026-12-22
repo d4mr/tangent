@@ -256,8 +256,9 @@ fn icon(n: u32) -> Option<std::sync::Arc<crate::ui_types::PngImage>> {
     )))
 }
 
-/// Sixty tabs with icons, two folders of saved tabs, a second space in a
-/// theme of its own: between the two, the window's changes in every frame.
+/// Sixty tabs with icons, two folders of saved tabs, a second space with
+/// forty tabs in a theme of its own: between the two, the window's changes in
+/// every frame.
 fn busy(state: &mut WindowState) {
     page_seed(state);
     BROWSER.with(|browser| {
@@ -268,6 +269,12 @@ fn busy(state: &mut WindowState) {
     for n in 20..80 {
         let mut tab = tab(n, &format!("Field notes {n}"));
         tab.favicon_png = icon(n as u32);
+        state.tabs.push(tab);
+    }
+    for n in 120..160 {
+        let mut tab = tab(n, &format!("Home notes {n}"));
+        tab.favicon_png = icon(n as u32);
+        tab.space_id = HOME;
         state.tabs.push(tab);
     }
     let mut trips = saved(20, "Trips", 0);
@@ -330,15 +337,23 @@ const BACK: Most = Most {
     passes: 6,
     ..LIST
 };
-/// Another space's list comes in beside this one's.
-const ARRIVES: Most = Most { built: 200, ..LIST };
+/// Another space's list, its forty rows built and measured.
+const ARRIVES: Most = Most {
+    built: 440,
+    measures: 320,
+    shapes: 50,
+    passes: 6,
+    ..LIST
+};
 /// Two spaces' lists move: what is around them takes on the window's theme
-/// between the two and is built, neither list is.
+/// between the two and is built, neither list is. A hundred rows moving are
+/// more than the renderer tells apart, so it may draw all of a frame.
 const RIDES: Most = Most {
     built: 80,
     measures: 0,
     shapes: 0,
     passes: 6,
+    whole: Whole::Every,
     ..LIST
 };
 /// The sidebar around its list: the list itself is remembered.
@@ -482,7 +497,7 @@ fn every_motion_keeps_to_its_work_per_frame() {
     report.note(
         "space.switch",
         window.push(|state| state.active_space_id = Some(HOME)),
-        Most { passes: 6, ..LIST },
+        ARRIVES,
     );
     report.note(
         "space.back",
@@ -490,18 +505,49 @@ fn every_motion_keeps_to_its_work_per_frame() {
         BACK,
     );
 
-    // Under the finger the two spaces' lists only move. The one that rested
-    // is taken as it is, and the one arriving is built once.
+    // Fingers that rest on the pad have the neighbour's list built, out of
+    // sight. Under a finger that swipes the two lists then only move, from
+    // the first frame on.
     window.mouse(1, 100.0, 500.0, 0.0);
     window.rest();
-    window.wheel(5, 0.0);
-    for n in 0..12 {
-        window.wheel(3, -6.0);
-        let most = if n == 0 { ARRIVES } else { RIDES };
-        report.note("space.swipe", window.run(FRAME * 0.9), most);
+    for (name, active, dx) in [
+        ("space.swipe", SPACE, -6.0),
+        ("space.swipe.before", HOME, 6.0),
+    ] {
+        window.push(|state| state.active_space_id = Some(active));
+        window.wheel(5, 0.0);
+        report.note(
+            "space.touch",
+            window.rest(),
+            Most {
+                built: 850,
+                measures: 750,
+                ..ARRIVES
+            },
+        );
+        for _ in 0..12 {
+            window.wheel(3, dx);
+            report.note(name, window.run(FRAME * 0.9), RIDES);
+        }
+        window.wheel(6, 0.0);
+        report.note("space.swipe.back", window.rest(), RIDES);
     }
+    window.push(|state| state.active_space_id = Some(SPACE));
+
+    // A lifted hand leaves nothing standing that a change would build again.
+    window.wheel(5, 0.0);
+    window.rest();
     window.wheel(6, 0.0);
-    report.note("space.swipe.back", window.rest(), RIDES);
+    window.rest();
+    let elsewhere = window.push(|state| {
+        let row = state
+            .tabs
+            .iter_mut()
+            .find(|row| row.space_id == HOME)
+            .unwrap();
+        row.title = "Renamed while nobody looks".into();
+    });
+    report.note("space.elsewhere", elsewhere, STILL);
 
     report.note("bar.open", window.command(Command::OpenLocation), OVER);
     report.note("bar.type", window.key("f"), OVER);

@@ -91,6 +91,20 @@ pub(super) struct SidebarState {
     /// drains the slide. Presentation only — the sheet replays the swipe's
     /// two-column slide between this space's column and the new active one.
     slide_from: Option<uuid::Uuid>,
+    /// The neighbouring spaces' lists that stand beside this one while
+    /// fingers rest on the pad: a swipe then moves a list that is built.
+    /// Written by the swipe machine alone (`BrowserFrame::stand_ahead`).
+    pub(super) ahead: Option<Ahead>,
+}
+
+/// Which neighbours' lists stand ready for a swipe.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Ahead {
+    /// Where the fingers have moved so far: 1 to the next space, -1 to the
+    /// one before, 0 not yet known.
+    pub(super) side: f32,
+    /// How many stand there. Each frame builds one at most.
+    pub(super) columns: usize,
 }
 
 impl BrowserFrame {
@@ -254,6 +268,7 @@ impl SidebarState {
             hairline_top: (false, std::time::Instant::now()),
             hairline_bottom: (false, std::time::Instant::now()),
             slide_from: None,
+            ahead: None,
         }
     }
 
@@ -399,7 +414,17 @@ impl SidebarState {
                 eased,
             });
         }
-        discrete.map(|(from, direction, eased)| SheetMotion::Slide { from: from.id, direction, eased })
+        discrete
+            .map(|(from, direction, eased)| SheetMotion::Slide { from: from.id, direction, eased })
+            .or_else(|| self.ahead.map(|ahead| SheetMotion::Ahead { side: ahead.side, columns: ahead.columns }))
+    }
+
+    /// Stands one more list ready. Returns whether another is still due.
+    pub(super) fn advance_ahead(&mut self) -> bool {
+        let Some(ahead) = self.ahead.as_mut() else { return false };
+        let due = if ahead.side == 0.0 { 2 } else { 1 };
+        ahead.columns = (ahead.columns + 1).min(due);
+        ahead.columns < due
     }
 
     /// A sidebar panel's entry or exit still moves.

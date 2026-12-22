@@ -375,7 +375,35 @@ impl BrowserFrame {
             dx,
             dy,
         };
-        match swipe_decision(&mut self.swipe_axis, inputs) {
+        let action = swipe_decision(&mut self.swipe_axis, inputs);
+        self.apply_swipe_action(action, dx, now);
+        self.stand_ahead(inputs.inert);
+    }
+
+    /// While fingers rest on the pad, or have moved sideways too little to
+    /// be a swipe, the lists they can reach are built, so that the first
+    /// frame of the swipe only moves them. Fingers that scroll the list, and
+    /// a lifted hand, put them away again.
+    fn stand_ahead(&mut self, inert: bool) {
+        let side = match self.swipe_axis {
+            SwipeAxis::Pending(travel) if !inert && self.swipe_armed.is_some() => {
+                // Fingers to the left bring the next space, on the right.
+                if travel == 0.0 { 0.0 } else { -travel.signum() }
+            }
+            _ => {
+                self.sidebar.ahead = None;
+                return;
+            }
+        };
+        let columns = self.sidebar.ahead.map_or(0, |ahead| ahead.columns);
+        self.sidebar.ahead = Some(super::sidebar::Ahead { side, columns });
+        if columns == 0 {
+            self.swipe_clock.ensure_running();
+        }
+    }
+
+    fn apply_swipe_action(&mut self, action: SwipeAction, dx: f32, now: Instant) {
+        match action {
             SwipeAction::Ignore => {}
             SwipeAction::Arm => {
                 // Fingers down. Do NOT create the gesture yet: MayBegin (folded
@@ -578,6 +606,9 @@ impl BrowserFrame {
             Keep,
             Release,
             Clear,
+        }
+        if self.swipe_ui.borrow().is_none() {
+            return self.sidebar.advance_ahead();
         }
         let now = Instant::now();
         let after = {

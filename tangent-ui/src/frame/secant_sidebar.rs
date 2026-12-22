@@ -1268,6 +1268,9 @@ pub(crate) enum SheetMotion {
     Slide { from: uuid::Uuid, direction: f32, eased: f32 },
     /// Between a space and the new-space draft.
     Draft { to_draft: bool, direction: f32, eased: f32 },
+    /// Nothing moves. Up to `columns` neighbours stand beside the space, out
+    /// of sight, for a swipe that may follow; the one at `side` comes first.
+    Ahead { side: f32, columns: usize },
 }
 
 /// One column of the sheet.
@@ -1296,6 +1299,9 @@ pub(crate) struct SheetModel {
     pub live: SheetColumn,
     pub live_x: f32,
     pub inert: Option<(SheetColumn, f32)>,
+    /// Columns that stand out of sight, built for a swipe that may follow.
+    /// The space itself is at rest while there are any.
+    pub ahead: Vec<(SheetColumn, f32)>,
     /// The rail's blend: the anchor's index and the progress.
     pub rail: Option<(usize, f32)>,
     /// A swipe holds the sheet: wheel deltas do not scroll a column riding
@@ -1334,6 +1340,7 @@ impl SheetModel {
                     live: column(&spaces[at]),
                     live_x: -progress * width,
                     inert: neighbour.map(|space| (column(space), (sign - progress) * width)),
+                    ahead: Vec::new(),
                     rail: Some((at, progress)),
                     swiping: true,
                 })
@@ -1347,6 +1354,7 @@ impl SheetModel {
                     live: column(active()?),
                     live_x: direction * (1.0 - eased) * width,
                     inert: Some((column(from), -direction * eased * width)),
+                    ahead: Vec::new(),
                     rail: None,
                     swiping: false,
                 })
@@ -1361,9 +1369,24 @@ impl SheetModel {
                     live,
                     live_x: direction * (1.0 - eased) * width,
                     inert: Some((outgoing, -direction * eased * width)),
+                    ahead: Vec::new(),
                     rail: None,
                     swiping: false,
                 })
+            }
+            SheetMotion::Ahead { side, columns } => {
+                if draft_presented {
+                    return None;
+                }
+                let at = spaces.iter().position(|space| Some(space.id) == state.active_space_id)?;
+                let next = spaces.get(at + 1).map(|space| (space, width));
+                let before = at.checked_sub(1).and_then(|i| spaces.get(i)).map(|space| (space, -width));
+                let order = if side < 0.0 { [before, next] } else { [next, before] };
+                let ahead: Vec<_> = order.into_iter().flatten().take(columns).map(|(space, x)| (column(space), x)).collect();
+                if ahead.is_empty() {
+                    return None;
+                }
+                Some(Self { live: column(&spaces[at]), live_x: 0.0, inert: None, ahead, rail: None, swiping: false })
             }
         }
     }
@@ -2370,7 +2393,7 @@ fn remembered_column(cx: &mut Cx, theme: &secant::theme::Theme, model: &SidebarM
     let focused = keeps_stops(cx, model);
     cx.themed(theme, |cx| {
         if cx.drag_source().is_some() {
-            let steady = live && extras.sheet.is_none();
+            let steady = live && extras.sheet.as_ref().is_none_or(|sheet| !sheet.ahead.is_empty());
             return cx.scope(key, |cx| space_column(cx, model, host, reading, extras, live, steady, focused, catchers));
         }
         let extras = SidebarExtras { media: None, update: None, effective_width: None, sidebar_bar: None, sheet: None, ..extras.clone() };
@@ -2770,16 +2793,22 @@ fn draft_column(cx: &mut Cx, width: f32, draft: &super::secant_space_draft::Draf
         .child(column().grow().fill_width().clip().child(super::secant_space_draft::element(cx, draft, host)))
 }
 
-/// The sheet's display-only column: drawn, and any press on it stops there
-/// (GPUI's event shield), so no row under the pointer acts mid-slide.
-fn inert_column(column: El, width: f32, x: f32) -> El {
-    stack()
+/// A display-only column of the sheet at `x`: drawn, and any press on it
+/// stops there, so no row under the pointer acts
+/// mid-slide. Keyed by whose it is: one that stood out of sight keeps its
+/// elements when it starts to move.
+fn inert_column(whose: &SheetColumn, column: El, width: f32, x: f32) -> El {
+    let whose = match whose {
+        SheetColumn::Space(space, _) => space.space.map_or_else(String::new, |space| space.to_string()),
+        SheetColumn::Draft => "draft".to_string(),
+    };
+    let shown = stack()
         .key("inert-column")
-        .width(width)
+        .fill_width()
         .fill_height()
-        .translate(x, 0.0)
         .child(column.pass_through().decorative())
-        .child(el().fill_width().fill_height().press_keeps_focus().on_press_down(|_| {}).decorative())
+        .child(el().fill_width().fill_height().press_keeps_focus().on_press_down(|_| {}).decorative());
+    stack().key(format!("beside/{whose}")).width(width).fill_height().translate(x, 0.0).child(shown)
 }
 
 /// The sidebar's own column: what the Library slides aside. The kit's
@@ -2854,10 +2883,12 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             SheetColumn::Draft => draft.map(|draft| draft_column(cx, width, draft, host)),
         }
     };
-    let (live, live_is_draft, inert) = match extras.sheet.as_ref() {
+    let beside = |cx: &mut Cx, column: &SheetColumn, x: f32| Some(inert_column(column, build(cx, column, false)?, width, x));
+    let ahead: Vec<El> = extras.sheet.iter().flat_map(|sheet| &sheet.ahead).filter_map(|(column, x)| beside(cx, column, *x)).collect();
+    let (live, live_is_draft, inert) = match extras.sheet.as_ref().filter(|sheet| sheet.ahead.is_empty()) {
         Some(sheet) => {
             let live = build(cx, &sheet.live, true).unwrap_or_else(|| el().decorative()).translate(sheet.live_x, 0.0);
-            let inert = sheet.inert.as_ref().and_then(|(column, x)| Some(inert_column(build(cx, column, false)?, width, *x)));
+            let inert = sheet.inert.as_ref().and_then(|(column, x)| beside(cx, column, *x));
             (live, matches!(sheet.live, SheetColumn::Draft), inert)
         }
         None => match draft {
@@ -2876,7 +2907,8 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .grow()
         .clip()
         .child(live.key(if live_is_draft { "draft-column" } else { "space-column" }))
-        .children(inert);
+        .children(inert)
+        .children(ahead);
     let media = if live_is_draft { None } else { media_slot(cx, extras, width, host) };
     // The empty slot's spacing belongs above the footer. Keeping an empty
     // chip inside would make eight points of bare sidebar undraggable.
