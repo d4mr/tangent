@@ -401,7 +401,7 @@ void TangentBrowserViewLayout::ReportPages() {
     if (rect.IsEmpty()) {
       return;
     }
-    placement.push_back({rect, page});
+    placement.push_back({rect, reinterpret_cast<uintptr_t>(page)});
     GpuiPageCard card;
     card.card = rect;
     card.corners = CardCorners(placed, rect, corners);

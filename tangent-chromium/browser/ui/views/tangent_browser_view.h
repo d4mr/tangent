@@ -605,6 +605,10 @@ class TangentBrowserView : public BrowserView,
                       TabChangeType change_type) override;
   void OnTabPinnedStateChanged(tabs::TabHandle tab) override;
 
+  // True when `contents` is a Secant-rendered native Tangent page whose
+  // underlying WebContents host is hidden.
+  static bool IsSecantOwnedPage(content::WebContents* contents);
+
  private:
   friend class ProfileDeletionWindows;
   friend class TangentContextMenus;
@@ -651,9 +655,6 @@ class TangentBrowserView : public BrowserView,
   void SetSecantTextInputFocused(bool focused);
   // TangentPagePane's focus: the displayed page takes the keyboard.
   void FocusDisplayedPage();
-  // True when `contents` is a Secant-rendered native Tangent page whose
-  // underlying WebContents host is hidden.
-  static bool IsSecantOwnedPage(content::WebContents* contents);
   // Transfer capture to AppKit with Secant's pointer paused. Resume before
   // cancelling the original press and restoring focus on dismissal.
   void PrepareForNativeContextMenu();

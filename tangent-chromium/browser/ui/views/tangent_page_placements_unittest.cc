@@ -11,13 +11,13 @@ namespace {
 
 using testing::ElementsAre;
 
-const int kLeft = 0;
-const int kRight = 0;
+constexpr uintptr_t kLeft = 1;
+constexpr uintptr_t kRight = 2;
 
 // A split 1000 wide with its divider at `at`, 8 wide.
 PagePlacements::Placement Split(int at) {
-  return {{gfx::Rect(0, 0, at, 600), &kLeft},
-          {gfx::Rect(at + 8, 0, 992 - at, 600), &kRight}};
+  return {{gfx::Rect(0, 0, at, 600), kLeft},
+          {gfx::Rect(at + 8, 0, 992 - at, 600), kRight}};
 }
 
 TEST(TangentPagePlacementsTest, APageKeepsToWhatEveryPossibleScreenShowsOfIt) {
@@ -59,7 +59,7 @@ TEST(TangentPagePlacementsTest, AnOldAnswerSettlesNothing) {
 
 TEST(TangentPagePlacementsTest, ANewOrSwappedPageShowsItsWholeCard) {
   PagePlacements pages;
-  pages.Presented(pages.Report({{gfx::Rect(0, 0, 1000, 600), &kLeft}}));
+  pages.Presented(pages.Report({{gfx::Rect(0, 0, 1000, 600), kLeft}}));
   pages.Report(Split(500));
   EXPECT_THAT(pages.OwnParts(), ElementsAre(gfx::Rect(0, 0, 500, 600),
                                             gfx::Rect(508, 0, 492, 600)));
