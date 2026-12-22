@@ -185,6 +185,7 @@ class ControlledPresentationBackend final : public PresentationBackend {
       const TabId& anchor_tab,
       const std::string& url,
       SplitSide side,
+      bool opened_active,
       const std::vector<TabId>& excluded_tabs) override {
     return {};
   }

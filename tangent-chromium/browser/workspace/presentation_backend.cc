@@ -492,7 +492,7 @@ public:
   PresentationReplaceResult
   OpenUrlInSplit(const ViewportId &viewport_id, HostHandle host,
                  const ProfileKey &profile_key, const TabId &anchor_tab,
-                 const std::string &url, SplitSide side,
+                 const std::string &url, SplitSide side, bool opened_active,
                  const std::vector<TabId> &excluded_tabs) override {
     Browser *browser = ResolveHostOwnedBy(host, profile_key);
     const GURL gurl(url);
@@ -524,7 +524,7 @@ public:
         Profile::FromBrowserContext(opened->GetBrowserContext()) ==
                 browser->GetProfile()
             ? FormSplit(viewport_id, browser, anchor, anchor_tab, opened,
-                        opened_tab, side, /*joining_active=*/true,
+                        opened_tab, side, opened_active,
                         split_tabs::SplitTabCreatedSource::kNewTabButton)
             : PresentationReplaceResult{};
     if (!formed.success && !CloseOpenedTab(browser, opened_tab)) {

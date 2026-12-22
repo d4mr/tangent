@@ -60,7 +60,7 @@ tests=(
     TangentWorkspacePresentationTest.NoTabIdCallsActOnTheDisplayedFavoriteNotTheHostTab
     TangentWorkspacePresentationTest.IncognitoViewportCreatesAndClosesASplit
     TangentPeekNavigationBrowserTest.RendererCrossSiteClickOpensLivePeekWithoutNavigatingFavoriteAndDismisses
-    TangentPeekPageCommandTest.SplitUsesThisWindowsLastSingleTab
+    TangentPeekPageCommandTest.OpenInSplitLeavesTheOtherWindowsTab
     TangentPeekPageCommandTest.TranslateReopensOnThePeekAndUsesOriginalText
 )
 filter="$(IFS=:; echo "${tests[*]}")"

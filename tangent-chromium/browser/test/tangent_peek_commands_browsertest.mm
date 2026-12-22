@@ -6,7 +6,9 @@
 #include "base/auto_reset.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/protected_media_test.h"
+#include "base/environment.h"
 #include "base/no_destructor.h"
+#include "base/strings/sys_string_conversions.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 
 namespace tangent::presentation_test {
@@ -330,14 +332,128 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
-                       SplitUsesThisWindowsLastSingleTab) {
+                       OpenInSplitShowsThePageThePeekCameFrom) {
+  using control_test::Frames;
+  NSWindow* window =
+      view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  [window setFrame:NSMakeRect(NSMinX(window.frame), NSMinY(window.frame), 1280,
+                              800)
+           display:YES];
+  const std::string output =
+      base::Environment::Create()->GetVar("TANGENT_COMMAND_CAPTURE")
+          .value_or("");
+  control_test::ChromeControl controls(
+      view_, output.empty() ? nil : base::SysUTF8ToNSString(output));
+  AttachedPeek peek;
+  std::string prior;
+  ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek, &prior));
+  const std::string space = service_->CommittedSpaceId(view_->viewport_id());
+  Browser* host = service_->CommittedSpaceBrowser(view_->viewport_id());
+  ASSERT_TRUE(host);
+  const GURL came_from = peek.anchor->GetLastCommittedURL();
+  const std::string favorite = peek.target.anchor_tab_id.value();
+  const std::string peeked = peek.target.peek_tab_id.value();
+  // Still loading while it is dragged, as a page with a slow image is.
+  const auto stripes = [](content::WebContents* page) {
+    ASSERT_TRUE(content::ExecJs(page, R"(
+      document.body.style.cssText = 'margin:0;height:100vh;box-sizing:border-box;' +
+          'background:#cde;border-right:24px solid #c22';
+      const wait = new Image(); wait.src = '/hung'; document.body.append(wait);
+      for (let i = 0; i < 4000; ++i) {
+        const p = document.createElement('p');
+        p.textContent = 'A line of text that wraps when its page is narrow. '.repeat(6);
+        document.body.append(p);
+      })", content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
+  };
+  Frames(1200);
+  controls.Save(@"peek");
+  controls.Click({.label = @"Open Peek in Split", .shot = @"split-control",
+                  .feedback = control_test::Feedback::kCircle});
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return Record()->displayed &&
+           std::holds_alternative<DisplayedSplit>(*Record()->displayed);
+  }));
+  const auto* split = std::get_if<DisplayedSplit>(&*Record()->displayed);
+  const std::string beside = split->panes[0].tab_id.value();
+  ASSERT_TRUE(ExpectSplit(space, beside, peeked, peeked, host));
+  EXPECT_NE(beside, prior);
+  EXPECT_NE(beside, favorite);
+  content::WebContents* left = service_->Resolve(TabTarget(beside)).contents;
+  ASSERT_TRUE(content::WaitForLoadStop(left));
+  EXPECT_EQ(left->GetLastCommittedURL(), came_from);
+  const auto kept = service_->Resolve(TabTarget(favorite));
+  ASSERT_TRUE(kept);
+  EXPECT_TRUE(kept.is_favorite);
+  EXPECT_EQ(kept.contents, peek.anchor);
+  ExpectSystemInvariants();
+
+  // Both pages follow the divider at every step of a real drag.
+  content::WebContents* right = peek.peek;
+  const auto drag = [&](NSString* shot) {
+    stripes(left);
+    stripes(right);
+    Frames(600);
+    id divider = control_test::Find(window, @"Resize split");
+    ASSERT_TRUE(divider);
+    const NSRect grip = [divider accessibilityFrame];
+    const NSPoint from = NSMakePoint(NSMidX(grip), NSMidY(grip));
+    for (int way : {-1, 1}) {
+      const int begin = left->GetContainerBounds().width();
+      controls.Drag(
+          NSMakePoint(from.x + (way > 0 ? -240 : 0), from.y),
+          NSMakePoint(from.x + (way > 0 ? 0 : -240), from.y), 12, [&](int i) {
+            const base::TimeTicks moved = base::TimeTicks::Now();
+            const auto width = [](content::WebContents* page) {
+              return content::EvalJs(page, "innerWidth",
+                                     content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES)
+                  .ExtractInt();
+            };
+            int l = 0, r = 0;
+            EXPECT_TRUE(base::test::RunUntil([&] {
+              l = width(left);
+              r = width(right);
+              return l == left->GetContainerBounds().width() &&
+                     r == right->GetContainerBounds().width();
+            }));
+            LOG(INFO) << "divider " << base::SysNSStringToUTF8(shot) << " step "
+                      << way * i << " views "
+                      << left->GetContainerBounds().width() << "+"
+                      << right->GetContainerBounds().width() << " pages " << l
+                      << "+" << r << " after "
+                      << (base::TimeTicks::Now() - moved).InMilliseconds()
+                      << " ms";
+            if (i == 6)
+              controls.Save([shot stringByAppendingFormat:@"-%d", way]);
+          });
+      EXPECT_NE(left->GetContainerBounds().width(), begin);
+    }
+  };
+  drag(@"from-peek");
+
+  // The same two addresses as an ordinary split.
+  const std::string one = AddTab(host, true, came_from);
+  SelectTab(one);
+  const std::string two = AddTab(host, false, right->GetLastCommittedURL());
+  base::test::TestFuture<TabSelectionOutcome> paired;
+  service_->CreateSplit(view_->viewport_id(), TabTarget(two),
+                        paired.GetCallback());
+  ASSERT_EQ(paired.Get(), TabSelectionOutcome::kSelected);
+  left = service_->Resolve(TabTarget(one)).contents;
+  right = service_->Resolve(TabTarget(two)).contents;
+  ASSERT_TRUE(content::WaitForLoadStop(left));
+  ASSERT_TRUE(content::WaitForLoadStop(right));
+  drag(@"ordinary");
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
+                       OpenInSplitLeavesTheOtherWindowsTab) {
   AttachedPeek peek;
   std::string prior;
   ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek, &prior));
   const std::string space = service_->CommittedSpaceId(view_->viewport_id());
   Browser *host = service_->CommittedSpaceBrowser(view_->viewport_id());
   ASSERT_TRUE(host);
-  ASSERT_EQ(Record()->peek_split_partner, TabId(prior));
   // A foreground open in the first window would dismiss the Peek. Let a
   // real second window activate its own tab in the shared host instead.
   const std::string other = AddTab(host, false);
@@ -355,15 +471,20 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
   ASSERT_EQ(host->tab_strip_model()->GetActiveWebContents(),
             service_->Resolve(TabTarget(other)).contents);
   ASSERT_EQ(service_->DisplayedContents(view_->viewport_id()), peek.anchor);
-  ASSERT_EQ(Record()->peek_split_partner, TabId(prior));
   base::test::TestFuture<workspace::PeekCommandOutcome> result;
   service_->PromotePeekToSplit(peek.target, result.GetCallback());
   ASSERT_EQ(result.Get(), workspace::PeekCommandOutcome::kCommitted);
   const std::string promoted = peek.target.peek_tab_id.value();
-  ASSERT_TRUE(ExpectSplit(space, prior, promoted, promoted, host));
+  const auto* split = Record()->displayed
+                          ? std::get_if<DisplayedSplit>(&*Record()->displayed)
+                          : nullptr;
+  ASSERT_TRUE(split);
+  const std::string beside = split->panes[0].tab_id.value();
+  ASSERT_TRUE(ExpectSplit(space, beside, promoted, promoted, host));
+  EXPECT_NE(beside, prior);
+  EXPECT_NE(beside, other);
   EXPECT_EQ(service_->DisplayedContents(second->viewport_id()),
             service_->Resolve(TabTarget(other)).contents);
-  EXPECT_FALSE(Record()->peek_split_partner);
   ExpectSystemInvariants();
 }
 

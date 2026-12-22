@@ -53,7 +53,7 @@ void ClearCommittedPresentation(
     ViewportRecord& viewport,
     NativePresentationVerification native_verification) {
   viewport.committed_space_id.reset();
-  viewport.SetPresentation(std::nullopt);
+  viewport.displayed = std::nullopt;
   viewport.native_presentation_verification = native_verification;
 }
 
@@ -92,18 +92,6 @@ Status ValidatePresentationShape(const DisplayedPresentation& presentation,
 }
 
 }  // namespace
-
-void ViewportRecord::SetPresentation(
-    std::optional<DisplayedPresentation> next) {
-  const auto* single = next ? std::get_if<DisplayedTab>(&*next) : nullptr;
-  const auto* prior = displayed ? std::get_if<DisplayedTab>(&*displayed) : nullptr;
-  if (!single || !single->is_favorite || !prior) {
-    peek_split_partner.reset();
-  } else if (!prior->is_favorite) {
-    peek_split_partner = prior->tab_id;
-  }
-  displayed = std::move(next);
-}
 
 const DisplayedTab* ViewportRecord::active_displayed_tab() const {
   if (!displayed) {
@@ -325,7 +313,7 @@ Status WorkspaceState::CreateSpaceForViewport(
   ClearCommittedPresentation(
       viewport, NativePresentationVerification::kVerified);
   viewport.committed_space_id = id;
-  viewport.SetPresentation(std::nullopt);
+  viewport.displayed = std::nullopt;
   viewport.last_displayed_by_space.erase(id);
   BumpRevision();
   return Status::kOk;
@@ -406,7 +394,7 @@ Status WorkspaceState::CreateEphemeralSpaceForViewport(
   space_order_.push_back(committed_id);
   space_by_host_.emplace(host, committed_id);
   viewport.committed_space_id = committed_id;
-  viewport.SetPresentation(std::move(displayed));
+  viewport.displayed = std::move(displayed);
   if (const DisplayedTab* active = viewport.active_displayed_tab()) {
     viewport.last_displayed_by_space[committed_id] = *active;
   }
@@ -516,7 +504,7 @@ Status WorkspaceState::CommitRebindSpaceProfile(
       continue;
     }
     viewport.committed_space_id = space_id;
-    viewport.SetPresentation(std::nullopt);
+    viewport.displayed = std::nullopt;
     viewport.pending.reset();
     viewport.native_presentation_verification =
         unverified.contains(viewport_id)
@@ -1010,10 +998,10 @@ Status WorkspaceState::CommitSelectionWithPresentation(
   // this one mutation lands the new committed space, complete presentation,
   // target-space memory, and pending-token retirement in one revision.
   if (viewport.committed_space_id != token.target_space_id) {
-    viewport.SetPresentation(std::nullopt);
+    viewport.displayed = std::nullopt;
   }
   viewport.committed_space_id = token.target_space_id;
-  viewport.SetPresentation(std::move(presentation));
+  viewport.displayed = std::move(presentation);
   viewport.native_presentation_verification =
       NativePresentationVerification::kVerified;
   if (const DisplayedTab* active = viewport.active_displayed_tab()) {
@@ -1272,7 +1260,7 @@ Status WorkspaceState::CommitPromotedPeek(
     committed->host = prepared_host;
     space_by_host_.emplace(*prepared_host, committed->id);
   }
-  viewport.SetPresentation(DisplayedPresentation(promoted));
+  viewport.displayed = DisplayedPresentation(promoted);
   viewport.last_displayed_by_space.insert_or_assign(
       *viewport.committed_space_id, promoted);
   viewport.native_presentation_verification =
@@ -1308,7 +1296,7 @@ Status WorkspaceState::SetDisplayedPresentation(
           NativePresentationVerification::kVerified) {
     return Status::kOk;
   }
-  viewport.SetPresentation(std::move(presentation));
+  viewport.displayed = std::move(presentation);
   viewport.native_presentation_verification =
       NativePresentationVerification::kVerified;
   if (const DisplayedTab* active = viewport.active_displayed_tab()) {
@@ -1341,7 +1329,7 @@ Status WorkspaceState::DegradePresentationToLanding(
   }
   // Deliberately do not touch last_displayed_by_space: degradation is a
   // runtime attachment loss, not new remembered user intent.
-  viewport.SetPresentation(std::nullopt);
+  viewport.displayed = std::nullopt;
   viewport.native_presentation_verification =
       native_verified ? NativePresentationVerification::kVerified
                       : NativePresentationVerification::kUnverified;
@@ -1460,7 +1448,7 @@ Status WorkspaceState::TransferDisplayedPresentation(
   }
 
   const DisplayedTab winner_active = *resolved_active;
-  winner.SetPresentation(std::move(winner_presentation));
+  winner.displayed = std::move(winner_presentation);
   winner.native_presentation_verification =
       NativePresentationVerification::kVerified;
   winner.last_displayed_by_space.insert_or_assign(
@@ -1468,7 +1456,7 @@ Status WorkspaceState::TransferDisplayedPresentation(
   // Transfer does not rewrite the losing viewport's per-space memory. Its
   // last real display remains remembered exactly as before the transfer,
   // and RemoteActiveTab derives the bring-it-here overlay from it.
-  loser.SetPresentation(std::nullopt);
+  loser.displayed = std::nullopt;
   loser.native_presentation_verification =
       NativePresentationVerification::kVerified;
   BumpRevision();

@@ -386,7 +386,7 @@ public:
   PresentationReplaceResult
   OpenUrlInSplit(const ViewportId &viewport_id, HostHandle host,
                  const ProfileKey &profile_key, const TabId &anchor_tab,
-                 const std::string &url, SplitSide side,
+                 const std::string &url, SplitSide side, bool opened_active,
                  const std::vector<TabId> &excluded_tabs) override {
     split_mutations_were_suppressed &= model_mutation_suppressed;
     opened_urls.push_back(url);
@@ -402,9 +402,9 @@ public:
         HostSplit{SplitIdOf(++next_split),
                   side == SplitSide::kLeft ? std::vector{opened, anchor_tab}
                                            : std::vector{anchor_tab, opened}});
-    // The opened tab's pane is active.
     PresentationReplaceResult result =
-        Replace(viewport_id, host, host, profile_key, opened,
+        Replace(viewport_id, host, host, profile_key,
+                opened_active ? opened : anchor_tab,
                 /*require_target=*/true, excluded_tabs);
     if (!result.success) {
       host_splits[host].clear();
@@ -5758,10 +5758,10 @@ TEST_F(WorkspaceCoordinatorTest, PeekToSplitMakesThePeekedPageTheTrailingPane) {
   const PeekCommandTarget command{Viewport(1), Profile(1), Tab(7),
                                   target.generation, target.peek_tab_id};
 
-  // The anchor favorite is never a partner; the refusal costs no Peek.
+  // With no page to show beside it the refusal costs no Peek.
   std::optional<PeekCommandOutcome> refused;
   coordinator.PromotePeekToSplit(
-      command, TabTarget{Profile(1), Tab(7)},
+      command, std::string(),
       base::BindOnce([](std::optional<PeekCommandOutcome> *out,
                         PeekCommandOutcome value) { *out = value; },
                      &refused));
@@ -5770,16 +5770,20 @@ TEST_F(WorkspaceCoordinatorTest, PeekToSplitMakesThePeekedPageTheTrailingPane) {
 
   std::optional<PeekCommandOutcome> split;
   coordinator.PromotePeekToSplit(
-      command, TabTarget{Profile(1), Tab(1)},
+      command, "https://anchor.test/post",
       base::BindOnce([](std::optional<PeekCommandOutcome> *out,
                         PeekCommandOutcome value) { *out = value; },
                      &split));
   EXPECT_EQ(split, PeekCommandOutcome::kCommitted);
   EXPECT_EQ(coordinator.state().FindPeek(target), nullptr);
+  EXPECT_EQ(presentation.opened_urls,
+            std::vector<std::string>{"https://anchor.test/post"});
+  // The favorite keeps its own tab. Tab 1, shown before it, is not a pane.
+  EXPECT_EQ(presentation.favorites_tabs[Profile(1)], std::vector{Tab(7)});
   EXPECT_EQ(DisplayedIn(Viewport(1)),
             std::make_optional<DisplayedPresentation>(DisplayedSplit{
                 SplitIdOf(101),
-                {DisplayedTab{Tab(1), false},
+                {DisplayedTab{Tab(501), false},
                  DisplayedTab{target.peek_tab_id, false}},
                 /*active_pane=*/1}));
   ExpectValid();
@@ -5800,10 +5804,11 @@ TEST_F(WorkspaceCoordinatorTest, PeekToSplitReportsAPromotionWhoseSplitRefused) 
   coordinator.CompletePeekOpening(target, PeekResponseDecision::kCommitLive);
   const PeekCommandTarget command{Viewport(1), Profile(1), Tab(7),
                                   target.generation, target.peek_tab_id};
-  // Tab 4 is not in the host: the split refuses after the promotion.
+  // The page beside it can't open: the split refuses after the promotion.
+  presentation.fail_next = true;
   std::optional<PeekCommandOutcome> outcome;
   coordinator.PromotePeekToSplit(
-      command, TabTarget{Profile(1), Tab(4)},
+      command, "https://anchor.test/post",
       base::BindOnce([](std::optional<PeekCommandOutcome> *out,
                         PeekCommandOutcome value) { *out = value; },
                      &outcome));

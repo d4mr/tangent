@@ -274,10 +274,6 @@ struct ViewportRecord {
   // while committed_space_id is set; every pane tab is displayed by at most one
   // viewport (a native contents view has one parent).
   std::optional<DisplayedPresentation> displayed;
-  // Intent only. While showing favourites, remember the single ordinary
-  // tab this viewport left in this space. Never a claim or a restore target.
-  std::optional<TabId> peek_split_partner;
-  void SetPresentation(std::optional<DisplayedPresentation> next);
   // Per-(viewport, space) last-displayed memory: what this viewport last
   // presented for each space, written on every displayed-tab change and
   // consulted at space-commit resolution BEFORE the host-active fallback, so

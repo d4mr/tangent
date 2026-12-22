@@ -381,6 +381,24 @@ void ChromeControl::Move(NSPoint screen, int settle_ms) {
   Frames(settle_ms);
 }
 
+void ChromeControl::Drag(NSPoint from, NSPoint to, int steps,
+                         base::FunctionRef<void(int)> step) {
+  Move(from);
+  const NSPoint start = [window_ convertPointFromScreen:from];
+  const NSPoint end = [window_ convertPointFromScreen:to];
+  [NSApp sendEvent:Mouse(window_, start, NSEventTypeLeftMouseDown)];
+  for (int i = 1; i <= steps; ++i) {
+    const double t = static_cast<double>(i) / steps;
+    [NSApp sendEvent:Mouse(window_,
+                           NSMakePoint(start.x + (end.x - start.x) * t,
+                                       start.y + (end.y - start.y) * t),
+                           NSEventTypeLeftMouseDragged)];
+    step(i);
+  }
+  [NSApp sendEvent:Mouse(window_, end, NSEventTypeLeftMouseUp)];
+  Frames();
+}
+
 NSBitmapImageRep* ChromeControl::Save(NSString* state) {
   using Capture = CGImageRef (*)(CGRect, CGWindowListOption, CGWindowID,
                                  CGWindowImageOption);

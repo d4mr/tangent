@@ -144,6 +144,9 @@ void TangentPeekNavigationBrowserTest::SetUpOnMainThread() {
   embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
       [](const net::test_server::HttpRequest &request)
           -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url == "/hung") {
+          return std::make_unique<net::test_server::HungResponse>();
+        }
         auto response =
             std::make_unique<net::test_server::BasicHttpResponse>();
         response->set_code(net::HTTP_OK);

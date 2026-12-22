@@ -1881,24 +1881,15 @@ void TangentWorkspaceService::PromotePeekToSplit(
     workspace::PeekCommandTarget target,
     workspace::WorkspaceCoordinator::PeekCommandCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  const auto *viewport = state().FindViewport(target.source_viewport_id);
-  if (viewport && viewport->peek_split_partner) {
-    workspace::TabTarget partner{target.profile_key,
-                                 *viewport->peek_split_partner};
-    const auto live = Resolve(partner);
-    if (live && !live.is_favorite && live.space_id &&
-        live.space_id == viewport->committed_space_id &&
-        !state().DisplayingViewport(partner.profile_key, partner.tab_id)) {
-      auto *model = live.host->tab_strip_model();
-      const int index = model->GetIndexOfWebContents(live.contents);
-      if (index != TabStripModel::kNoTab && !model->GetSplitForTab(index)) {
-        coordinator_->PromotePeekToSplit(std::move(target), std::move(partner),
-                                         std::move(callback));
-        return;
-      }
-    }
+  const auto anchor =
+      Resolve(TabTarget{target.profile_key, target.anchor_tab_id});
+  const GURL url = anchor ? anchor.contents->GetLastCommittedURL() : GURL();
+  if (url.SchemeIsHTTPOrHTTPS()) {
+    coordinator_->PromotePeekToSplit(std::move(target), url.spec(),
+                                     std::move(callback));
+    return;
   }
-  // No eligible partner. Preserve the existing no-partner promotion.
+  // Nothing that a tab of its own could show. The Peek becomes a single tab.
   coordinator_->PromotePeek(std::move(target), std::move(callback));
 }
 

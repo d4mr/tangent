@@ -581,12 +581,13 @@ public:
             const std::vector<TabId> &excluded_tabs) = 0;
   // Opens `url` (already resolved from typed text; a valid spec) in a new tab
   // of `host` next to `anchor_tab` on `side`, and forms a split of the two
-  // with the new tab's pane active. On any failure the new tab is closed and
+  // with the new tab's pane active, or the anchor's when `opened_active` is
+  // false. On any failure the new tab is closed and
   // the single presentation of `anchor_tab` stands (read back).
   virtual PresentationReplaceResult
   OpenUrlInSplit(const ViewportId &viewport_id, HostHandle host,
                  const ProfileKey &profile_key, const TabId &anchor_tab,
-                 const std::string &url, SplitSide side,
+                 const std::string &url, SplitSide side, bool opened_active,
                  const std::vector<TabId> &excluded_tabs) = 0;
   // The receipt-driven undo of a successful OpenUrlInSplit whose result the
   // authority refused: dissolves `created` back to the single `anchor_tab`
@@ -1254,12 +1255,13 @@ public:
   void CompletePeekOpening(PeekTarget target, PeekResponseDecision decision);
   void DismissPeek(PeekCommandTarget target, PeekCommandCallback callback = {});
   void PromotePeek(PeekCommandTarget target, PeekCommandCallback callback = {});
-  // Peek to split. A Peek's anchor is a favorite, which can
-  // never be a pane, so the peeked page becomes the trailing pane beside
-  // `partner`, the space's own current tab: one reduction promotes the Peek
-  // and then forms the split. A refused split after a committed promotion
-  // reports kPromotedWithoutSplit; the promoted tab stands as a Single.
-  void PromotePeekToSplit(PeekCommandTarget target, TabTarget partner,
+  // Peek to split. The peeked page becomes the active trailing pane beside the
+  // page it was opened from. That page is a favorite, which can never be a
+  // pane, so `anchor_url`, its current page, opens in a tab of its own and the
+  // favorite stays as it is. One reduction promotes the Peek and then forms the
+  // split. A refused split after a committed promotion reports
+  // kPromotedWithoutSplit; the promoted tab stands as a Single.
+  void PromotePeekToSplit(PeekCommandTarget target, std::string anchor_url,
                           PeekCommandCallback callback = {});
   void OnPeekResourceLost(PeekTarget target);
   void RetirePeeksForProfile(ProfileKey profile_key);
@@ -1392,6 +1394,7 @@ private:
                        TabSelectionCallback callback);
   void ReduceOpenUrlInSplit(ViewportId viewport_id, TabTarget anchor,
                             std::string url, SplitSide side,
+                            bool opened_active,
                             TabSelectionCallback callback);
   void ReduceSetSplitLayout(ViewportId viewport_id, TabTarget target,
                             SplitLayout layout, TabSelectionCallback callback);
@@ -1405,7 +1408,8 @@ private:
   void ReducePresentSavedSplit(ViewportId viewport_id, ProfileKey profile_key,
                                SavedSplitPresentation saved,
                                TabSelectionCallback callback);
-  void ReducePromotePeekToSplit(PeekCommandTarget target, TabTarget partner,
+  void ReducePromotePeekToSplit(PeekCommandTarget target,
+                                std::string anchor_url,
                                 PeekCommandCallback callback);
   // The one split-dissolution effect: verifies the single-pane native
   // presentation, removes the host-model split, commits and publishes. False

@@ -654,7 +654,7 @@ void WorkspaceCoordinator::OpenUrlInSplit(ViewportId viewport_id,
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceOpenUrlInSplit,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
                          std::move(anchor), std::move(url), side,
-                         std::move(callback)),
+                         /*opened_active=*/true, std::move(callback)),
           std::nullopt, scope);
 }
 
@@ -925,12 +925,12 @@ void WorkspaceCoordinator::PromotePeek(PeekCommandTarget target,
 }
 
 void WorkspaceCoordinator::PromotePeekToSplit(PeekCommandTarget target,
-                                              TabTarget partner,
+                                              std::string anchor_url,
                                               PeekCommandCallback callback) {
   const ViewportId viewport_scope = target.source_viewport_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReducePromotePeekToSplit,
                          weak_factory_.GetWeakPtr(), std::move(target),
-                         std::move(partner), std::move(callback)),
+                         std::move(anchor_url), std::move(callback)),
           std::nullopt, viewport_scope);
 }
 
@@ -3057,6 +3057,7 @@ void WorkspaceCoordinator::ReduceSwapSplit(ViewportId viewport_id,
 void WorkspaceCoordinator::ReduceOpenUrlInSplit(ViewportId viewport_id,
                                                 TabTarget anchor,
                                                 std::string url, SplitSide side,
+                                                bool opened_active,
                                                 TabSelectionCallback callback) {
   const auto finish = [&callback](TabSelectionOutcome outcome) {
     if (callback) {
@@ -3089,7 +3090,7 @@ void WorkspaceCoordinator::ReduceOpenUrlInSplit(ViewportId viewport_id,
       base::BindOnce(&PresentationBackend::OpenUrlInSplit,
                      base::Unretained(&*presentation_backend_), viewport_id,
                      host, profile_key, anchor_tab, std::move(url), side,
-                     excluded),
+                     opened_active, excluded),
       {},
       // The opened tab is part of the effect: undoing it closes that tab as
       // well as dissolving the split, and only the anchor's Single reading
@@ -5106,7 +5107,7 @@ void WorkspaceCoordinator::ReducePromotePeek(PeekCommandTarget command,
 }
 
 void WorkspaceCoordinator::ReducePromotePeekToSplit(
-    PeekCommandTarget command, TabTarget partner,
+    PeekCommandTarget command, std::string anchor_url,
     PeekCommandCallback callback) {
   const auto finish = [&callback](PeekCommandOutcome outcome) {
     if (callback) {
@@ -5114,20 +5115,8 @@ void WorkspaceCoordinator::ReducePromotePeekToSplit(
     }
   };
   const ViewportId viewport_id = command.source_viewport_id;
-  // The partner must be an ordinary tab this viewport could split with once
-  // the Peek is promoted: same profile, not the Peek itself, not shown by
-  // another window. Checked before promotion so a refused partner never
-  // costs the user their Peek.
-  if (partner.tab_id.value().empty() ||
-      partner.profile_key != command.profile_key ||
-      partner.tab_id == command.peek_tab_id ||
-      partner.tab_id == command.anchor_tab_id) {
-    finish(PeekCommandOutcome::kInvalidRequest);
-    return;
-  }
-  const ViewportRecord *claimant =
-      state_.DisplayingViewport(partner.profile_key, partner.tab_id);
-  if (claimant && claimant->id != viewport_id) {
+  // Checked before promotion so a refused request never costs the Peek.
+  if (anchor_url.empty()) {
     finish(PeekCommandOutcome::kInvalidRequest);
     return;
   }
@@ -5141,14 +5130,17 @@ void WorkspaceCoordinator::ReducePromotePeekToSplit(
     finish(promoted);
     return;
   }
-  // The promoted page is now the viewport's Single; the partner joins on
-  // the left so the peeked page is the trailing pane.
+  // The promoted page is now the viewport's Single. The page it was opened
+  // from joins on its left, and the peeked page stays the active one.
   TabSelectionOutcome split = TabSelectionOutcome::kPresentationFailed;
-  ReduceCreateSplit(viewport_id, partner, SplitSide::kLeft,
-                    base::BindOnce([](TabSelectionOutcome *out,
-                                      TabSelectionOutcome outcome) {
-                      *out = outcome;
-                    }, base::Unretained(&split)));
+  ReduceOpenUrlInSplit(viewport_id,
+                       TabTarget{command.profile_key, command.peek_tab_id},
+                       std::move(anchor_url), SplitSide::kLeft,
+                       /*opened_active=*/false,
+                       base::BindOnce([](TabSelectionOutcome *out,
+                                         TabSelectionOutcome outcome) {
+                         *out = outcome;
+                       }, base::Unretained(&split)));
   if (split != TabSelectionOutcome::kSelected) {
     LOG(ERROR) << "tangent-diag: peek-to-split promoted the Peek in viewport "
                << viewport_id.value() << " but the split refused ("

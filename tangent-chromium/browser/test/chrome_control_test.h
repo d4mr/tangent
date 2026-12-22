@@ -6,6 +6,7 @@
 
 #import <AppKit/AppKit.h>
 
+#include "base/functional/function_ref.h"
 #include "base/memory/raw_ptr.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 
@@ -49,6 +50,10 @@ class ChromeControl {
                                NSString* prefix = nil);
   void Click(Target target);
   void Move(NSPoint screen, int settle_ms = 200);
+  // Presses at `from` and drags to `to`. `step` runs after each movement,
+  // while the button is still down.
+  void Drag(NSPoint from, NSPoint to, int steps,
+            base::FunctionRef<void(int)> step);
   void Key(ui::KeyboardCode code);
   bool TabTo(NSString* label, NSString* shot);
   NSBitmapImageRep* Save(NSString* state);
