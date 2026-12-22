@@ -461,6 +461,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
             .align(Align::Center)
             .child(
                 text(model.title.clone())
+                    .key("media-title")
                     .font_size(12.0)
                     .weight(500.0)
                     .ink(Ink::Primary)
@@ -784,6 +785,36 @@ mod tests {
         let settled = ui.rect_of_key("media-card").expect("settled");
         assert!((settled[3] - full_h).abs() < 0.5, "settled height: {settled:?}");
         assert_eq!(ui.rect_of_key("media-play-pause"), Some(compact_play), "play button stationary when open");
+    }
+
+    /// X gives a video its whole post as the title, line breaks included.
+    #[test]
+    fn a_title_of_several_lines_stays_on_one_line_inside_the_card() {
+        let post = "We counted every camera \u{1f633}\n\n\"So how many are there, 100 cameras?\r\nRather more than that.\"";
+        for (title, duration_ms) in [("Short", 73_000), (post, 73_000), (post, 0), ("\n \n", 73_000)] {
+            for width in [120.0, 220.0, 400.0] {
+                let (host, _events) = test_host();
+                let mut media = sample_media(duration_ms);
+                media.title = title.into();
+                let state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
+                let model = MediaChipModel::capture(&media, &state, &Theme::default_dark());
+                assert!(!model.title.contains(['\n', '\r']) && !model.title.trim().is_empty(), "{:?}", model.title);
+                let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
+                    column().width(width).height(200.0).child(el().grow()).child(element(cx, &model, width, &host))
+                });
+                ui.set_reduced_motion(true);
+                ui.frame(width, 200.0, 0.0);
+                ui.input(Input::PointerMove { x: 60.0, y: 180.0 });
+                ui.frame(width, 200.0, 0.016);
+                ui.frame(width, 200.0, 0.016);
+                let header = ui.rect_of_key("media-header-row").expect("header");
+                let line = ui.rect_of_key("media-title").expect("title");
+                assert!(line[3] <= 12.0 * 1.3 + 1.0, "one line at {width}: {line:?}");
+                assert!(line[1] >= header[1] && line[1] + line[3] <= header[1] + header[3], "{line:?} in {header:?}");
+                let pip = ui.rect_of_key("media-pip").expect("pip");
+                assert!(line[0] + line[2] <= pip[0], "{line:?} beside {pip:?}");
+            }
+        }
     }
 
     #[test]

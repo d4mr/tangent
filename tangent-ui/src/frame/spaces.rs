@@ -73,9 +73,10 @@ pub(crate) const MEDIA_PLAY_LABEL: &str = "Play";
 pub(crate) const MEDIA_PAUSE_LABEL: &str = "Pause";
 pub(crate) const MEDIA_NEXT_LABEL: &str = "Next track";
 
-/// What the chip shows for `media`.
+/// What the chip shows for `media`, on one line: X names a video after its whole post.
 pub(crate) fn media_title(media: &crate::state::MediaStatus) -> String {
-    if media.title.is_empty() { "Playing media".to_string() } else { media.title.clone() }
+    let title = media.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() { "Playing media".to_string() } else { title }
 }
 
 /// The name of the chip's artwork, which goes to the playing tab.

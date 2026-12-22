@@ -12,6 +12,7 @@
 #include "chrome/browser/ui/views/overlay/toggle_mute_button.h"
 #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
 #include "services/media_session/public/cpp/media_position.h"
+#include "tangent/browser/test/chrome_control_test.h"
 #include "ui/gfx/image/image_skia_rep.h"
 
 namespace tangent::presentation_test {
@@ -194,6 +195,105 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(true, content::EvalJs(
                       page, "video.muted && !other.muted && !audio.muted"));
   EXPECT_FALSE(page->IsAudioMuted());
+}
+
+// X names a video after its whole post, with the post's line breaks.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SidebarPlayerShowsATitleOfSeveralLinesOnOne) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const std::string space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const auto url = embedded_test_server()->GetURL("/empty.html");
+  const std::string tab = AddTab(host, true, url);
+  SelectSpace(space);
+  SelectTab(tab);
+  auto* page = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_TRUE(page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  // Paused, so that only the title differs between the pictures.
+  ASSERT_TRUE(content::ExecJs(page, R"JS(
+    (async () => {
+      window.video = document.body.appendChild(document.createElement('video'));
+      video.src = '/media/bigbuck.webm';
+      video.volume = 0.00001;
+      await video.play();
+      video.pause();
+    })()
+  )JS"));
+  NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  const auto level = window.level;
+  window.level = NSFloatingWindowLevel;
+  [window orderFront:nil];
+  control_test::ChromeControl controls(
+      view_, NSProcessInfo.processInfo.environment[@"TANGENT_MEDIA_CAPTURE"]);
+  control_test::Find(window, @"Address");  // Turns accessibility on.
+  auto name = [&](const std::string& title, NSString* shown) {
+    ASSERT_TRUE(content::ExecJs(
+        page, content::JsReplace(
+                  "navigator.mediaSession.metadata = "
+                  "new MediaMetadata({title: $1}); true",
+                  title)));
+    content::MediaSession::FlushObserversForTesting(page);
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return control_test::Find(window, shown) != nil; }))
+        << title;
+  };
+  NSString* const label = @"Go to He rang the old shop. \"They asked about all "
+                          @"100 cameras? And I told them no.\"";
+  // The card's own part of the window, with the pointer on its Play button.
+  auto picture = [&](NSString* shot, NSString* card) -> NSData* {
+    const NSRect play =
+        [control_test::Find(window, @"Play") accessibilityFrame];
+    EXPECT_FALSE(NSIsEmptyRect(play));
+    controls.Move(NSMakePoint(NSMidX(play), NSMidY(play)), 700);
+    const NSRect rect = [control_test::Find(window, card) accessibilityFrame];
+    EXPECT_GT(NSHeight(rect), 80) << "the card is open";
+    NSBitmapImageRep* rep = controls.Save(shot);
+    if (!rep)
+      return nil;
+    const double scale = rep.pixelsWide / NSWidth(window.frame);
+    CGImageRef part = CGImageCreateWithImageInRect(
+        rep.CGImage,
+        CGRectMake((NSMinX(rect) - NSMinX(window.frame)) * scale,
+                   (NSMaxY(window.frame) - NSMaxY(rect)) * scale,
+                   NSWidth(rect) * scale, NSHeight(rect) * scale));
+    NSData* data = [[[NSBitmapImageRep alloc] initWithCGImage:part]
+        representationUsingType:NSBitmapImageFileTypeBMP
+                     properties:@{}];
+    CGImageRelease(part);
+    return data;
+  };
+  ASSERT_NO_FATAL_FAILURE(
+      name("He rang the old shop. \"They asked about all 100 cameras? And I "
+           "told them no.\"",
+           label));
+  NSData* one_line = picture(@"one-line", label);
+  ASSERT_NO_FATAL_FAILURE(name("Something else", @"Go to Something else"));
+  NSData* other = picture(@"other", @"Go to Something else");
+  ASSERT_NO_FATAL_FAILURE(
+      name("He rang the old shop.\n\n\"They asked about all 100 cameras?\r\n"
+           "And I told them no.\"",
+           label));
+  NSData* several = picture(@"several-lines", label);
+  ASSERT_TRUE(one_line && other && several);
+  EXPECT_FALSE([one_line isEqual:other]) << "the picture shows the title";
+  EXPECT_TRUE([one_line isEqual:several]);
+
+  // The title still leads to its tab.
+  const std::string elsewhere = AddTab(host, true, url);
+  SelectTab(elsewhere);
+  ASSERT_NE(service_->DisplayedContents(view_->viewport_id()), page);
+  const NSRect card = [control_test::Find(window, label) accessibilityFrame];
+  ASSERT_FALSE(NSIsEmptyRect(card));
+  controls.Move(NSMakePoint(NSMinX(card) + 50, NSMidY(card)), 700);
+  const NSRect open = [control_test::Find(window, label) accessibilityFrame];
+  const NSPoint title = NSMakePoint(NSMinX(open) + 30, NSMaxY(open) - 17);
+  controls.Drag(title, title, 1, [](int) {});
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == page;
+  }));
+  window.level = level;
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
