@@ -6,10 +6,9 @@
 #include <cmath>
 #include <numbers>
 
-#include "ui/events/event.h"
-
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "ui/events/event.h"
 
 namespace tangent::presentation_test {
 namespace {
@@ -18,10 +17,10 @@ using control_test::Find;
 using control_test::Frames;
 
 class TangentThemePickerTest : public TangentWorkspacePresentationTest {
-protected:
+ protected:
   void SetUpOnMainThread() override {
     TangentWorkspacePresentationTest::SetUpOnMainThread();
-    auto *host = AddBoundSpace(space_);
+    auto* host = AddBoundSpace(space_);
     ASSERT_TRUE(host);
     auto tab =
         AddTab(host, true, GURL("data:text/html,<title>Field notes</title>"));
@@ -40,15 +39,15 @@ protected:
     ASSERT_TRUE(Control(@"Colour 1"));
   }
 
-  id Control(NSString *label) { return Find(Find(window_, @"Theme"), label); }
+  id Control(NSString* label) { return Find(Find(window_, @"Theme"), label); }
 
-  NSPoint Centre(NSString *label) {
+  NSPoint Centre(NSString* label) {
     NSRect rect = [Control(label) accessibilityFrame];
     EXPECT_FALSE(NSIsEmptyRect(rect)) << base::SysNSStringToUTF8(label);
     return NSMakePoint(NSMidX(rect), NSMidY(rect));
   }
 
-  void Press(NSString *label) {
+  void Press(NSString* label) {
     ASSERT_TRUE(Control(label)) << base::SysNSStringToUTF8(label);
     NSPoint p = Centre(label);
     ChromeControl(view_, nil).Drag(p, p, 0, [](int) {});
@@ -78,7 +77,7 @@ protected:
     Frames();
   }
 
-  void Drag(NSString *label, double hue, double radius = 111) {
+  void Drag(NSString* label, double hue, double radius = 111) {
     const double angle = hue * std::numbers::pi / 180;
     NSPoint p = Centre(@"Colour");
     p.x += radius * std::cos(angle);
@@ -96,23 +95,30 @@ protected:
     EXPECT_LT(std::hypot(result.x - p.x, result.y - p.y), 17.0);
   }
 
-  std::vector<std::string> Colours() {
-    for (const auto &row : service_->CatalogSnapshot().spaces) {
+  workspace::SpaceRecord Record() {
+    for (const auto& row : service_->CatalogSnapshot().spaces) {
       if (row.id == workspace::SpaceId(space_))
-        return row.theme_colors;
+        return row;
     }
-    ADD_FAILURE() << "Missing test space";
-    return {};
+    NOTREACHED() << "Missing test space";
   }
 
-  NSWindow *window_;
+  std::vector<std::string> Colours() { return Record().theme_colors; }
+
+  NSWindow* window_;
   const std::string space_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
 };
 
 IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, IndependentThenTogether) {
   Press(@"Add Colour");
   ASSERT_EQ(Colours().size(), 2u);
+  ChromeControl camera(
+      view_, NSProcessInfo.processInfo.environment[@"TANGENT_THEME_STUDY"]);
+  camera.Move(Centre(@"Link Colours"), 680);
+  camera.Save(@"link-tip");
   Press(@"Link Colours");
+  camera.Move(Centre(@"Colour 1"));
+  camera.Save(@"unlinked");
   const auto before = Colours();
   Drag(@"Colour 1", 150, 86);
   const auto apart = Colours();
@@ -140,10 +146,137 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, StrongColour) {
   EXPECT_NE(before[1], vivid[1]);
 }
 
+IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, ControlsAndSecondWindow) {
+  auto* widget = view_->GetWidget();
+  auto bounds = widget->GetWindowBoundsInScreen();
+  bounds.set_size(gfx::Size(600, 400));
+  widget->SetBounds(bounds);
+  Frames(350);
+  ASSERT_EQ(widget->GetWindowBoundsInScreen().width(), 600);
+  ChromeControl camera(
+      view_, NSProcessInfo.processInfo.environment[@"TANGENT_THEME_STUDY"]);
+  for (NSString* name in @[
+         @"Deep Sea", @"Pine", @"Merlot", @"Slate", @"Mauve", @"Sage", @"Clay",
+         @"Linen", @"Shell", @"Graphite", @"Fog", @"Midnight"
+       ]) {
+    const auto before = Colours();
+    Press(name);
+    EXPECT_NE(before, Colours()) << base::SysNSStringToUTF8(name);
+    EXPECT_EQ(Colours().size(), 1u);
+  }
+  Press(@"Add Colour");
+  Press(@"Add Colour");
+  ASSERT_EQ(Colours().size(), 3u);
+  ASSERT_TRUE(Control(@"Add Colour"));
+  EXPECT_FALSE([Control(@"Add Colour") isAccessibilityEnabled]);
+  const auto full = Colours();
+  Press(@"Add Colour");
+  EXPECT_EQ(full, Colours());
+  camera.Save(@"narrow-dark");
+  Press(@"Light");
+  EXPECT_EQ(Record().theme_appearance, 1);
+  camera.Save(@"narrow-light");
+  Press(@"Dark");
+  EXPECT_EQ(Record().theme_appearance, 0);
+  Press(@"Remove Colour");
+  ASSERT_EQ(Colours().size(), 2u);
+  Press(@"Link Colours");
+  const auto start = Colours();
+  Press(@"Depth");
+  EXPECT_EQ(start[0], Colours()[0]);
+  EXPECT_NE(start[1], Colours()[1]);
+  Press(@"Glass");
+  EXPECT_NEAR(Record().theme_translucency, 0.5, 0.02);
+  const auto knob = Centre(@"Texture");
+  Pointer(ui::EventType::kMousePressed, knob);
+  const auto turn = NSMakePoint(knob.x, knob.y + 130);
+  Pointer(ui::EventType::kMouseDragged, turn);
+  Pointer(ui::EventType::kMouseReleased, turn);
+  Frames();
+  EXPECT_GT(Record().theme_grain, 0.0);
+  auto* second = AddViewport();
+  ASSERT_TRUE(second);
+  NSWindow* other = second->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  ASSERT_FALSE(Find(other, @"Colour 1"));
+  OpenThemePickerGpuiMac(second->gpui_handle(), space_);
+  Frames(300);
+  ASSERT_TRUE(Find(other, @"Colour 2"));
+  Key(ui::VKEY_ESCAPE);
+  EXPECT_FALSE(Control(@"Colour 1"));
+  EXPECT_TRUE(Find(other, @"Colour 2"));
+  Open();
+  Press(@"Remove Colour");
+  EXPECT_EQ(Colours().size(), 1u);
+  EXPECT_FALSE(Control(@"Link Colours"));
+  EXPECT_TRUE(Find(other, @"Colour 1"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, Keyboard) {
+  [window_ makeKeyWindow];
+  Frames();
+  auto focus = [&](NSString* label) {
+    for (int n = 0; n < 26; ++n) {
+      Key(ui::VKEY_TAB);
+      if ([Control(label) isAccessibilityFocused])
+        return true;
+    }
+    return false;
+  };
+  ASSERT_TRUE(focus(@"Add Colour"));
+  Key(ui::VKEY_RETURN);
+  ASSERT_EQ(Colours().size(), 2u);
+  ASSERT_TRUE(focus(@"Link Colours"));
+  ChromeControl(view_,
+                NSProcessInfo.processInfo.environment[@"TANGENT_THEME_STUDY"])
+      .Save(@"focus");
+  Key(ui::VKEY_SPACE);
+  ASSERT_TRUE(focus(@"Colour 1"));
+  const auto before = Colours();
+  Key(ui::VKEY_RIGHT);
+  EXPECT_NE(before[0], Colours()[0]);
+  EXPECT_EQ(before[1], Colours()[1]);
+  ASSERT_TRUE(focus(@"Depth"));
+  Key(ui::VKEY_LEFT);
+  ASSERT_TRUE(focus(@"Texture"));
+  Key(ui::VKEY_UP);
+  EXPECT_GT(Record().theme_grain, 0);
+  ASSERT_TRUE(focus(@"Glass"));
+  Key(ui::VKEY_UP);
+  EXPECT_GT(Record().theme_translucency, 0);
+  Key(ui::VKEY_ESCAPE);
+  EXPECT_FALSE(Control(@"Colour 1"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, LegacyColours) {
+  ChromeControl camera(
+      view_, NSProcessInfo.processInfo.environment[@"TANGENT_THEME_STUDY"]);
+  Key(ui::VKEY_ESCAPE);
+  for (bool light : {false, true}) {
+    std::vector<std::string> colours{"#ff0000", "#211d2a", "#0000ff"};
+    base::test::TestFuture<Status> changed;
+    service_->SetSpaceTheme(space_, colours, 0, light ? 1 : 0, 0,
+                            changed.GetCallback());
+    ASSERT_EQ(changed.Get(), Status::kOk);
+    Frames(350);
+    camera.Save(light ? @"legacy-light" : @"legacy-dark");
+    Open();
+    EXPECT_EQ(Colours(), colours);
+    Press(@"Link Colours");
+    Drag(@"Colour 2", 85);
+    auto edited = Colours();
+    ASSERT_EQ(edited.size(), 3u);
+    EXPECT_EQ(edited[0], colours[0]);
+    EXPECT_NE(edited[1], colours[1]);
+    EXPECT_EQ(edited[2], colours[2]);
+    Key(ui::VKEY_ESCAPE);
+    EXPECT_EQ(Colours(), edited);
+  }
+}
+
 // Optional photographic record. Use the same gestures and starting depth
 // in both builds, including the existing disc's full saturation at the rim.
 IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, ColourStudy) {
-  NSString *prefix =
+  NSString* prefix =
       NSProcessInfo.processInfo.environment[@"TANGENT_THEME_STUDY"];
   if (!prefix)
     GTEST_SKIP() << "Pass an output filename prefix to record the study";
@@ -166,10 +299,10 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, ColourStudy) {
         if (Control(@"Vivid"))
           Press(@"Vivid");
         ASSERT_EQ(Colours().size(), i < 6 ? 1u : i == 8 ? 3u : 2u);
-        NSString *name =
+        NSString* name =
             [NSString stringWithFormat:@"%@-%d-%d", light ? @"light" : @"dark",
                                        i, hues[i]];
-        for (const auto &colour : Colours())
+        for (const auto& colour : Colours())
           LOG(INFO) << "Theme sample " << base::SysNSStringToUTF8(name) << " "
                     << colour;
         camera.Move(
@@ -184,5 +317,5 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, ColourStudy) {
     }
   }
 }
-} // namespace
-} // namespace tangent::presentation_test
+}  // namespace
+}  // namespace tangent::presentation_test
