@@ -509,6 +509,24 @@ fn setting_row(title: &str, detail: &str, trailing: El) -> El {
     row().fill_width().min_height(52.0).padding_xy(14.0, 10.0).gap(14.0).align(Align::Center).child(row_text(title, detail)).child(trailing)
 }
 
+/// Under this much room a row of choices goes below its text: beside it, one
+/// of them would be cut off.
+const CHOICES_BESIDE_FROM: f32 = 500.0;
+
+/// A [`setting_row`] whose control is a row of choices.
+fn choice_row(plan: &Plan, title: &str, detail: &str, choices: El) -> El {
+    if plan.measure >= CHOICES_BESIDE_FROM {
+        return setting_row(title, detail, choices);
+    }
+    column()
+        .fill_width()
+        .padding_xy(14.0, 12.0)
+        .gap(10.0)
+        .align(Align::Start)
+        .child(row().fill_width().child(row_text(title, detail)))
+        .child(choices.max_width(plan.measure - 28.0).wrap())
+}
+
 /// A row that goes somewhere: a monochrome icon, its text, an optional key
 /// hint, and a mark for where it leads ([`Mark::Caret`] further into
 /// Tangent, [`Mark::Out`] out to a page).
@@ -880,9 +898,11 @@ fn compact_download_path(path: &str) -> String {
     path.to_string()
 }
 
-/// The chosen one of the archive's five choices: its key.
+/// The key of the archive's chosen one of its five choices, or of the first
+/// while the setting isn't known yet.
 pub(crate) fn archive_choice(model: &SettingsModel) -> String {
-    format!("{ARCHIVE_ROW}-{}", model.browser_settings.archive_after_hours)
+    let hours = model.browser_settings.archive_after_hours;
+    format!("{ARCHIVE_ROW}-{}", if hours < 0 { 12 } else { hours })
 }
 
 /// One choice of a few, by pointer or keyboard.
@@ -1078,13 +1098,15 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
             .opacity(if model.private { 0.45 } else { 1.0 })
             .on_press(move |_| import.request(RootRequest::ImportFromBrowser)),
     );
-    let startup_row = setting_row(
+    let startup_row = choice_row(
+        plan,
         "On Startup",
         "Choose what Tangent shows when you launch a fresh session.",
         segmented_pills(&craft, [("restore", "Restore Session"), ("landing", "Fresh Landing")], &bs.startup_mode, "settings-startup", "startup_mode", host),
     );
     let archive_after = bs.archive_after_hours.to_string();
-    let archive_row = setting_row(
+    let archive_row = choice_row(
+        plan,
         "Archive Unused Tabs After",
         "They stay in the Library’s Archive for 30 days. Saved tabs and Favorites stay where they are.",
         segmented_pills(
@@ -1126,7 +1148,8 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         host,
     );
     let zoom_active = bs.default_zoom_percent.to_string();
-    let zoom_row = setting_row(
+    let zoom_row = choice_row(
+        plan,
         "Default Page Zoom",
         "Scale applied to web pages that do not have a custom zoom.",
         segmented_pills(
@@ -3433,7 +3456,8 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
     let autofill = autofill_switches(&craft, bs, host);
 
     // Secure DNS (DNS-over-HTTPS)
-    let doh_mode_row = setting_row(
+    let doh_mode_row = choice_row(
+        plan,
         "DNS-over-HTTPS Mode",
         "Encrypt DNS lookups to protect browsing destinations from local network observers.",
         segmented_pills(
@@ -4419,20 +4443,56 @@ mod tests {
         }
     }
 
+    /// The smallest window there is, and one more with the sidebar dragged wide.
+    const LEAST: (f32, f32) = (600.0, 400.0);
+
+    #[test]
+    fn no_choice_is_cut_off_in_the_smallest_window() {
+        for sidebar in [SIDEBAR, 300.0] {
+            let place = island(LEAST, sidebar);
+            let model = SettingsModel { island: place, ..model() };
+            let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), model, LEAST);
+            for (section, group, choices) in [
+                (SettingsSection::General, "settings-startup", &["restore", "landing"][..]),
+                (SettingsSection::General, "settings-archive", &["12", "24", "168", "720", "0"]),
+                (SettingsSection::General, "settings-zoom", &["75", "90", "100", "110", "125", "150"]),
+                (SettingsSection::Privacy, "settings-doh-mode", &["automatic", "secure", "off"]),
+            ] {
+                ui.provide(section);
+                ui.settle(LEAST.0, LEAST.1, 1.0 / 60.0, 90);
+                for choice in choices {
+                    let key = format!("{group}-{choice}");
+                    assert!(ui.focus_key(&key), "{key} takes the keyboard focus");
+                    ui.settle(LEAST.0, LEAST.1, 1.0 / 60.0, 90);
+                    let [x, y, width, height] = ui.rect_of_key(&key).unwrap();
+                    assert!(x >= place[0] && x + width <= place[0] + place[2] - 20.0, "{key} is cut off beside a sidebar of {sidebar}");
+                    assert!(y >= place[1] && y + height <= place[1] + place[3], "{key} is out of sight");
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore = "Set TANGENT_SECANT_PNG_DIR to inspect the archive setting"]
     fn archive_setting_pngs() {
         let mut gpu = secant::gpu::Headless::new().unwrap();
         for (name, spec) in themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str())) {
-            let model = SettingsModel {
+            let small = SettingsModel {
                 browser_settings: BrowserSettingsSnapshot { archive_after_hours: 12, ..Default::default() },
                 island: island(SMALL, SIDEBAR),
                 ..model()
             };
-            let (mut ui, _) = page_in(spec, model, SMALL);
+            let (mut ui, _) = page_in(spec, small, SMALL);
             assert!(ui.focus_key("settings-archive-24"));
             ui.settle(SMALL.0, SMALL.1, 1.0 / 60.0, 90);
             snapshot(&mut gpu, &ui, SMALL, &format!("archive-setting-{name}"));
+            for (width, sidebar) in [("least", SIDEBAR), ("tight", 300.0)] {
+                let least = SettingsModel { island: island(LEAST, sidebar), ..model() };
+                let (mut ui, _) = page_in(themes().find(|(other, _)| *other == name).unwrap().1, least, LEAST);
+                assert!(ui.focus_key("settings-archive-0"));
+                ui.settle(LEAST.0, LEAST.1, 1.0 / 60.0, 90);
+                snapshot(&mut gpu, &ui, LEAST, &format!("archive-setting-{width}-{name}"));
+            }
         }
     }
 

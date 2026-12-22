@@ -775,10 +775,9 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, EverythingFitsASmallWindow) {
   service_->SetSpaceTheme(kSpace, {"#b2bef5"}, 0, /*appearance=*/1, 0,
                           base::DoNothing());
   BringForward();
-  const NSSize smallest = Window().minSize;
   NSRect frame = Window().frame;
-  frame.size = NSMakeSize(std::max(smallest.width, 500.),
-                          std::max(smallest.height, 400.));
+  // TangentBrowserViewLayout's minimum.
+  frame.size = NSMakeSize(600, 400);
   [Window() setFrame:frame display:YES];
   Frames(700);
   const std::string one = Open("one");
@@ -1047,7 +1046,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheLibraryBringsATabBack) {
   EXPECT_EQ(entries().size(), 2u);
   const NSRect frame = Window().frame;
   const auto away = [&] {
-    controls.Move(NSMakePoint(NSMidX(frame), NSMidY(frame)));
+    // Under the last row, where the sidebar has nothing.
+    controls.Move(NSMakePoint(NSMinX(frame) + 100, NSMinY(frame) + 150));
   };
   controls.Click(
       {.label = @"Cancel", .shot = @"cancel", .swaps_on_down = true});
