@@ -505,7 +505,7 @@ diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_
 index ba3d0d2..0cb5a2d 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
-@@ -5,16 +5,333 @@
+@@ -5,16 +5,344 @@
  #include "chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h"
  
  #import <Cocoa/Cocoa.h>
@@ -526,6 +526,7 @@ index ba3d0d2..0cb5a2d 100644
 +  bool pinch_active = false;
 +  bool swallow_momentum = false;
 +  tangent::PipDragAnchor anchor;
++  tangent::PipDragSpeed speed;
 +};
  
  VideoOverlayWindowNativeWidgetMac::VideoOverlayWindowNativeWidgetMac(
@@ -693,7 +694,8 @@ index ba3d0d2..0cb5a2d 100644
 +    return true;
 +  }
 +
-+  // 2. AppKit already scales precise trackpad deltas. Apply them once.
++  // 2. Two fingers move the window. AppKit already scales the deltas, but
++  // for scrolling; PipDragSpeed makes them the pointer's.
 +  if ([event type] != NSEventTypeScrollWheel ||
 +      ![event hasPreciseScrollingDeltas]) {
 +    return false;
@@ -714,7 +716,15 @@ index ba3d0d2..0cb5a2d 100644
 +    StopScrollDrag(swallow_momentum);
 +    if (target) {
 +      CGWarpMouseCursorPosition(*target);
++      // After a warp macOS holds the pointer still for a quarter of a second,
++      // unless it is told that the mouse still moves it.
++      CGAssociateMouseAndMouseCursorPosition(true);
 +    }
++  };
++  auto move = [&] {
++    const float gain = static_cast<float>(scroll_drag_state_->speed.GainFor(
++        std::hypot(raw_dx, raw_dy), event.timestamp));
++    overlay_window_->MoveByScrollDragDelta(raw_dx * gain, raw_dy * gain);
 +  };
 +
 +  if (scroll_drag_state_->drag_active) {
@@ -743,7 +753,7 @@ index ba3d0d2..0cb5a2d 100644
 +    }
 +    if (phase == NSEventPhaseChanged || phase == NSEventPhaseBegan ||
 +        phase == NSEventPhaseStationary || phase == NSEventPhaseMayBegin) {
-+      overlay_window_->MoveByScrollDragDelta(raw_dx, raw_dy);
++      move();
 +      return true;
 +    }
 +    return false;
@@ -791,11 +801,12 @@ index ba3d0d2..0cb5a2d 100644
 +  }
 +
 +  scroll_drag_state_->anchor = {screen_pt, frame.origin};
++  scroll_drag_state_->speed = tangent::PipDragSpeed::OfThisMac();
 +  scroll_drag_state_->drag_active = true;
 +  scroll_drag_state_->swallow_momentum = false;
 +  overlay_window_->BeginScrollDrag();
 +  EnsureGlobalScrollMonitor();
-+  overlay_window_->MoveByScrollDragDelta(raw_dx, raw_dy);
++  move();
 +  return true;
 +}
 +

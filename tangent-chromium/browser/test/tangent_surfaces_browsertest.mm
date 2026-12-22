@@ -3,6 +3,7 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "base/apple/scoped_objc_class_swizzler.h"
 #include "chrome/browser/ui/views/overlay/back_to_tab_button.h"
 #include "chrome/browser/ui/views/overlay/close_image_button.h"
 #include "chrome/browser/ui/views/overlay/minimize_button.h"
@@ -14,6 +15,20 @@
 #include "services/media_session/public/cpp/media_position.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "ui/gfx/image/image_skia_rep.h"
+
+// Stands for the pointer, which belongs to whoever uses this Mac.
+@interface TangentTestPointer : NSObject
+@property(class) NSPoint mouseLocation;
+@end
+@implementation TangentTestPointer
+static NSPoint gTestPointer;
++ (NSPoint)mouseLocation {
+  return gTestPointer;
+}
++ (void)setMouseLocation:(NSPoint)point {
+  gTestPointer = point;
+}
+@end
 
 namespace tangent::presentation_test {
 
@@ -123,6 +138,138 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_FALSE(drag.CursorAfterMove(moved, {151, 110}, 900));
   EXPECT_FALSE(drag.CursorAfterMove(CGRectMake(100, 80, 250, 140),
                                     drag.start, 900));
+}
+
+// The curves of a MacBook Pro's trackpad for three values of the pointer's
+// slider and two of the scroll slider's. Two fingers must take the video as
+// far as one finger takes the pointer.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       PipDragGoesAsFastAsThePointer) {
+  const auto curve = [](double index, double linear, double parabolic,
+                        double cubic, double line, double root) {
+    const auto fixed = [](double value) { return @(std::lround(value * 65536)); };
+    return @{
+      @"HIDAccelIndex" : fixed(index),
+      @"HIDAccelGainLinear" : fixed(linear),
+      @"HIDAccelGainParabolic" : fixed(parabolic),
+      @"HIDAccelGainCubic" : fixed(cubic),
+      @"HIDAccelTangentSpeedLinear" : fixed(line),
+      @"HIDAccelTangentSpeedParabolicRoot" : fixed(root),
+    };
+  };
+  NSArray* pointer = @[
+    curve(0.6875, 0.96, 0.83, 0.12, 7.1, 18),
+    curve(1.5, 0.89, 1.3, 0.21, 7, 15), curve(3, 1, 1.88, 0.36, 7, 12)
+  ];
+  NSArray* scroll = @[
+    curve(0.125, 0.95, 0.6, 0, 6.2, 12), curve(0.5, 0.9, 0.9, 0, 6.4, 12)
+  ];
+  // Points for each 1/120 s step that macOS makes of fingers at 1, 5 and
+  // 20 cm/s, and how much farther the pointer goes.
+  struct Step {
+    double slider, points, gain;
+  };
+  for (const Step& step : std::initializer_list<Step>{
+           {0.6875, 0.343, 1.01}, {0.6875, 2.80, 0.97}, {0.6875, 27.35, 0.93},
+           {1.5, 0.343, 1.15},    {1.5, 2.80, 1.55},    {1.5, 27.35, 1.96},
+           {3, 0.343, 1.62},      {3, 2.80, 2.78},      {3, 27.35, 4.02}}) {
+    const auto to = PipDragSpeed::CurveFor(pointer, step.slider);
+    const auto from = PipDragSpeed::CurveFor(scroll, 0.3125);
+    ASSERT_TRUE(to && from);
+    PipDragSpeed speed(*to, *from, 400, 120);
+    for (int i = 1; i < 4; ++i) {
+      EXPECT_NEAR(speed.GainFor(step.points, 100 + i / 120.0), step.gain, 0.02)
+          << step.slider << " " << step.points;
+    }
+  }
+  EXPECT_FALSE(PipDragSpeed::CurveFor(nil, 1));
+  EXPECT_FALSE(PipDragSpeed::CurveFor(pointer, 0.1));
+  // Without a trackpad AppKit's own steps are used.
+  EXPECT_EQ(PipDragSpeed().GainFor(12, 100), 1);
+}
+
+// Two fingers on the video, as the events a trackpad sends.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       TwoFingersTakeTheVideoAsFarAsThePointerGoes) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const std::string space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const std::string tab =
+      AddTab(host, true, embedded_test_server()->GetURL("/empty.html"));
+  SelectSpace(space);
+  SelectTab(tab);
+  auto* page = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_TRUE(page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  {
+    surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting pip_window(
+        "PictureInPictureWindow");
+    ASSERT_TRUE(content::ExecJs(page, R"JS(
+      (async () => {
+        const video = document.body.appendChild(document.createElement('video'));
+        video.src = '/media/bigbuck.webm';
+        await video.play();
+        await video.requestPictureInPicture();
+      })()
+    )JS"));
+  }
+  auto* window = static_cast<VideoOverlayWindowViews*>(
+      content::PictureInPictureWindowController::
+          GetOrCreateVideoPictureInPictureController(page)
+              ->GetWindowForTesting());
+  ASSERT_TRUE(window);
+  const gfx::Rect area = window->GetWorkAreaBoundsInScreen();
+  window->SetBounds(gfx::Rect(area.x() + 40, area.y() + 40, 284, 160));
+  control_test::Frames(300);
+
+  NSWindow* native = window->GetNativeWindow().GetNativeNSWindow();
+  TangentTestPointer.mouseLocation =
+      NSMakePoint(NSMidX(native.frame), NSMidY(native.frame));
+  base::apple::ScopedObjCClassSwizzler pointer(
+      NSEvent.class, [TangentTestPointer class], @selector(mouseLocation));
+
+  const auto step = [&](int phase, int right, int down, double seconds) {
+    CGEventRef wheel = CGEventCreateScrollWheelEvent(
+        nullptr, kCGScrollEventUnitPixel, 2, down, right);
+    CGEventSetIntegerValueField(wheel, kCGScrollWheelEventScrollPhase, phase);
+    CGEventSetTimestamp(wheel, static_cast<uint64_t>(seconds * 1e9));
+    NSEvent* event = [NSEvent eventWithCGEvent:wheel];
+    CFRelease(wheel);
+    EXPECT_TRUE(event.hasPreciseScrollingDeltas);
+    [NSApp postEvent:event atStart:NO];
+    control_test::Frames(20);
+    return event;
+  };
+  PipDragSpeed speed = PipDragSpeed::OfThisMac();
+  const gfx::Point from = window->GetBounds().origin();
+  gfx::PointF expected(from);
+  double plain = 0;
+  for (int i = 0; i < 12; ++i) {
+    NSEvent* event = step(i ? kCGScrollPhaseChanged : kCGScrollPhaseBegan, 16,
+                          12, 1000 + i / 120.0);
+    const double way = event.directionInvertedFromDevice ? 1 : -1;
+    const double x = event.scrollingDeltaX * way;
+    const double y = event.scrollingDeltaY * way;
+    const double gain = speed.GainFor(std::hypot(x, y), event.timestamp);
+    expected.Offset(x * gain, y * gain);
+    plain += std::hypot(x, y);
+  }
+  // Against the edge of the screen it would stop earlier.
+  const gfx::Rect inside = window->GetWorkAreaBoundsInScreen();
+  expected.set_x(std::clamp<float>(expected.x(), inside.x(),
+                                   inside.right() - 284));
+  expected.set_y(std::clamp<float>(expected.y(), inside.y(),
+                                   inside.bottom() - 160));
+  const gfx::Point to = window->GetBounds().origin();
+  EXPECT_NE(from, to);
+  EXPECT_NEAR(to.x(), expected.x(), 1);
+  EXPECT_NEAR(to.y(), expected.y(), 1);
+  LOG(INFO) << "PipDrag points=" << plain << " moved="
+            << std::hypot(to.x() - from.x(), to.y() - from.y());
+  // Not an ordinary end, which puts the real pointer back on the video.
+  step(kCGScrollPhaseCancelled, 0, 0, 1001);
+  ASSERT_TRUE(content::ExecJs(page, "document.exitPictureInPicture()"));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
