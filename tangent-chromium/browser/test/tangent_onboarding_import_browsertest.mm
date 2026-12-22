@@ -26,13 +26,17 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/cancelable_task_tracker.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_path_override.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
+#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "components/history/core/browser/history_database.h"
+#include "components/history/core/browser/history_service.h"
 #include "components/password_manager/core/browser/ui/saved_passwords_presenter.h"
 #include "content/public/browser/storage_partition.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
@@ -626,6 +630,71 @@ INSTANTIATE_TEST_SUITE_P(
                            "Favorites\n  Mail https://mail.test/\n"}),
              2}),
     [](const auto& info) { return std::string(info.param.browser); });
+
+// Pages visited come over only when the person asks for them, and once.
+IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, HistoryOnRequest) {
+  const base::Time visited = base::Time::Now() - base::Hours(1);
+  auto page = [](Profile* profile, std::string_view url) {
+    base::CancelableTaskTracker tracker;
+    base::test::TestFuture<history::QueryURLResult> found;
+    HistoryServiceFactory::GetForProfile(profile,
+                                         ServiceAccessType::EXPLICIT_ACCESS)
+        ->QueryURL(GURL(url), found.GetCallback(), &tracker);
+    return found.Take();
+  };
+  size_t profiles = 0;
+  for (const std::string browser : {"Chrome", "Helium"}) {
+    SCOPED_TRACE(browser);
+    const auto path = MakeProfile(browser);
+    {
+      history::HistoryDatabase database(0, 1);
+      ASSERT_EQ(database.Init(path.Append("History")), sql::INIT_OK);
+      history::URLRow recent(GURL("https://recent.test/a"));
+      recent.set_title(u"Recent");
+      recent.set_visit_count(3);
+      recent.set_typed_count(1);
+      recent.set_last_visit(visited);
+      ASSERT_TRUE(database.AddURL(recent));
+      history::URLRow old(GURL("https://old.test/"));
+      old.set_visit_count(1);
+      old.set_last_visit(visited - base::Days(100));
+      ASSERT_TRUE(database.AddURL(old));
+    }
+    const auto before = import_test::Contents(support_);
+    ASSERT_NO_FATAL_FAILURE(Open());
+    auto source = SourcesOf(browser);
+    ASSERT_EQ(source.size(), 1u);
+    auto done = Ask(Everything(source[0]));
+    EXPECT_EQ(LeftOut(done), "");
+    EXPECT_EQ(done.FindInt("history"), 0);
+    ASSERT_EQ(NewProfiles().size(), ++profiles);
+    Profile* profile = NewProfiles().back();
+    EXPECT_FALSE(page(profile, "https://recent.test/a").success);
+
+    // Another time with history, and then once more.
+    for (int pages : {1, 0}) {
+      Close();
+      ASSERT_NO_FATAL_FAILURE(Open());
+      source = SourcesOf(browser);
+      ASSERT_EQ(source.size(), 1u);
+      done = Ask(Everything(source[0]).Set("history", true));
+      EXPECT_EQ(Kind(done), "finished");
+      EXPECT_EQ(LeftOut(done), "");
+      EXPECT_EQ(done.FindInt("history"), pages);
+      const auto recent = page(profile, "https://recent.test/a");
+      ASSERT_TRUE(recent.success);
+      EXPECT_EQ(recent.row.title(), u"Recent");
+      EXPECT_EQ(recent.row.visit_count(), 3);
+      EXPECT_EQ(recent.row.last_visit(), visited);
+      EXPECT_FALSE(page(profile, "https://old.test/").success);
+    }
+    EXPECT_EQ(NewProfiles().size(), profiles);
+    EXPECT_FALSE(
+        page(this->browser()->GetProfile(), "https://recent.test/a").success);
+    EXPECT_EQ(import_test::Contents(support_), before);
+    Close();
+  }
+}
 
 // Two people, or work and home, stay two profiles. One approval opens both.
 IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, TwoProfilesOneApproval) {
