@@ -1778,10 +1778,7 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
       ASSERT_TRUE(InWindow().TabTo(kRow, nil) || InWindow().TabTo(kRow, nil));
       InWindow().Key(ui::VKEY_RETURN);
     } else {
-      // It can still be where it pressed the row the last time.
-      InWindow().Move(NSMakePoint(NSMidX(Window().frame),
-                                  NSMinY(Window().frame) + 4),
-                      450);
+      // Coming back from an import leaves nothing lit, so no move away first.
       control_test::Target target{kRow, nil};
       target.hover_ms = 500;
       InWindow().Click(target);
@@ -1802,6 +1799,53 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
     EXPECT_FALSE(Find(panel_, @"Mute sound"));
     EXPECT_FALSE(Find(panel_, @"Unmute sound"));
     EXPECT_FALSE(Find(panel_, @"Start fresh"));
+  }
+  // The red button of the panel, pressed where it is on screen.
+  void PressRedButton() {
+    NSButton* red = nil;
+    for (NSView* view in panel_.contentView.subviews) {
+      if ([view isKindOfClass:NSButton.class] &&
+          (!red || NSMinX(view.frame) < NSMinX(red.frame)))
+        red = static_cast<NSButton*>(view);
+    }
+    ASSERT_TRUE(red);
+    EXPECT_TRUE(red.enabled);
+    const NSPoint at = [red convertPoint:NSMakePoint(NSMidX(red.bounds),
+                                                     NSMidY(red.bounds))
+                                  toView:nil];
+    ASSERT_EQ([panel_.contentView hitTest:at], red);
+    auto mouse = [&](NSEventType type) {
+      return [NSEvent
+          mouseEventWithType:type
+                    location:at
+               modifierFlags:0
+                   timestamp:NSProcessInfo.processInfo.systemUptime
+                windowNumber:panel_.windowNumber
+                     context:nil
+                 eventNumber:1
+                  clickCount:1
+                    pressure:1];
+    };
+    // The button waits for the release inside the press.
+    [NSApp postEvent:mouse(NSEventTypeLeftMouseUp) atStart:NO];
+    [NSApp sendEvent:mouse(NSEventTypeLeftMouseDown)];
+  }
+  // Through the app, so the menu's own Command-W has its chance too.
+  void PressCommandW() {
+    ASSERT_TRUE(panel_.isKeyWindow);
+    for (auto type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+      [NSApp sendEvent:[NSEvent keyEventWithType:type
+                                        location:NSZeroPoint
+                                   modifierFlags:NSEventModifierFlagCommand
+                                       timestamp:NSProcessInfo.processInfo
+                                                     .systemUptime
+                                    windowNumber:panel_.windowNumber
+                                         context:nil
+                                      characters:@"w"
+                     charactersIgnoringModifiers:@"w"
+                                       isARepeat:NO
+                                         keyCode:13]];
+    }
   }
   // The same window with Settings where it was.
   void ExpectSettings() {
@@ -1900,7 +1944,7 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, IntoATangentInUse) {
 IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, LeavingChangesNothing) {
   MakeProfile("Helium");
   ASSERT_NO_FATAL_FAILURE(UseTangent());
-  for (NSString* way in @[ @"Escape", @"Back", @"Red button" ]) {
+  for (NSString* way in @[ @"Escape", @"Back", @"Red button", @"Command-W" ]) {
     SCOPED_TRACE(base::SysNSStringToUTF8(way));
     ASSERT_NO_FATAL_FAILURE(OpenImport());
     ASSERT_NO_FATAL_FAILURE(ScrollTo(@"Helium"));
@@ -1908,8 +1952,10 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, LeavingChangesNothing) {
       Driver().Key(ui::VKEY_ESCAPE);
     else if ([way isEqual:@"Back"])
       ASSERT_NO_FATAL_FAILURE(Press(@"Back"));
+    else if ([way isEqual:@"Red button"])
+      ASSERT_NO_FATAL_FAILURE(PressRedButton());
     else
-      [panel_ performClose:nil];
+      ASSERT_NO_FATAL_FAILURE(PressCommandW());
     ASSERT_NO_FATAL_FAILURE(ExpectSettings());
   }
   EXPECT_EQ(Saved(browser()->GetProfile()), mine_);
@@ -1932,7 +1978,7 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, StoppedWhileImporting) {
   Frames(300);
   ASSERT_TRUE(Host().welcomePanel);
   EXPECT_FALSE(Find(panel_, @"Close import"));
-  [panel_ performClose:nil];
+  ASSERT_NO_FATAL_FAILURE(PressRedButton());
   ASSERT_NO_FATAL_FAILURE(ExpectSettings());
   keychain_->Release();
   base::ThreadPoolInstance::Get()->FlushForTesting();

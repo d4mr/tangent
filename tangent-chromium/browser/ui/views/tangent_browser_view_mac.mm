@@ -146,6 +146,14 @@
 }
 @end
 
+// The surface moved to another window, where the pointer's last place is
+// another point. Until the pointer moves it is on nothing, or the control
+// that was pressed to open setup stays lit after Escape.
+static void ForgetPointer(void* handle) {
+  tangent::gpui_bridge_internal::g_api.window_handle_mouse(
+      handle, TANGENT_MOUSE_EXITED, -1, -1, UINT32_MAX, 0, 0, 0, 0);
+}
+
 // This is a display-sized presentation surface, independent of the browser's
 // tile. Only the transparent Metal host moves. Chromium's content, underlay,
 // layout and saved window frame all stay with the original browser.
@@ -293,6 +301,8 @@
   }
   [self.contentView addSubview:_lightHover];
   [self layoutWelcome];
+  if (void* handle = host.tangentHandle)
+    ForgetPointer(handle);
   [NSNotificationCenter.defaultCenter
       addObserver:self
          selector:@selector(screenChanged:)
@@ -454,6 +464,7 @@
     if (void* handle = host.tangentHandle) {
       tangent::gpui_bridge_internal::g_api.window_set_scale(
           handle, browser.backingScaleFactor);
+      ForgetPointer(handle);
     }
   }
   [self orderOut:nil];
