@@ -1486,7 +1486,9 @@ fn animated_split_folder(
     depth: u8,
     active: bool,
 ) -> El {
-    let now = cx.now();
+    // While the drawer moves it asks for its frames, which follow the time.
+    // At rest the list isn't built again because another clock runs.
+    let now = cx.peek_now();
     let reduced = cx.reduced_motion();
     let dark = cx.theme().dark;
 

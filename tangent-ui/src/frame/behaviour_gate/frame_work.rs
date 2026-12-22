@@ -536,7 +536,12 @@ fn every_motion_keeps_to_its_work_per_frame() {
     report.note("theme.open", window.rest(), OVER);
     report.note("theme.close", window.key("escape"), OVER);
 
-    // The card's clock runs beside the list, which it leaves alone.
+    // The card's clock runs beside the list, which it leaves alone, a split
+    // pair's drawer included.
+    window.push(|state| {
+        state.tabs[0].split_group = 7;
+        state.tabs[1].split_group = 7;
+    });
     let card = window.push(|state| {
         state.media = Some(crate::state::MediaStatus {
             key: key(3),
