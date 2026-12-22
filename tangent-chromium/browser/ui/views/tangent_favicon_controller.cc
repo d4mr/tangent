@@ -10,9 +10,12 @@
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/hash/hash.h"
 #include "base/logging.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/no_destructor.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -60,6 +63,10 @@ constexpr uint32_t kMaxDownloadPixelSize = 256;
 // Unsized <link rel="apple-touch-icon"> elements are 180x180 by iOS
 // convention — score them as such rather than skipping them.
 constexpr int kAssumedTouchIconSize = 180;
+
+// A page can draw its icon anew every second (an unread count, a timer), and
+// each is an icon of its own. Past this many, those no row shows go.
+constexpr size_t kKeptIcons = 256;
 
 // Smaller edge in pixels, 0 for empty.
 int MinDimension(const gfx::Size& size) {
@@ -225,11 +232,13 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
     return {};
   }
 
-  const std::string cache_key =
-      ProfileScopedProjectionKey(profile->GetBaseName().AsUTF8Unsafe(), host);
+  const GURL signal = FaviconSignalUrl(contents);
+  const std::string cache_key = IconKey(
+      ProfileScopedProjectionKey(profile->GetBaseName().AsUTF8Unsafe(), host),
+      signal);
   auto [it, inserted] = cache_.try_emplace(cache_key);
   HostIcon& entry = it->second;
-  const GURL signal = FaviconSignalUrl(contents);
+  entry.asked = base::TimeTicks::Now();
   // A DownloadImage whose WebContents died mid-flight never runs its
   // callback; treat a long-running lookup as dead so the host can retry.
   const bool lookup_stale =
@@ -238,15 +247,12 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
   const bool signal_changed =
       !signal.is_empty() && signal != entry.signal_icon_url;
   if (inserted || lookup_stale || (signal_changed && !entry.lookup_running)) {
-    // A signal swap (set -> different) means the site changed icons: floor
-    // at 0 so the fresh icon replaces the stale one at any size. A signal
-    // merely landing (empty -> set, our first round raced the page's own
+    // A signal landing (empty -> set, our first round raced the page's own
     // pick) or a stale retry keeps the served size as the floor, so a
-    // smaller fresh DB hit cannot transiently downgrade the icon.
-    const bool icon_swapped =
-        signal_changed && !entry.signal_icon_url.is_empty();
+    // smaller fresh DB hit cannot transiently downgrade the icon. Another
+    // icon of the host has an entry of its own (IconKey).
     entry.min_accept =
-        (icon_swapped || entry.image.IsEmpty())
+        entry.image.IsEmpty()
             ? 0
             : std::min(entry.image.Width(), entry.image.Height());
     entry.signal_icon_url = signal;
@@ -270,6 +276,29 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
     entry.processed_done.at(appearance) = true;
   }
   return entry.processed_png.at(appearance);
+}
+
+std::string TangentFaviconController::IconKey(const std::string& host_key,
+                                              const GURL& signal) const {
+  const auto host = cache_.find(host_key);
+  if (signal.is_empty() || host == cache_.end() ||
+      host->second.signal_icon_url.is_empty() ||
+      host->second.signal_icon_url == signal) {
+    return host_key;
+  }
+  // A data URL can be long: its hash names it as well.
+  return base::StrCat({host_key, "\n",
+                       base::NumberToString(base::FastHash(signal.spec()))});
+}
+
+void TangentFaviconController::DropUnusedIcons(base::TimeTicks since) {
+  if (cache_.size() <= kKeptIcons) {
+    return;
+  }
+  std::erase_if(cache_, [since](const auto& item) {
+    return item.first.find('\n') != std::string::npos &&
+           item.second.asked < since && !item.second.lookup_running;
+  });
 }
 
 void TangentFaviconController::StartLookup(const std::string& cache_key,
@@ -558,8 +587,11 @@ void TangentFaviconController::ResyncFavicons() {
 
 void TangentFaviconController::PushFavicons() {
   push_pending_ = false;
+  ++pushes_;
+  const base::TimeTicks started = base::TimeTicks::Now();
   view_->tabs_projection().SyncTabs();
   view_->tabs_projection().SyncSavedTabs();
+  DropUnusedIcons(started);
 }
 
 }  // namespace tangent

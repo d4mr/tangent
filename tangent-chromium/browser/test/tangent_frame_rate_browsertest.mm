@@ -29,6 +29,8 @@
 #include "base/threading/thread_restrictions.h"
 #include "base/timer/timer.h"
 #include "tangent/browser/test/chrome_control_test.h"
+#include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_favicon_controller.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
 #include "ui/base/ime/input_method.h"
@@ -654,7 +656,7 @@ void TangentFrameRateTest::Surfaces() {
         Move(NSMakePoint(site->x, site->y + 40 + 200 * Swing(t)));
       });
     });
-    Span("menu.site.close", 500, [&] { Key(ui::VKEY_ESCAPE); });
+    Span("menu.site.close", 500, [&] { Click(*site); });
   }
   if (auto reload = Aim("reload", @"Reload")) {
     Span("tooltip", 900, [&] { Move(*reload); });
@@ -769,6 +771,27 @@ void TangentFrameRateTest::All() {
   Surfaces();
   Pages();
   Window();
+}
+
+// Every tab of the seed is on one host with an icon of its own, as a document
+// and a sheet of one site are. Each icon is found once: tabs that shared one
+// place for it took it from each other, and the whole list was pushed again
+// 60 times a second for as long as both were open.
+IN_PROC_BROWSER_TEST_F(TangentFrameRateTest, TabsOfOneSiteKeepTheirOwnIcons) {
+  TangentFaviconController* icons = view_->favicon_controller();
+  Frames(1500);
+  const int before = icons->pushes_for_testing();
+  Frames(1000);
+  EXPECT_EQ(icons->pushes_for_testing(), before);
+  EXPECT_LE(before, 2 * kLive);
+  auto icon = [&](int i) {
+    content::WebContents* page = service_->Resolve(TabTarget(tabs_[i])).contents;
+    return browser_view_internal::LiveFaviconPng(icons, page, false);
+  };
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_FALSE(icon(i).empty());
+    EXPECT_NE(icon(i), icon(i + 1)) << i;
+  }
 }
 
 IN_PROC_BROWSER_TEST_F(TangentFrameRateTest, MANUAL_StillPage) {

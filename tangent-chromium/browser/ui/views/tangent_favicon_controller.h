@@ -70,13 +70,14 @@ std::vector<uint8_t> FaviconPngForAppearance(const gfx::Image& image,
 //      rel=icon) via WebContents::DownloadImage — the WebAppIconDownloader
 //      shape, no Google favicon server involved.
 //
-// Results are cached per profile + host (raw icon + per-appearance processed
-// PNG,
-// lazily encoded once per appearance); when a better icon lands the
+// Results are cached per profile, host and icon (raw icon + per-appearance
+// processed PNG, lazily encoded once per appearance); when a better icon lands the
 // controller re-runs the tab/saved-tab syncs, which pick the bytes up on
-// their normal pull path. A host whose NavigationEntry favicon URL changes
-// (site swapped icons, or the first pick landed after we queried) is
-// re-resolved while its previous icon keeps serving.
+// their normal pull path. Tabs of one host can show different icons (a
+// document and a sheet, an unread count): the host's entry belongs to the
+// first icon its tabs show, and every other icon has an entry of its own,
+// resolved once. One entry for all would be resolved again on every push,
+// each tab taking it from the other, without end.
 class TangentFaviconController {
  public:
   explicit TangentFaviconController(TangentBrowserView* view);
@@ -100,6 +101,9 @@ class TangentFaviconController {
   // Prime before the first saved projection and persist for later windows.
   void SeedSavedIcon(Profile* profile, const GURL& page, const GURL& icon,
                      const SkBitmap& bitmap);
+
+  // Times the tab lists were pushed again for an icon.
+  int pushes_for_testing() const { return pushes_; }
 
  private:
   struct HostIcon {
@@ -133,15 +137,24 @@ class TangentFaviconController {
     // merely LANDING (empty -> set: our first round raced the page's own
     // 16-DIP pick) keeps the served icon's size as the floor, so a smaller
     // fresh DB hit cannot transiently downgrade an already-served hi-res
-    // icon. A signal SWAP (set -> different: the site changed icons) floors
-    // at 0 — a genuinely new icon replaces the stale one at any size.
+    // icon.
     int min_accept = 0;
+
+    // When a row last asked for this icon.
+    base::TimeTicks asked;
 
     // Appearance-processed PNG, encoded once per appearance then served
     // from here ([0] light space, [1] dark space).
     std::array<std::vector<uint8_t>, 2> processed_png;
     std::array<bool, 2> processed_done = {false, false};
   };
+
+  // Where the icon at `signal` is kept: in the host's entry while that is
+  // the host's only icon, or none is known yet.
+  std::string IconKey(const std::string& host_key, const GURL& signal) const;
+
+  // Forgets icons beside their host's own that no row asked for `since`.
+  void DropUnusedIcons(base::TimeTicks since);
 
   // Kicks stage 1 for `host`. `contents` may be null (no stage 2 then).
   void StartLookup(const std::string& cache_key,
@@ -187,11 +200,12 @@ class TangentFaviconController {
   void ResyncFavicons();
   void PushFavicons();
   bool push_pending_ = false;
+  int pushes_ = 0;
 
   raw_ptr<TangentBrowserView> view_;
 
-  // Profile key + host -> best-known icon. TangentTabId and authenticated
-  // page state are profile-scoped; equal hosts in two profiles must never
+  // Profile key + host (and icon, IconKey) -> best-known icon. TangentTabId
+  // and authenticated page state are profile-scoped; equal hosts in two profiles must never
   // share bytes or an in-flight lookup. Session-scoped and bounded by browsing.
   std::map<std::string, HostIcon> cache_;
 

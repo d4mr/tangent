@@ -249,6 +249,9 @@ class TangentBrowserView : public BrowserView,
 
   // The per-window tab, saved-row and Peek projections to GPUI.
   TangentTabsProjection& tabs_projection() { return *tabs_projection_; }
+  TangentFaviconController* favicon_controller() {
+    return favicon_controller_.get();
+  }
   const TangentTabsProjection& tabs_projection() const {
     return *tabs_projection_;
   }
