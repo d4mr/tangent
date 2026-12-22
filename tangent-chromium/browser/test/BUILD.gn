@@ -33,6 +33,7 @@ source_set("browser_tests") {
     "tangent_browser_test_base.mm",
     "tangent_browser_test_base.h",
     "tangent_chrome_accessibility_browsertest.mm",
+    "tangent_theme_picker_browsertest.mm",
     "tangent_update_card_browsertest.mm",
     "tangent_discard_identity_browsertest.mm",
     "tangent_download_tray_browsertest.mm",
