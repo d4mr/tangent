@@ -56,6 +56,17 @@ source_set("history_pager") {
   ]
 }
 
+# Which page placements may be on screen. Pure over rects, so its unit tests
+# link it without a compositor or a BrowserView.
+source_set("page_placements") {
+  sources = [
+    "tangent_page_placements.cc",
+    "tangent_page_placements.h",
+  ]
+
+  public_deps = [ "//ui/gfx/geometry" ]
+}
+
 if (is_mac) {
   action("stage_tangent_ui_dylib") {
     script = "//tangent/packaging/stage-ui-dylib.py"
@@ -95,6 +106,7 @@ source_set("unit_tests") {
     "tangent_gpui_event_router_unittest.cc",
     "tangent_history_pager_unittest.cc",
     "tangent_image_ingest_unittest.cc",
+    "tangent_page_placements_unittest.cc",
   ]
 
   deps = [
@@ -102,8 +114,10 @@ source_set("unit_tests") {
     ":frame_clock_policy",
     ":gpui_boundary",
     ":history_pager",
+    ":page_placements",
     "//base",
     "//tangent/browser/import:unit_tests",
+    "//testing/gmock",
     "//testing/gtest",
     "//ui/gfx/codec",
   ]

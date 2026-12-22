@@ -13,8 +13,10 @@
 #include <vector>
 
 #include "base/functional/callback.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/native_ui_types.h"
 
 // The C ABI of record. Constants below are spelled from it, never copied.
@@ -353,6 +355,23 @@ void SetIslandClipGpuiMac(uintptr_t handle,
                           const gfx::Rect& island_top_down,
                           int corner_radius,
                           std::optional<int> content_anchor_x = std::nullopt);
+
+// One page card while its picture may still be the one of an older placement
+// (tangent_page_placements.h), widget top-down DIP.
+struct GpuiPageCard {
+  gfx::Rect card;
+  // Where the page's own picture is sure to be. The rest of the card shows
+  // `background`, or the frame's plate for a card without one.
+  gfx::Rect own;
+  gfx::RoundedCornersF corners;
+  std::optional<SkColor> background;
+};
+// Shows the pages only within each card's `own` part, in the same Core
+// Animation transaction as the divider and the bars. An empty list shows them
+// everywhere: this costs an offscreen pass, so it lasts only until the pages
+// have arrived.
+void SetPageCardsGpuiMac(uintptr_t handle,
+                         const std::vector<GpuiPageCard>& cards);
 // Synchronously hide or reveal Chromium's views compositor layer
 // (`clip_layer.hidden`) in Core Animation without touching AppKit NSView or
 // WebContents visibility. Used during cross-space transitions and cold-tab

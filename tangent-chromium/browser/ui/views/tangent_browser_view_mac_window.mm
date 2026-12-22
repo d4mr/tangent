@@ -774,10 +774,6 @@ void SetIslandClipGpuiMac(uintptr_t handle,
 
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  // Never leave a CALayer.mask installed (offscreen pass killer).
-  if (root_layer.mask) {
-    root_layer.mask = nil;
-  }
   if (island_top_down.IsEmpty() ||
       (!content_anchor_x.has_value() && radius == 0.0 && ix <= 0.0 &&
        iy <= 0.0 && iw >= root_w && ih >= root_h)) {
@@ -813,6 +809,122 @@ void SetIslandClipGpuiMac(uintptr_t handle,
   [CATransaction commit];
 }
 
+namespace {
+
+NSString* const kPageCardsLayer = @"tangent-page-cards";
+
+CALayer* PageCardsLayerIn(CALayer* root_layer) {
+  for (CALayer* layer in root_layer.sublayers) {
+    if ([layer.name isEqualToString:kPageCardsLayer]) {
+      return layer;
+    }
+  }
+  return nil;
+}
+
+}  // namespace
+
+void SetPageCardsGpuiMac(uintptr_t handle,
+                         const std::vector<GpuiPageCard>& cards) {
+  NSView* superview = CompositorSuperviewFor(HostViewFor(handle));
+  CALayer* root_layer = [superview layer];
+  CALayer* clip_layer = root_layer.sublayers.firstObject;
+  if (!clip_layer || !clip_layer.geometryFlipped) {
+    return;
+  }
+  CALayer* backing = PageCardsLayerIn(root_layer);
+  if (cards.empty() && !clip_layer.mask && !backing) {
+    return;
+  }
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  if (cards.empty()) {
+    clip_layer.mask = nil;
+    [backing removeFromSuperlayer];
+    [CATransaction commit];
+    return;
+  }
+  const NSRect frame = [superview frame];
+  const CGFloat dx = NSMinX(frame);
+  const CGFloat dy = NSHeight([[superview superview] bounds]) - NSMaxY(frame);
+  // One layer per card, in the flipped coordinates the pages are drawn in.
+  const auto place = [&](CALayer* layer, const gfx::Rect& rect,
+                         const GpuiPageCard& card, CGColorRef color) {
+    layer.anchorPoint = CGPointZero;
+    layer.position = CGPointMake(rect.x() - dx, rect.y() - dy);
+    layer.bounds = CGRectMake(0, 0, rect.width(), rect.height());
+    layer.backgroundColor = color;
+    // A corner is round where `rect` ends at the card's own corner.
+    CACornerMask round = 0;
+    layer.cornerRadius = 0;
+    const auto corner = [&](float radius, bool at_corner, CACornerMask bit) {
+      if (radius > 0 && at_corner) {
+        layer.cornerRadius = radius;
+        round |= bit;
+      }
+    };
+    const bool left = rect.x() == card.card.x();
+    const bool right = rect.right() == card.card.right();
+    const bool top = rect.y() == card.card.y();
+    const bool bottom = rect.bottom() == card.card.bottom();
+    corner(card.corners.upper_left(), left && top, kCALayerMinXMinYCorner);
+    corner(card.corners.upper_right(), right && top, kCALayerMaxXMinYCorner);
+    corner(card.corners.lower_left(), left && bottom, kCALayerMinXMaxYCorner);
+    corner(card.corners.lower_right(), right && bottom, kCALayerMaxXMaxYCorner);
+    layer.maskedCorners = round;
+  };
+  const auto fit = [&](CALayer* layer) {
+    while (layer.sublayers.count > cards.size()) {
+      [layer.sublayers.lastObject removeFromSuperlayer];
+    }
+    while (layer.sublayers.count < cards.size()) {
+      [layer addSublayer:[CALayer layer]];
+    }
+  };
+
+  CALayer* mask = clip_layer.mask;
+  if (!mask) {
+    mask = [CALayer layer];
+    mask.anchorPoint = CGPointZero;
+    clip_layer.mask = mask;
+  }
+  // The clip's own origin moves with the island, so the mask takes it each
+  // time: a card's place is then the same in both.
+  mask.position = clip_layer.bounds.origin;
+  mask.bounds = clip_layer.bounds;
+  fit(mask);
+
+  if (!backing) {
+    backing = [CALayer layer];
+    backing.name = kPageCardsLayer;
+    backing.geometryFlipped = YES;
+    backing.anchorPoint = CGPointZero;
+    // Under the pages, without taking their place as the first sublayer.
+    backing.zPosition = -1;
+    [root_layer addSublayer:backing];
+  }
+  backing.position = CGPointZero;
+  backing.bounds = CGRectMake(0, 0, CGRectGetWidth(root_layer.bounds),
+                              CGRectGetHeight(root_layer.bounds));
+  backing.hidden = clip_layer.hidden;
+  fit(backing);
+
+  CGColorRef solid = CGColorGetConstantColor(kCGColorBlack);
+  for (size_t i = 0; i < cards.size(); ++i) {
+    const GpuiPageCard& card = cards[i];
+    place(mask.sublayers[i], card.own, card, solid);
+    CGColorRef background = nullptr;
+    if (card.background) {
+      background = CGColorCreateSRGB(SkColorGetR(*card.background) / 255.0,
+                                     SkColorGetG(*card.background) / 255.0,
+                                     SkColorGetB(*card.background) / 255.0, 1);
+    }
+    place(backing.sublayers[i], card.card, card, background);
+    CGColorRelease(background);
+  }
+  [CATransaction commit];
+}
+
 void SetIslandHiddenGpuiMac(uintptr_t handle, bool hidden) {
   TangentGpuiHostView* host_view = HostViewFor(handle);
   NSView* superview = CompositorSuperviewFor(host_view);
@@ -825,6 +937,7 @@ void SetIslandHiddenGpuiMac(uintptr_t handle, bool hidden) {
     return;
   }
   const BOOL target = hidden ? YES : NO;
+  PageCardsLayerIn(root_layer).hidden = target;
   if (clip_layer.hidden == target) {
     return;
   }

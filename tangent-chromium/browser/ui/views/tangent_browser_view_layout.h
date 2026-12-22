@@ -10,7 +10,10 @@
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/timer/timer.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "tangent/browser/ui/views/tangent_page_placements.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/layout/layout_manager.h"
 
@@ -81,6 +84,12 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   // interaction rate.
   bool VerifyContentRecede(float expected_recede, std::string* mismatch) const;
 
+  // Whether the screen shows every page where the divider says it is.
+  bool pages_settled() const { return placements_.settled(); }
+  // Tests: the pages stay where they are while everything drawn here moves on,
+  // as a heavy page does for some frames. Releasing them places them.
+  void HoldPagesForTesting(bool hold);
+
   // views::LayoutManager:
   void Layout(views::View* host) override;
   gfx::Size GetPreferredSize(const views::View* host) const override;
@@ -108,6 +117,23 @@ class TangentBrowserViewLayout : public views::LayoutManager {
     bool operator==(const PaneFacts&) const = default;
   };
 
+  // The pages' pixels follow the divider some frames later. Until the screen
+  // shows them in place, each card shows only its own page and its page's
+  // background color (PagePlacements).
+  // ReportPages takes a new placement, SyncPageCards shows what is known.
+  void ReportPages();
+  void SyncPageCards();
+  // Asks the compositor when the newest placement is on screen.
+  void AwaitPages();
+  void OnPagesPresented(uint64_t number);
+  void OnPagesOverdue();
+  PagePlacements placements_;
+  // The newest placement's cards.
+  std::vector<GpuiPageCard> page_cards_;
+  uint64_t awaited_placement_ = 0;
+  base::OneShotTimer pages_overdue_;
+  bool hold_pages_for_testing_ = false;
+
   // The unmodified page placement. A drag changes only its hardware clip.
   void ApplyPageClip();
   gfx::Rect page_clip_;
@@ -123,6 +149,7 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   std::optional<PaneFacts> pushed_pane_facts_;
   // The DevTools dividers last handed to the host view's cursor rects.
   std::vector<GpuiDevToolsDivider> published_dividers_;
+  base::WeakPtrFactory<TangentBrowserViewLayout> weak_factory_{this};
 };
 
 }  // namespace tangent

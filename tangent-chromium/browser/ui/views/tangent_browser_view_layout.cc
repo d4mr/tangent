@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "base/check_is_test.h"
+#include "base/functional/bind.h"
 #include "base/logging.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -15,6 +17,8 @@
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/viz/common/frame_timing_details.h"
+#include "content/public/browser/web_contents.h"
 #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
@@ -24,12 +28,14 @@
 #include "tangent/browser/ui/views/tangent_peek_scrim_view.h"
 #include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/ui/views/tangent_stock_surfaces.h"
+#include "ui/compositor/compositor.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/view.h"
+#include "ui/views/widget/widget.h"
 
 namespace tangent {
 
@@ -66,6 +72,25 @@ void ApplyNativeCorners(views::View* view,
   }
   native->SetNativeViewCornerRadii(corners);
   ApplyLayerCorners(view, corners);
+}
+
+// GPUI's page layout says which outer corners each card owns: a single page
+// both, each split pane both (each is a whole card under its own bar), and a
+// docked DevTools card takes its pane's corner on its side (both, docked to
+// the bottom). When there is no top bar, rects touching the island's top also
+// own its upper rounded corners.
+gfx::RoundedCornersF CardCorners(const GpuiPageLayout& placed,
+                                 const gfx::Rect& rect,
+                                 uint32_t corner_bits) {
+  const float radius = static_cast<float>(placed.corner_radius);
+  const bool at_top = placed.island.y() <= 12 && !rect.IsEmpty() &&
+                      rect.y() <= placed.island.y() + 1;
+  const float ul = (at_top && rect.x() <= placed.island.x() + 1) ? radius : 0.0f;
+  const float ur = (at_top && rect.right() >= placed.island.right() - 1) ? radius : 0.0f;
+  return gfx::RoundedCornersF(
+      ul, ur,
+      corner_bits & GpuiPaneLayout::kCornerBottomRight ? radius : 0.0f,
+      corner_bits & GpuiPaneLayout::kCornerBottomLeft ? radius : 0.0f);
 }
 
 }  // namespace
@@ -162,6 +187,7 @@ TangentBrowserViewLayout::SetPageLayout(const GpuiPageLayout& layout) {
   const bool island_changed = page_layout_.island != layout.island ||
                               page_layout_.corner_radius != layout.corner_radius;
   page_layout_ = layout;
+  ReportPages();
   return island_changed ? PageLayoutChange::kIsland : PageLayoutChange::kPanes;
 }
 
@@ -178,28 +204,26 @@ GpuiPageLayout TangentBrowserViewLayout::Placed() const {
   return fallback;
 }
 
+void TangentBrowserViewLayout::HoldPagesForTesting(bool hold) {
+  CHECK_IS_TEST();
+  hold_pages_for_testing_ = hold;
+  if (!hold) {
+    PlacePanes();
+  }
+}
+
 void TangentBrowserViewLayout::PlacePanes() {
+  if (hold_pages_for_testing_) {
+    return;
+  }
   TransplantController* transplant = browser_view_->transplant_controller();
   TangentDevToolsDockPresenter* devtools =
       browser_view_->devtools_dock_presenter();
   const GpuiPageLayout placed = Placed();
   const float radius = static_cast<float>(placed.corner_radius);
   const bool frameless_top = placed.island.y() <= 12;
-  // GPUI's page layout says which outer corners each card owns: a single
-  // page both, each split pane both (each is a whole card under its own
-  // bar), and a docked DevTools card takes its pane's corner on its side
-  // (both, docked to the bottom). When there is no top bar (`frameless_top`),
-  // rects touching the island's top also own its upper rounded corners.
-  const auto radii = [radius, frameless_top, &placed](const gfx::Rect& rect,
-                                                      uint32_t corner_bits) {
-    const bool at_top = frameless_top && !rect.IsEmpty() &&
-                        rect.y() <= placed.island.y() + 1;
-    const float ul = (at_top && rect.x() <= placed.island.x() + 1) ? radius : 0.0f;
-    const float ur = (at_top && rect.right() >= placed.island.right() - 1) ? radius : 0.0f;
-    return gfx::RoundedCornersF(
-        ul, ur,
-        corner_bits & GpuiPaneLayout::kCornerBottomRight ? radius : 0.0f,
-        corner_bits & GpuiPaneLayout::kCornerBottomLeft ? radius : 0.0f);
+  const auto radii = [&placed](const gfx::Rect& rect, uint32_t corner_bits) {
+    return CardCorners(placed, rect, corner_bits);
   };
   // Compute extension side panel slide state first so we can keep BOTH cards
   // (left webpage + right side panel) locked to 120fps Core Animation without
@@ -350,6 +374,8 @@ void TangentBrowserViewLayout::PlacePanes() {
     }
     ApplyPageClip();
   }
+  ReportPages();
+  AwaitPages();
   // The panes' NSView frames and Core Animation island clip just moved (a
   // sidebar resize, divider drag step, split ratio, or shown pane): commit
   // them in this tick's Core Animation transaction, with the overlay and
@@ -358,6 +384,113 @@ void TangentBrowserViewLayout::PlacePanes() {
   // loop's implicit commit, the pages land a transaction apart from the chrome
   // around them.
   browser_view_->NoteCoreAnimationMutated();
+}
+
+void TangentBrowserViewLayout::ReportPages() {
+  if (!browser_view_->gpui_handle()) {
+    return;
+  }
+  const GpuiPageLayout placed = Placed();
+  TransplantController* transplant = browser_view_->transplant_controller();
+  TangentDevToolsDockPresenter* devtools =
+      browser_view_->devtools_dock_presenter();
+  PagePlacements::Placement placement;
+  page_cards_.clear();
+  const auto add = [&](const gfx::Rect& rect, uint32_t corners,
+                       content::WebContents* page) {
+    if (rect.IsEmpty()) {
+      return;
+    }
+    placement.push_back({rect, page});
+    GpuiPageCard card;
+    card.card = rect;
+    card.corners = CardCorners(placed, rect, corners);
+    // A page drawn by Secant or WebKit moves with the divider by itself, and
+    // its card is not Chromium's to paint.
+    if (page && !TangentBrowserView::IsSecantOwnedPage(page) &&
+        !TangentContentEngine::IsCarrier(page)) {
+      const std::optional<SkColor> background = page->GetBackgroundColor();
+      if (background && SkColorGetA(*background) == SK_AlphaOPAQUE) {
+        card.background = background;
+      }
+    }
+    page_cards_.push_back(card);
+  };
+  for (int pane = 0; pane < TransplantController::kMaxPanes; ++pane) {
+    const GpuiPaneLayout& layout = placed.panes[pane];
+    add(layout.page, layout.page_corners,
+        transplant ? transplant->pane_contents(pane) : nullptr);
+    add(layout.devtools, layout.devtools_corners,
+        devtools ? devtools->BoundFrontendContents(pane) : nullptr);
+  }
+  placements_.Report(std::move(placement));
+  SyncPageCards();
+}
+
+void TangentBrowserViewLayout::SyncPageCards() {
+  if (!browser_view_->gpui_handle()) {
+    return;
+  }
+  std::vector<GpuiPageCard> cards = page_cards_;
+  // A page alone has no divider to lie over: the island's clip holds it.
+  if (cards.size() < 2 || placements_.settled()) {
+    cards.clear();
+  } else {
+    const std::vector<gfx::Rect> own = placements_.OwnParts();
+    for (size_t i = 0; i < cards.size(); ++i) {
+      cards[i].own = own[i];
+    }
+  }
+  SetPageCardsGpuiMac(browser_view_->gpui_handle(), cards);
+  browser_view_->NoteCoreAnimationMutated();
+}
+
+void TangentBrowserViewLayout::AwaitPages() {
+  const uint64_t newest = placements_.newest();
+  if (placements_.settled() || awaited_placement_ == newest) {
+    return;
+  }
+  awaited_placement_ = newest;
+  views::Widget* widget = browser_view_->GetWidget();
+  ui::Compositor* compositor = widget ? widget->GetCompositor() : nullptr;
+  if (!compositor) {
+    OnPagesPresented(newest);
+    return;
+  }
+  compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
+      [](base::WeakPtr<TangentBrowserViewLayout> self, uint64_t number,
+         const viz::FrameTimingDetails&) {
+        if (self) {
+          self->OnPagesPresented(number);
+        }
+      },
+      weak_factory_.GetWeakPtr(), newest));
+  compositor->ScheduleDraw();
+  pages_overdue_.Start(FROM_HERE, base::Seconds(1), this,
+                       &TangentBrowserViewLayout::OnPagesOverdue);
+}
+
+void TangentBrowserViewLayout::OnPagesPresented(uint64_t number) {
+  placements_.Presented(number);
+  if (placements_.settled()) {
+    pages_overdue_.Stop();
+  }
+  SyncPageCards();
+}
+
+void TangentBrowserViewLayout::OnPagesOverdue() {
+  views::Widget* widget = browser_view_->GetWidget();
+  ui::Compositor* compositor = widget ? widget->GetCompositor() : nullptr;
+  if (!compositor || !compositor->IsVisible()) {
+    // Nobody sees the window, and it is drawn anew before it shows again.
+    OnPagesPresented(placements_.newest());
+    return;
+  }
+  // The answer can be lost with a GPU process. Draw and ask again; until it
+  // comes, the cards keep to their own pages.
+  awaited_placement_ = 0;
+  compositor->ScheduleFullRedraw();
+  AwaitPages();
 }
 
 void TangentBrowserViewLayout::SetSplitPreview(int offset) {

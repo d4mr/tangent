@@ -51,6 +51,7 @@ source_set("browser_tests") {
     "tangent_webkit_tab_browsertest.mm",
     "tangent_devtools_dock_browsertest.mm",
     "tangent_restore_browsertest.mm",
+    "tangent_split_divider_browsertest.mm",
     "tangent_split_presenter_browsertest.mm",
     "tangent_steal_characterization_browsertest.mm",
     "tangent_test_input_browsertest.cc",
