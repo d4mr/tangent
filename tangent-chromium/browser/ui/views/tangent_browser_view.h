@@ -501,6 +501,10 @@ class TangentBrowserView : public BrowserView,
   // can order the NSWindow in or make it key. Never cleared.
   bool is_headless_home_browser() const { return headless_home_browser_; }
 
+  // True when `contents` is a Secant-rendered native Tangent page whose
+  // underlying WebContents host is hidden.
+  static bool IsSecantOwnedPage(content::WebContents* contents);
+
  protected:
   // BrowserView overrides:
   void AddedToWidget() override;
@@ -604,10 +608,6 @@ class TangentBrowserView : public BrowserView,
   void OnTabChangedAt(tabs::TabInterface* tab,
                       TabChangeType change_type) override;
   void OnTabPinnedStateChanged(tabs::TabHandle tab) override;
-
-  // True when `contents` is a Secant-rendered native Tangent page whose
-  // underlying WebContents host is hidden.
-  static bool IsSecantOwnedPage(content::WebContents* contents);
 
  private:
   friend class ProfileDeletionWindows;
