@@ -13,6 +13,7 @@ namespace observed {
 // Mirrors sync/chromium/src/observed.rs. Only the posting callback crosses
 // threads. A successful submit queues work in order. Write errors reach the sink.
 struct Handle;
+struct Archive;
 struct Sink {
   RAW_PTR_EXCLUSION void* context;
   void (*send)(void*, const char*, size_t);
@@ -24,6 +25,9 @@ struct Api {
   bool (*active)(const Handle*);
   void (*release)(Handle*);
   bool (*tabs)(const SyncPort*, const char*, size_t, Sink);
+  Archive* (*open_archive)(const SyncPort*, const char*, size_t, Sink);
+  bool (*submit_archive)(Archive*, const char*, size_t);
+  void (*release_archive)(Archive*);
 };
 extern "C" const Api* tangent_observed_api();
 
