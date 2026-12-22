@@ -2343,6 +2343,7 @@ mod tests {
         s.peek_recede = 0.5;
         let theme = Theme::default_dark();
         OverlayPaint {
+            checking_mail: false,
             sidebar: None,
             arrival: None,
             download_notice: None,
