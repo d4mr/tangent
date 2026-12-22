@@ -171,7 +171,7 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ControlsAndWindowIsolation) {
     return [window convertPointToScreen:NSMakePoint(x, 380)];
   };
   controls.Drag(at(200), at(135), 5, [](int) { Frames(30); });
-  for (int appearance : {1, 2}) {
+  for (int appearance : {1, 0}) {
     base::test::TestFuture<Status> changed;
     service_->SetSpaceTheme(space, {"#b2bef5"}, 0, appearance, 0,
                             changed.GetCallback());
@@ -188,12 +188,27 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ControlsAndWindowIsolation) {
     EXPECT_FALSE(Find(window, @"Recent downloads"));
     controls.Move(over, 450);
     ASSERT_TRUE(Find(window, @"Recent downloads"));
-    controls.Key(ui::VKEY_ESCAPE);
+    // With the page focused, the AppKit local event monitor is the
+    // sidebar's Escape route. Sending straight to Views bypasses it.
+    for (auto type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+      [NSApp sendEvent:[NSEvent keyEventWithType:type
+                                        location:NSZeroPoint
+                                   modifierFlags:0
+                                       timestamp:NSProcessInfo.processInfo.systemUptime
+                                    windowNumber:window.windowNumber
+                                         context:nil
+                                      characters:@"\x1b"
+                     charactersIgnoringModifiers:@"\x1b"
+                                       isARepeat:NO
+                                         keyCode:kVK_Escape]];
+    }
     Frames(400);
     EXPECT_FALSE(Find(window, @"Recent downloads"));
     controls.Move(away);
     controls.Move(over, 550);
     ASSERT_TRUE(Find(window, @"Tray-4.png"));
+    // Let the button's own glyph return to rest outside the sample.
+    controls.Move(point(@"Tray-3.pdf"), 750);
     controls.Click({.label = @"Tray-4.png",
                     .shot = @"running",
                     .cursor = NSCursor.pointingHandCursor});

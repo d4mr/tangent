@@ -1039,7 +1039,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   void Held() { FileStatus(GpuiDownloadState::kHeld, @"Waiting for approval"); }
   void OpenDownloads() {
     ASSERT_FALSE(Find(window_, @"Back to tabs"));
-    ASSERT_NO_FATAL_FAILURE(Press({file_label_, @"open-downloads"}));
+    ASSERT_NO_FATAL_FAILURE(Press({.label = file_label_, .shot = @"open-downloads",
+                                   .cursor = NSCursor.pointingHandCursor}));
     EXPECT_TRUE(Find(window_, @"Back to tabs"));
     EXPECT_TRUE(Find(window_, @"Downloads"));
     EXPECT_FALSE(Find(second_, @"Back to tabs"));
