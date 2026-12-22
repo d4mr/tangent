@@ -50,6 +50,7 @@
 #include "ui/base/page_transition_types.h"
 #include "ui/compositor/compositor.h"
 #include "ui/compositor/layer.h"
+#include "ui/gfx/presentation_feedback.h"
 #include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/widget/widget.h"
 
@@ -177,17 +178,23 @@ void DetachNativeContents(views::NativeViewHost *host,
   }
   ReleasePageFullscreen(visible_browser, contents);
   Browser *owner = TransplantController::OwningBrowserOf(contents);
+  const bool rebind_to_owner =
+      owner && !IsInternalBrowser(owner) && owner != visible_browser &&
+      owner->tab_strip_model()->GetActiveWebContents() == contents;
+  if (!rebind_to_owner && !contents->IsBeingDestroyed()) {
+    // Hide before detaching the NSView from the parent ui::Compositor so
+    // BrowserCompositorMac transitions directly to HasNoCompositor instead of
+    // transiently allocating and destroying a standalone RecyclableCompositor.
+    contents->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
+  }
   if (host && host->native_view()) {
     host->Detach();
   }
-  if (owner && !IsInternalBrowser(owner) && owner != visible_browser &&
-      owner->tab_strip_model()->GetActiveWebContents() == contents) {
+  if (rebind_to_owner) {
     BrowserView *owner_view = BrowserView::GetBrowserViewForBrowser(owner);
     if (owner_view && owner_view->GetActiveContentsWebView()) {
       owner_view->GetActiveContentsWebView()->SetWebContents(contents);
     }
-  } else if (!contents->IsBeingDestroyed()) {
-    contents->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
   }
   JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
       contents, /*transplanted=*/false);
@@ -732,9 +739,10 @@ void TransplantController::RequestCompositorReveal() {
       FROM_HERE, base::Milliseconds(100),
       base::BindOnce(&TransplantController::FinishCompositorReveal,
                      weak_factory_.GetWeakPtr(), expected_generation));
-  compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
+  compositor->ScheduleDraw();
+  compositor->RequestPresentationTimeForNextFrame(base::BindOnce(
       [](base::WeakPtr<TransplantController> self, uint64_t generation,
-         const viz::FrameTimingDetails &) {
+         const gfx::PresentationFeedback &) {
         if (self) {
           self->FinishCompositorReveal(generation);
         }
@@ -1131,7 +1139,6 @@ bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
   // path replaces through here) so a failed attach can restore it whole
   // (strong guarantee — the coordinator commits only after this succeeds).
   const SavedPresentation previous = CapturePresentation();
-  const bool had_previous = !previous.panes.empty();
   const bool detached = Detach();
   const bool has_native_view = detached && new_contents->GetNativeView();
   if (!has_native_view || !AttachPane(0, new_contents, new_home)) {
@@ -1151,10 +1158,14 @@ bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
     restored_out = RestorePresentation(previous);
     return false;
   }
-  if (had_previous || HasUnpaintedPane()) {
+  if (HasUnpaintedPane()) {
     BeginTransitionReveal();
-  } else {
+  } else if (host_view_) {
+    host_view_->SyncIslandCompositorVisibility();
     host_view_->InvalidateLayout();
+    if (views::Widget *widget = host_view_->GetWidget()) {
+      widget->LayoutRootViewIfNecessary();
+    }
   }
   return true;
 }
@@ -1198,7 +1209,6 @@ bool TransplantController::ReplaceAttachedSplit(
   }
 
   const SavedPresentation previous = CapturePresentation();
-  const bool had_previous = !previous.panes.empty();
   bool attached = Detach();
   for (size_t i = 0; attached && i < request.size(); ++i) {
     EnsurePaneHost(i);
@@ -1211,10 +1221,14 @@ bool TransplantController::ReplaceAttachedSplit(
   }
   active_pane_ = active_pane;
   split_ratio_ = split_ratio;
-  if (had_previous || HasUnpaintedPane()) {
+  if (HasUnpaintedPane()) {
     BeginTransitionReveal();
-  } else {
+  } else if (host_view_) {
+    host_view_->SyncIslandCompositorVisibility();
     host_view_->InvalidateLayout();
+    if (views::Widget *widget = host_view_->GetWidget()) {
+      widget->LayoutRootViewIfNecessary();
+    }
   }
   return true;
 }

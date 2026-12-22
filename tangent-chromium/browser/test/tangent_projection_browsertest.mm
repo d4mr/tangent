@@ -1420,4 +1420,64 @@ INSTANTIATE_TEST_SUITE_P(
       return info.param ? "Light" : "Dark";
     });
 
+// Warm-to-warm tab switches must not hide the island compositor behind a
+// transition reveal callback (which blanks the page and can stall on the 100ms
+// failsafe), and switching away must leave the outgoing tab HIDDEN.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       WarmTabSwitchDoesNotHideIslandCompositor) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* space_host = AddBoundSpace(space_id);
+  ASSERT_NE(space_host, nullptr);
+  SelectSpace(space_id);
+
+  const GURL url_a = embedded_test_server()->GetURL("/title1.html");
+  const GURL url_b = embedded_test_server()->GetURL("/title2.html");
+  const std::string tab_a = AddTab(space_host, /*foreground=*/true, url_a);
+  const std::string tab_b = AddTab(space_host, /*foreground=*/true, url_b);
+
+  const auto contents_of = [&](const std::string& id) {
+    return TangentTabId::FindInModel(space_host->tab_strip_model(),
+                                     base::Uuid::ParseLowercase(id));
+  };
+  content::WebContents* wc_a = contents_of(tab_a);
+  content::WebContents* wc_b = contents_of(tab_b);
+  ASSERT_NE(wc_a, nullptr);
+  ASSERT_NE(wc_b, nullptr);
+
+  // Paint both tabs so both are warm (CompletedFirstVisuallyNonEmptyPaint).
+  SelectTab(tab_a);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return view_->transplant_controller()->transplanted_contents() == wc_a &&
+           wc_a->CompletedFirstVisuallyNonEmptyPaint();
+  }));
+  SelectTab(tab_b);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return view_->transplant_controller()->transplanted_contents() == wc_b &&
+           wc_b->CompletedFirstVisuallyNonEmptyPaint();
+  }));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !view_->transplant_controller()->ShouldHideCompositorForTransition();
+  }));
+
+  // Warm-to-warm switch back to tab A: compositor stays visible immediately,
+  // outgoing tab B is hidden, and switching back to B preserves the invariant.
+  SelectTab(tab_a);
+  EXPECT_EQ(view_->transplant_controller()->transplanted_contents(), wc_a);
+  EXPECT_FALSE(
+      view_->transplant_controller()->ShouldHideCompositorForTransition());
+  EXPECT_EQ(wc_a->GetVisibility(), content::Visibility::VISIBLE);
+  EXPECT_EQ(wc_b->GetVisibility(), content::Visibility::HIDDEN);
+
+  SelectTab(tab_b);
+  EXPECT_EQ(view_->transplant_controller()->transplanted_contents(), wc_b);
+  EXPECT_FALSE(
+      view_->transplant_controller()->ShouldHideCompositorForTransition());
+  EXPECT_EQ(wc_b->GetVisibility(), content::Visibility::VISIBLE);
+  EXPECT_EQ(wc_a->GetVisibility(), content::Visibility::HIDDEN);
+
+  ExpectSystemInvariants();
+}
+
 }  // namespace tangent::presentation_test
