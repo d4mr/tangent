@@ -53,6 +53,10 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, FooterAndRecentFiles) {
   [window makeKeyWindow];
   control_test::ChromeControl controls(view_, nil);
   Frames(500);
+  id plus = Find(window, @"New Space");
+  ASSERT_TRUE(plus);
+  NSRect other = [plus accessibilityFrame];
+  const NSPoint away = NSMakePoint(NSMidX(other), NSMidY(other));
   for (bool moving : {false, true}) {
     if (moving) {
       ASSERT_TRUE(content::ExecJs(page, R"(
@@ -72,7 +76,6 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, FooterAndRecentFiles) {
       NSRect rect = [button accessibilityFrame];
       ASSERT_FALSE(NSIsEmptyRect(rect));
       NSPoint over = NSMakePoint(NSMidX(rect), NSMidY(rect));
-      NSPoint away = [window convertPointToScreen:NSMakePoint(100, 450)];
       int before = moving ? content::EvalJs(page, "steps").ExtractInt() : 0;
       LOG(INFO) << "TrayTrace count=" << count << " moving=" << moving
                 << " hz=" << window.screen.maximumFramesPerSecond;
@@ -109,8 +112,11 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, FooterAndRecentFiles) {
   Frames(450);
   EXPECT_TRUE(Find(window, @"Back to tabs"));
   EXPECT_FALSE(Find(window, @"Recent downloads"));
+  controls.Move(away);
+  LOG(INFO) << "TrayTrace escape";
   controls.Key(ui::VKEY_ESCAPE);
   Frames(400);
+  LOG(INFO) << "TrayTrace end";
   EXPECT_FALSE(Find(window, @"Back to tabs"));
   EXPECT_FALSE(Find(window, @"Recent downloads"));
 }
