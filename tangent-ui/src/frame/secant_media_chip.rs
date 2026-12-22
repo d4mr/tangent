@@ -185,6 +185,24 @@ fn live_position_ms(model: &MediaChipModel) -> u64 {
     (base + delta_ms).clamp(0.0, model.duration_ms as f64) as u64
 }
 
+/// The seek row's time slots and the track between them, points.
+fn seek_track(card_width: f32) -> (f32, f32) {
+    let time_slot = if card_width >= 180.0 { 30.0 } else { 0.0 };
+    let times = if time_slot > 0.0 { time_slot * 2.0 + 12.0 } else { 0.0 };
+    (time_slot, (card_width - 20.0 - times).max(32.0))
+}
+
+/// Seconds until playback next changes what the seek row shows: its fill
+/// grown by a thirty-second of a point (less cannot be seen), or its time
+/// by a second. A long song moves the fill a point a second or so, and
+/// building that for every vsync drew nothing most times.
+fn next_seek_change(model: &MediaChipModel, live_ms: u64, track_w: f32) -> f64 {
+    let rate = model.playback_rate.max(0.01);
+    let fill = model.duration_ms as f64 / track_w as f64 / 32.0;
+    let second = 1000.0 - (live_ms % 1000) as f64;
+    fill.min(second) / rate / 1000.0
+}
+
 fn ease_out_cubic(t: f32) -> f32 {
     let inv = 1.0 - t.clamp(0.0, 1.0);
     1.0 - inv * inv * inv
@@ -301,7 +319,9 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
     let upper_full = EXPANDED_HEADER_HEIGHT + if has_seek { SEEK_ROW_HEIGHT } else { 0.0 };
     let upper_h = upper_full * eased;
     let animating_seek = eased > 0.05 && has_seek && model.playing && scrubbing.get().is_none();
-    cx.animate_while(in_grace || animating_expand || animating_seek);
+    cx.animate_while(in_grace || animating_expand);
+    let (time_slot, track_w) = seek_track(card_width);
+    cx.rebuild_at("seek", animating_seek.then(|| now + next_seek_change(model, live_position_ms(model), track_w)));
 
     let event = |control: &'static str| HostEvent::MediaControl { target: model.target.clone(), control };
 
@@ -478,10 +498,7 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
                 .get()
                 .unwrap_or_else(|| (live_ms as f32 / model.duration_ms.max(1) as f32).clamp(0.0, 1.0));
             let shown_ms = (frac as f64 * model.duration_ms as f64).round() as u64;
-            let show_times = card_width >= 180.0;
-            // Deterministic track width so pointer x maps accurately to duration.
-            let time_slot = if show_times { 30.0 } else { 0.0 };
-            let track_w = (card_width - 20.0 - if show_times { time_slot * 2.0 + 12.0 } else { 0.0 }).max(32.0);
+            let show_times = time_slot > 0.0;
             let fill_w = (track_w * frac).clamp(0.0, track_w);
             let track_bg = if model.dark { Paint::white(0.14) } else { Paint::black(0.12) };
             let fill_bg = if model.dark { Paint::white(0.82) } else { Paint::black(0.72) };
@@ -738,6 +755,43 @@ mod tests {
         ui.input(Input::PointerDown { x: header[0] + 24.0, y: header[1] + header[3] * 0.5 });
         ui.frame(220.0, 300.0, 0.016);
         assert!(events.borrow().last().unwrap().contains(r#""type":"media_tab_selected""#), "events={:?}", events.borrow());
+    }
+
+    /// An open card builds again when its seek row would look different, not
+    /// on every vsync: a four-minute song moves the fill half a point a
+    /// second. A clip of a few seconds still moves with every frame.
+    #[test]
+    fn playback_asks_for_a_frame_only_when_the_seek_row_changes() {
+        let frames = |duration_ms: u64| {
+            let (host, _events) = test_host();
+            let mut model = sample_model(duration_ms);
+            model.playback_rate = 1.0;
+            model.position_updated_at = Some(std::time::Instant::now());
+            let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
+                column().width(220.0).height(300.0).child(el().grow()).child(element(cx, &model, 220.0, &host))
+            });
+            ui.frame_at(220.0, 300.0, 0.0);
+            let card = ui.rect_of_key("media-card").expect("card");
+            ui.input(Input::PointerMove { x: card[0] + 50.0, y: card[1] + 20.0 });
+            for frame in 1..90 {
+                ui.frame_at(220.0, 300.0, frame as f64 / 120.0);
+            }
+            assert!(ui.rect_of_key("media-seek-track").is_some(), "open");
+            // The next second, drawn as the host's clock draws it.
+            let mut due = 90.0 / 120.0 + ui.wake_in().expect("playback goes on") as f64;
+            (90..210).filter(|frame| {
+                let now = *frame as f64 / 120.0;
+                let drawn = now >= due;
+                if drawn {
+                    ui.frame_at(220.0, 300.0, now);
+                    due = now + ui.wake_in().expect("playback goes on") as f64;
+                }
+                drawn
+            }).count()
+        };
+        let song = frames(240_000);
+        assert!((5..=20).contains(&song), "a song drew {song} frames in a second");
+        assert!(frames(3_000) > 110, "a clip moves with every frame");
     }
 
     /// Even after sitting idle for several seconds, hovering in animates the
