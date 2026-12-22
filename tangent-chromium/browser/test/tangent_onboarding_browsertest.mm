@@ -487,7 +487,9 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           std::string wrong = digits;
           wrong[0] = wrong[0] == '0' ? '1' : '0';
           ASSERT_NO_FATAL_FAILURE(fill(@"first", base::SysUTF8ToNSString(wrong)));
-          form.Key(ui::VKEY_RETURN);
+          ASSERT_NO_FATAL_FAILURE(form.Click({
+              .label = @"Continue", .shot = @"verify",
+              .cursor = NSCursor.pointingHandCursor}));
           ASSERT_NO_FATAL_FAILURE(refused(@"Continue", incorrect, @"wrong-code"));
           mark("expire");
           ASSERT_TRUE(base::test::RunUntil([&] {
@@ -524,6 +526,16 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           EXPECT_FALSE([account_owner valueForKey:@"record"][@"session"]);
           ASSERT_NO_FATAL_FAILURE(fill(@"first", @"12"));
           if (scenario == "close") {
+            for (NSString* label in @[@"Show sign-in code", @"Hide sign-in code"]) {
+              ASSERT_NO_FATAL_FAILURE(form.Click({
+                  .label = label, .shot = nil, .cursor = NSCursor.pointingHandCursor}));
+              NSTextField* field = [sheet valueForKey:@"first"];
+              EXPECT_EQ([field isKindOfClass:NSSecureTextField.class],
+                        [label hasPrefix:@"Hide"]);
+              EXPECT_TRUE([field.stringValue isEqual:@"12"]);
+              EXPECT_TRUE(field.currentEditor);
+              EXPECT_TRUE(Find(sheet, @"Browse for code"));
+            }
             // Dismissal, unlike browsing, ends the local draft.
             if (light) {
               form.Key(ui::VKEY_ESCAPE);
