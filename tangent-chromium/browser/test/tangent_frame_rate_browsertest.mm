@@ -21,13 +21,16 @@
 #include <cmath>
 #include <map>
 
+#include "base/command_line.h"
 #include "base/environment.h"
+#include "base/feature_list.h"
 #include "base/json/json_reader.h"
 #include "base/strings/string_split.h"
 #include "base/task/current_thread.h"
 #include "base/task/task_observer.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/timer/timer.h"
+#include "components/variations/variations_switches.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_favicon_controller.h"
@@ -35,6 +38,7 @@
 #import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
+#include "ui/display/display_features.h"
 
 namespace tangent::presentation_test {
 namespace {
@@ -132,8 +136,19 @@ double Swing(double t) {
 
 class TangentFrameRateTest : public TangentWorkspacePresentationTest {
  protected:
+  // The app is built without Chromium's testing config, a test build is not.
+  // One of its experiments drives the frame clock with a CADisplayLink. Beside
+  // a 60 Hz main display that one ticked at 60 on a 120 Hz display too.
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    TangentWorkspacePresentationTest::SetUpCommandLine(command_line);
+    command_line->AppendSwitch(
+        variations::switches::kDisableFieldTrialTestingConfig);
+  }
+
   void SetUpOnMainThread() override {
     TangentWorkspacePresentationTest::SetUpOnMainThread();
+    ASSERT_FALSE(
+        base::FeatureList::IsEnabled(display::features::kCADisplayLinkInGpu));
     embedded_test_server()->RegisterRequestHandler(
         base::BindRepeating(&TangentFrameRateTest::Serve));
     ASSERT_TRUE(embedded_test_server()->Start());
