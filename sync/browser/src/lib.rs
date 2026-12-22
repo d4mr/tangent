@@ -288,6 +288,7 @@ impl Browser {
                         "item",
                         "device",
                         "tabs",
+                        "archived",
                         "visit",
                         "visits-deleted",
                         "password",

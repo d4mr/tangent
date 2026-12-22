@@ -40,7 +40,7 @@ impl Key {
 /// How long the server keeps a record of this kind, in days. 0 is for ever.
 pub fn days(kind: &str) -> u16 {
     match kind {
-        "visit" | "visits-deleted" | "tabs" => 90,
+        "visit" | "visits-deleted" | "tabs" | "archived" => 90,
         "cookie" | "sign-in" | "sign-in-joined" | "sign-in-ended" | "form" => 400,
         _ => 0,
     }
@@ -68,7 +68,7 @@ pub(crate) fn id_text(id: Bytes<16>) -> String {
 
 /// Whether the value is one thing, so that an edit replaces all of it, even if it's a list or has fields itself (8.4).
 pub fn whole(kind: &str) -> bool {
-    matches!(kind, "setting" | "site-setting" | "tabs" | "word" | "extension-sites")
+    matches!(kind, "setting" | "site-setting" | "tabs" | "archived" | "word" | "extension-sites")
 }
 
 /// Whether a browser comes with this search engine. Chromium's are called the same everywhere, so nobody chose to add one.

@@ -12,6 +12,7 @@ use tangent_sync::live::{Event, Listener, Port, When};
 use tangent_sync::{Cookie, Engine, Error, Jar};
 
 use crate::Bridge;
+use crate::archived::{self, Archive};
 
 #[repr(C)]
 pub struct Sink {
@@ -27,7 +28,7 @@ impl Drop for Sink {
 }
 
 impl Sink {
-    fn reply(&self, value: Value) {
+    pub(crate) fn reply(&self, value: Value) {
         let data = value.to_string();
         (self.send)(self.context, data.as_ptr(), data.len());
     }
@@ -229,9 +230,14 @@ pub struct Api {
     active: extern "C" fn(&Channel) -> bool,
     release: unsafe extern "C" fn(*mut Channel),
     tabs: unsafe extern "C" fn(&Port, *const u8, usize, Sink) -> bool,
+    open_archive: unsafe extern "C" fn(&Port, *const u8, usize, Sink) -> *mut Archive,
+    submit_archive: unsafe extern "C" fn(&Archive, *const u8, usize) -> bool,
+    release_archive: unsafe extern "C" fn(*mut Archive),
 }
 
-pub static API: Api = Api { open, submit, active, release, tabs };
+pub static API: Api = Api {
+    open, submit, active, release, tabs, open_archive: archived::open, submit_archive: archived::submit, release_archive: archived::release,
+};
 
 #[cfg(test)]
 #[path = "../../client/tests/common/memory.rs"]

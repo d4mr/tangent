@@ -1631,6 +1631,11 @@ impl Bridge {
         Ok(find.query_row([part, local], |r| r.get(0)).optional()?)
     }
 
+    /// What the browser calls this profile or space of the account. `None`: the browser doesn't have it.
+    pub fn local(&self, engine: &Engine, part: &str, shared: &str) -> Result<Option<String>, Error> {
+        Ok(self.by_name(engine, "", part, shared)?.filter(|k| k.digest.as_deref() != Some(GONE)).map(|k| k.called).filter(|c| !c.is_empty()))
+    }
+
     /// Whether this has to wait: the account has no name yet for its profile or for that of a space, or nobody knows yet which profiles are here.
     pub fn waits(&self, engine: &Engine, profile: &str, t: Type) -> Result<bool, Error> {
         if t != Type::Spaces {

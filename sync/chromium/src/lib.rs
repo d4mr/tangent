@@ -1,5 +1,6 @@
 //! Connects a Chromium browser to the Tangent Sync Protocol.
 
+pub mod archived;
 pub mod bridge;
 pub mod connection;
 mod items;

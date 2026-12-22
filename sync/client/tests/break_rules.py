@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Break one rule at a time in private copies. A test failure must expose each break.
 
-    tests/break_rules.py [cookies|random|orders|history|decisions|live|browsers]
+    tests/break_rules.py [archived|cookies|random|orders|history|decisions|live|browsers]
     tests/break_rules.py "wins a tie"    only rules with that in their name
     tests/break_rules.py --since HEAD~1 --jobs 8
 
@@ -296,7 +296,31 @@ RECORDED = [
     ("a visit here is from the device that Chromium calls it", BRIDGE, "self.before(), cache_guid(engine)];", "self.before()];"),
 ]
 
-GROUPS = {"cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE, "recorded": RECORDED}
+ARCHIVE = "chromium/src/archived.rs"
+ARCHIVED = [
+    ("a deletion has the time it was made", ARCHIVE, "writes.push((id, None, r.time, 0));", "writes.push((id, None, r.time, now));"),
+    ("a tab brought back elsewhere stays archived here", ARCHIVE, "Some(r) if r.deleted && !again => changes.remove.push(gone),", "Some(r) if r.deleted && !again => {}"),
+    ("an old list brings a deleted tab back", ARCHIVE, "page.archived > r.time + AGAIN && page.archived <= server", "r.deleted"),
+    ("the same tab archived again stays deleted", ARCHIVE, "page.archived > r.time + AGAIN && page.archived <= server", "false"),
+    ("a clock that is ahead sends everything twice", ARCHIVE, "page.archived > r.time + AGAIN && page.archived <= server", "page.archived > r.time"),
+    ("a tab that never arrived counts as removed", ARCHIVE, "is_cleared(r) || !fresh.contains(id)", "true"),
+    ("a removed tab arrives again", ARCHIVE, "is_cleared(r) || !fresh.contains(id)", "is_cleared(r)"),
+    ("what arrived is never confirmed", ARCHIVE, "engine.applied(&arrived)?;", "drop(arrived);"),
+    ("a cleared page arrives", ARCHIVE, "is_cleared(r) || !fresh.contains(id)", "!fresh.contains(id)"),
+    ("a cleared page is sent", ARCHIVE, "Some(own) if is_cleared(&own) => changes.remove.push(gone),", ""),
+    ("a cleared page stays here", ARCHIVE, "Some(r) if !r.deleted && is_cleared(r) => {", "Some(r) if false && is_cleared(r) => {"),
+    ("a tab of an unknown space loses its space", ARCHIVE, "bridge.local(engine, \"space\", shared)", "Ok(Some(bridge.local(engine, \"space\", shared)?.unwrap_or_default()))"),
+    ("a tab of a deleted space never arrives", ARCHIVE, "is_some_and(|c| c.deleted) {", "is_some_and(|_| false) {"),
+    ("a pop-up's address leaves the device", ARCHIVE, 'page["popup"] != true && shareable(url)', "shareable(url)"),
+    ("an address with a password leaves the device", ARCHIVE, 'page["popup"] != true && shareable(url)', 'page["popup"] != true'),
+    ("a Split View arrives as single tabs", ARCHIVE, 'value["with"] = json!(group);', "let _ = group;"),
+    ("the pages of a Split View change places", ARCHIVE, 'value["place"] = json!(place);', 'value["place"] = json!(9 - place);'),
+    ("the list is compared before the account was read", ARCHIVE, "if engine.must_read_everything(now)? {\n        changes", "if false {\n        changes"),
+]
+
+GROUPS = {"archived": ARCHIVED, "cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE, "recorded": RECORDED}
+
+CHROMIUM = ("recorded", "archived")  # Tests of sync/chromium instead of sync/client.
 
 ROOT = Path(__file__).resolve().parents[3]
 PARTS = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src", "tests", "examples"]
@@ -309,11 +333,12 @@ HISTORIES = {
     "decisions": ["decisions_hold"],
     "live": ["devices_left_alone_agree"],
     "browsers": ["browsers_agree"],
+    "archived": ["random_archives"],
 }
 
 
 def source(group, file):
-    return "sync/" + (file if group == "recorded" else "client/src/" + file)
+    return "sync/" + (file if group in CHROMIUM else "client/src/" + file)
 
 
 def binaries(group):
@@ -322,6 +347,8 @@ def binaries(group):
 
 
 def tests_changed(group, paths):
+    if group == "archived":
+        return bool(paths & {"sync/chromium/tests/archived.rs", "sync/client/tests/common/memory.rs"})
     if group == "recorded":
         return any(p.startswith(("sync/chromium/tests/browsers/", "sync/chromium/tests/browsers.rs",
                                  "sync/client/tests/common/memory.rs")) for p in paths)
@@ -415,7 +442,7 @@ def compile_tests(group, cwd, env):
 def check(group, cwd, env, budget, control):
     with budget.reserve(1) as jobs:
         targets = compile_tests(group, cwd, {**env, "JOBS": str(jobs)})
-    runs = {"recorded": 300, "live": 3}.get(group, 3000)
+    runs = {"recorded": 300, "archived": 300, "live": 3}.get(group, 3000)
 
     def run(name, flags, count, parallel=False, harness=1):
         slots = harness
@@ -483,7 +510,7 @@ def verdict(root, budget, group, rule):
         local.folder = root / threading.current_thread().name
         shutil.copytree(root / "clean", local.folder)
     folder = local.folder
-    cwd = folder / "sync" / ("chromium" if group == "recorded" else "client")
+    cwd = folder / "sync" / ("chromium" if group in CHROMIUM else "client")
     env = {**os.environ, "CARGO_TARGET_DIR": str(folder / "target"), "CARGO_BUILD_JOBS": "1",
            "CARGO_INCREMENTAL": "1", "SERVER": str(ROOT / "sync/server")}
     for key in ("SEED", "SYNC_SERVER", "FOR", "MIN_RUNS"):
