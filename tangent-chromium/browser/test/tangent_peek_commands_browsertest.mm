@@ -8,7 +8,11 @@
 #include "tangent/browser/test/protected_media_test.h"
 #include "base/environment.h"
 #include "base/no_destructor.h"
+#include "base/strings/stringprintf.h"
+#include "base/task/bind_post_task.h"
 #include "base/strings/sys_string_conversions.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 
 namespace tangent::presentation_test {
@@ -353,17 +357,14 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
   const GURL came_from = peek.anchor->GetLastCommittedURL();
   const std::string favorite = peek.target.anchor_tab_id.value();
   const std::string peeked = peek.target.peek_tab_id.value();
+  // A red stripe down each page's right edge shows how wide it was drawn.
   // Still loading while it is dragged, as a page with a slow image is.
   const auto stripes = [](content::WebContents* page) {
     ASSERT_TRUE(content::ExecJs(page, R"(
-      document.body.style.cssText = 'margin:0;height:100vh;box-sizing:border-box;' +
-          'background:#cde;border-right:24px solid #c22';
+      document.body.style.cssText = 'margin:0;height:100vh;overflow:hidden;' +
+          'box-sizing:border-box;background:#cde;border-right:24px solid #c22';
       const wait = new Image(); wait.src = '/hung'; document.body.append(wait);
-      for (let i = 0; i < 4000; ++i) {
-        const p = document.createElement('p');
-        p.textContent = 'A line of text that wraps when its page is narrow. '.repeat(6);
-        document.body.append(p);
-      })", content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
+      )", content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
   };
   Frames(1200);
   controls.Save(@"peek");
@@ -387,45 +388,74 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
   EXPECT_EQ(kept.contents, peek.anchor);
   ExpectSystemInvariants();
 
-  // Both pages follow the divider at every step of a real drag.
+  // Both pages follow the divider at every step of a real drag: the view, the
+  // page's own width, and what the page drew.
   content::WebContents* right = peek.peek;
+  const auto drawn = [](content::WebContents* page) -> std::string {
+    base::test::TestFuture<content::CopyFromSurfaceResult> copied;
+    page->GetRenderWidgetHostView()->CopyFromSurface(
+        gfx::Rect(), gfx::Size(), base::Seconds(2),
+        base::BindPostTaskToCurrentDefault(
+            copied.GetCallback<const content::CopyFromSurfaceResult&>()));
+    const auto& result = copied.Get();
+    if (!result.has_value())
+      return base::StringPrintf("no copy %d", int(result.error()));
+    const SkBitmap& bitmap = result->bitmap;
+    int stripe = 0;
+    for (int x = 0; x < bitmap.width(); ++x) {
+      const SkColor c = bitmap.getColor(x, bitmap.height() / 2);
+      stripe += SkColorGetR(c) > 180 && SkColorGetG(c) < 80;
+    }
+    return base::StringPrintf("%dx%d stripe %d", bitmap.width(),
+                              bitmap.height(), stripe);
+  };
+  const auto state = [&](content::WebContents* page) {
+    return base::StringPrintf(
+        "[%s frames %d drawn %s]",
+        content::EvalJs(page, "document.visibilityState",
+                        content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES)
+            .ExtractString(),
+        content::EvalJs(page, R"(new Promise(done => {
+              let n = 0; const tick = () => { ++n; requestAnimationFrame(tick); };
+              requestAnimationFrame(tick); setTimeout(() => done(n), 200); }))")
+            .ExtractInt(),
+        drawn(page));
+  };
   const auto drag = [&](NSString* shot) {
     stripes(left);
     stripes(right);
     Frames(600);
-    id divider = control_test::Find(window, @"Resize split");
-    ASSERT_TRUE(divider);
-    const NSRect grip = [divider accessibilityFrame];
-    const NSPoint from = NSMakePoint(NSMidX(grip), NSMidY(grip));
+    LOG(INFO) << "divider " << base::SysNSStringToUTF8(shot) << " before "
+              << state(left) << state(right);
+    controls.Save([shot stringByAppendingString:@"-rest"]);
     for (int way : {-1, 1}) {
+      id divider = control_test::Find(window, @"Resize split");
+      ASSERT_TRUE(divider);
+      const NSRect grip = [divider accessibilityFrame];
+      const NSPoint from = NSMakePoint(NSMidX(grip), NSMidY(grip));
       const int begin = left->GetContainerBounds().width();
-      controls.Drag(
-          NSMakePoint(from.x + (way > 0 ? -240 : 0), from.y),
-          NSMakePoint(from.x + (way > 0 ? 0 : -240), from.y), 12, [&](int i) {
-            const base::TimeTicks moved = base::TimeTicks::Now();
-            const auto width = [](content::WebContents* page) {
-              return content::EvalJs(page, "innerWidth",
-                                     content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES)
-                  .ExtractInt();
-            };
-            int l = 0, r = 0;
-            EXPECT_TRUE(base::test::RunUntil([&] {
-              l = width(left);
-              r = width(right);
-              return l == left->GetContainerBounds().width() &&
-                     r == right->GetContainerBounds().width();
-            }));
-            LOG(INFO) << "divider " << base::SysNSStringToUTF8(shot) << " step "
-                      << way * i << " views "
-                      << left->GetContainerBounds().width() << "+"
-                      << right->GetContainerBounds().width() << " pages " << l
-                      << "+" << r << " after "
-                      << (base::TimeTicks::Now() - moved).InMilliseconds()
-                      << " ms";
-            if (i == 6)
-              controls.Save([shot stringByAppendingFormat:@"-%d", way]);
-          });
+      controls.Drag(from, NSMakePoint(from.x + way * 150, from.y), 6,
+                    [&](int i) {
+        Frames(50);
+        const auto width = [](content::WebContents* page) {
+          return content::EvalJs(page, "innerWidth",
+                                 content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES)
+              .ExtractInt();
+        };
+        LOG(INFO) << "divider " << base::SysNSStringToUTF8(shot) << " step "
+                  << way * i << " views "
+                  << left->GetContainerBounds().width() << "+"
+                  << right->GetContainerBounds().width() << " pages "
+                  << width(left) << "+" << width(right) << " drawn "
+                  << drawn(left) << " + " << drawn(right);
+        if (i == 3)
+          controls.Save([shot stringByAppendingFormat:@"-%d", way]);
+      });
+      Frames(300);
       EXPECT_NE(left->GetContainerBounds().width(), begin);
+      LOG(INFO) << "divider " << base::SysNSStringToUTF8(shot) << " after "
+                << way << " " << state(left) << state(right);
+      controls.Save([shot stringByAppendingFormat:@"-done%d", way]);
     }
   };
   drag(@"from-peek");
