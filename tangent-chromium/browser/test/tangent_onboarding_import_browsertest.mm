@@ -1203,6 +1203,11 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, OneWindowAtATime) {
     keychain_->Answer(end == End::kFailed ? errSecUserCanceled : noErr);
     keychain_->Hold();
     replies_.clear();
+    auto made = [&](int line) {
+      LOG(INFO) << line << " made " << NewProfiles().size() << " asked "
+                << keychain_->asked().size();
+    };
+    made(1);
     Tell(commit.Clone());
     EXPECT_TRUE(*to(other, "elsewhere").FindBool("active"));
     ASSERT_TRUE(base::test::RunUntil(
@@ -1210,6 +1215,7 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, OneWindowAtATime) {
     // Refused, and says why.
     TellWindow(other, commit.Clone());
     EXPECT_TRUE(*to(other, "elsewhere").FindBool("active"));
+    made(2);
     // As is a window that only opens now.
     other->OnGpuiEvent(kClose);
     other->OnGpuiEvent(kOpen);
@@ -1220,8 +1226,10 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, OneWindowAtATime) {
                DictValue().Set("action", "preview").Set("source", source));
     to(other, "preview");
     EXPECT_EQ(keychain_->asked().size(), asked + 1);
+    made(3);
     if (end == End::kClosed) {
       view_->OnGpuiEvent(kClose);
+      made(4);
     } else {
       keychain_->Release();
       to(view_, "finished");
@@ -1241,6 +1249,7 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, OneWindowAtATime) {
       TellWindow(view_,
                  DictValue().Set("action", "preview").Set("source", source));
       to(view_, "preview");
+      made(5);
     }
     if (end != End::kFinished) {
       EXPECT_EQ(profile, "");
@@ -1442,8 +1451,10 @@ class TangentImportControlsTest : public TangentImportFlowTest,
   bool Shows(NSString* label) {
     const bool shown =
         base::test::RunUntil([&] { return Find(panel_, label) != nil; });
-    if (!shown)
+    if (!shown) {
+      Driver().Save(@"failed");
       ADD_FAILURE() << "missing " << base::SysNSStringToUTF8(label);
+    }
     return shown;
   }
   // Turns the wheel until a row of the list is clear of the heading and of
@@ -1750,6 +1761,8 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
     AddTab(host_, true, GURL("about:blank#two"));
     const auto settings =
         AddTab(host_, true, GURL("about:blank#tangent-settings"));
+    if (GetParam().light)
+      service_->SetSpaceTheme(space.AsLowercaseString(), {}, 0, 1, 0);
     SelectSpace(space.AsLowercaseString());
     SelectTab(settings);
     settings_ = view_->EffectiveActiveWebContents();
@@ -1768,9 +1781,14 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
     ASSERT_NO_FATAL_FAILURE(ScrollToRow(view_, Window()));
     Frames(400);
     if (GetParam().keyboard) {
-      ASSERT_TRUE(InWindow().TabTo(kRow, nil));
+      // The tab list and the sections come first, so it can take two rounds.
+      ASSERT_TRUE(InWindow().TabTo(kRow, nil) || InWindow().TabTo(kRow, nil));
       InWindow().Key(ui::VKEY_RETURN);
     } else {
+      // It can still be where it pressed the row the last time.
+      InWindow().Move(NSMakePoint(NSMidX(Window().frame),
+                                  NSMinY(Window().frame) + 4),
+                      450);
       control_test::Target target{kRow, nil};
       target.hover_ms = 500;
       InWindow().Click(target);
@@ -1843,7 +1861,7 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, IntoATangentInUse) {
   ASSERT_NO_FATAL_FAILURE(Press(@"Import Helium"));
   EXPECT_TRUE(keychain_->asked().empty());
   ASSERT_NO_FATAL_FAILURE(Press(@"Continue"));
-  ASSERT_TRUE(Shows(@"Import another"));
+  ASSERT_TRUE(Shows(@"Done"));
   ASSERT_NO_FATAL_FAILURE(Shot(@"result-from-settings"));
   EXPECT_TRUE(Reads(
       panel_, @"1 site you already use in Tangent kept its sign-in there."));
@@ -1967,7 +1985,7 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, WhileAnotherImports) {
   }));
   ASSERT_NO_FATAL_FAILURE(Press(@"Import Helium"));
   ASSERT_NO_FATAL_FAILURE(Press(@"Continue"));
-  ASSERT_TRUE(Shows(@"Import another"));
+  ASSERT_TRUE(Shows(@"Done"));
   EXPECT_NE(Saved(browser()->GetProfile()).find(mine_.substr(0, 20)),
             std::string::npos);
   EXPECT_TRUE(NewProfiles().empty());
