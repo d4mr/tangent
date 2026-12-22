@@ -12,6 +12,7 @@
 #include "base/synchronization/lock.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/test/test_navigation_observer.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "tangent/browser/sync/tab_reporter.h"
 #include "tangent/browser/test/chrome_control_test.h"
@@ -201,14 +202,26 @@ class TangentPagePopupTest : public TangentWorkspacePresentationTest {
                  .ExtractBool();
     }));
     Frames(300);
+    // A page hears no pointer before its first frame is on screen.
+    base::test::TestFuture<bool> painted;
+    page->GetPrimaryMainFrame()->InsertVisualStateCallback(
+        painted.GetCallback());
+    ASSERT_TRUE(painted.Get());
     const gfx::Point at = gfx::ToRoundedPoint(
         content::GetCenterCoordinatesOfElementWithId(page, "go"));
     NSView* pane = page->GetContentNativeView().GetNativeNSView();
     NSWindow* window = pane.window;
     ASSERT_TRUE(window);
     const NSRect frame = [pane convertRect:pane.bounds toView:nil];
-    PressAt(window, NSMakePoint(NSMinX(frame) + at.x(),
-                                NSMaxY(frame) - at.y()));
+    const NSPoint point =
+        NSMakePoint(NSMinX(frame) + at.x(), NSMaxY(frame) - at.y());
+    NSView* hit = [window.contentView
+        hitTest:[window.contentView.superview convertPoint:point fromView:nil]];
+    ASSERT_TRUE([hit isDescendantOf:pane])
+        << base::SysNSStringToUTF8([hit description]) << " covers the button at "
+        << base::SysNSStringToUTF8(NSStringFromPoint(point)) << " of "
+        << base::SysNSStringToUTF8(NSStringFromRect(frame));
+    PressAt(window, point);
   }
 
   static void PressAt(NSWindow* window, NSPoint point) {
@@ -650,6 +663,9 @@ IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, StaysPrivate) {
   [window setFrame:NSMakeRect(NSMinX(window.frame), NSMinY(window.frame), 1280,
                               860)
            display:YES];
+  window_.level = NSNormalWindowLevel;
+  window.level = NSFloatingWindowLevel;
+  [window orderFront:nil];
   [window makeKeyWindow];
   Frames(500);
   WindowCounter windows;
@@ -755,6 +771,8 @@ IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, CannotMoveOrResizeTheWindow) {
   ASSERT_NO_FATAL_FAILURE(Open(2));
   content::WebContents* shop = Page(host_, shops_[0]);
   const NSRect frame = window_.frame;
+  // On the opener's own site, so the opener may ask for a move as well.
+  Aim(shop, "own", kFeatures, "/shop?own");
   content::WebContents* popup = PressForPopup(shop, host_);
   ASSERT_TRUE(popup);
   WaitForPanes({shop, popup});
@@ -792,6 +810,12 @@ IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, ItsDownloadOutlivesIt) {
     return items.size() == 1 &&
            items[0]->GetState() == download::DownloadItem::COMPLETE;
   };
+  // Chromium holds back files of an insecure site; this Mac counts as secure.
+  content::TestNavigationObserver local(popup);
+  content::ExecuteScriptAsync(
+      popup, content::JsReplace("location=$1", embedded_test_server()->GetURL(
+                                                   "127.0.0.1", "/allow")));
+  local.Wait();
   ASSERT_TRUE(content::ExecJs(
       popup, "location='/file';setTimeout(()=>close(),1000)"));
   WaitForPanes({shop});

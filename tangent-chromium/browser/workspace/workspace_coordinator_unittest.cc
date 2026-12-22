@@ -305,6 +305,12 @@ public:
       const ProfileKey &profile_key, const TabId &displayed_tab,
       const TabId &other_tab, std::optional<SplitSide> other_side,
       const std::vector<TabId> &excluded_tabs) override {
+    // The backend asks what this window shows. Another window of the same
+    // space may have made its own tab the active one.
+    if (const auto &shown = displayed[viewport_id];
+        shown && shown->tab_id == displayed_tab) {
+      host_active[host] = displayed_tab;
+    }
     PresentationReplaceResult result =
         CreateSplit(viewport_id, host, profile_key, displayed_tab, other_tab,
                     other_side, excluded_tabs);
