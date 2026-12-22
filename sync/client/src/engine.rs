@@ -23,6 +23,8 @@ const MONTH: i64 = 30 * DAY;
 const UPLOAD: usize = 700 * 1024;
 /// What a newer app has written since then stays as it is, until this app can read it.
 const TO_SEND: &str = "waiting AND id NOT IN (SELECT id FROM newer)";
+/// How long history, forms and repeated changes of a cookie may wait for others, in milliseconds.
+const PATIENCE: i64 = 300_000;
 
 #[derive(Debug, PartialEq)]
 pub enum Progress {
@@ -77,6 +79,17 @@ pub struct Engine {
     /// The deletions that the person agreed to.
     confirmed: HashSet<(Bytes<16>, i64)>,
     local: Local,
+    pub(crate) patience: i64,
+    /// What is changed meanwhile may wait that long, except deletions.
+    pub(crate) unhurried: bool,
+}
+
+/// One item on its way to the server.
+struct Sending {
+    time: i64,
+    /// For a cookie: whether this removes it.
+    removes_cookie: Option<bool>,
+    record: Record,
 }
 
 struct Own {
@@ -121,6 +134,10 @@ impl Engine {
                WHEN EXISTS (SELECT 1 FROM before_join WHERE id = new.id) AND (SELECT time FROM items WHERE id = new.id) = 0
                BEGIN DELETE FROM before_join WHERE id = new.id; END;
              CREATE TABLE IF NOT EXISTS newer(id BLOB PRIMARY KEY) WITHOUT ROWID;
+             -- Waiting items that needn't be sent before `due`, by the server's clock. Every other waiting item is urgent.
+             CREATE TABLE IF NOT EXISTS held(id BLOB PRIMARY KEY, due INTEGER NOT NULL) WITHOUT ROWID;
+             -- Cookies that this device sent just now, and whether that removed them.
+             CREATE TABLE IF NOT EXISTS cookies_sent(id BLOB PRIMARY KEY, at INTEGER NOT NULL, removed INTEGER NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS lost(id BLOB PRIMARY KEY, sealed BLOB NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
              -- What [`crate::Jar`] remembers about each site.
              CREATE TABLE IF NOT EXISTS sites(profile TEXT, site TEXT, sign_in TEXT, moved INTEGER NOT NULL, switching INTEGER NOT NULL, was TEXT,
@@ -136,7 +153,7 @@ impl Engine {
              CREATE TEMP TRIGGER IF NOT EXISTS tree_removed AFTER DELETE ON items WHEN old.kind IN ('item','space','profile')
                BEGIN INSERT OR REPLACE INTO tree_changes SELECT profile, '' FROM tree_readers; END;",
         )?;
-        let mut engine = Engine { db, session, choice, format: FORMAT, confirmed: HashSet::new(), local: Local::new() };
+        let mut engine = Engine { db, session, choice, format: FORMAT, confirmed: HashSet::new(), local: Local::new(), patience: PATIENCE, unhurried: false };
         let account: Option<Vec<u8>> = engine.state("account")?;
         match account {
             Some(a) if a != engine.session.account.0 => return Err(OTHER_ACCOUNT),
@@ -305,6 +322,7 @@ impl Engine {
         let home = if new.deleted { self.home(&around)? } else { None };
         let in_itself = around.len() > 1 && around.last().is_some_and(|last| last.key == new.key);
         let id = new.key.id(&self.session.master);
+        let due = self.may_wait(&id, &new, now)?;
         let tx = self.db.savepoint()?;
         // What the browser hasn't applied yet is still in the new version, next to this edit. If others had deleted this folder, what they had in it is in
         // it again. And if they had put folders into each other, they aren't any more.
@@ -314,7 +332,30 @@ impl Engine {
             return Err(Error::TooLarge);
         }
         tx.execute("UPDATE items SET home = ? WHERE id = ?", params![home, id.0])?;
+        hold(&tx, &id, due)?;
         Ok(tx.commit()?)
+    }
+
+    /// Until when this edit, which isn't stored yet, may wait for others, by the server's clock. `None`: it must go at once.
+    ///
+    /// Some sites change the same few cookies with every answer. So a cookie goes at once if this device hasn't sent it for a while, and then again
+    /// when that time is over, with the value it has by then. Removing one never waits, unless the others already have it as removed.
+    fn may_wait(&self, id: &Bytes<16>, new: &Contents, now: i64) -> Result<Option<i64>, Error> {
+        let row = |r: &rusqlite::Row| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<i64>>(1)?));
+        let unsent = "SELECT waiting, due FROM items LEFT JOIN held USING(id) WHERE id = ?";
+        let earlier = match self.db.prepare_cached(unsent)?.query_row([id.0], row).optional()? {
+            Some((true, None)) => return Ok(None), // an urgent edit of it hasn't been sent yet
+            Some((true, due)) => due,
+            _ => None,
+        };
+        let due = if new.key.kind == "cookie" {
+            let row = |r: &rusqlite::Row| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?));
+            let sent = self.db.prepare_cached("SELECT at, removed FROM cookies_sent WHERE id = ?")?.query_row([id.0], row).optional()?;
+            sent.filter(|(at, removed)| now.abs_diff(*at) < self.patience as u64 && (*removed || !cookies::removes(new))).map(|(at, _)| at + self.patience)
+        } else {
+            (self.unhurried && !new.deleted).then_some(now + self.patience)
+        };
+        Ok(due.map(|due| earlier.map_or(due, |earlier| earlier.min(due))))
     }
 
     fn can_write(&self, key: &Key) -> Result<bool, Error> {
@@ -379,7 +420,8 @@ impl Engine {
         now: i64,
         also: impl FnOnce(&Transaction) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        let mut now = self.corrected(now)?;
+        let start = self.corrected(now)?;
+        let mut now = start;
         let mut new = Vec::new();
         for (key, value) in edits {
             if !self.can_write(&key)? {
@@ -387,11 +429,13 @@ impl Engine {
             }
             let version = self.version(key, now, |_| Change::Value(value))?;
             now = now.max(version.time) + 1;
-            new.push(version);
+            let id = version.key.id(&self.session.master);
+            new.push((self.may_wait(&id, &version, start)?, id, version));
         }
         let tx = self.db.transaction()?;
-        for version in &new {
+        for (due, id, version) in &new {
             put(&tx, &self.session, version, true, false)?;
+            hold(&tx, id, *due)?;
         }
         also(&tx)?;
         Ok(tx.commit()?)
@@ -677,6 +721,32 @@ impl Engine {
         Ok(self.db.query_row("SELECT count(*), max(time) FROM items WHERE waiting", [], |r| Ok((new + r.get::<_, i64>(0)?, r.get(1)?)))?)
     }
 
+    /// When something must be sent, by the server's clock. Zero is at once, and `None` never.
+    pub(crate) fn next_due(&self) -> Result<Option<i64>, Error> {
+        let new = "EXISTS(SELECT 1 FROM items INDEXED BY is_new WHERE time <= 0)";
+        let urgent = format!("SELECT {new} OR EXISTS(SELECT 1 FROM items WHERE {TO_SEND} AND id NOT IN (SELECT id FROM held))");
+        Ok(if self.db.prepare_cached(&urgent)?.query_row([], |r| r.get(0))? { Some(0) } else { self.held_until()? })
+    }
+
+    /// The same for what isn't urgent.
+    pub(crate) fn held_until(&self) -> Result<Option<i64>, Error> {
+        let due = format!("SELECT min(due) FROM held WHERE id IN (SELECT id FROM items WHERE {TO_SEND})");
+        Ok(self.db.prepare_cached(&due)?.query_row([], |r| r.get(0))?)
+    }
+
+    /// How long that is from now, in milliseconds. A clock that was corrected must not hold anything back.
+    pub(crate) fn until(&self, due: i64, now: i64) -> Result<i64, Error> {
+        let wait = due - self.corrected(now)?;
+        Ok(if (0..=2 * self.patience).contains(&wait) { wait } else { 0 })
+    }
+
+    pub(crate) fn is_due(&self, now: i64) -> Result<bool, Error> {
+        Ok(match self.next_due()? {
+            Some(due) => self.until(due, now)? == 0,
+            None => false,
+        })
+    }
+
     /// Are there records that only a newer app can read?
     pub fn needs_update(&self) -> Result<bool, Error> {
         Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM newer)", [], |r| r.get(0))?)
@@ -714,20 +784,28 @@ impl Engine {
         }
     }
 
-    /// One round of the loop in 5.4.
+    /// One round of the loop in 5.4. It sends everything that's waiting.
     pub fn step(&mut self, net: &dyn Transport, now: &dyn Fn() -> i64) -> Result<Progress, Error> {
+        Ok(self.round(net, now, false, true)?.0)
+    }
+
+    /// The same for a device that decides itself when to send. `complete`: every upload so far has come over the socket, so it needn't look first. If
+    /// that's wrong, the server says so and stores nothing. Without `all`, nothing is sent before something is due, and then all of it.
+    ///
+    /// Also returns whether the device now has every upload.
+    pub(crate) fn round(&mut self, net: &dyn Transport, now: &dyn Fn() -> i64, complete: bool, all: bool) -> Result<(Progress, bool), Error> {
         self.tidy(now())?;
         let result = if self.must_read_everything(now())? {
-            self.full_read(net, now)
+            self.full_read(net, now).map(|progress| (progress, false))
         } else {
-            match self.download_then_upload(net, now) {
-                Err(Error::Unreadable) => Ok(Progress::More), // now it must read everything
-                other => other,
+            match self.download_then_upload(net, now, complete, all) {
+                Err(Error::Unreadable) => Ok((Progress::More, false)), // now it must read everything
+                other => other.map(|progress| (progress, true)),
             }
         };
         match result {
-            Err(Error::StoreChanged) => self.read_everything().map(|_| Progress::More),
-            Err(Error::Behind) => Ok(Progress::More),
+            Err(Error::StoreChanged) => self.read_everything().map(|_| (Progress::More, false)),
+            Err(Error::Behind) => Ok((Progress::More, false)),
             other => other,
         }
     }
@@ -741,12 +819,15 @@ impl Engine {
         }
         let Ok(m) = serde_json::from_slice::<Message>(message) else { return Ok(false) };
         let (store, position) = self.position()?;
-        if self.must_read_everything(now)? || store != Some(m.store) || m.upload.n != position + 1 {
+        if self.must_read_everything(now)? || store != Some(m.store) || m.upload.n > position + 1 {
             return Ok(false);
+        }
+        if m.upload.n <= position {
+            return Ok(true); // a download was faster
         }
         let n = m.upload.n;
         self.take_uploads(&[m.upload], n, now, true)?;
-        Ok(self.waiting()? == 0 && !self.must_read_everything(now)?)
+        Ok(!self.must_read_everything(now)?)
     }
 
     /// Until the next full read is done, this device may lack something that the account has.
@@ -832,18 +913,22 @@ impl Engine {
         Ok(Progress::More)
     }
 
-    fn download_then_upload(&mut self, net: &dyn Transport, now: &dyn Fn() -> i64) -> Result<Progress, Error> {
+    fn download_then_upload(&mut self, net: &dyn Transport, now: &dyn Fn() -> i64, complete: bool, all: bool) -> Result<Progress, Error> {
         let (store, mut position) = self.position()?;
-        loop {
+        // Own data that never synced is compared with the account in a download.
+        let mut look = !complete || self.db.query_row("SELECT EXISTS(SELECT 1 FROM items INDEXED BY is_new WHERE time <= 0)", [], |r| r.get(0))?;
+        while look {
             let page = self.page(net, store, position, now)?;
             position = if page.more { page.uploads.last().map_or(position, |u| u.n) } else { page.last };
             self.take_uploads(&page.uploads, position, now(), !page.more)?;
-            if !page.more {
-                break;
-            }
+            look = page.more;
         }
         if self.must_read_everything(now())? {
             return Ok(Progress::More);
+        }
+        if !all && !self.is_due(now())? {
+            self.confirmed.clear();
+            return Ok(Progress::Idle);
         }
         if let Some(ask) = self.many_deletes()? {
             return Ok(Progress::AskAboutDeletes(ask));
@@ -853,7 +938,7 @@ impl Engine {
             self.confirmed.clear();
             return Ok(Progress::Idle);
         }
-        let records: Vec<&Record> = batch.iter().map(|(_, r)| r).collect();
+        let records: Vec<&Record> = batch.iter().map(|s| &s.record).collect();
         let body = json!({"store": store, "key": self.session.master.number, "after": position, "records": records});
         #[derive(Deserialize)]
         struct Stored {
@@ -863,14 +948,24 @@ impl Engine {
         if stored.n != position + 1 {
             return Err(Error::Broken("an upload got a wrong number"));
         }
+        let at = self.corrected(now())?;
         let tx = self.db.transaction()?;
-        for (time, record) in &batch {
+        for Sending { time, removes_cookie, record } in &batch {
             // An item that was edited while it was being sent keeps waiting.
             tx.execute("UPDATE items SET waiting = 0 WHERE id = ? AND time = ?", params![record.id.0, time])?;
+            tx.execute("DELETE FROM held WHERE id = ?", [record.id.0])?;
+            if let Some(removed) = removes_cookie {
+                tx.execute("INSERT OR REPLACE INTO cookies_sent VALUES (?, ?, ?)", params![record.id.0, at, removed])?;
+            }
         }
         set(&tx, "position", stored.n as i64)?;
         tx.commit()?;
-        Ok(Progress::More)
+        // The server stored it right after the last upload that this device has. So there's nothing to fetch either.
+        if self.db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM items WHERE {TO_SEND})"), [], |r| r.get(0))? {
+            return Ok(Progress::More);
+        }
+        self.confirmed.clear();
+        Ok(Progress::Idle)
     }
 
     /// `all`: nothing came after these when they were fetched.
@@ -902,7 +997,7 @@ impl Engine {
         Ok(tx.commit()?)
     }
 
-    fn next_batch(&self) -> Result<Vec<(i64, Record)>, Error> {
+    fn next_batch(&self) -> Result<Vec<Sending>, Error> {
         let (mut batch, mut size) = (Vec::new(), 0);
         // Deleted spaces and profiles come after what was in them, and there must always be a profile (5.3).
         for part in [
@@ -916,12 +1011,13 @@ impl Engine {
             let mut rows = rows.query([])?;
             while let Some(r) = rows.next()? {
                 let (id, kind, sealed): (_, String, Vec<u8>) = (Bytes(r.get(0)?), r.get(1)?, r.get(3)?);
-                self.unseal(&id, &kind, sealed.clone())?; // what can't be read here can't be read anywhere
+                let contents = self.unseal(&id, &kind, sealed.clone())?; // what can't be read here can't be read anywhere
                 size += sealed.len() + 100;
                 if size > UPLOAD && !batch.is_empty() {
                     return Ok(batch);
                 }
-                batch.push((r.get(2)?, Record { id, days: days(&kind), sealed: Blob(sealed) }));
+                let removes_cookie = (kind == "cookie").then(|| cookies::removes(&contents));
+                batch.push(Sending { time: r.get(2)?, removes_cookie, record: Record { id, days: days(&kind), sealed: Blob(sealed) } });
             }
         }
         Ok(batch)
@@ -980,6 +1076,8 @@ impl Engine {
             tx.execute("DELETE FROM items WHERE kind = ? AND time <= ?", params![kind, corrected - days(kind) as i64 * DAY])?;
         }
         tx.execute("DELETE FROM lost WHERE at < ?", [corrected - MONTH])?;
+        tx.execute("DELETE FROM held WHERE id NOT IN (SELECT id FROM items WHERE waiting)", [])?;
+        tx.execute("DELETE FROM cookies_sent WHERE abs(at - ?) >= ?", [corrected, self.patience])?;
         Ok(tx.commit()?)
     }
 
@@ -1170,7 +1268,8 @@ impl Engine {
 /// In the table `state`.
 const LOCAL_KEY: &str = "local key";
 
-/// What the tables look like. Give it a new number with every change to them, also to those that a host adds to this database.
+/// What the tables look like. Give it a new number with every change to them, also to those that a host adds to this database. Only a new table that
+/// other versions can ignore, and that may start empty, needs none.
 const LAYOUT: i64 = 5;
 
 /// A database of another version of the app, older or newer, becomes that of a device that has just signed in. The account has what it had, and the
@@ -1410,6 +1509,15 @@ fn deleted(old: Option<&Contents>) -> Change {
 fn own(db: &Connection, id: &Bytes<16>) -> Result<Option<Own>, Error> {
     let row = |r: &rusqlite::Row| Ok(Own { time: r.get(0)?, gone: r.get(1)?, waiting: r.get(2)?, sealed: r.get(3)? });
     Ok(db.prepare_cached("SELECT time, gone, waiting, sealed FROM items WHERE id = ?")?.query_row([id.0], row).optional()?)
+}
+
+/// Notes until when an edit that was just stored may wait. See [`Engine::may_wait`].
+fn hold(tx: &Connection, id: &Bytes<16>, due: Option<i64>) -> Result<(), Error> {
+    match due {
+        Some(due) => tx.prepare_cached("INSERT OR REPLACE INTO held VALUES (?, ?)")?.execute(params![id.0, due])?,
+        None => tx.prepare_cached("DELETE FROM held WHERE id = ?")?.execute([id.0])?,
+    };
+    Ok(())
 }
 
 /// What a record can't hold becomes a lost edit, so that it holds nothing else up. Returns whether it could.

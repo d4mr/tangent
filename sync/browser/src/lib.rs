@@ -51,6 +51,15 @@ impl Browser {
         })
     }
 
+    /// Tests with a lab server can't wait 5 minutes for what isn't urgent.
+    fn pace(&self) -> Pace {
+        let soon = std::env::var("TANGENT_SYNC_SOON_MS").ok().filter(|_| self.origin != SERVICE);
+        match soon.and_then(|ms| ms.parse().ok()) {
+            Some(ms) => Pace { soon: Duration::from_millis(ms), ..Pace::default() },
+            None => Pace::default(),
+        }
+    }
+
     /// Hand this incarnation to the native coordinator at activation. Closing
     /// it never needs to borrow the account, even during a blocked request.
     pub fn port(&self) -> Option<tangent_sync::live::Port> {
@@ -306,9 +315,9 @@ impl Browser {
                 let cache_guid = tangent_sync_chromium::cache_guid(&engine);
                 devices::publish(&mut engine, network::now())?;
                 let live = if input["paused"] == true {
-                    Live::paused(engine, network.clone(), Pace::default())
+                    Live::paused(engine, network.clone(), self.pace())
                 } else {
-                    Live::start(engine, network.clone(), Pace::default())
+                    Live::start(engine, network.clone(), self.pace())
                 };
                 self.running = Some(Running {
                     network,
@@ -642,6 +651,8 @@ mod tests {
             call(b, json!({"op":"start","paused":true,"session":session,"directory":root.join("b")}));
             assert!(full_read(b), "signed in again on the same device");
             call(b, json!({"op":"wake"}));
+            until(|| !full_read(b));
+            call(b, json!({"op":"stop"})); // what was waiting for its time goes now
             until(|| {
                 let (send, receive) = mpsc::channel();
                 let edit = Key::new("profile", "", &id);
@@ -650,7 +661,6 @@ mod tests {
                 }));
                 receive.recv().unwrap() == Some(json!({"title":"Offline"}))
             });
-            call(b, json!({"op":"stop"}));
             session
         };
         let other = sign_in(&mut b, PASSWORD);

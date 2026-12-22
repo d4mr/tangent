@@ -205,6 +205,7 @@ impl Worker {
 
 pub struct Connection {
     port: Port,
+    kind: Type,
     worker: Arc<Mutex<Worker>>,
     _listener: Arc<Listener>,
 }
@@ -228,7 +229,7 @@ unsafe extern "C" fn tangent_sync_open(port: &Port, profile: Bytes, field: u32, 
     if !port.watch(Arc::downgrade(&listener)) {
         return std::ptr::null_mut();
     }
-    Box::into_raw(Box::new(Connection { port: port.clone(), worker, _listener: listener }))
+    Box::into_raw(Box::new(Connection { port: port.clone(), kind, worker, _listener: listener }))
 }
 
 /// # Safety
@@ -252,8 +253,10 @@ unsafe extern "C" fn tangent_sync_submit(connection: &Connection, op: u32, marke
         }
         _ => return false,
     };
+    // Both can change with every page. Deleting history has a type of its own, and a deletion never waits.
+    let often = matches!(connection.kind, Type::Visits | Type::Forms) && matches!(request, Request::Commit(_));
     let weak = Arc::downgrade(&connection.worker);
-    connection.port.with(When::AtOnce, move |engine| {
+    connection.port.with(if often { When::Soon } else { When::AtOnce }, move |engine| {
         let Some(worker) = weak.upgrade() else { return };
         let mut worker = worker.lock().unwrap();
         if !worker.port.is_open() && !(matches!(request, Request::Commit(_)) && worker.port.draining()) {
@@ -380,6 +383,7 @@ mod memory;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types;
     use memory::START;
     use serde_json::json;
     use std::time::Duration;
@@ -398,9 +402,12 @@ mod tests {
         fn connect(&self, _: &str, _: Line) -> Box<dyn Socket> { panic!("offline") }
     }
 
-    fn joined_profiles() -> (Engine, Bridge, String, String) {
+    extern "C" fn ignore(_: *mut c_void, _: Reply, _: i64, _: *const Bytes, _: usize) {}
+    extern "C" fn release(_: *mut c_void) {}
+
+    fn joined_profiles(kind: Type) -> (Engine, Bridge, String, String) {
         let session = Session { account: tangent_sync::wire::Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
-        let choice = Choice { kinds: ["profile", "password"].map(String::from).into(), ..Default::default() };
+        let choice = Choice { kinds: ["profile"].iter().chain(kind.kinds()).map(|k| k.to_string()).collect(), ..Default::default() };
         let mut engine = Engine::open(rusqlite::Connection::open_in_memory().unwrap(), session, choice).unwrap();
         let mut bridge = Bridge::open(&mut engine, "test", include_str!("../../../TANGENT_VERSION").trim()).unwrap();
         let (home, work) = (new_id(), new_id());
@@ -410,7 +417,7 @@ mod tests {
         let net = memory::Net::new(1, 1);
         net.0.borrow_mut().faults = false;
         memory::sync(&mut engine, &net, &|| START).unwrap();
-        for (profile, kind) in [("", Type::Profiles), (&home, Type::Passwords), (&work, Type::Passwords)] {
+        for (profile, kind) in [("", Type::Profiles), (&home, kind), (&work, kind)] {
             bridge.start(&mut engine, profile, kind, None).unwrap();
             bridge.join(&mut engine, &[profile], START).unwrap();
             bridge.updates(&mut engine, profile, kind).unwrap();
@@ -421,9 +428,7 @@ mod tests {
 
     #[test]
     fn profile_updates_retire_only_local_stores_even_when_the_list_is_older() {
-        extern "C" fn ignore(_: *mut c_void, _: Reply, _: i64, _: *const Bytes, _: usize) {}
-        extern "C" fn release(_: *mut c_void) {}
-        let (engine, bridge, home, work) = joined_profiles();
+        let (engine, bridge, home, work) = joined_profiles(Type::Passwords);
         let live = Live::paused(engine, Arc::new(Offline), Pace::default());
         let mut worker = Worker {
             port: live.port(), profile: String::new(), kind: Type::Profiles, bridge: Some(bridge),
@@ -448,7 +453,7 @@ mod tests {
 
     #[test]
     fn forget_only_retires_the_deleted_profiles_stores() {
-        let (mut engine, mut bridge, home, work) = joined_profiles();
+        let (mut engine, mut bridge, home, work) = joined_profiles(Type::Passwords);
         engine.delete(Key::new("profile", "", &work), START + 1).unwrap();
         engine.arrive_again("profile", "").unwrap();
         assert!(bridge.updates(&mut engine, "", Type::Profiles).unwrap().entities.iter().any(|e| e.deleted));
@@ -459,5 +464,52 @@ mod tests {
         let db = live.stop(Duration::ZERO);
         let mut rows = db.prepare("SELECT profile FROM app_joined WHERE part = 'password'").unwrap();
         assert_eq!(rows.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap(), [home]);
+    }
+
+    /// Pages and forms change them all the time. A deletion, and every other type, goes at once.
+    #[test]
+    fn only_new_history_and_forms_wait_for_others() {
+        let mut held = Vec::new();
+        for (t, name, value) in [
+            (Type::Forms, "q\ncats", json!({"used": START, "count": 1})),
+            (Type::Visits, "visit", json!({"url": "https://example.test/", "title": "", "at": START, "via": "link", "device": ""})),
+            (Type::VisitDeletions, "deletion", json!({"url": "https://example.test/"})),
+            (Type::Words, "tangent", json!({"": true})),
+        ] {
+            let (engine, _, home, _) = joined_profiles(t);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+            engine.db().execute("UPDATE state SET value = ? WHERE name = 'read at'", [now]).unwrap(); // the worker takes the real time
+            let live = Live::paused(engine, Arc::new(Offline), Pace::default());
+            let sink = Sink { context: std::ptr::null_mut(), send: ignore, release };
+            let connection = unsafe { Box::from_raw(tangent_sync_open(&live.port(), Bytes::from(home.as_bytes()), t as u32, sink)) };
+            let contents = types::write(t, name, &value).unwrap_or_else(|| panic!("{t:?}"));
+            let entity = Entity { hash: t.hash(&types::tag(t, name, &contents)), contents, version: -1, time: START, ..Entity::default() };
+            let submit = |op, marker, entities: &[Entity]| {
+                let data: Vec<_> = entities.iter().map(|e| e.write(t).write()).collect();
+                let data: Vec<_> = data.iter().map(|d| Bytes::from(d)).collect();
+                assert!(unsafe { tangent_sync_submit(&connection, op, marker, data.as_ptr(), data.len()) });
+            };
+            let count = || {
+                let (send, answer) = std::sync::mpsc::channel();
+                live.with(When::AtOnce, move |engine| {
+                    let held = engine.db().query_row("SELECT count(*) FROM held", [], |r| r.get::<_, i64>(0)).unwrap();
+                    send.send((engine.waiting().unwrap(), held)).unwrap();
+                });
+                answer.recv_timeout(Duration::from_secs(5)).unwrap()
+            };
+            submit(0, -1, &[]);
+            submit(2, 0, &[]);
+            submit(1, 0, std::slice::from_ref(&entity));
+            let before = count();
+            submit(1, 0, &[Entity { deleted: true, time: START + 1, ..entity }]);
+            held.push((t, before, count()));
+            drop(connection);
+            live.stop(Duration::ZERO);
+        }
+        println!("{held:?}");
+        assert_eq!(held[0], (Type::Forms, (1, 1), (1, 0)));
+        assert_eq!(held[1].1, (1, 1));
+        assert_eq!(held[2], (Type::VisitDeletions, (1, 0), (1, 0)));
+        assert_eq!(held[3], (Type::Words, (1, 0), (1, 0)));
     }
 }

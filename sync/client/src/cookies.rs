@@ -45,6 +45,11 @@ impl Cookie {
     }
 }
 
+/// Whether this record says that the cookie was removed.
+pub(crate) fn removes(c: &Contents) -> bool {
+    c.value.as_ref().is_none_or(|v| v["expires"] == 0)
+}
+
 /// What the browser must do for one site, in this order. It can be stored or passed on until it's done.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Change {

@@ -3063,6 +3063,32 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_CookieEvents) {
   EXPECT_EQ(Cookie(home_, "news.test"), a() ? "member" : "visitor");
 }
 
+// An open mail page replaces the same cookies all the time. The script lets
+// one that was just sent wait 15 seconds here, not 5 minutes.
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_CookieRate) {
+  if (a())
+    SetCookie(home_, "mail.test", "start");
+  ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+  ASSERT_TRUE(Until([&] { return Cookie(home_, "mail.test") == "start"; }));
+  Meet("shared the mail site");
+  if (a()) {
+    ASSERT_EQ(Ask("watch"), "done");
+    for (int i = 0; i < 240; ++i) {
+      for (const char* name : {"sid", "SIDCC", "1PSIDCC"})
+        SetCookie(home_, "mail.test", base::NumberToString(i), name);
+      Pause(base::Milliseconds(250));
+    }
+    int uploads = 0;
+    ASSERT_TRUE(base::StringToInt(Ask("cookie uploads"), &uploads));
+    printf("SYNC a a minute of changes made %d uploads\n", uploads);
+    EXPECT_GE(uploads, 1);
+    EXPECT_LE(uploads, 7);
+  }
+  ASSERT_TRUE(
+      Until([&] { return Cookie(home_, "mail.test") == "239"; }, 120));
+  Meet("the last value arrived");
+}
+
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
   ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
   Browser* school = a() ? AddBoundSpace(kSchool) : nullptr;

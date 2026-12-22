@@ -533,7 +533,7 @@ fn observing_a_join_neither_counts_pending_values_nor_requests_repair() {
     assert_eq!(mac.engine().db().execute(spoil, [key(2).id(&session.master).0]), Ok(1));
     show(&mut mac, &net, 0);
     assert!(!mac.engine().must_read_everything(START).unwrap());
-    assert_eq!(mac.engine().step(&net, &|| START), Ok(Progress::More));
+    assert_eq!(mac.engine().step(&net, &|| START), Ok(Progress::Idle));
     let account = newest(&net.0.borrow().store, u64::MAX, &session);
     assert_eq!(account[&key(0).id(&session.master)].value.as_ref(), Some(&mine));
     assert_eq!(account[&key(2).id(&session.master)].value, Some(json!("other")));

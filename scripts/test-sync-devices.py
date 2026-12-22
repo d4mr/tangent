@@ -54,7 +54,7 @@ PARTS = {
                  ("PaymentFailure", "ab", None)),
     "services": (("Services", "ab", None), ("ServiceReplacement", "ab", None),
                  ("ServicePause", "ab", None), ("ServiceReturn", "ab", None)),
-    "cookies": (("CookieEvents", "ab", None),),
+    "cookies": (("CookieEvents", "ab", None), ("CookieRate", "ab", None)),
     "tabs": (("NamedSplit", "ab", None),),
     "bookmarks": (("BookmarkMove", "ab", None),),
     "sync": (("First", "ab", None), ("Again", "ab", None), ("Reset", "ab", None)),
@@ -148,6 +148,8 @@ class Server:
             if self.hook("watch-uploads") is not True:
                 raise RuntimeError("The test server cannot observe uploads")
             return "done"
+        if what == "cookie uploads":
+            return str(sum(post["accepted"] for post in self.uploads(root, "cookie")))
         if what == "quiet":
             return "sent passwords" if self.uploads(root) else "quiet"
         if what.startswith("silent "):
@@ -188,7 +190,7 @@ def answer_questions(root, server, browsers):
 
 
 def run(name, roles, request, root, args, server, display):
-    short = name.startswith(("Password", "Forms", "Addresses", "History", "Settings", "Payment", "Service", "CookieEvents", "NamedSplit", "BookmarkMove"))
+    short = name.startswith(("Password", "Forms", "Addresses", "History", "Settings", "Payment", "Service", "Cookie", "NamedSplit", "BookmarkMove"))
     policy = name.startswith(("Settings", "Payment", "ServiceReplacement"))
     fixture = "TangentSyncPolicyTest" if policy else "TangentSyncDevicesTest"
     for old in root.glob("*.[ab]*"):
@@ -222,6 +224,8 @@ def run(name, roles, request, root, args, server, display):
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                 env=dict(os.environ, TANGENT_TEST_DISPLAY="offscreen",
                          SECANT_OFFSCREEN_DISPLAY=display,
+                         # What isn't urgent waits 5 minutes in a release.
+                         TANGENT_SYNC_SOON_MS="15000" if name == "CookieRate" else "2000",
                          TANGENT_PROFILE_DIR=str(directory)),
             )
             threads.append(threading.Thread(target=follow, args=(role, browsers[role])))
@@ -305,7 +309,7 @@ def main():
         passed = True
         for part in [args.only] if args.only else PARTS:
             kind = {"passwords":"password", "forms":"form", "addresses":"address", "history":"visit",
-                    "settings":"setting", "payments":"card", "services":"word", "bookmarks":"item"}.get(part)
+                    "settings":"setting", "payments":"card", "services":"word", "bookmarks":"item", "cookies":"cookie"}.get(part)
             if kind and not server.process:
                 print("Skipping local store checks for a deployed server.")
                 continue

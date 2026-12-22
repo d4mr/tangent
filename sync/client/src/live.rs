@@ -63,6 +63,7 @@ pub enum When {
 pub struct Pace {
     /// Waits this long for more changes, to send them together.
     pub at_once: Duration,
+    /// Also how long a cookie that was just sent waits before it's sent again.
     pub soon: Duration,
     pub ping: Duration,
     /// In case the socket missed something.
@@ -243,16 +244,17 @@ impl Live {
     }
 
     /// The coordinator must own the stop handle before a persisted upload can start.
-    pub fn paused(engine: Engine, host: Arc<dyn Host>, pace: Pace) -> Live {
+    pub fn paused(mut engine: Engine, host: Arc<dyn Host>, pace: Pace) -> Live {
         let (to, inbox) = channel();
         let gate = Gate::default();
         let net = Net { host: host.clone(), gate: gate.clone() };
         let (cookie_queue, drain) = if engine.choice().kinds.contains("cookie") {
             crate::cookies::Queue::start(crate::cookies::Journal::new(&engine)).unzip()
         } else { (None, None) };
+        engine.patience = pace.soon.as_millis() as i64;
         let device = Running {
             engine, host, net, pace, inbox, to: to.clone(), listeners: Vec::new(), due: None, not_before: None, failures: 0,
-            signed_out: false, socket: None, sockets: 0, socket_failures: 0, state: None,
+            signed_out: false, socket: None, sockets: 0, socket_failures: 0, complete: false, looked: Instant::now(), state: None,
         };
         let thread = std::thread::Builder::new().name("sync".into()).spawn(move || {
             let db = device.run();
@@ -272,8 +274,8 @@ impl Live {
         self.port.with(when, work);
     }
 
-    /// A closed port rejects edits, but the account can still report the outbox
-    /// until it retires this engine.
+    /// How much isn't on the server yet, after trying to send what was only waiting for its time. A closed port rejects edits, but the account can
+    /// still report the outbox until it retires this engine.
     pub fn waiting(&self, patience: Duration) -> Result<i64, Error> {
         let (send, answer) = channel();
         self.port.to.send(Message::Waiting(send)).map_err(|_| Error::Stopped)?;
@@ -377,6 +379,10 @@ struct Running {
     socket: Option<Open>,
     sockets: u64,
     socket_failures: u32,
+    /// This device had every upload after a download, and nothing has been missing on the socket since. Only counts while that's open.
+    complete: bool,
+    /// When that download was.
+    looked: Instant,
     state: Option<State>,
 }
 
@@ -396,14 +402,16 @@ impl Running {
                 self.ping(now);
             }
             if !self.net.gate.over() && due.is_some_and(|d| d <= now) {
-                self.step();
+                self.step(false);
             }
         }
         // The last try, with whatever patience is left.
+        let mut complete = self.complete && self.is_connected();
         self.socket = None;
         while !self.signed_out && self.engine.waiting().is_ok_and(|n| n > 0) {
-            if !matches!(self.engine.step(&self.net, &|| self.host.now()), Ok(Progress::More)) {
-                break;
+            match self.engine.round(&self.net, &|| self.host.now(), complete, true) {
+                Ok((Progress::More, has_all)) => complete = has_all,
+                _ => break,
             }
         }
         self.engine.close()
@@ -416,20 +424,43 @@ impl Running {
         }
     }
 
+    /// For what's waiting, but not sooner than after `least`.
+    fn sync_when_due(&mut self, due: Result<Option<i64>, Error>, least: Duration) {
+        match due.and_then(|due| due.map(|due| self.engine.until(due, self.host.now())).transpose()) {
+            Ok(Some(wait)) => self.sync_within(least.max(Duration::from_millis(wait as u64))),
+            Ok(None) => {}
+            Err(_) => self.sync_within(self.pace.at_once), // the next step says what's wrong
+        }
+    }
+
+    fn is_connected(&self) -> bool {
+        self.socket.as_ref().is_some_and(|s| s.since.is_some())
+    }
+
     fn take(&mut self, message: Message) {
         match message {
             Message::Close => {
                 (self.socket, self.due, self.signed_out) = (None, None, true);
             }
             Message::Waiting(reply) => {
+                // Whoever is about to sign out shouldn't hear of changes that could just as well be sent now.
+                if self.is_connected() && self.not_before.is_none() && matches!(self.engine.next_due(), Ok(Some(due)) if due > 0) {
+                    while !self.signed_out && self.step(true) {}
+                }
                 let _ = reply.send(self.engine.waiting()); // caller may have timed out
             }
             Message::Work(when, work) => {
-                let before = self.engine.waiting_mark();
+                let mark = |engine: &Engine| (engine.waiting_mark(), engine.next_due());
+                let before = mark(&self.engine);
+                self.engine.unhurried = when == When::Soon;
                 work(&mut self.engine);
+                self.engine.unhurried = false;
                 self.notify(Event::WorkFinished);
-                if self.engine.waiting_mark() != before || self.engine.must_read_everything(self.host.now()).unwrap_or(true) {
+                let after = mark(&self.engine);
+                if self.engine.must_read_everything(self.host.now()).unwrap_or(true) {
                     self.sync_within(if when == When::AtOnce { self.pace.at_once } else { self.pace.soon });
+                } else if after != before {
+                    self.sync_when_due(after.1, self.pace.at_once);
                 }
             }
             Message::Watch(listener) => {
@@ -454,12 +485,19 @@ impl Running {
                 match what {
                     FromSocket::Opened => {
                         open.since = Some(Instant::now());
+                        self.complete = false;
                         self.sync_within(Duration::ZERO); // for what was uploaded just before it opened
                     }
                     FromSocket::Text(text) if text == b"pong" => open.asked = false,
                     FromSocket::Text(text) => match self.engine.received(&text, self.host.now()) {
-                        Ok(true) => self.tell_arrived(),
-                        _ => self.sync_within(Duration::ZERO),
+                        Ok(true) => {
+                            self.tell_arrived();
+                            self.sync_when_due(self.engine.next_due(), Duration::ZERO);
+                        }
+                        _ => {
+                            self.complete = false;
+                            self.sync_within(Duration::ZERO);
+                        }
                     },
                     FromSocket::Closed => self.lost_socket(),
                 }
@@ -489,26 +527,40 @@ impl Running {
         full.mul_f64(0.5 + f64::from(u16::from_le_bytes(random())) / 131_072.0)
     }
 
-    fn step(&mut self) {
+    /// Returns whether there's more to do right away. `all`: also sends what could still wait.
+    fn step(&mut self, all: bool) -> bool {
         (self.due, self.not_before) = (None, None);
-        if self.state != Some(State::Stopped) && self.engine.waiting().is_ok_and(|n| n > 0) {
+        let sends = |engine: &Engine| Ok::<_, Error>(engine.waiting()? > 0 && (all || engine.is_due(self.host.now())?));
+        if self.state != Some(State::Stopped) && sends(&self.engine).unwrap_or(false) {
             self.set_state(State::Syncing);
         }
         let host = self.host.clone();
-        let result = self.engine.step(&self.net, &|| host.now());
+        let connected = self.is_connected();
+        let complete = connected && self.complete && self.looked.elapsed() < self.pace.look;
+        let result = self.engine.round(&self.net, &|| host.now(), complete, all);
+        self.complete = connected && matches!(result, Ok((_, true)));
+        if !complete {
+            self.looked = Instant::now();
+        }
+        let result = result.map(|(progress, _)| progress);
         if matches!(result, Err(Error::SignedOut)) {
             self.net.gate.1.store(true, Ordering::Release);
             (self.signed_out, self.socket) = (true, None);
-            return self.set_state(State::SignedOut);
+            self.set_state(State::SignedOut);
+            return false;
         }
         self.tell_arrived();
         if result.is_ok() {
             self.notify(Event::StepSucceeded);
         }
         match result {
-            Ok(Progress::More) => return self.sync_within(Duration::ZERO),
+            Ok(Progress::More) => {
+                self.sync_within(Duration::ZERO);
+                return true;
+            }
             Ok(Progress::Idle) => {
                 self.failures = 0;
+                self.sync_when_due(self.engine.held_until(), Duration::ZERO);
                 let newer = self.engine.needs_update().unwrap_or(false);
                 self.set_state(if newer { State::UpdateNeeded } else { State::UpToDate });
             }
@@ -518,7 +570,8 @@ impl Running {
                 self.set_state(State::Stopped);
                 // It asks again now and then, in case the server changes its mind.
                 self.not_before = Some(Instant::now() + self.pace.look);
-                return self.sync_within(self.pace.look);
+                self.sync_within(self.pace.look);
+                return false;
             }
             Err(why) => {
                 self.failures += 1;
@@ -532,7 +585,8 @@ impl Running {
                     other => State::Trouble(format!("{other:?}")),
                 });
                 self.not_before = Some(Instant::now() + wait);
-                return self.sync_within(wait);
+                self.sync_within(wait);
+                return false;
             }
         }
         if self.socket.is_none() && !self.net.gate.over() {
@@ -541,7 +595,9 @@ impl Running {
             let socket = self.host.connect(&self.engine.session().credential(), line);
             self.socket = Some(Open { number: self.sockets, socket, since: None, ping: Instant::now() + self.pace.ping, asked: false });
         }
-        self.sync_within(self.pace.look);
+        let looked = if self.complete { self.looked.elapsed() } else { Duration::ZERO };
+        self.sync_within(self.pace.look.saturating_sub(looked));
+        false
     }
 
     fn set_state(&mut self, state: State) {

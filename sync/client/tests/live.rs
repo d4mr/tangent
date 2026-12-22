@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -15,9 +16,10 @@ use common::http::Server;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tangent_sync::account::Who;
+use tangent_sync::cookies::{self, Cause, Cookie};
 use tangent_sync::live::{Event, Line, Listener, News, Pace, Socket, State, When};
 use tangent_sync::wire::{Answer, NoAnswer};
-use tangent_sync::{Account, Choice, Device, Engine, Error, Host, Key, Live, Proofs, Session, Transport};
+use tangent_sync::{Account, Choice, Device, Engine, Error, Host, Jar, Key, Live, Proofs, Session, Transport};
 use tungstenite::Message;
 
 const EMAIL: &str = "ada@example.com";
@@ -50,6 +52,7 @@ struct Inner {
     /// Each call takes this many milliseconds longer.
     far: AtomicUsize,
     calls: AtomicUsize,
+    uploads: AtomicUsize,
     connecting: AtomicUsize,
     sockets: AtomicUsize,
     /// The last part of the app's version.
@@ -67,8 +70,8 @@ impl Deref for Computer {
 impl Computer {
     fn new(server: &Arc<Server>) -> Computer {
         let [offline, hanging, cut, skip] = [(); 4].map(|_| AtomicBool::new(false));
-        let [slow, far, calls, connecting, sockets, version] = [(); 6].map(|_| AtomicUsize::new(0));
-        Computer(Arc::new(Inner { server: server.clone(), offline, hanging, cut, skip, slow, far, calls, connecting, sockets, version, news: Mutex::new(Vec::new()) }))
+        let [slow, far, calls, uploads, connecting, sockets, version] = [(); 7].map(|_| AtomicUsize::new(0));
+        Computer(Arc::new(Inner { server: server.clone(), offline, hanging, cut, skip, slow, far, calls, uploads, connecting, sockets, version, news: Mutex::new(Vec::new()) }))
     }
 
     fn pump(&self, credential: &str, line: &Line, texts: &Receiver<String>) {
@@ -113,6 +116,7 @@ impl Computer {
 impl Transport for Computer {
     fn call(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer> {
         self.calls.fetch_add(1, Relaxed);
+        self.uploads.fetch_add(usize::from((method, path) == ("POST", "/v1/records")), Relaxed);
         if self.hanging.load(Relaxed) {
             std::thread::sleep(Duration::from_secs(20));
         }
@@ -157,22 +161,29 @@ struct Mac {
     computer: Computer,
     session: Session,
     live: Option<Live>,
+    pace: Pace,
 }
+
+const SITE: &str = "example.com";
 
 impl Mac {
     fn start(server: &Arc<Server>, session: Session) -> Mac {
-        let mut mac = Mac { computer: Computer::new(server), session, live: None };
+        Mac::with_pace(server, session, pace())
+    }
+
+    fn with_pace(server: &Arc<Server>, session: Session, pace: Pace) -> Mac {
+        let mut mac = Mac { computer: Computer::new(server), session, live: None, pace };
         mac.run(Connection::open_in_memory().unwrap());
         mac
     }
 
     fn engine(&self, db: Connection) -> Engine {
-        let choice = Choice { kinds: ["item", "visit"].map(String::from).into(), ..Default::default() };
+        let choice = Choice { kinds: ["item", "visit"].iter().chain(cookies::KINDS).map(|k| k.to_string()).collect(), ..Default::default() };
         Engine::open(db, self.session.clone(), choice).unwrap()
     }
 
     fn run(&mut self, db: Connection) {
-        self.live = Some(Live::start(self.engine(db), Arc::new(self.computer.clone()), pace()));
+        self.live = Some(Live::start(self.engine(db), Arc::new(self.computer.clone()), self.pace.clone()));
     }
 
     fn live(&self) -> &Live {
@@ -184,7 +195,7 @@ impl Mac {
         self.live().with(when, move |e| e.edit(key, value, now).unwrap());
     }
 
-    /// It's connected, has sent everything and makes no more calls. After a socket opens, and after an upload, it looks once more.
+    /// It's connected, has sent everything and makes no more calls. After a socket opens, it looks once more.
     fn settle(&self) {
         let calls = || self.computer.calls.load(Relaxed);
         let (mut last, mut since) = (calls(), Instant::now());
@@ -195,6 +206,41 @@ impl Mac {
             }
             since.elapsed() > ms(400)
         });
+    }
+
+    /// The browser takes what arrived, and then the site does this to one of its cookies.
+    fn cookie(&self, cause: Cause, name: &str, value: &str) {
+        let now = self.computer.server.now();
+        let rest = [("http_only".to_string(), json!(name == "session"))].into_iter().collect();
+        let (domain, path) = (SITE.into(), "/".into());
+        let cookie = Cookie { name: name.into(), value: value.into(), domain, path, partition: String::new(), expires: Some(9_000_000_000_000), rest };
+        self.ask(move |e| {
+            let mut jar = Jar::new(e, "p");
+            for change in jar.changes_except(&|_| false, &BTreeSet::new(), now).unwrap() {
+                jar.confirm(&change, now).unwrap();
+            }
+            jar.record(SITE, cookies::Event::Cookie { cause, cookie }, now).unwrap();
+            jar.settle(SITE, now).unwrap();
+        });
+    }
+
+    fn set(&self, name: &str, value: impl ToString) {
+        self.cookie(Cause::Inserted, name, &value.to_string());
+    }
+
+    /// The values of the site's cookies in the account, as far as this device knows. A removed one is empty.
+    fn cookies(&self) -> BTreeMap<String, String> {
+        let text = |v: &Value| v.as_str().unwrap().to_string();
+        let all = self.ask(|e| e.list("cookie", "p").unwrap());
+        all.into_iter().filter_map(|c| c.value).map(|v| (text(&v["name"]), text(&v["value"]))).collect()
+    }
+
+    fn sees(&self, name: &str, value: impl ToString) -> bool {
+        self.cookies().get(name) == Some(&value.to_string())
+    }
+
+    fn uploads(&self) -> usize {
+        self.computer.uploads.load(Relaxed)
     }
 
     fn ask<T: Send + 'static>(&self, question: impl FnOnce(&mut Engine) -> T + Send + 'static) -> T {
@@ -253,6 +299,25 @@ fn changes_arrive_by_themselves() {
     assert_eq!(b.computer.calls.load(Relaxed), calls);
     assert!(b.computer.news.lock().unwrap().contains(&News::Arrived));
 
+    // While nothing is missing, an upload is one call.
+    for i in 0..5 {
+        a.settle();
+        let calls = a.computer.calls.load(Relaxed);
+        a.edit(When::AtOnce, "item", "tab", json!({"title": format!("One {i}")}));
+        a.settle();
+        assert_eq!(a.computer.calls.load(Relaxed) - calls, 1);
+    }
+
+    // If both upload at the same moment, the server turns one away. It looks, and tries again.
+    for i in 0..20 {
+        [(&a, "from a"), (&b, "from b")].into_iter().for_each(|(m, name)| m.edit(When::AtOnce, "item", name, json!(i)));
+        std::thread::sleep(ms(i % 7));
+    }
+    until("both have both", ms(3000), || {
+        let all = a.all();
+        all == b.all() && all.iter().filter(|(_, _, value)| *value == json!(19)).count() == 2
+    });
+
     // Many changes in a row become few uploads.
     let calls = a.computer.calls.load(Relaxed);
     (0..200).for_each(|i| a.edit(When::AtOnce, "item", "tab", json!({"title": i})));
@@ -275,6 +340,139 @@ fn changes_arrive_by_themselves() {
     let before = calls();
     std::thread::sleep(ms(2500));
     assert_eq!(calls(), before);
+}
+
+/// An hour with a mail page open, 200 times as fast: it changes the same three cookies every 5 seconds.
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn cookies_that_change_all_the_time_become_few_uploads() {
+    let server = &Arc::new(Server::start());
+    let pace = Pace { at_once: ms(5), soon: ms(1500), ping: ms(300), look: ms(9000), ..pace() };
+    let sessions = sessions(server, 2);
+    let [a, b] = [0, 1].map(|i| Mac::with_pace(server, sessions[i].clone(), pace.clone()));
+    [&a, &b].into_iter().for_each(Mac::settle);
+    a.set("session", "stays");
+    a.settle();
+
+    let counts = || [a.uploads(), a.computer.calls.load(Relaxed), b.computer.calls.load(Relaxed)];
+    let (start, before) = (Instant::now(), counts());
+    for i in 0..720 {
+        ["SIDCC", "1PSIDCC", "3PSIDCC"].iter().for_each(|name| a.set(name, i));
+        std::thread::sleep((start + ms(25) * (i + 1)).saturating_duration_since(Instant::now()));
+    }
+    let [uploads, calls, theirs] = std::array::from_fn(|i| counts()[i] - before[i]);
+    println!("an hour made {uploads} uploads and {calls} calls, and the other device {theirs} calls");
+    until("the last values arrive", ms(2500), || ["SIDCC", "1PSIDCC", "3PSIDCC"].iter().all(|name| b.sees(name, 719)));
+    assert!(uploads <= 14, "{uploads} uploads");
+    assert!(calls <= uploads + 3, "{calls} calls for {uploads} uploads"); // it also looks twice an hour
+    assert!(theirs <= 3, "{theirs} calls by the device that only receives");
+}
+
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn a_cookie_that_was_just_sent_waits_but_nothing_else_does() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let [mut a, b] = [0, 1].map(|i| Mac::start(server, sessions[i].clone()));
+    [&a, &b].into_iter().for_each(Mac::settle);
+    let soon = |what: &str, done: &dyn Fn() -> bool| assert!(until(what, ms(700), done) < ms(700));
+
+    // The first change goes at once, and the next one when the time is over, with the last value.
+    a.set("session", 1);
+    soon("a new cookie arrives", &|| b.sees("session", 1));
+    a.set("other", 1);
+    soon("another one doesn't wait for it", &|| b.sees("other", 1));
+    (2..5).for_each(|i| a.set("other", i));
+    std::thread::sleep(ms(600));
+    assert!(b.sees("other", 1));
+    let took = until("the last value arrives", ms(1500), || b.sees("other", 4));
+    println!("it came {took:?} later");
+
+    // Uploads of another device don't push it out, and don't cost this one a call.
+    a.set("other", 5);
+    let before = (a.uploads(), a.computer.calls.load(Relaxed));
+    (0..20).for_each(|i| {
+        b.edit(When::AtOnce, "item", "busy", json!(i));
+        std::thread::sleep(ms(30));
+    });
+    until("the other device's changes arrive", ms(300), || a.has("item", "busy") == Some(json!(19)));
+    assert_eq!((a.uploads(), a.computer.calls.load(Relaxed)), before);
+    assert!(b.sees("other", 4));
+
+    // Something urgent takes it along, and that counts as sending it.
+    a.edit(When::AtOnce, "item", "tab", json!("Urgent"));
+    soon("it goes along", &|| b.sees("other", 5));
+    a.set("other", 6);
+    std::thread::sleep(ms(1000));
+    assert!(b.sees("other", 5));
+
+    // Removing a cookie doesn't wait. If the site keeps setting and removing it, that does.
+    a.cookie(Cause::Expired, "other", "6");
+    soon("it's removed", &|| b.sees("other", ""));
+    let before = a.uploads();
+    for i in 0..20 {
+        a.set("other", i);
+        a.cookie(Cause::Expired, "other", &i.to_string());
+        std::thread::sleep(ms(30));
+    }
+    assert_eq!(a.uploads(), before);
+    a.set("other", "back");
+    until("it's set again", ms(2000), || b.sees("other", "back"));
+
+    // It still waits after a crash. Nothing is lost, and starting isn't a reason to send it.
+    a.set("other", "unsent");
+    let db = a.live.take().unwrap().stop(Duration::ZERO);
+    let before = a.uploads();
+    a.run(db);
+    std::thread::sleep(ms(600));
+    assert!(a.uploads() == before && b.sees("other", "back"));
+    until("it arrives after the crash", ms(1500), || b.sees("other", "unsent"));
+
+    // Whoever wants to sign out isn't told that it's unsent, but it's sent.
+    a.set("other", "before signing out");
+    assert_eq!(a.live().waiting(ms(2000)), Ok(0));
+    soon("it arrives before signing out", &|| b.sees("other", "before signing out"));
+
+    // Quitting doesn't wait for its time either.
+    a.set("other", "quit");
+    let db = a.live.take().unwrap().stop(ms(2000));
+    soon("the last value was sent", &|| b.sees("other", "quit"));
+    a.run(db);
+    a.settle();
+
+    // Signing out and in go at once, each with its cookies.
+    a.set("other", "waits");
+    a.cookie(Cause::ExpiredOverwrite, "session", "1");
+    a.cookie(Cause::ExpiredOverwrite, "other", "waits");
+    let ended = |m: &Mac| m.ask(|e| e.list("sign-in-ended", "p").unwrap().len());
+    soon("signing out arrives", &|| ended(&b) == 1);
+    let now = server.now();
+    a.ask(move |e| Jar::new(e, "p").record(SITE, cookies::Event::Used, now).unwrap());
+    a.set("session", "new");
+    soon("signing in arrives", &|| b.ask(|e| e.list("sign-in", "p").unwrap().len()) == 1 && b.sees("session", "new"));
+}
+
+/// Two devices with the same page open. Each has its own time, and in the end both have the last value.
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn two_devices_can_change_the_same_cookie_all_the_time() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let macs = [0, 1].map(|i| Mac::start(server, sessions[i].clone()));
+    macs.iter().for_each(Mac::settle);
+    macs[0].set("session", "stays");
+    until("the sign-in arrives", ms(1000), || macs[1].sees("session", "stays"));
+    macs.iter().for_each(Mac::settle);
+    let before: usize = macs.iter().map(Mac::uploads).sum();
+    let start = Instant::now();
+    for i in 0..200 {
+        macs[i % 2].set("busy", i);
+        std::thread::sleep(ms(20));
+    }
+    let uploads = macs.iter().map(Mac::uploads).sum::<usize>() - before;
+    let most = 2 * (2 + start.elapsed().as_millis() as usize / 1500);
+    assert!(uploads <= most, "{uploads} uploads, at most {most}");
+    until("both have the last value", ms(4000), || macs.iter().all(|m| m.sees("busy", 199) && m.ask(|e| e.waiting().unwrap()) == 0));
 }
 
 /// Published clients pass every text frame, including `devices`, to Line::received.
@@ -426,11 +624,15 @@ fn stopping_at_once_sends_nothing_more() {
     let [a, mut b] = [0, 1].map(|i| Mac::start(server, sessions[i].clone()));
     for (i, far) in [0, 0, 40, 40, 40, 70, 70, 300].into_iter().enumerate() {
         b.settle();
+        // It has missed something. So the server turns its upload away, and it looks what's new before it tries again.
+        b.computer.skip.store(true, Relaxed);
+        a.edit(When::AtOnce, "item", "missed", json!(i));
+        until("the message is lost", ms(1000), || !b.computer.skip.load(Relaxed));
         b.computer.far.store(far, Relaxed);
         let (name, before) = (format!("unsent {i}"), b.computer.calls.load(Relaxed));
         b.edit(When::AtOnce, "item", &name, json!(i));
         if far > 0 {
-            until("it looks what's new first", ms(1000), || b.computer.calls.load(Relaxed) > before);
+            until("it uploads, or looks what's new", ms(1000), || b.computer.calls.load(Relaxed) > before + i % 2);
             std::thread::sleep(ms(far as u64 / 3));
         }
         let started = || (b.computer.calls.load(Relaxed), b.computer.sockets.load(Relaxed));
