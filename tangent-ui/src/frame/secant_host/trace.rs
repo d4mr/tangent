@@ -77,11 +77,7 @@ pub(in crate::frame) fn input<T>(work: impl FnOnce() -> T) -> T {
 pub(super) fn surface(name: &str, surface: &Surface, before: secant::Stats, ui: &secant::Ui, total: Duration) {
     let (timing, stats, times, now) = (surface.timing(), surface.stats(), ui.frame_times(), ui.stats());
     let (width, height) = surface.size();
-    let (area, stats) = match surface.drawn() {
-        Drawn::Nothing => (0, Default::default()),
-        Drawn::Part([_, _, w, h]) => (w * h, stats),
-        Drawn::All => (width * height, stats),
-    };
+    let stats = if surface.drawn() == Drawn::Nothing { Default::default() } else { stats };
     FRAME.with_borrow_mut(|frame| {
         let _ = write!(
             frame.surfaces,
@@ -89,7 +85,7 @@ pub(super) fn surface(name: &str, surface: &Surface, before: secant::Stats, ui: 
             total.as_micros(), times.view.as_micros(), times.layout.as_micros(), times.paint.as_micros(),
             timing.acquire.as_micros(), timing.encode.as_micros(), timing.submit.as_micros(),
             timing.gpu.unwrap_or_default().as_micros(),
-            area as f64 / (width * height) as f64,
+            stats.pixels as f64 / (width as f64 * height as f64),
             stats.passes, stats.chains, stats.layers, stats.canvas as u8, stats.draw_calls, stats.image_uploads,
             now.builds - before.builds, now.memo_runs - before.memo_runs, now.nodes_built - before.nodes_built,
             now.nodes_kept - before.nodes_kept, now.measures - before.measures, now.shapes - before.shapes,
