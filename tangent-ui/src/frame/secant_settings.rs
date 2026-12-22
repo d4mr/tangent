@@ -403,6 +403,9 @@ fn front_tab(state: &WindowState) -> FrontTab {
 
 // --- The glass ------------------------------------------------------------
 
+/// The button that opens an import.
+pub(super) const IMPORT_ROW: &str = "settings-import-browser";
+
 /// The About sheet's craft, set for a clear page over the space's own
 /// plate rather than for Thick glass. Every surface here is a wash, never a
 /// colour, so the space's gradient, its grain and the desktop behind them
@@ -1058,8 +1061,10 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
             "Bring tabs, bookmarks, passwords and sign-ins from Arc, Chrome, Helium and others."
         },
         push_button(&craft, Weight::Raised, 28.0, button_label("Import…"))
-            .key("settings-import-browser")
+            .key(IMPORT_ROW)
             .label("Import from Another Browser")
+            .focusable()
+            .focus_ring(true)
             .disabled(model.private)
             .opacity(if model.private { 0.45 } else { 1.0 })
             .on_press(move |_| import.request(RootRequest::ImportFromBrowser)),
@@ -4373,7 +4378,7 @@ mod tests {
 
     #[test]
     fn another_browser_is_imported_from_the_general_page() {
-        const KEY: &str = "settings-import-browser";
+        const KEY: &str = IMPORT_ROW;
         let sides = [(WINDOW, SIDEBAR), (SMALL, SIDEBAR), ((520., 700.), 8.)];
         for (window, sidebar) in sides {
             for private in [false, true] {

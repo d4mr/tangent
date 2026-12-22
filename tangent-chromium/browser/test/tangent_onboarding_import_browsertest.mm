@@ -1714,19 +1714,6 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
                                                                   : "wide"]
                    : nil);
   }
-  static id Focused(id node, int depth = 0) {
-    if (depth > 64 ||
-        ![node respondsToSelector:@selector(accessibilityChildren)])
-      return nil;
-    for (id child in [node accessibilityChildren]) {
-      if (id found = Focused(child, depth + 1))
-        return found;
-    }
-    return [node respondsToSelector:@selector(isAccessibilityFocused)] &&
-                   [node isAccessibilityFocused]
-               ? node
-               : nil;
-  }
   // Brings the row into view, the way a person does.
   void ScrollToRow(TangentBrowserView* view, NSWindow* window) {
     auto* host = gpui_bridge_internal::HostViewFor(view->gpui_handle());
@@ -1788,27 +1775,13 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
     Frames(400);
     if (GetParam().keyboard) {
       // The tab list and the sections come first, so it can take two rounds.
-      if (!InWindow().TabTo(kRow, nil) && !InWindow().TabTo(kRow, nil)) {
-        for (int i = 0; i < 60; ++i) {
-          InWindow().Key(ui::VKEY_TAB);
-          id at = Focused(Window());
-          const auto* view =
-              view_->GetWidget()->GetFocusManager()->GetFocusedView();
-          LOG(INFO) << (view ? view->GetClassName() : "none") << " active "
-                    << view_->GetWidget()->IsActive() << " key "
-                    << Window().keyWindow << " app " << NSApp.active;
-          LOG(INFO) << "Tab goes to "
-                    << base::SysNSStringToUTF8([at accessibilityLabel] ?: @"-");
-        }
-        FAIL() << "Tab doesn't reach it";
-      }
+      ASSERT_TRUE(InWindow().TabTo(kRow, nil) || InWindow().TabTo(kRow, nil));
       InWindow().Key(ui::VKEY_RETURN);
     } else {
       // It can still be where it pressed the row the last time.
       InWindow().Move(NSMakePoint(NSMidX(Window().frame),
                                   NSMinY(Window().frame) + 4),
                       450);
-      InWindow().Save(@"away");
       control_test::Target target{kRow, nil};
       target.hover_ms = 500;
       InWindow().Click(target);
@@ -1842,7 +1815,12 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
     EXPECT_EQ(view_->EffectiveActiveWebContents(), settings_);
     EXPECT_EQ(host_->tab_strip_model()->count(), 3);
     [Window() makeKeyWindow];
-    ASSERT_NO_FATAL_FAILURE(ScrollToRow(view_, Window()));
+    Frames(300);
+    // With the row in sight, and the keyboard on it if it was used.
+    id row = Find(Window(), kRow);
+    ASSERT_TRUE(row);
+    EXPECT_GT(NSMinY([row accessibilityFrame]), NSMinY(Window().frame));
+    EXPECT_EQ(bool([row isAccessibilityFocused]), GetParam().keyboard);
     EXPECT_EQ(FirstSetup(), setup_);
   }
   void SetUpOnMainThread() override {
@@ -1922,39 +1900,40 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, IntoATangentInUse) {
 IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, LeavingChangesNothing) {
   MakeProfile("Helium");
   ASSERT_NO_FATAL_FAILURE(UseTangent());
-  enum class Way { kEscape, kBack, kLight, kRunning };
-  for (const Way way :
-       {Way::kEscape, Way::kBack, Way::kLight, Way::kRunning}) {
-    SCOPED_TRACE(static_cast<int>(way));
+  for (NSString* way in @[ @"Escape", @"Back", @"Red button" ]) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(way));
     ASSERT_NO_FATAL_FAILURE(OpenImport());
     ASSERT_NO_FATAL_FAILURE(ScrollTo(@"Helium"));
-    switch (way) {
-      case Way::kEscape:
-        Driver().Key(ui::VKEY_ESCAPE);
-        break;
-      case Way::kBack:
-        ASSERT_NO_FATAL_FAILURE(Press(@"Back"));
-        break;
-      case Way::kLight:
-        // The red button and Command W.
-        [panel_ performClose:nil];
-        break;
-      case Way::kRunning:
-        keychain_->Hold();
-        ASSERT_NO_FATAL_FAILURE(PressRow(@"Helium"));
-        ASSERT_NO_FATAL_FAILURE(Press(@"Import Helium"));
-        ASSERT_NO_FATAL_FAILURE(Press(@"Continue"));
-        ASSERT_TRUE(base::test::RunUntil(
-            [&] { return keychain_->asked().size() == 1u; }));
-        // Escape is for closing, and this would stop something.
-        Driver().Key(ui::VKEY_ESCAPE);
-        Frames(300);
-        ASSERT_TRUE(Host().welcomePanel);
-        [panel_ performClose:nil];
-        break;
-    }
+    if ([way isEqual:@"Escape"])
+      Driver().Key(ui::VKEY_ESCAPE);
+    else if ([way isEqual:@"Back"])
+      ASSERT_NO_FATAL_FAILURE(Press(@"Back"));
+    else
+      [panel_ performClose:nil];
     ASSERT_NO_FATAL_FAILURE(ExpectSettings());
   }
+  EXPECT_EQ(Saved(browser()->GetProfile()), mine_);
+  EXPECT_TRUE(keychain_->asked().empty());
+  EXPECT_TRUE(NewProfiles().empty());
+}
+
+IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, StoppedWhileImporting) {
+  MakeProfile("Helium");
+  ASSERT_NO_FATAL_FAILURE(UseTangent());
+  ASSERT_NO_FATAL_FAILURE(OpenImport());
+  keychain_->Hold();
+  ASSERT_NO_FATAL_FAILURE(PressRow(@"Helium"));
+  ASSERT_NO_FATAL_FAILURE(Press(@"Import Helium"));
+  ASSERT_NO_FATAL_FAILURE(Press(@"Continue"));
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return keychain_->asked().size() == 1u; }));
+  // Escape closes what is open, and this would stop something.
+  Driver().Key(ui::VKEY_ESCAPE);
+  Frames(300);
+  ASSERT_TRUE(Host().welcomePanel);
+  EXPECT_FALSE(Find(panel_, @"Close import"));
+  [panel_ performClose:nil];
+  ASSERT_NO_FATAL_FAILURE(ExpectSettings());
   keychain_->Release();
   base::ThreadPoolInstance::Get()->FlushForTesting();
   Frames(300);

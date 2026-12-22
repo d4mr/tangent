@@ -630,6 +630,11 @@ impl SecantDriver {
         self.root.borrow_mut().ui().stats()
     }
 
+    /// Everything on the screen, to tell two states apart.
+    pub(super) fn drawn(&mut self) -> String {
+        format!("{:?}", self.root.borrow_mut().ui().scene().prims)
+    }
+
     pub(super) fn rect_of_key(&mut self, key: &str) -> Option<[f32; 4]> {
         self.root.borrow_mut().ui().rect_of_key(key)
     }

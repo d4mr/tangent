@@ -439,3 +439,62 @@ fn enter_on_the_untouched_address_goes_to_it() {
     assert!(events.iter().any(|event| event.contains("\"type\":\"navigate\"") && event.contains(URL)), "{events:?}");
     assert!(!events.iter().any(|event| event.contains("tab_selected")), "{events:?}");
 }
+
+/// Settings is chrome like the bars around it: Tab reaches its rows, and an
+/// import opened from there gives the keyboard and the pointer back.
+#[test]
+fn the_import_row_takes_the_keyboard_and_the_pointer_again_after_an_import() {
+    const ROW: &str = "Import from Another Browser";
+    let mut cx = SecantDriver::mount_product(|state| {
+        seed(state);
+        state.tabs[1].url = "about:blank#tangent-settings".into();
+        state.url_text = "about:blank#tangent-settings".into();
+    });
+    cx.host(|_| {});
+    let reach = |cx: &mut SecantDriver| {
+        focus_chrome(cx);
+        let mut seen = Vec::new();
+        for _ in 0..90 {
+            let at = focused_label(cx);
+            if at == ROW {
+                return;
+            }
+            seen.push(at);
+            keys(cx, "tab");
+        }
+        panic!("Tab never reached the row: {seen:?}");
+    };
+    reach(&mut cx);
+    take_events();
+    keys(&mut cx, "enter");
+    assert!(take_events().join(" ").contains("onboarding_presented"));
+    keys(&mut cx, "escape");
+    assert!(take_events().join(" ").contains("onboarding_finished"));
+    // On the same row, without another Tab.
+    assert_eq!(focused_label(&mut cx), ROW);
+
+    // The pointer: pressed, away with Escape, and back over the row.
+    let place = cx.rect_of_key("settings-import-browser");
+    let shows_hover = |cx: &mut SecantDriver| {
+        let [x, y, w, h] = cx.rect_of_key("settings-import-browser").unwrap();
+        cx.mouse(2, x + w / 2., 5., 0, 0, 0);
+        let rest = cx.drawn();
+        cx.mouse(2, x + w / 2., y + h / 2., 0, 0, 0);
+        let over = cx.drawn();
+        cx.mouse(2, x + w / 2., 5., 0, 0, 0);
+        assert_eq!(rest, cx.drawn());
+        rest != over
+    };
+    cx.chrome_keyboard(false);
+    assert!(shows_hover(&mut cx));
+    let [x, y, w, h] = cx.rect_of_key("settings-import-browser").unwrap();
+    for kind in [2, 0, 1] {
+        cx.mouse(kind, x + w / 2., y + h / 2., 0, 0, 1);
+    }
+    assert!(take_events().join(" ").contains("onboarding_presented"));
+    keys(&mut cx, "escape");
+    // Where it was, and no control of a page nobody types in is focused.
+    assert_eq!(cx.rect_of_key("settings-import-browser"), place);
+    assert_ne!(focused_label(&mut cx), ROW);
+    assert!(shows_hover(&mut cx));
+}
