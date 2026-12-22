@@ -1882,6 +1882,12 @@ impl OverlayRoot {
                     if let Some(host) = &self.sidebar {
                         host.request(secant_sidebar::RootRequest::Onboarding(super::secant_onboarding::OnboardingAction::Later));
                     }
+                } else if is_down && key == Key::Escape && modifiers == Modifiers::NONE
+                    && self.ui.rect_of_key(super::secant_onboarding::CLOSE).is_some()
+                {
+                    if let Some(host) = &self.sidebar {
+                        host.request(secant_sidebar::RootRequest::Onboarding(super::secant_onboarding::OnboardingAction::Close));
+                    }
                 } else if is_down && key == Key::Enter && !self.ui.has_focus() && modifiers == Modifiers::NONE {
                     if let Some(host) = &self.sidebar {
                         host.request(secant_sidebar::RootRequest::Onboarding(super::secant_onboarding::OnboardingAction::Advance));

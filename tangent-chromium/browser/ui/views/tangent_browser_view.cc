@@ -27,6 +27,7 @@
 #include "tangent/browser/ui/views/tangent_test_input.h"
 #include "tangent/browser/ui/views/tangent_welcome_panel_mac.h"
 #include "ui/base/ime/input_method.h"
+#include "ui/views/view_utils.h"
 
 namespace tangent {
 
@@ -567,16 +568,21 @@ void TangentBrowserView::FinishStartupInitialization() {
 }
 
 bool IsOnboardingWindow(const BrowserWindowInterface* window) {
-  return OnboardingWindow() && OnboardingWindow()->browser() == window &&
-         HasWelcomePanel(OnboardingWindow()->gpui_handle());
+  // Any window whose chrome is in the panel: first run, replay, or an import
+  // opened from Settings.
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      window ? BrowserView::GetBrowserViewForBrowser(window) : nullptr);
+  return view && HasWelcomePanel(view->gpui_handle());
 }
 
 bool TangentBrowserView::OwnsFirstRun() const {
   return OnboardingWindow().get() == this;
 }
 
-void TangentBrowserView::OnEventOnboardingPresented(const base::DictValue&) {
-  SetWelcomePanelGpuiMac(gpui_handle_, true);
+void TangentBrowserView::OnEventOnboardingPresented(
+    const base::DictValue& event) {
+  SetWelcomePanelGpuiMac(gpui_handle_, true,
+                         event.FindBool("import_only").value_or(false));
 }
 
 void TangentBrowserView::OnEventOnboardingFinished(
@@ -584,6 +590,11 @@ void TangentBrowserView::OnEventOnboardingFinished(
   const std::optional<bool> skipped = event.FindBool("skipped");
   onboarding_import_.Reset();
   SetWelcomePanelGpuiMac(gpui_handle_, false);
+  if (event.FindBool("import_only").value_or(false)) {
+    // Says nothing about first setup. What a stopped import brought shows.
+    SyncSavedTabsToAllWindows();
+    return;
+  }
   // Developer replay uses the same visual treatment without writing prefs.
   if (!skipped || !OwnsFirstRun()) {
     return;

@@ -25,11 +25,14 @@ pub enum Request {
         /// The person just pressed the button. An earlier "Deny" and an
         /// earlier Primary Password answer count only until then.
         fresh: bool,
+        /// Another profile of the same import follows.
+        more: bool,
     },
     /// Only what the last commit of this source left out, to the same place.
     Retry {
         source: usize,
         fresh: bool,
+        more: bool,
     },
 }
 
@@ -121,6 +124,8 @@ pub enum Reason {
     Canceled,
     /// Some entries are damaged or can't be saved. The rest arrived.
     Skipped,
+    /// The cookie store would delete other sign-ins to take these.
+    NoRoom,
     Destination,
 }
 /// Something the person chose that didn't arrive.
@@ -149,6 +154,9 @@ pub struct Receipt {
     /// Already in Tangent, and left as they were.
     pub passwords_kept: usize,
     pub sessions: usize,
+    /// Sites whose cookies in Tangent the import would have replaced. They
+    /// were left out whole, and trying again would not change that.
+    pub sessions_kept: usize,
     pub warning: String,
     pub left: Vec<Left>,
 }
@@ -156,7 +164,7 @@ impl Receipt {
     /// Whether anything of this source is now in Tangent, or was already.
     pub fn arrived(&self) -> bool {
         self.links + self.favorites + self.spaces + self.dropped + self.history + self.passwords
-            + self.passwords_kept + self.sessions > 0
+            + self.passwords_kept + self.sessions + self.sessions_kept > 0
             || self.profile
     }
 }
@@ -168,6 +176,17 @@ pub enum Reply {
     Account { available: bool },
     CheckingMail { active: bool },
     Activity { active: bool },
+    /// The close button of an import opened from Settings.
+    Close,
+    /// Whether another window is importing. When it stops, what it changed:
+    /// the profiles there are, and where each source of ours last went.
+    Elsewhere {
+        active: bool,
+        #[serde(default)]
+        profiles: Option<Vec<Profile>>,
+        #[serde(default)]
+        earlier: Vec<String>,
+    },
     Sources {
         sources: Vec<Source>,
     },
@@ -280,6 +299,11 @@ pub struct Transfer {
     pub unlocked_browsers: BTreeSet<String>,
     pub profiles: Vec<Profile>,
     pub active: String,
+    /// The Tangent profile an earlier import of this source went to, on the
+    /// pages of a single source.
+    pub earlier: String,
+    /// Another window is importing. Only one does at a time.
+    pub elsewhere: bool,
     pub profile: String,
     pub space: String,
     pub can_create: bool,
@@ -304,18 +328,64 @@ impl Transfer {
             .or(self.profiles.first())
     }
     pub fn profile_label(&self) -> String {
-        self.target().map(|p| p.name.clone()).unwrap_or_else(|| {
-            self.current()
-                .map(|s| {
-                    if s.browser == "Arc" {
-                        s.name.clone()
-                    } else if s.name == "Default" {
-                        s.browser.clone()
-                    } else {
-                        format!("{} · {}", s.browser, s.name)
-                    }
-                })
-                .unwrap_or_default()
+        self.target()
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| self.new_profile_name(self.source))
+    }
+    /// What the host calls a profile it makes for this source.
+    fn new_profile_name(&self, source: usize) -> String {
+        self.sources.get(source).map_or(String::new(), |s| {
+            if s.browser == "Arc" {
+                s.name.clone()
+            } else if s.name == "Default" {
+                s.browser.clone()
+            } else {
+                format!("{} · {}", s.browser, s.name)
+            }
+        })
+    }
+    fn named(&self, id: &str) -> Option<&str> {
+        self.profiles.iter().find(|p| p.id == id).map(|p| p.name.as_str())
+    }
+    /// The one thing to know before pressing Import, if there is one: why it
+    /// can't start, or what an import into a Tangent in use does that a person
+    /// wouldn't expect. `in_use` is an import opened from Settings.
+    pub fn notice(&self, in_use: bool) -> Option<String> {
+        let browser = self.browser();
+        if self.elsewhere {
+            return Some("Another Tangent window is importing. You can import here when it’s done.".into());
+        }
+        let picked: Vec<(usize, String, &str)> = match self.page {
+            Page::Summary => self
+                .pending()
+                .map(|d| (d.source, self.destination(&d.earlier), d.earlier.as_str()))
+                .collect(),
+            Page::Review => vec![(self.source, self.profile.clone(), self.earlier.as_str())],
+            _ => return None,
+        };
+        for (_, to, earlier) in &picked {
+            if let Some(before) = self.named(earlier)
+                && to != earlier
+            {
+                return Some(match self.named(to) {
+                    Some(here) => format!("Last time this went to the profile “{before}”. Everything is added again to “{here}”."),
+                    None => format!("Last time this went to the profile “{before}”. Everything is added again to a new one."),
+                });
+            }
+        }
+        if in_use {
+            for (source, to, _) in &picked {
+                let name = self.new_profile_name(*source);
+                if to == "new" && self.profiles.iter().any(|p| p.name == name) {
+                    return Some(format!("Tangent already has a profile named “{name}”. Importing adds a second one."));
+                }
+            }
+        }
+        let to = picked.iter().find(|(_, to, earlier)| to == earlier).and_then(|(_, to, _)| self.named(to))?;
+        Some(if picked.len() == 1 {
+            format!("You’ve imported {browser} into “{to}” before. Only new links are added, but ones you deleted since come back.")
+        } else {
+            format!("You’ve imported {browser} before. Only new links are added, but ones you deleted since come back.")
         })
     }
     pub fn space_label(&self) -> String {
@@ -523,6 +593,7 @@ impl Transfer {
             password_file: self.password_file,
             sessions: self.takes_sessions(self.source) && !self.skip_protected,
             fresh: true,
+            more: false,
         })
     }
     fn begin(&mut self) -> Option<Request> {
@@ -552,7 +623,7 @@ impl Transfer {
         self.source = self.queue.remove(0);
         self.page = Page::Committing;
         if self.retrying {
-            return Some(Request::Retry { source: self.source, fresh });
+            return Some(Request::Retry { source: self.source, fresh, more: !self.queue.is_empty() });
         }
         let draft = self.drafts.iter().find(|d| d.source == self.source)?;
         Some(Request::Commit {
@@ -565,6 +636,7 @@ impl Transfer {
             password_file: false,
             sessions: self.takes_sessions(self.source) && !self.skip_protected,
             fresh,
+            more: !self.queue.is_empty(),
         })
     }
     fn finished(&mut self, receipt: Receipt) -> Option<Request> {
@@ -585,6 +657,7 @@ impl Transfer {
         r.passwords += receipt.passwords;
         r.passwords_kept += receipt.passwords_kept;
         r.sessions += receipt.sessions;
+        r.sessions_kept += receipt.sessions_kept;
         if !receipt.warning.is_empty() {
             let warning = receipt.warning.trim_end();
             if several {
@@ -628,8 +701,48 @@ impl Transfer {
             }
         }
     }
+    /// The other import began, or ended by any means.
+    fn elsewhere(&mut self, active: bool, profiles: Option<Vec<Profile>>, earlier: &[String]) {
+        self.elsewhere = active;
+        if active {
+            // Pressed in the same moment. Nothing has started here.
+            if self.page == Page::Committing {
+                self.keychain_prompt = None;
+                self.queue.clear();
+                self.page = match (self.retrying, self.batch) {
+                    (true, _) => Page::Done,
+                    (_, true) => Page::Summary,
+                    _ => Page::Review,
+                };
+            }
+            return;
+        }
+        if let Some(profiles) = profiles {
+            self.profiles = profiles;
+        }
+        for draft in &mut self.drafts {
+            if let Some(now) = earlier.get(draft.source) {
+                draft.earlier = now.clone();
+            }
+        }
+        // A place chosen by hand stays, unless it's gone.
+        let now = earlier.get(self.source).cloned().unwrap_or_default();
+        if !self.batch && (now != self.earlier || (self.profile != "new" && self.target().is_none())) {
+            self.earlier = now;
+            self.aim();
+        }
+    }
+    /// Where a single source goes until the person chooses otherwise.
+    fn aim(&mut self) {
+        self.profile = self.destination(&self.earlier);
+        if self.profile == "new" && !self.can_create {
+            self.profile = self.active_profile().map_or(String::new(), |p| p.id.clone());
+        }
+        self.space = if self.has_spaces() { "split" } else { "new" }.into();
+    }
     pub fn reply(&mut self, reply: Reply) -> Option<Request> {
         match (self.page, reply) {
+            (_, Reply::Elsewhere { active, profiles, earlier }) => self.elsewhere(active, profiles, &earlier),
             (Page::Discovering, Reply::Sources { sources }) => {
                 self.sources = sources;
                 self.page = Page::Browsers;
@@ -708,11 +821,8 @@ impl Transfer {
                     self.passwords = self.current().is_some_and(|s| s.logins);
                     self.sessions = self.current().is_some_and(|s| s.sessions);
                 }
-                self.profile = self.destination(&earlier);
-                if self.profile == "new" && !can_create {
-                    self.profile = self.active_profile().map_or(String::new(), |p| p.id.clone());
-                }
-                self.space = if self.has_spaces() { "split" } else { "new" }.into();
+                self.earlier = earlier;
+                self.aim();
                 self.page = Page::Review;
             }
             (
@@ -759,6 +869,9 @@ impl Transfer {
     }
     pub fn choose(&mut self, choice: Choice) -> Option<Request> {
         use Choice::*;
+        if self.elsewhere && matches!(choice, Commit | ConfirmKeychain | SkipProtected | TryAgain) {
+            return None;
+        }
         match (self.page, choice) {
             (Page::Browsers, Browser(i)) => {
                 let browser = self.sources.get(i)?.browser.clone();
@@ -1057,12 +1170,12 @@ pub(crate) mod fixtures {
             value(t.choose(Choice::Commit)),
             serde_json::json!({
                 "action":"commit","source":0,"profile":"new","space":"split","groups":[0,1,2],
-                "history":false,"passwords":false,"password_file":false,"sessions":false,"fresh":true
+                "history":false,"passwords":false,"password_file":false,"sessions":false,"fresh":true,"more":true
             })
         );
         assert!(matches!(
             t.reply(finished()),
-            Some(Request::Commit { source: 1, fresh: false, .. })
+            Some(Request::Commit { source: 1, fresh: false, more: false, .. })
         ));
         assert!(t.reply(finished()).is_none());
         assert_eq!(t.imported.len(), 2);
@@ -1173,7 +1286,7 @@ pub(crate) mod fixtures {
             value(t.choose(Choice::Commit)),
             serde_json::json!({
                 "action":"commit","source":1,"profile":"p1","space":"studio","groups":[0,1],
-                "history":true,"passwords":false,"password_file":false,"sessions":false,"fresh":true
+                "history":true,"passwords":false,"password_file":false,"sessions":false,"fresh":true,"more":false
             })
         );
         assert!(t.choose(Choice::Commit).is_none());
@@ -1253,7 +1366,7 @@ pub(crate) mod fixtures {
             value(first),
             serde_json::json!({
                 "action":"commit","source":1,"profile":"new","space":"split","groups":[1],
-                "history":false,"passwords":true,"password_file":false,"sessions":false,"fresh":true
+                "history":false,"passwords":true,"password_file":false,"sessions":false,"fresh":true,"more":true
             })
         );
         t.reply(Reply::KeychainPrompt {
@@ -1365,12 +1478,12 @@ pub(crate) mod fixtures {
         let mut later = t.clone();
         assert!(matches!(
             t.choose(Choice::TryAgain),
-            Some(Request::Retry { source: 1, fresh: true })
+            Some(Request::Retry { source: 1, fresh: true, more: true })
         ));
         assert_eq!(t.keychain_prompt.as_deref(), Some("Chrome"));
         assert!(matches!(
             t.reply(Reply::Finished(Receipt { passwords: 3, ..Receipt::default() })),
-            Some(Request::Retry { source: 2, fresh: false })
+            Some(Request::Retry { source: 2, fresh: false, more: false })
         ));
         t.reply(Reply::Finished(Receipt { passwords: 4, profile: true, ..Receipt::default() }));
         assert_eq!(t.page, Page::Done);
@@ -1408,6 +1521,119 @@ pub(crate) mod fixtures {
             t.choose(Choice::Commit),
             Some(Request::Commit { profile, .. }) if profile == "new"
         ));
+    }
+
+    fn went_to(profile: &str) -> Reply {
+        let mut data = preview();
+        if let Reply::Preview { earlier, .. } = &mut data {
+            *earlier = profile.into();
+        }
+        data
+    }
+
+    #[test]
+    fn what_a_repeated_import_does_is_said_before_import_is_pressed() {
+        // Never here: nothing to say, in first setup or from Settings.
+        let t = open(sources(), 1, vec![preview()]);
+        assert_eq!((t.notice(false), t.notice(true)), (None, None));
+        // To the same place.
+        let mut t = open(sources(), 1, vec![went_to("p1")]);
+        let again = "You’ve imported Dia into “Work” before. Only new links are added, but ones you deleted since come back.";
+        assert_eq!(t.notice(true).as_deref(), Some(again));
+        // To another one, chosen under Customize. One sentence at a time.
+        t.choose(Choice::Manual);
+        t.reply(went_to("p1"));
+        assert_eq!(t.notice(true).as_deref(), Some(again));
+        t.choose(Choice::Destination);
+        assert_eq!(t.notice(true), None);
+        t.choose(Choice::Profile(0));
+        t.choose(Choice::Review);
+        assert_eq!(
+            t.notice(true).as_deref(),
+            Some("Last time this went to the profile “Work”. Everything is added again to “Personal”.")
+        );
+        t.choose(Choice::Destination);
+        t.choose(Choice::NewProfile);
+        t.choose(Choice::Review);
+        assert_eq!(
+            t.notice(true).as_deref(),
+            Some("Last time this went to the profile “Work”. Everything is added again to a new one.")
+        );
+        // Its profile is gone. This is a first time again.
+        assert_eq!(open(sources(), 1, vec![went_to("deleted")]).notice(true), None);
+        // Arc's Personal becomes a profile of its own beside the one here.
+        let t = open(sources(), 0, vec![preview()]);
+        assert_eq!(
+            t.notice(true).as_deref(),
+            Some("Tangent already has a profile named “Personal”. Importing adds a second one.")
+        );
+        assert_eq!(t.notice(false), None);
+    }
+
+    #[test]
+    fn one_window_imports_at_a_time_and_the_other_catches_up() {
+        let over = || Reply::Elsewhere {
+            active: false,
+            profiles: Some(vec![
+                Profile { id: "Default".into(), name: "Personal".into(), spaces: vec![] },
+                Profile { id: "made".into(), name: "Arc".into(), spaces: vec![] },
+            ]),
+            earlier: vec!["made".into()],
+        };
+        let began = || Reply::Elsewhere { active: true, profiles: None, earlier: vec![] };
+        let mut t = open(sources(), 0, vec![preview()]);
+        assert!(t.reply(began()).is_none());
+        assert!(t.notice(false).unwrap().contains("Another Tangent window"));
+        assert!(t.choose(Choice::Commit).is_none());
+        assert_eq!(t.page, Page::Summary);
+        t.reply(over());
+        // The same browser went to a new profile there. It doesn't get two.
+        assert!(matches!(t.choose(Choice::Commit), Some(Request::Commit { profile, .. }) if profile == "made"));
+        // Pressed at the same moment: refused, and back with the choices.
+        t.reply(began());
+        assert_eq!(t.page, Page::Summary);
+        assert!(t.imported.is_empty() && t.keychain_prompt.is_none());
+        t.reply(over());
+        assert!(t.choose(Choice::Commit).is_some());
+
+        // Under Customize a place chosen by hand stays, unless it's gone.
+        let mut t = open(sources(), 1, vec![preview()]);
+        t.choose(Choice::Manual);
+        t.reply(preview());
+        t.choose(Choice::Destination);
+        t.choose(Choice::Profile(1));
+        t.choose(Choice::Review);
+        let mut kept = t.clone();
+        kept.reply(began());
+        kept.reply(Reply::Elsewhere { active: false, profiles: Some(kept.profiles.clone()), earlier: vec![] });
+        assert_eq!(kept.profile, "p1");
+        t.reply(began());
+        t.reply(over());
+        assert_eq!((t.profile.as_str(), t.page), ("Default", Page::Review));
+
+        // Trying again waits as well, and its offer stays.
+        let mut t = open(full_sources(), 0, vec![locked_preview()]);
+        t.choose(Choice::Commit);
+        t.choose(Choice::ConfirmKeychain);
+        t.reply(denied());
+        t.reply(began());
+        assert!(t.choose(Choice::TryAgain).is_none());
+        t.reply(over());
+        assert!(matches!(t.choose(Choice::TryAgain), Some(Request::Retry { more: false, .. })));
+        t.reply(began());
+        assert!(t.page == Page::Done && t.can_retry());
+    }
+
+    #[test]
+    fn sites_left_alone_are_counted_for_every_profile_and_not_missing() {
+        let mut t = open(full_sources(), 1, vec![preview(), preview()]);
+        t.choose(Choice::Commit);
+        t.choose(Choice::ConfirmKeychain);
+        t.reply(serde_json::from_str(r#"{"kind":"finished","sessions":2,"sessions_kept":3}"#).unwrap());
+        t.reply(serde_json::from_str(r#"{"kind":"finished","sessions_kept":1}"#).unwrap());
+        assert_eq!((t.receipt.sessions, t.receipt.sessions_kept), (2, 4));
+        assert!(t.left.is_empty() && !t.can_retry());
+        assert_eq!(t.imported, BTreeSet::from([1, 2]));
     }
 
     #[test]

@@ -24,6 +24,7 @@
 #include "base/json/json_reader.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/string_split.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/cancelable_task_tracker.h"
@@ -32,16 +33,28 @@
 #include "base/test/scoped_path_override.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/history/core/browser/history_database.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/password_manager/core/browser/ui/saved_passwords_presenter.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/storage_partition.h"
+#include "net/cookies/canonical_cookie.h"
+#include "net/cookies/cookie_monster.h"
+#include "net/cookies/cookie_options.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
+#include "tangent/browser/import/cookie_merge.h"
+#include "tangent/browser/import/import_record.h"
 #include "tangent/browser/import/import_snapshot.h"
 #include "tangent/browser/import/keychain_prompt_watch.h"
+#include "tangent/browser/import/tangent_onboarding_service.h"
 #include "tangent/browser/import/test_profile.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/test/chrome_control_test.h"
@@ -49,6 +62,7 @@
 #include "tangent/browser/test/workspace_presentation_test.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
+#include "testing/gtest_mac.h"
 #include "ui/base/test/scoped_fake_full_keyboard_access.h"
 
 // What NSOpenPanel answers in a test, without showing it.
@@ -116,8 +130,11 @@ void Capture(void* window, const char* json) {
   // Nothing that was decrypted may be on its way to the UI.
   EXPECT_FALSE(std::string_view(json).contains("word-"));
   EXPECT_FALSE(std::string_view(json).contains("cookie-value"));
-  if (reply && g_replies)
+  if (reply && g_replies) {
+    reply->Set("window", base::NumberToString(
+                             reinterpret_cast<uintptr_t>(window)));
     g_replies->push_back(std::move(*reply));
+  }
   if (g_forward)
     g_real_update(window, json);
 }
@@ -318,11 +335,12 @@ class TangentImportFlowTest : public TangentWorkspacePresentationTest {
     return gpui_bridge_internal::HostViewFor(view_->gpui_handle())
         .welcomePanel;
   }
-  void Tell(DictValue request) {
+  void Tell(DictValue request) { TellWindow(view_, std::move(request)); }
+  void TellWindow(TangentBrowserView* view, DictValue request) {
     DictValue event;
     event.Set("type", "onboarding_import");
     event.Set("request", std::move(request));
-    view_->OnGpuiEvent(EventJson(std::move(event)));
+    view->OnGpuiEvent(EventJson(std::move(event)));
   }
   // The answer, without the messages that only accompany the work.
   DictValue Answer() {
@@ -476,6 +494,30 @@ class TangentImportFlowTest : public TangentWorkspacePresentationTest {
     return out;
   }
 
+  static void SetCookie(Profile* profile,
+                        const std::string& domain,
+                        const std::string& name,
+                        const std::string& value) {
+    const auto now = base::Time::Now();
+    auto cookie = net::CanonicalCookie::CreateUnsafeCookieForTesting(
+        name, value, domain, "/", now, now + base::Days(9), now, now,
+        /*secure=*/true, /*httponly=*/true, net::CookieSameSite::LAX_MODE,
+        net::COOKIE_PRIORITY_DEFAULT);
+    ASSERT_TRUE(cookie);
+    net::CookieOptions options;
+    options.set_include_httponly();
+    options.set_same_site_cookie_context(
+        net::CookieOptions::SameSiteCookieContext::MakeInclusive());
+    base::test::TestFuture<net::CookieAccessResult> set;
+    profile->GetDefaultStoragePartition()
+        ->GetCookieManagerForBrowserProcess()
+        ->SetCanonicalCookie(
+            *cookie,
+            GURL("https://" + domain.substr(domain.front() == '.' ? 1 : 0)),
+            options, set.GetCallback());
+    ASSERT_TRUE(set.Get().status.IsInclude());
+  }
+
   base::ScopedAllowBlockingForTesting allow_;
   base::ScopedTempDir dir_;
   std::optional<base::ScopedPathOverride> home_;
@@ -571,6 +613,9 @@ IN_PROC_BROWSER_TEST_P(TangentImportEveryBrowserTest, EverythingOnce) {
   EXPECT_EQ(done.FindInt("spaces"), 0);
   EXPECT_EQ(done.FindInt("passwords"), 0);
   EXPECT_EQ(done.FindInt("passwords_kept"), !saves ? 0 : gecko ? 3 : 2);
+  EXPECT_EQ(done.FindInt("sessions"), 0);
+  EXPECT_EQ(done.FindInt("sessions_kept"), 1);
+  EXPECT_EQ(Cookies(profile), ".shop.test sid=cookie-value\n");
   EXPECT_EQ(NewProfiles().size(), 1u);
   EXPECT_EQ(Saved(profile), test.saved);
   EXPECT_EQ(Passwords(profile), passwords);
@@ -952,6 +997,285 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, PrimaryPassword) {
   EXPECT_FALSE(Panel().attachedSheet);
   ASSERT_EQ(NewProfiles().size(), 1u);
   EXPECT_NE(Passwords(NewProfiles()[0]), "");
+}
+
+// A sign-in that is here stays, whole. The rest comes over.
+IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, SignInsHereStay) {
+  const auto path = MakeProfile("Brave");
+  ASSERT_TRUE(base::DeleteFile(path.Append("Network/Cookies")));
+  import_test::WriteCookies(path, {{".shop.test", "sid", "cookie-value"},
+                                   {".shop.test", "device", "cookie-value"},
+                                   {"www.shop.test", "cart", "cookie-value"},
+                                   {".only.test", "sid", "cookie-value"},
+                                   {".near.test", "theirs", "cookie-value"},
+                                   {".gone.test", "sid", "cookie-value", -1}});
+  Profile* here = browser()->GetProfile();
+  SetCookie(here, ".shop.test", "sid", "mine");
+  SetCookie(here, "pay.shop.test", "token", "mine");
+  SetCookie(here, ".near.test", "ours", "mine");
+  SetCookie(here, ".gone.test", "sid", "mine");
+  ASSERT_NO_FATAL_FAILURE(Open());
+  const int source = SourcesOf("Brave").at(0);
+  const auto done = Ask(Everything(source, profile_key_));
+  EXPECT_EQ(LeftOut(done), "");
+  EXPECT_EQ(done.FindInt("sessions"), 2);
+  EXPECT_EQ(done.FindInt("sessions_kept"), 1);
+  std::vector<std::string> cookies = base::SplitString(
+      Cookies(here), "\n", base::KEEP_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  std::ranges::sort(cookies);
+  EXPECT_EQ(cookies, (std::vector<std::string>{
+                         ".gone.test sid=mine", ".near.test ours=mine",
+                         ".near.test theirs=cookie-value",
+                         ".only.test sid=cookie-value", ".shop.test sid=mine",
+                         "pay.shop.test token=mine"}));
+}
+
+// The store makes room for new cookies by deleting others.
+IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, SignInsHereMakeNoRoom) {
+  const auto now = base::Time::Now();
+  auto cookie = [&](const std::string& site, int i, int used = 0) {
+    return net::CanonicalCookie::CreateUnsafeCookieForTesting(
+        "c" + base::NumberToString(i), "v", "." + site + ".test", "/", now,
+        now + base::Days(9), now - base::Days(used), now, true, true,
+        net::CookieSameSite::LAX_MODE, net::COOKIE_PRIORITY_DEFAULT);
+  };
+  std::vector<net::CanonicalCookie> here;
+  for (int i = 0; i < 170; ++i)
+    here.push_back(*cookie("full", i));
+  const int others = net::CookieMonster::kMaxCookies - 170 - 12;
+  for (int i = 0; i < others; ++i)
+    here.push_back(*cookie("site" + base::NumberToString(i), 0));
+  auto incoming = [&] {
+    std::vector<std::unique_ptr<net::CanonicalCookie>> out;
+    for (int i = 0; i < 11; ++i)
+      out.push_back(cookie("full", 1000 + i));
+    for (int i = 0; i < 10; ++i)
+      out.push_back(cookie("recent", i, 1));
+    for (int i = 0; i < 10; ++i)
+      out.push_back(cookie("older", i, 20));
+    out.push_back(cookie("site0", 0));
+    return out;
+  };
+  auto merge = onboarding::MergeCookies(incoming(), here, now);
+  EXPECT_EQ(merge.kept, 1);
+  EXPECT_EQ(merge.no_room, 2);
+  EXPECT_EQ(merge.write.size(), 10u);
+  for (const auto& written : merge.write)
+    EXPECT_EQ(written->Domain(), ".recent.test");
+  // A profile without any takes all of them, as in first setup.
+  merge = onboarding::MergeCookies(incoming(), {}, now);
+  EXPECT_EQ(merge.write.size(), 32u);
+  EXPECT_EQ(merge.kept + merge.no_room, 0);
+}
+
+// Into a profile that is in use, twice, and once more without a record of it.
+IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, AgainIntoAUsedProfile) {
+  MakeProfile("Helium");
+  Profile* here = browser()->GetProfile();
+  auto* bridge = TangentSavedTabBridge::GetForProfile(here);
+  ASSERT_TRUE(base::test::RunUntil([&] { return bridge->ready(); }));
+  const auto space = base::Uuid::GenerateRandomV4();
+  ASSERT_TRUE(AddBoundSpace(space.AsLowercaseString()));
+  ASSERT_TRUE(bridge->ImportBookmarks(space, "Test space", u"My links",
+                                      {{u"Mine", GURL("https://mine.test/")}},
+                                      {}));
+  ASSERT_TRUE(
+      bridge->ImportFavoriteTiles({{u"Fav", GURL("https://fav.test/")}}));
+  const std::string mine = Saved(here);
+  ASSERT_NE(mine.find("https://mine.test/"), std::string::npos);
+  ASSERT_NE(mine.find("https://fav.test/"), std::string::npos);
+
+  ASSERT_NO_FATAL_FAILURE(Open());
+  auto done = Ask(Everything(SourcesOf("Helium").at(0), profile_key_));
+  EXPECT_EQ(LeftOut(done), "");
+  EXPECT_EQ(done.FindInt("links"), 4);
+  const std::string both = Saved(here);
+  EXPECT_NE(both.find("  My links/\n    Mine https://mine.test/\n"),
+            std::string::npos);
+  EXPECT_NE(both.find("Favorites\n  Fav https://fav.test/\n"),
+            std::string::npos);
+  EXPECT_NE(both.find("From Helium/\n    Pin https://pin.test/\n"),
+            std::string::npos);
+
+  for (bool record : {true, false}) {
+    SCOPED_TRACE(record);
+    if (!record)
+      g_browser_process->local_state()->ClearPref(
+          "tangent.onboarding.import_records");
+    Close();
+    ASSERT_NO_FATAL_FAILURE(Open());
+    const int source = SourcesOf("Helium").at(0);
+    auto commit = Everything(source, profile_key_);
+    EXPECT_EQ(*commit.FindString("profile"), profile_key_);
+    done = Ask(std::move(commit));
+    EXPECT_EQ(LeftOut(done), "");
+    EXPECT_EQ(done.FindInt("links"), 0);
+    EXPECT_EQ(done.FindInt("spaces"), 0);
+    EXPECT_EQ(Saved(here), both);
+  }
+  EXPECT_TRUE(NewProfiles().empty());
+
+  // What was deleted since comes back, and nothing else. The screen says so.
+  for (const auto& node : BookmarkModelFactory::GetForBrowserContext(here)
+                              ->GetNodesByURL(GURL("https://paper.test/"))) {
+    BookmarkModelFactory::GetForBrowserContext(here)->Remove(
+        node, bookmarks::metrics::BookmarkEditSource::kOther, FROM_HERE);
+  }
+  const std::string without = Saved(here);
+  ASSERT_EQ(without.find("https://paper.test/"), std::string::npos);
+  Close();
+  ASSERT_NO_FATAL_FAILURE(Open());
+  done = Ask(Everything(SourcesOf("Helium").at(0), profile_key_));
+  EXPECT_EQ(done.FindInt("links"), 1);
+  EXPECT_NE(Saved(here).find("https://paper.test/"), std::string::npos);
+  EXPECT_NE(Saved(here).find("https://mine.test/"), std::string::npos);
+}
+
+// An import that was stopped goes on in the profile it made.
+IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, StoppedAfterItsFirstWrite) {
+  MakeProfile("Brave");
+  ASSERT_NO_FATAL_FAILURE(Open());
+  Tell(Everything(SourcesOf("Brave").at(0)));
+  bool finished = false;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    finished = std::ranges::any_of(
+        replies_, [](const auto& reply) { return Kind(reply) == "finished"; });
+    return finished || FindImportRecord(*g_browser_process->local_state(),
+                                        "Brave", "Default");
+  }));
+  Close();
+  EXPECT_FALSE(finished) << "stopped too late to say anything";
+  base::ThreadPoolInstance::Get()->FlushForTesting();
+  base::RunLoop().RunUntilIdle();
+  ASSERT_EQ(NewProfiles().size(), 1u);
+  ASSERT_NO_FATAL_FAILURE(Open());
+  const auto done = Ask(Everything(SourcesOf("Brave").at(0)));
+  EXPECT_EQ(LeftOut(done), "");
+  ASSERT_EQ(NewProfiles().size(), 1u);
+  EXPECT_EQ(Saved(NewProfiles()[0]), Untitled("Brave"));
+  EXPECT_EQ(Cookies(NewProfiles()[0]), ".shop.test sid=cookie-value\n");
+}
+
+// Two at once could both add everything.
+IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, OneWindowAtATime) {
+  MakeProfile("Chrome");
+  TangentBrowserView* other = AddViewport();
+  constexpr char kOpen[] =
+      R"({"type":"onboarding_presented","import_only":true})";
+  constexpr char kClose[] =
+      R"({"type":"onboarding_finished","import_only":true})";
+  auto to = [&](TangentBrowserView* view, std::string_view kind) {
+    std::optional<DictValue> found;
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      for (auto it = replies_.begin(); it != replies_.end(); ++it) {
+        if (Kind(*it) == kind && *it->FindString("window") ==
+                                     base::NumberToString(view->gpui_handle())) {
+          found = std::move(*it);
+          replies_.erase(it);
+          return true;
+        }
+      }
+      return false;
+    })) << kind;
+    return found ? std::move(*found) : DictValue();
+  };
+  auto discover = [&](TangentBrowserView* view) {
+    TellWindow(view, DictValue().Set("action", "discover"));
+    to(view, "sources");
+  };
+  view_->OnGpuiEvent(kOpen);
+  const int source = SourcesOf("Chrome").at(0);
+  other->OnGpuiEvent(kOpen);
+  discover(other);
+  replies_.clear();
+  // Both are ready to go, before either has begun.
+  const auto commit = Everything(source);
+  TellWindow(other,
+             DictValue().Set("action", "preview").Set("source", source));
+  to(other, "preview");
+
+  enum class End { kFinished, kFailed, kClosed };
+  for (const End end : {End::kFailed, End::kClosed, End::kFinished}) {
+    SCOPED_TRACE(static_cast<int>(end));
+    const size_t asked = keychain_->asked().size();
+    keychain_->Answer(end == End::kFailed ? errSecUserCanceled : noErr);
+    keychain_->Hold();
+    replies_.clear();
+    Tell(commit.Clone());
+    EXPECT_TRUE(*to(other, "elsewhere").FindBool("active"));
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return keychain_->asked().size() == asked + 1; }));
+    // Refused, and says why.
+    TellWindow(other, commit.Clone());
+    EXPECT_TRUE(*to(other, "elsewhere").FindBool("active"));
+    // As is a window that only opens now.
+    other->OnGpuiEvent(kClose);
+    other->OnGpuiEvent(kOpen);
+    TellWindow(other, DictValue().Set("action", "discover"));
+    EXPECT_TRUE(*to(other, "elsewhere").FindBool("active"));
+    to(other, "sources");
+    TellWindow(other,
+               DictValue().Set("action", "preview").Set("source", source));
+    to(other, "preview");
+    EXPECT_EQ(keychain_->asked().size(), asked + 1);
+    if (end == End::kClosed) {
+      view_->OnGpuiEvent(kClose);
+    } else {
+      keychain_->Release();
+      to(view_, "finished");
+    }
+    const auto over = to(other, "elsewhere");
+    EXPECT_FALSE(*over.FindBool("active"));
+    ASSERT_TRUE(over.FindList("earlier"));
+    const std::string profile =
+        (*over.FindList("earlier"))[source].GetString();
+    keychain_->Release();
+    if (end != End::kFinished) {
+      view_->OnGpuiEvent(kClose);
+      base::ThreadPoolInstance::Get()->FlushForTesting();
+      base::RunLoop().RunUntilIdle();
+      view_->OnGpuiEvent(kOpen);
+      discover(view_);
+      TellWindow(view_,
+                 DictValue().Set("action", "preview").Set("source", source));
+      to(view_, "preview");
+    }
+    if (end != End::kFinished) {
+      EXPECT_EQ(profile, "");
+      EXPECT_TRUE(Saved(browser()->GetProfile()).empty());
+      continue;
+    }
+    // It learns where the other import went, and adds nothing twice.
+    ASSERT_EQ(NewProfiles().size(), 1u);
+    EXPECT_EQ(profile, NewProfiles()[0]->GetBaseName().AsUTF8Unsafe());
+    const std::string saved = Saved(NewProfiles()[0]);
+    TellWindow(other, commit.Clone().Set("profile", profile));
+    EXPECT_EQ(to(other, "finished").FindInt("links"), 0);
+    EXPECT_EQ(NewProfiles().size(), 1u);
+    EXPECT_EQ(Saved(NewProfiles()[0]), saved);
+  }
+
+  // The browser window of the running import goes away.
+  view_->OnGpuiEvent(kClose);
+  view_->OnGpuiEvent(kOpen);
+  discover(view_);
+  Everything(source);
+  keychain_->Hold();
+  TellWindow(other, commit.Clone());
+  // It was here already in this dialog, so it says so and holds nothing up.
+  to(other, "error");
+  other->OnGpuiEvent(kClose);
+  other->OnGpuiEvent(kOpen);
+  discover(other);
+  TellWindow(other,
+             DictValue().Set("action", "preview").Set("source", source));
+  to(other, "preview");
+  replies_.clear();
+  TellWindow(other, commit.Clone());
+  EXPECT_TRUE(*to(view_, "elsewhere").FindBool("active"));
+  CloseBrowserSynchronously(other->browser());
+  EXPECT_FALSE(*to(view_, "elsewhere").FindBool("active"));
+  keychain_->Release();
 }
 
 // Closing setup at any point ends the work: no profile, no copy, no sheet.
@@ -1361,6 +1685,335 @@ INSTANTIATE_TEST_SUITE_P(
     [](const auto& info) {
       return base::StrCat({info.param.browser,
                            info.param.light ? "Light" : "Dark",
+                           info.param.narrow ? "Narrow" : "Wide",
+                           info.param.keyboard ? "Keys" : "Pointer"});
+    });
+
+// The import a person opens from Settings, in a Tangent that is in use.
+NSString* const kRow = @"Import from Another Browser";
+class TangentImportFromSettingsTest : public TangentImportControlsTest {
+ protected:
+  NSWindow* Window() {
+    return view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  }
+  ChromeControl InWindow() {
+    NSString* dir =
+        NSProcessInfo.processInfo.environment[@"TANGENT_IMPORT_SHOTS"];
+    return ChromeControl(
+        view_,
+        dir.length ? [NSString stringWithFormat:@"%@/settings-%s-%s", dir,
+                                                GetParam().light ? "light"
+                                                                 : "dark",
+                                                GetParam().narrow ? "narrow"
+                                                                  : "wide"]
+                   : nil);
+  }
+  // Brings the row into view, the way a person does.
+  void ScrollToRow(TangentBrowserView* view, NSWindow* window) {
+    auto* host = gpui_bridge_internal::HostViewFor(view->gpui_handle());
+    const NSRect frame = window.frame;
+    for (int i = 0; i < 80; ++i) {
+      id row = Find(window, kRow);
+      if (row && NSMinY([row accessibilityFrame]) > NSMinY(frame) + 40)
+        return;
+      const NSPoint at = NSMakePoint(NSMaxX(frame) - NSWidth(frame) / 4,
+                                     NSMidY(frame));
+      CGEventRef wheel = CGEventCreateScrollWheelEvent(
+          nullptr, kCGScrollEventUnitPixel, 1, -30);
+      const NSPoint inside = [window convertPointFromScreen:at];
+      CGEventSetLocation(
+          wheel,
+          CGPointMake(inside.x,
+                      NSMaxY(NSScreen.screens.firstObject.frame) - inside.y));
+      [host scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+      CFRelease(wheel);
+      Frames(60);
+    }
+    ADD_FAILURE() << "the row never came into view";
+  }
+  // A space with two tabs, a link and a favorite, and Settings in front.
+  void UseTangent() {
+    Profile* here = browser()->GetProfile();
+    auto* bridge = TangentSavedTabBridge::GetForProfile(here);
+    ASSERT_TRUE(base::test::RunUntil([&] { return bridge->ready(); }));
+    const auto space = base::Uuid::GenerateRandomV4();
+    host_ = AddBoundSpace(space.AsLowercaseString());
+    ASSERT_TRUE(host_);
+    ASSERT_TRUE(bridge->ImportBookmarks(
+        space, "Test space", u"My links",
+        {{u"Mine", GURL("https://mine.test/")}}, {}));
+    ASSERT_TRUE(
+        bridge->ImportFavoriteTiles({{u"Fav", GURL("https://fav.test/")}}));
+    AddTab(host_, true, GURL("about:blank#one"));
+    AddTab(host_, true, GURL("about:blank#two"));
+    const auto settings =
+        AddTab(host_, true, GURL("about:blank#tangent-settings"));
+    SelectSpace(space.AsLowercaseString());
+    SelectTab(settings);
+    settings_ = view_->EffectiveActiveWebContents();
+    ASSERT_TRUE(settings_);
+    mine_ = Saved(here);
+    Window().appearance = [NSAppearance
+        appearanceNamed:GetParam().light ? NSAppearanceNameAqua
+                                         : NSAppearanceNameDarkAqua];
+    if (GetParam().narrow)
+      view_->GetWidget()->SetSize(gfx::Size(100, 560));
+    [Window() makeKeyWindow];
+    Frames(600);
+  }
+  // From the row in Settings to the list of browsers.
+  void OpenImport() {
+    ASSERT_NO_FATAL_FAILURE(ScrollToRow(view_, Window()));
+    Frames(400);
+    if (GetParam().keyboard) {
+      ASSERT_TRUE(InWindow().TabTo(kRow, nil));
+      InWindow().Key(ui::VKEY_RETURN);
+    } else {
+      control_test::Target target{kRow, nil};
+      target.hover_ms = 500;
+      InWindow().Click(target);
+    }
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return Host().welcomePanel != nil; }));
+    panel_ = Host().welcomePanel;
+    EXPECT_NSEQ(panel_.title, kRow);
+    panel_.appearance = Window().appearance;
+    if (GetParam().narrow) {
+      const NSRect all = panel_.contentView.bounds;
+      Host().frame = NSMakeRect(NSMidX(all) - 240, NSMidY(all) - 180, 480, 360);
+    }
+    [panel_ makeKeyWindow];
+    Frames(500);
+    ASSERT_TRUE(Shows(@"Close import"));
+    // Only the import: no sound, and nothing to skip.
+    EXPECT_FALSE(Find(panel_, @"Mute sound"));
+    EXPECT_FALSE(Find(panel_, @"Unmute sound"));
+    EXPECT_FALSE(Find(panel_, @"Start fresh"));
+  }
+  // The same window with Settings where it was.
+  void ExpectSettings() {
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return Host().welcomePanel == nil; }));
+    EXPECT_FALSE(panel_.visible);
+    panel_ = nil;
+    Frames(500);
+    EXPECT_TRUE(Window().visible);
+    EXPECT_EQ(Host().window, Window());
+    EXPECT_EQ(view_->EffectiveActiveWebContents(), settings_);
+    EXPECT_EQ(host_->tab_strip_model()->count(), 3);
+    [Window() makeKeyWindow];
+    ASSERT_NO_FATAL_FAILURE(ScrollToRow(view_, Window()));
+    EXPECT_EQ(Setup(), setup_);
+  }
+  void SetUpOnMainThread() override {
+    TangentImportControlsTest::SetUpOnMainThread();
+    setup_ = Setup();
+  }
+  void TearDownOnMainThread() override {
+    settings_ = nullptr;
+    host_ = nullptr;
+    TangentImportControlsTest::TearDownOnMainThread();
+  }
+
+  // What says whether first setup happened.
+  static std::pair<bool, bool> Setup() {
+    const auto* state = g_browser_process->local_state();
+    return {state->GetBoolean(kOnboardingCompletedPref),
+            state->GetBoolean(kOnboardingSkippedPref)};
+  }
+  std::pair<bool, bool> setup_;
+  raw_ptr<Browser> host_ = nullptr;
+  raw_ptr<content::WebContents> settings_ = nullptr;
+  std::string mine_;
+};
+
+IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, IntoATangentInUse) {
+  MakeProfile("Helium");
+  Profile* here = browser()->GetProfile();
+  SetCookie(here, ".shop.test", "sid", "mine");
+  ASSERT_NO_FATAL_FAILURE(UseTangent());
+  ASSERT_NO_FATAL_FAILURE(ScrollToRow(view_, Window()));
+  InWindow().Save(@"row");
+  ASSERT_NO_FATAL_FAILURE(OpenImport());
+  ASSERT_NO_FATAL_FAILURE(Shot(@"opened-from-settings"));
+  EXPECT_FALSE(Window().visible);
+  ASSERT_NO_FATAL_FAILURE(PressRow(@"Helium"));
+  ASSERT_NO_FATAL_FAILURE(Press(@"Import Helium"));
+  EXPECT_TRUE(keychain_->asked().empty());
+  ASSERT_NO_FATAL_FAILURE(Press(@"Continue"));
+  ASSERT_TRUE(Shows(@"Import another"));
+  ASSERT_NO_FATAL_FAILURE(Shot(@"result-from-settings"));
+  EXPECT_TRUE(Reads(
+      panel_, @"1 site you already use in Tangent kept its sign-in there."));
+  EXPECT_FALSE(Find(panel_, @"Try again"));
+  ASSERT_NO_FATAL_FAILURE(Press(@"Done"));
+  ASSERT_NO_FATAL_FAILURE(ExpectSettings());
+
+  const std::string both = Saved(here);
+  EXPECT_NE(both.find("  My links/\n    Mine https://mine.test/\n"),
+            std::string::npos);
+  EXPECT_NE(both.find("Favorites\n  Fav https://fav.test/\n"),
+            std::string::npos);
+  EXPECT_NE(both.find(Untitled("Helium")), std::string::npos) << both;
+  EXPECT_EQ(Cookies(here), ".shop.test sid=mine\n");
+  EXPECT_TRUE(NewProfiles().empty());
+
+  // Once more: said before Import, and nothing doubles.
+  ASSERT_NO_FATAL_FAILURE(OpenImport());
+  ASSERT_NO_FATAL_FAILURE(PressRow(@"Helium"));
+  ASSERT_TRUE(Shows(@"Import Helium"));
+  ASSERT_NO_FATAL_FAILURE(Shot(@"imported-before"));
+  EXPECT_TRUE(Reads(
+      panel_, [NSString stringWithFormat:
+                            @"You’ve imported Helium into “%@” before. Only new "
+                            @"links are added, but ones you deleted since come "
+                            @"back.",
+                            base::SysUTF16ToNSString(
+                                g_browser_process->profile_manager()
+                                    ->GetProfileAttributesStorage()
+                                    .GetProfileAttributesWithPath(
+                                        here->GetPath())
+                                    ->GetName())]));
+  ASSERT_NO_FATAL_FAILURE(Press(@"Close import"));
+  ASSERT_NO_FATAL_FAILURE(ExpectSettings());
+  EXPECT_EQ(Saved(here), both);
+}
+
+IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, LeavingChangesNothing) {
+  MakeProfile("Helium");
+  ASSERT_NO_FATAL_FAILURE(UseTangent());
+  enum class Way { kEscape, kBack, kLight, kRunning };
+  for (const Way way :
+       {Way::kEscape, Way::kBack, Way::kLight, Way::kRunning}) {
+    SCOPED_TRACE(static_cast<int>(way));
+    ASSERT_NO_FATAL_FAILURE(OpenImport());
+    ASSERT_NO_FATAL_FAILURE(ScrollTo(@"Helium"));
+    switch (way) {
+      case Way::kEscape:
+        Driver().Key(ui::VKEY_ESCAPE);
+        break;
+      case Way::kBack:
+        ASSERT_NO_FATAL_FAILURE(Press(@"Back"));
+        break;
+      case Way::kLight:
+        // The red button and Command W.
+        [panel_ performClose:nil];
+        break;
+      case Way::kRunning:
+        keychain_->Hold();
+        ASSERT_NO_FATAL_FAILURE(PressRow(@"Helium"));
+        ASSERT_NO_FATAL_FAILURE(Press(@"Import Helium"));
+        ASSERT_NO_FATAL_FAILURE(Press(@"Continue"));
+        ASSERT_TRUE(base::test::RunUntil(
+            [&] { return keychain_->asked().size() == 1u; }));
+        // Escape is for closing, and this would stop something.
+        Driver().Key(ui::VKEY_ESCAPE);
+        Frames(300);
+        ASSERT_TRUE(Host().welcomePanel);
+        [panel_ performClose:nil];
+        break;
+    }
+    ASSERT_NO_FATAL_FAILURE(ExpectSettings());
+  }
+  keychain_->Release();
+  base::ThreadPoolInstance::Get()->FlushForTesting();
+  Frames(300);
+  EXPECT_EQ(Saved(browser()->GetProfile()), mine_);
+  EXPECT_EQ(Cookies(browser()->GetProfile()), "");
+  EXPECT_TRUE(NewProfiles().empty());
+}
+
+IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, WhileAnotherImports) {
+  MakeProfile("Helium");
+  TangentBrowserView* other = AddViewport();
+  ASSERT_NO_FATAL_FAILURE(UseTangent());
+  other->OnGpuiEvent(R"({"type":"onboarding_presented","import_only":true})");
+  auto ask = [&](DictValue request) {
+    replies_.clear();
+    TellWindow(other, std::move(request));
+    return Answer();
+  };
+  ask(DictValue().Set("action", "discover"));
+  ask(DictValue().Set("action", "preview").Set("source", 0));
+  ASSERT_NO_FATAL_FAILURE(OpenImport());
+  ASSERT_NO_FATAL_FAILURE(PressRow(@"Helium"));
+  ASSERT_TRUE(Shows(@"Import Helium"));
+  keychain_->Hold();
+  TellWindow(other, DictValue()
+                        .Set("action", "commit")
+                        .Set("source", 0)
+                        .Set("profile", profile_key_)
+                        .Set("space", "split")
+                        .Set("groups", ListValue().Append(0))
+                        .Set("sessions", true)
+                        .Set("fresh", true));
+  NSString* const busy = @"Another Tangent window is importing. You can import "
+                         @"here when it’s done.";
+  ASSERT_TRUE(base::test::RunUntil([&] { return Reads(panel_, busy); }));
+  ASSERT_NO_FATAL_FAILURE(Shot(@"another-imports"));
+  EXPECT_FALSE([Find(panel_, @"Import Helium") isAccessibilityEnabled]);
+  control_test::Target target{@"Import Helium", nil,
+                              control_test::Feedback::kDisabled};
+  Driver().Click(target);
+  EXPECT_FALSE(Reads(panel_, @"Continue"));
+  EXPECT_EQ(keychain_->asked().size(), 1u);
+  keychain_->Release();
+  // Usable by itself when the other is done.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !Reads(panel_, busy) &&
+           [Find(panel_, @"Import Helium") isAccessibilityEnabled];
+  }));
+  ASSERT_NO_FATAL_FAILURE(Press(@"Import Helium"));
+  ASSERT_NO_FATAL_FAILURE(Press(@"Continue"));
+  ASSERT_TRUE(Shows(@"Import another"));
+  EXPECT_NE(Saved(browser()->GetProfile()).find(mine_.substr(0, 20)),
+            std::string::npos);
+  EXPECT_TRUE(NewProfiles().empty());
+  ASSERT_NO_FATAL_FAILURE(Press(@"Done"));
+  ASSERT_NO_FATAL_FAILURE(ExpectSettings());
+}
+
+// A private window has nowhere to put it.
+IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, NotInAPrivateWindow) {
+  ::Browser* secret =
+      BrowserForInterface(CreateIncognitoBrowser(browser()->GetProfile()));
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(secret));
+  ASSERT_TRUE(view);
+  view->InitializeWorkspaceViewportForTesting();
+  base::RunLoop().RunUntilIdle();
+  const auto tab =
+      AddTab(secret, true, GURL("about:blank#tangent-settings"));
+  base::test::TestFuture<TabSelectionOutcome> selected;
+  service_->SelectTab(
+      view->viewport_id(),
+      workspace::TabTarget{
+          ProfileKey(ProfileRuntimeKey(secret->GetProfile())), TabId(tab)},
+      selected.GetCallback());
+  ASSERT_EQ(selected.Get(), TabSelectionOutcome::kSelected);
+  NSWindow* window = view->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  if (GetParam().narrow)
+    view->GetWidget()->SetSize(gfx::Size(100, 560));
+  [window makeKeyWindow];
+  Frames(600);
+  ASSERT_NO_FATAL_FAILURE(ScrollToRow(view, window));
+  Frames(400);
+  EXPECT_FALSE([Find(window, kRow) isAccessibilityEnabled]);
+  control_test::Target target{kRow, nil, control_test::Feedback::kDisabled};
+  ChromeControl(view, nil).Click(target);
+  Frames(300);
+  EXPECT_FALSE(gpui_bridge_internal::HostViewFor(view->gpui_handle())
+                   .welcomePanel);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    TangentImportFromSettingsTest,
+    testing::Values(Look{"Helium", true, false, false},
+                    Look{"Helium", false, true, true},
+                    Look{"Helium", false, false, false}),
+    [](const auto& info) {
+      return base::StrCat({info.param.light ? "Light" : "Dark",
                            info.param.narrow ? "Narrow" : "Wide",
                            info.param.keyboard ? "Keys" : "Pointer"});
     });

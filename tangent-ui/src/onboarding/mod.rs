@@ -755,12 +755,19 @@ pub struct OnboardingController {
     /// Disposable availability from the native account sheet. Never a session.
     pub can_sign_in: bool,
     pub first_run: bool,
+    /// Opened from Settings: the import and nothing else. It never marks,
+    /// resets or replays first setup, and it makes no sound.
+    pub import_only: bool,
     pub transfer: transfer::Transfer,
 }
 
 impl OnboardingController {
     pub fn new(first_run: bool, started_at: f64) -> Self {
-        Self { started_at, paused_at: None, beat: OnboardingBeat::Arrival, storage_item: String::new(), prompt: None, sound_muted: false, preset: None, search_engine: None, suggest: false, can_sign_in: false, first_run, transfer: Default::default() }
+        Self { started_at, paused_at: None, beat: OnboardingBeat::Arrival, storage_item: String::new(), prompt: None, sound_muted: false, preset: None, search_engine: None, suggest: false, can_sign_in: false, first_run, import_only: false, transfer: Default::default() }
+    }
+
+    pub fn import_only(started_at: f64) -> Self {
+        Self { beat: OnboardingBeat::Import, sound_muted: true, import_only: true, ..Self::new(false, started_at) }
     }
 
     pub fn advance(&mut self) {

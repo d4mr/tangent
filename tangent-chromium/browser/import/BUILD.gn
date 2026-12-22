@@ -29,6 +29,8 @@ source_set("import") {
     "chromium_secrets.cc",
     "chromium_secrets.h",
     "chromium_tabs.cc",
+    "cookie_merge.cc",
+    "cookie_merge.h",
     "dia_database.cc",
     "dia_database.h",
     "gecko_logins.cc",

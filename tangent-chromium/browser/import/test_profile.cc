@@ -218,7 +218,7 @@ void WriteCookies(const base::FilePath& profile,
     add.BindString(1, cookie.host);
     add.BindString(2, cookie.name);
     add.BindBlob(3, *sealed);
-    add.BindInt64(4, now + base::Days(30).InMicroseconds());
+    add.BindInt64(4, now + base::Days(cookie.days).InMicroseconds());
     add.BindInt64(5, now);
     add.BindInt64(6, now);
     ASSERT_TRUE(add.Run());

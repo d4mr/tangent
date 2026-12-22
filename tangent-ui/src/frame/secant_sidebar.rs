@@ -265,6 +265,8 @@ pub(crate) enum RootRequest {
     BeginRenameSaved(crate::state::SavedKey),
     /// An interaction inside Tangent's first-run onboarding overlay.
     Onboarding(super::secant_onboarding::OnboardingAction),
+    /// Import from another browser, from Settings.
+    ImportFromBrowser,
     /// Open/close the floating About Tangent modal.
     OpenAbout,
     CloseAbout,

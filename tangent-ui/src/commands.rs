@@ -621,8 +621,8 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
             ),
         CommandRow::new(C::SettingsPage(SettingsSection::General)).palette(
             c"General Settings",
-            "general settings default browser startup downloads zoom sidebar",
-            &["general settings", "default browser"],
+            "general settings default browser startup downloads zoom sidebar import from another browser",
+            &["general settings", "default browser", "import from another browser"],
             crate::icons::SETTINGS,
         ),
         CommandRow::new(C::SettingsPage(SettingsSection::Search)).palette(
@@ -1409,6 +1409,7 @@ mod tests {
             ("shortcut", Command::SettingsPage(SettingsSection::Shortcuts)),
             ("profile", Command::SettingsPage(SettingsSection::Profiles)),
             ("privacy", Command::SettingsPage(SettingsSection::Privacy)),
+            ("import", Command::SettingsPage(SettingsSection::General)),
             ("default search", Command::SettingsPage(SettingsSection::Search)),
         ] {
             let ranked = found(typed);

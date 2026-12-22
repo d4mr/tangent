@@ -692,6 +692,7 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::Onboarding(action) => {
                 self.handle_onboarding_action(action)
             }
+            secant_sidebar::RootRequest::ImportFromBrowser => self.start_import(),
             secant_sidebar::RootRequest::OpenAbout => {
                 self.close_transient_ui();
                 let mut s = self.state.borrow_mut();
@@ -1079,12 +1080,34 @@ impl BrowserFrame {
         // starts, before the first GPU upload, on the overlay's clock.
         ctrl.started_at = host_now();
         self.onboarding = Some(ctrl);
-        self.emit(HostEvent::OnboardingPresented);
+        self.emit(HostEvent::OnboardingPresented { import_only: false });
+    }
+
+    /// The import of first setup on its own, from Settings. A private window
+    /// keeps nothing, so it has none.
+    fn start_import(&mut self) {
+        if self.checking_mail || self.onboarding.is_some() || self.state.borrow().seal.refuses_durable() {
+            return;
+        }
+        self.onboarding = Some(crate::onboarding::OnboardingController::import_only(host_now()));
+        self.emit(HostEvent::OnboardingPresented { import_only: true });
+        self.emit(HostEvent::OnboardingImport { request: crate::onboarding::transfer::Request::Discover });
+    }
+
+    /// Back to Settings, which this window never left.
+    fn close_import(&mut self) {
+        if self.onboarding.take_if(|ctrl| ctrl.import_only).is_some() {
+            self.emit(HostEvent::OnboardingFinished { skipped: true, search: None, import_only: true });
+        }
     }
 
     pub(crate) fn onboarding_import_reply(&mut self, reply: crate::onboarding::transfer::Reply) {
         if let crate::onboarding::transfer::Reply::CheckingMail { active } = reply {
             self.checking_mail = active;
+            return;
+        }
+        if let crate::onboarding::transfer::Reply::Close = reply {
+            self.close_import();
             return;
         }
         let Some(ctrl) = &mut self.onboarding else {
@@ -1098,7 +1121,9 @@ impl BrowserFrame {
             return;
         }
         if let crate::onboarding::transfer::Reply::Activity { active } = reply {
-            if active {
+            if ctrl.import_only {
+                // No score and no film to hold.
+            } else if active {
                 if let Some(paused) = ctrl.paused_at.take() {
                     self.onboarding_audio.set_paused(false);
                     ctrl.started_at += (host_now() - paused).max(0.);
@@ -1151,6 +1176,16 @@ impl BrowserFrame {
         if ctrl.transfer.page == Page::Committing && action != Action::ToggleSound {
             return;
         }
+        if ctrl.import_only {
+            let first = matches!(ctrl.transfer.page, Page::Discovering | Page::Browsers);
+            match action {
+                Action::Close | Action::Skip | Action::Later => return self.close_import(),
+                Action::Back if first => return self.close_import(),
+                Action::Advance if ctrl.transfer.page == Page::Done => return self.close_import(),
+                Action::Back | Action::Transfer(_) => (),
+                _ => return,
+            }
+        }
         let mut discover = false;
         let action = match action {
             Action::Skip | Action::Later if ctrl.beat == OnboardingBeat::Sync => Action::Advance,
@@ -1185,6 +1220,7 @@ impl BrowserFrame {
                 return;
             }
             Action::Skip => (),
+            Action::Close => return,
             Action::Advance => {
                 if ctrl.beat == OnboardingBeat::Import
                     && !matches!(ctrl.transfer.page, Page::Browsers | Page::Done)
@@ -1204,7 +1240,12 @@ impl BrowserFrame {
                 }
                 return;
             }
-            Action::Back => ctrl.go_back(),
+            Action::Back => {
+                ctrl.go_back();
+                if ctrl.import_only {
+                    return;
+                }
+            }
             Action::SelectEngine(index) if ctrl.beat == OnboardingBeat::Search => {
                 let state = self.state.borrow();
                 if let Some(engine) = state.browser_settings.search_engines.get(index) {
@@ -1272,7 +1313,7 @@ impl BrowserFrame {
                     .emit_active_space_theme(Some(space.id), &theme);
             }
         }
-        self.emit(HostEvent::OnboardingFinished { skipped, search });
+        self.emit(HostEvent::OnboardingFinished { skipped, search, import_only: false });
         if !skipped {
             self.run_command(crate::commands::Command::NewTab);
         }

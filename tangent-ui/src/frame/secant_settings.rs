@@ -180,7 +180,7 @@ impl SettingsSection {
 
     fn subtitle(self) -> &'static str {
         match self {
-            Self::General => "Sidebar, URL bar, startup, downloads, zoom and default browser.",
+            Self::General => "Sidebar, URL bar, startup, import, downloads, zoom and default browser.",
             Self::Search => "Default search engine, custom search providers and live completions.",
             Self::Spaces => "Switch spaces, start a new one, or change how this one looks.",
             Self::Profiles => "Separate cookies, logins, history and extensions across your spaces.",
@@ -272,6 +272,8 @@ pub(crate) struct SettingsModel {
     /// The engine drawing the tab in front.
     pub page_engine: PageEngine,
     pub saved_tabs: usize,
+    /// A private window keeps nothing, so nothing can be imported in it.
+    pub private: bool,
     pub browser_settings: BrowserSettingsSnapshot,
     pub about: AboutModel,
     pub update: Option<crate::state::UpdateNotice>,
@@ -378,6 +380,7 @@ impl SettingsModel {
             front: front_tab(state),
             page_engine: state.page_engine,
             saved_tabs: state.saved_tabs.iter().filter(|s| !s.is_folder).count(),
+            private: state.seal.refuses_durable(),
             browser_settings: state.browser_settings.clone(),
             about: AboutModel::capture(state),
             update: state.update_notice.clone(),
@@ -1045,12 +1048,27 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         if bs.is_default_browser { "Tangent is your default browser on macOS." } else { "Open links from other apps directly in Tangent." },
         default_browser_trailing,
     );
+    let import = host.clone();
+    let import_row = setting_row(
+        "Import from Another Browser",
+        if model.private {
+            "A private window keeps nothing. Import from a regular window."
+        } else {
+            "Bring tabs, bookmarks, passwords and sign-ins from Arc, Chrome, Helium and others."
+        },
+        push_button(&craft, Weight::Raised, 28.0, button_label("Import…"))
+            .key("settings-import-browser")
+            .label("Import from Another Browser")
+            .disabled(model.private)
+            .opacity(if model.private { 0.45 } else { 1.0 })
+            .on_press(move |_| import.request(RootRequest::ImportFromBrowser)),
+    );
     let startup_row = setting_row(
         "On Startup",
         "Choose what Tangent shows when you launch a fresh session.",
         segmented_pills(&craft, [("restore", "Restore Session"), ("landing", "Fresh Landing")], &bs.startup_mode, "settings-startup", "startup_mode", host),
     );
-    let startup_group = group(Some("Startup & System"), rows(&craft, 14.0, [default_browser_row, startup_row]), None).key("settings-general-startup");
+    let startup_group = group(Some("Startup & System"), rows(&craft, 14.0, [default_browser_row, import_row, startup_row]), None).key("settings-general-startup");
 
     let choose_dl = host.clone();
     let dl_path = compact_download_path(&bs.download_dir);
@@ -4010,6 +4028,7 @@ mod tests {
             front: FrontTab::Settings { beside: None },
             page_engine: PageEngine::Chromium,
             saved_tabs: 9,
+            private: false,
             browser_settings: BrowserSettingsSnapshot::default(),
             update: None,
             about: AboutModel { channel: super::super::secant_about::Channel::Stable, version: "0.1.0".into(), build: None, arch: "Apple Silicon", webkit_active: false, space_count: 3, tab_count: 20 },
@@ -4349,6 +4368,36 @@ mod tests {
         assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::Downloads)]));
         press(&mut ui, "History");
         assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::History)]));
+    }
+
+    #[test]
+    fn another_browser_is_imported_from_the_general_page() {
+        const KEY: &str = "settings-import-browser";
+        let sides = [(WINDOW, SIDEBAR), (SMALL, SIDEBAR), ((520., 700.), 8.)];
+        for (window, sidebar) in sides {
+            for private in [false, true] {
+                let shown = SettingsModel { island: island(window, sidebar), private, ..model() };
+                let (mut ui, host) = page_in(PALETTES[0].spec(Appearance::Dark), shown, window);
+                for _ in 0..12 {
+                    let y = ui.rect_of_key(KEY).map_or(f32::MAX, |r| r[1] + r[3]);
+                    if y < window.1 - 40. {
+                        break;
+                    }
+                    ui.input(Input::Scroll { x: window.0 - 60., y: window.1 / 2., dx: 0., dy: -160., precise: true, phase: secant::ScrollPhase::Wheel });
+                    ui.settle(window.0, window.1, 1. / 60., 60);
+                }
+                let [x, _, width, _] = rect(&ui, KEY);
+                assert!(x >= 0. && x + width <= window.0, "{window:?}");
+                assert!(labelled(&ui, "Import from Another Browser"));
+                press_key_in(&mut ui, window, KEY);
+                let asked = host.take_requests();
+                if private {
+                    assert!(asked.is_empty(), "{asked:?}");
+                } else {
+                    assert_eq!(asked, vec![RootRequest::ImportFromBrowser]);
+                }
+            }
+        }
     }
 
     #[test]

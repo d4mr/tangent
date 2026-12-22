@@ -50,6 +50,7 @@ fn left_reason(left: &Left, browser: &str) -> String {
         Reason::Skipped if left.count == 1 => "1 entry is damaged or incomplete.".into(),
         Reason::Skipped if left.count > 1 => format!("{} entries are damaged or incomplete.", left.count),
         Reason::Skipped => "Some entries are damaged or incomplete.".into(),
+        Reason::NoRoom => format!("Tangent has no room for the sign-ins of {}.", count(left.count, "site")),
         Reason::Destination => "Tangent couldn’t save them.".into(),
     }
 }
@@ -467,7 +468,7 @@ fn leftovers(t: &Transfer, mut list: El, sink: &ActionSink) -> El {
             "Try again",
             "Brings over only what’s missing.",
             "arrow-clockwise",
-            Some(Choice::TryAgain),
+            (!t.elsewhere).then_some(Choice::TryAgain),
             None,
             sink,
         ));
@@ -852,7 +853,7 @@ fn companion_beside(item: &str, importing: bool, prompt: [f32; 4], w: f32, h: f3
         .child(guide.key("keychain-guide").align(Align::Center).animate(motion::SNAPPY))
 }
 
-pub(super) fn panel(cx: &mut Cx, t: &Transfer, prompt: Option<[f32; 4]>, w: f32, h: f32, sink: &ActionSink) -> El {
+pub(super) fn panel(cx: &mut Cx, t: &Transfer, import_only: bool, prompt: Option<[f32; 4]>, w: f32, h: f32, sink: &ActionSink) -> El {
     if t.page == Page::Committing {
         if let Some(browser) = t.keychain_prompt.as_deref() {
             return keychain_companion_frame(&keychain_label(browser), true, prompt, w, h);
@@ -868,7 +869,15 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, prompt: Option<[f32; 4]>, w: f32,
         .gap(7.)
         .padding(2.);
     let mut actions = row().align(Align::Center).justify(Justify::Center).gap(10.);
+    // From Settings there is nothing to start fresh or to continue with.
     let later = || {
+        if import_only {
+            return match (t.page, t.imported.is_empty()) {
+                (Page::Discovering | Page::Reading, _) => link("Cancel", OnboardingAction::Close, sink),
+                (_, false) => link("Done", OnboardingAction::Close, sink),
+                (_, true) => el(),
+            };
+        }
         link(
             if t.imported.is_empty() {
                 "Start fresh"
@@ -943,7 +952,7 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, prompt: Option<[f32; 4]>, w: f32,
                 OnboardingAction::Transfer(Choice::Manual),
                 sink,
             ));
-            let can_import = t.pending().next().is_some();
+            let can_import = t.pending().next().is_some() && !t.elsewhere;
             actions = actions.child(
                 main_button(
                     &if w < 460. { "Import".into() } else { format!("Import {source}") },
@@ -1021,7 +1030,7 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, prompt: Option<[f32; 4]>, w: f32,
                 list = list.child(caption(&approval_note(t)).font_size(13.));
             }
             // Back leads to the same choice when there's no room for both.
-            if w >= 400. {
+            if w >= 400. && !import_only {
                 actions = actions.child(later());
             }
             if t.can_import() {
@@ -1033,7 +1042,7 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, prompt: Option<[f32; 4]>, w: f32,
                     },
                     OnboardingAction::Transfer(Choice::Commit),
                     sink,
-                ));
+                ).disabled(t.elsewhere).opacity(if t.elsewhere { 0.42 } else { 1. }));
             } else {
                 actions = actions.child(main_button(
                     "Choose data",
@@ -1237,12 +1246,12 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, prompt: Option<[f32; 4]>, w: f32,
                     },
                     OnboardingAction::Transfer(Choice::SkipProtected),
                     sink,
-                ))
+                ).disabled(t.elsewhere).opacity(if t.elsewhere { 0.42 } else { 1. }))
                 .child(main_button(
                     "Continue",
                     OnboardingAction::Transfer(Choice::ConfirmKeychain),
                     sink,
-                ));
+                ).disabled(t.elsewhere).opacity(if t.elsewhere { 0.42 } else { 1. }));
             message.clear();
             (
                 format!("Unlock your {source} data"),
@@ -1295,6 +1304,13 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, prompt: Option<[f32; 4]>, w: f32,
                     count(r.passwords_kept, "password")
                 )));
             }
+            if r.sessions_kept > 0 {
+                list = list.child(caption(&format!(
+                    "{} you already use in Tangent kept {} sign-in there.",
+                    count(r.sessions_kept, "site"),
+                    if r.sessions_kept == 1 { "its" } else { "their" }
+                )));
+            }
             if r.passwords == 0 && t.current().is_some_and(|s| !s.saves_passwords()) {
                 list = list.child(caption(&no_passwords(source)));
             }
@@ -1308,9 +1324,11 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, prompt: Option<[f32; 4]>, w: f32,
                     sink,
                 ));
             }
-            actions = actions.child(primary("Continue", sink));
+            actions = actions.child(primary(if import_only { "Done" } else { "Continue" }, sink));
             (
-                if !r.arrived() && t.profiles_created == 0 {
+                if summary.is_empty() && message.is_empty() && (r.arrived() || !missing) {
+                    "Nothing new was imported".into()
+                } else if !r.arrived() && t.profiles_created == 0 {
                     if missing && t.imported.contains(&t.source) {
                         format!("Still in {source}")
                     } else {
@@ -1329,6 +1347,9 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, prompt: Option<[f32; 4]>, w: f32,
             )
         }
     };
+    // In place of the introduction, where it's read before Import is pressed
+    // and never scrolls away.
+    let description = t.notice(import_only).unwrap_or(description);
     if !message.is_empty() {
         list = list.child(caption(&message).ink(GOLD));
     }

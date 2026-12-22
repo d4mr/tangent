@@ -150,7 +150,8 @@
 // tile. Only the transparent Metal host moves. Chromium's content, underlay,
 // layout and saved window frame all stay with the original browser.
 @interface TangentWelcomePanel : NSPanel
-- (instancetype)initWithHost:(TangentGpuiHostView*)host;
+- (instancetype)initWithHost:(TangentGpuiHostView*)host
+                  importOnly:(BOOL)importOnly;
 - (void)present;
 @property(nonatomic, readonly, weak) NSWindow* browser;
 - (NSWindow*)setCheckingMail:(BOOL)checking;
@@ -165,9 +166,12 @@
   NSArray<NSButton*>* _lights;
   TangentWelcomeLightHover* _lightHover;
   BOOL _expanded;
+  // Opened from Settings to import. Closing it leaves the browser window.
+  BOOL _importOnly;
 }
 
-- (instancetype)initWithHost:(TangentGpuiHostView*)host {
+- (instancetype)initWithHost:(TangentGpuiHostView*)host
+                  importOnly:(BOOL)importOnly {
   NSScreen* screen = host.window.screen ?: NSScreen.mainScreen;
   if (!screen || !host.superview) {
     return nil;
@@ -181,6 +185,7 @@
     _browser = host.window;
     _container = host.superview;
     _host = host;
+    _importOnly = importOnly;
     self.releasedWhenClosed = NO;
     self.opaque = NO;
     self.hasShadow = NO;
@@ -188,7 +193,8 @@
     self.hidesOnDeactivate = NO;
     self.acceptsMouseMovedEvents = YES;
     self.excludedFromWindowsMenu = YES;
-    self.title = @"Welcome to Tangent";
+    self.title =
+        importOnly ? @"Import from Another Browser" : @"Welcome to Tangent";
     self.collectionBehavior = NSWindowCollectionBehaviorTransient |
                               NSWindowCollectionBehaviorFullScreenAuxiliary;
     self.backgroundColor = [NSColor colorWithSRGBRed:0.018
@@ -305,8 +311,13 @@
     [NSNotificationCenter.defaultCenter addObserver:self
         selector:@selector(welcomeActivityChanged:) name:name object:NSApp];
   }
-  // Do not leave an empty browser tile behind the translucent panel.
-  [_browser orderOut:nil];
+  // Do not leave an empty browser tile behind the translucent panel. A full
+  // screen window has a macOS Space of its own, which must keep it. There the
+  // panel hides it instead.
+  if (_browser.styleMask & NSWindowStyleMaskFullScreen)
+    self.backgroundColor = [self.backgroundColor colorWithAlphaComponent:1];
+  else
+    [_browser orderOut:nil];
   [self makeKeyAndOrderFront:nil];
   [self welcomeActivityChanged:nil];
   VLOG(1) << "Tangent welcome display=" << NSStringFromRect(self.frame).UTF8String
@@ -366,6 +377,14 @@
 }
 
 - (void)closeWelcome:(id)sender {
+  void* handle = _host.tangentHandle;
+  if (_importOnly && handle) {
+    // Back to Settings. An import that is running stops, like one whose
+    // window is closed.
+    tangent::gpui_bridge_internal::g_api.window_onboarding_update(
+        handle, R"({"kind":"close"})");
+    return;
+  }
   // A close is an interruption. Only Skip or completion sets first-run prefs.
   [_browser performClose:sender];
 }
@@ -1936,10 +1955,11 @@ bool TangentTestInput::WelcomePanelIsKey() const {
 }
 #endif
 
-void SetWelcomePanelGpuiMac(uintptr_t handle, bool visible) {
+void SetWelcomePanelGpuiMac(uintptr_t handle, bool visible, bool import_only) {
   TangentGpuiHostView* host = HostViewFor(handle);
   if (visible && host.window && !host.welcomePanel) {
-    TangentWelcomePanel* panel = [[TangentWelcomePanel alloc] initWithHost:host];
+    TangentWelcomePanel* panel = [[TangentWelcomePanel alloc] initWithHost:host
+                                                             importOnly:import_only];
     host.welcomePanel = panel;
     [panel present];
   } else if (!visible && host.welcomePanel) {

@@ -137,7 +137,10 @@ TangentFrameTickResult FrameTickGpuiMac(uintptr_t handle);
 
 // True when the live Rust frame accepted the first-run request.
 bool StartOnboardingGpuiMac(uintptr_t handle);
-void SetWelcomePanelGpuiMac(uintptr_t handle, bool visible);
+// `import_only`: opened from Settings, not the first run.
+void SetWelcomePanelGpuiMac(uintptr_t handle,
+                            bool visible,
+                            bool import_only = false);
 
 // The window's on-screen fact, for GPUI's visibility and present retry.
 void WindowSetVisibleGpuiMac(uintptr_t handle, bool visible);

@@ -677,9 +677,10 @@ pub enum HostEvent {
     SpaceSelected {
         space_id: String,
     },
-    OnboardingPresented,
+    /// `import_only`: an import opened from Settings, not first setup.
+    OnboardingPresented { import_only: bool },
     OnboardingImport { request: crate::onboarding::transfer::Request },
-    OnboardingFinished { skipped: bool, search: Option<crate::onboarding::SearchChoice> },
+    OnboardingFinished { skipped: bool, search: Option<crate::onboarding::SearchChoice>, import_only: bool },
     SpaceThemeChanged {
         space_id: String,
         /// Seed colors as `"#rrggbb"` strings.

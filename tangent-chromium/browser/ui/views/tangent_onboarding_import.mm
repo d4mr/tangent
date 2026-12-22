@@ -14,12 +14,14 @@
 #include "base/apple/foundation_util.h"
 #include "base/barrier_closure.h"
 #include "base/base_paths.h"
+#include "base/no_destructor.h"
 #include "base/path_service.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
@@ -34,6 +36,7 @@
 #include "chrome/browser/profiles/profiles_state.h"
 #include "components/affiliations/core/browser/affiliation_service.h"
 #include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/browser/bookmark_node.h"
 #include "components/bookmarks/browser/url_and_title.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/password_manager/core/browser/import/csv_password.h"
@@ -41,13 +44,13 @@
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/ui/saved_passwords_presenter.h"
 #include "content/public/browser/storage_partition.h"
-#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/cookies/canonical_cookie.h"
 #include "net/cookies/cookie_access_result.h"
 #include "net/cookies/cookie_options.h"
 #include "net/cookies/cookie_util.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "tangent/browser/import/chromium_secrets.h"
+#include "tangent/browser/import/cookie_merge.h"
 #include "tangent/browser/import/import_keychain.h"
 #include "tangent/browser/import/import_record.h"
 #include "tangent/browser/import/imported_logins.h"
@@ -151,31 +154,28 @@ Secrets ReadSecrets(onboarding::Source source,
   }
   return out;
 }
-
-std::string SiteKeyForCookieDomain(std::string_view domain) {
-  std::string_view host = domain;
-  while (!host.empty() && host.front() == '.') {
-    host.remove_prefix(1);
-  }
-  if (host.empty()) {
-    return {};
-  }
-  std::string registrable =
-      net::registry_controlled_domains::GetDomainAndRegistry(
-          host, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
-  return registrable.empty() ? std::string(host) : registrable;
-}
 }  // namespace
 
 // One dialog lifetime. Native paths and everything read from another browser
 // stay here. The view disposes this request handler on dismissal, which
 // invalidates outstanding work, wipes keys and passwords, and closes a sheet.
+//
+// One dialog in the app imports at a time. Two at once could both find that a
+// browser was never here and add all of it twice. The others are told, and
+// told again with the current profiles when it is over, however it ends.
 class TangentOnboardingImport {
  public:
   explicit TangentOnboardingImport(TangentBrowserView* view) : view_(view) {
     account_subscription_ = account::ObserveAccountSheet(
         base::BindPostTaskToCurrentDefault(base::BindRepeating(
             &TangentOnboardingImport::PublishAccount, weak_.GetWeakPtr())));
+    Dialogs().insert(this);
+  }
+  TangentOnboardingImport(const TangentOnboardingImport&) = delete;
+  TangentOnboardingImport& operator=(const TangentOnboardingImport&) = delete;
+  ~TangentOnboardingImport() {
+    Dialogs().erase(this);
+    Release();
   }
   void Handle(const Dict& event) {
     const auto* request = event.FindDict("request");
@@ -190,6 +190,13 @@ class TangentOnboardingImport {
     }
     if (!action || busy_)
       return;
+    if (*action == "commit" || *action == "retry") {
+      if (Running() && Running() != this) {
+        SendElsewhere(/*active=*/true);
+        return;
+      }
+      more_ = request->FindBool("more").value_or(false);
+    }
     if (*action == "open_storage" && view_->OwnsFirstRun() && awaiting_consent_) {
       awaiting_consent_ = false;
       busy_ = true;
@@ -215,6 +222,8 @@ class TangentOnboardingImport {
       return;
     if (*action == "discover") {
       PublishAccount();
+      if (Running() && Running() != this)
+        SendElsewhere(/*active=*/true);
       busy_ = true;
       base::ThreadPool::PostTaskAndReplyWithResult(
           FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
@@ -342,8 +351,54 @@ class TangentOnboardingImport {
       gpui_bridge_internal::g_api.window_onboarding_update(
           reinterpret_cast<void*>(handle), json->c_str());
   }
+  static TangentOnboardingImport*& Running() {
+    static TangentOnboardingImport* running = nullptr;
+    return running;
+  }
+  static std::set<TangentOnboardingImport*>& Dialogs() {
+    static base::NoDestructor<std::set<TangentOnboardingImport*>> dialogs;
+    return *dialogs;
+  }
+  void Claim() {
+    if (Running() == this)
+      return;
+    CHECK(!Running());
+    Running() = this;
+    TellOthers(/*active=*/true);
+  }
+  void Release() {
+    if (Running() != this)
+      return;
+    Running() = nullptr;
+    TellOthers(/*active=*/false);
+  }
+  void TellOthers(bool active) {
+    for (auto* dialog : Dialogs()) {
+      if (dialog != this)
+        dialog->SendElsewhere(active);
+    }
+  }
+  void SendElsewhere(bool active) {
+    Dict reply;
+    reply.Set("kind", "elsewhere");
+    reply.Set("active", active);
+    // The other import can have made profiles, and can have been of the same
+    // browser.
+    if (!active && !sources_.empty()) {
+      List earlier;
+      for (int i = 0; i < static_cast<int>(sources_.size()); ++i) {
+        const auto record = FindRecord(i);
+        earlier.Append(record ? record->profile : std::string());
+      }
+      reply.Set("earlier", std::move(earlier));
+      reply.Set("profiles", Targets());
+    }
+    Send(std::move(reply));
+  }
+
   void Error(std::string message) {
     Forget();
+    Release();
     busy_ = false;
     Dict reply;
     reply.Set("kind", "error");
@@ -354,6 +409,7 @@ class TangentOnboardingImport {
   // stays for the other profiles, until this window closes.
   void Forget() {
     watch_.Stop();
+    cookie_wait_.Stop();
     sheet_.reset();
     importer_.reset();
     presenter_.reset();
@@ -368,6 +424,14 @@ class TangentOnboardingImport {
     return FindImportRecord(*g_browser_process->local_state(),
                             sources_[source].browser,
                             sources_[source].path.BaseName().AsUTF8Unsafe());
+  }
+  // At once, not only at the end: an import that was stopped goes on in the
+  // same place, instead of adding what arrived a second time.
+  void Remember() {
+    record_.profile = profile_key_;
+    const auto& source = sources_[source_];
+    SaveImportRecord(*g_browser_process->local_state(), source.browser,
+                     source.path.BaseName().AsUTF8Unsafe(), record_);
   }
   void Discovered(std::vector<onboarding::Source> sources) {
     busy_ = false;
@@ -405,31 +469,9 @@ class TangentOnboardingImport {
     reply.Set("sources", std::move(list));
     Send(std::move(reply));
   }
-  void Prepared(onboarding::PreviewFiles files) {
-    previews_.insert_or_assign(source_,
-                               onboarding::FinishPreview(std::move(files)));
-    busy_ = false;
-    List collections, targets;
-    for (const auto& group : previews_.at(source_).collections) {
-      Dict item;
-      item.Set("name", group.name);
-      item.Set("favorite_tiles", group.favorite_tiles);
-      item.Set("count", static_cast<int>(std::ranges::count_if(
-                            group.entries, [](const auto& entry) {
-                              return !entry.is_folder;
-                            })));
-      if (group.locked != Protected::kNo)
-        item.Set("locked", ItemName(group.locked));
-      item.Set("space", group.style.has_value());
-      if (group.style) {
-        item.Set("icon", group.style->icon);
-        List colors;
-        for (const auto& color : group.style->colors)
-          colors.Append(color);
-        item.Set("colors", std::move(colors));
-      }
-      collections.Append(std::move(item));
-    }
+  // The Tangent profiles something can go to, with their spaces.
+  static List Targets() {
+    List targets;
     const auto snapshot =
         TangentWorkspaceService::GetInstance()->CatalogSnapshot();
     auto* manager = g_browser_process->profile_manager();
@@ -453,10 +495,37 @@ class TangentOnboardingImport {
       profile.Set("spaces", std::move(spaces));
       targets.Append(std::move(profile));
     }
+    return targets;
+  }
+  void Prepared(onboarding::PreviewFiles files) {
+    previews_.insert_or_assign(source_,
+                               onboarding::FinishPreview(std::move(files)));
+    busy_ = false;
+    List collections;
+    for (const auto& group : previews_.at(source_).collections) {
+      Dict item;
+      item.Set("name", group.name);
+      item.Set("favorite_tiles", group.favorite_tiles);
+      item.Set("count", static_cast<int>(std::ranges::count_if(
+                            group.entries, [](const auto& entry) {
+                              return !entry.is_folder;
+                            })));
+      if (group.locked != Protected::kNo)
+        item.Set("locked", ItemName(group.locked));
+      item.Set("space", group.style.has_value());
+      if (group.style) {
+        item.Set("icon", group.style->icon);
+        List colors;
+        for (const auto& color : group.style->colors)
+          colors.Append(color);
+        item.Set("colors", std::move(colors));
+      }
+      collections.Append(std::move(item));
+    }
     Dict reply;
     reply.Set("kind", "preview");
     reply.Set("groups", std::move(collections));
-    reply.Set("profiles", std::move(targets));
+    reply.Set("profiles", Targets());
     reply.Set("warning", previews_.at(source_).warning);
     reply.Set("active", view_->ActiveSpaceIdString());
     reply.Set("can_create", profiles::IsProfileCreationAllowed());
@@ -493,10 +562,11 @@ class TangentOnboardingImport {
       return;
     }
     busy_ = true;
+    Claim();
     later_ = Parts();
     left_.clear();
     favorites_ = links_ = overflow_ = dropped_ = spaces_ = history_count_ =
-        password_count_ = passwords_kept_ = session_sites_ =
+        password_count_ = passwords_kept_ = session_sites_ = sites_kept_ =
             cookies_imported_ = 0;
     note_.clear();
     created_profile_ = false;
@@ -797,6 +867,8 @@ class TangentOnboardingImport {
     if (auto record = FindRecord(source_);
         record && record->profile == profile_key_)
       record_ = std::move(*record);
+    if (created_profile_)
+      Remember();
     Sessions();
   }
   void SendKeychainPrompt(std::string_view browser,
@@ -808,6 +880,26 @@ class TangentOnboardingImport {
     reply.Set("active", active);
     reply.Set("unlocked", unlocked);
     Send(std::move(reply));
+  }
+  // Tangent didn't always keep a record. The folders say where they are from.
+  bool HasFolderOf(const bookmarks::BookmarkModel& model) const {
+    std::set<std::u16string> titles = {
+        base::UTF8ToUTF16("From " + Label(sources_[source_]))};
+    for (const auto& collection : parts_.collections)
+      titles.insert(base::UTF8ToUTF16(FolderTitle(sources_[source_], collection)));
+    std::vector<const bookmarks::BookmarkNode*> open = {model.root_node()};
+    while (!open.empty()) {
+      const auto* node = open.back();
+      open.pop_back();
+      for (const auto& child : node->children()) {
+        if (!child->is_folder())
+          continue;
+        if (titles.contains(child->GetTitle()))
+          return true;
+        open.push_back(child.get());
+      }
+    }
+    return false;
   }
   void WaitForModel(int attempt) {
     auto* bridge = TangentSavedTabBridge::GetForProfile(keep_->profile());
@@ -829,10 +921,10 @@ class TangentOnboardingImport {
       return;
     }
     // This source came here before. Leave out the links that are here.
-    if (!record_.profile.empty() && !again_run_) {
-      for (const auto& saved : BookmarkModelFactory::GetForBrowserContext(
-                                   keep_->profile())
-                                   ->GetUniqueUrls())
+    if (auto* model =
+            BookmarkModelFactory::GetForBrowserContext(keep_->profile());
+        !again_run_ && (!record_.profile.empty() || HasFolderOf(*model))) {
+      for (const auto& saved : model->GetUniqueUrls())
         known_.insert(saved.url);
     }
     const auto& source = sources_[source_];
@@ -914,6 +1006,7 @@ class TangentOnboardingImport {
           *rows, sources_[source_].browser == "Firefox"
                      ? history::SOURCE_FIREFOX_IMPORTED
                      : history::SOURCE_OS_MIGRATION_IMPORTED);
+      Remember();
     }
     Next();
   }
@@ -1000,6 +1093,7 @@ class TangentOnboardingImport {
       return;
     }
     favorites_ += static_cast<int>(receipt->visible_rows);
+    Remember();
     dropped_ += static_cast<int>(plan.visible.size() - receipt->visible_rows);
     Advance();
   }
@@ -1011,6 +1105,7 @@ class TangentOnboardingImport {
     }
     ++spaces_;
     record_.spaces[space_name_] = id;
+    Remember();
     const auto& group = parts_.collections.front();
     // Arc omits windowTheme for its default. An empty color list selects
     // Tangent's default, replacing the detached space's temporary gray seed.
@@ -1063,6 +1158,7 @@ class TangentOnboardingImport {
             plan.visible, [](const auto& item) { return !item.is_folder(); }) +
         receipt->overflow_rows);
     overflow_ += static_cast<int>(receipt->overflow_rows);
+    Remember();
     Advance();
   }
   void Advance() {
@@ -1176,17 +1272,49 @@ class TangentOnboardingImport {
       WaitForModel(0);
       return;
     }
+    auto* cookie_manager = CookieManager();
+    if (!cookie_manager) {
+      SessionsUnavailable();
+      return;
+    }
+    // Without an answer about what is here, nothing is written.
+    cookie_wait_.Start(
+        FROM_HERE, base::Seconds(20),
+        base::BindOnce(&TangentOnboardingImport::SessionsUnavailable,
+                       base::Unretained(this)));
+    cookie_manager->GetAllCookies(base::BindOnce(
+        &TangentOnboardingImport::WriteSessions, weak_.GetWeakPtr()));
+  }
+  network::mojom::CookieManager* CookieManager() {
     Profile* profile = keep_ ? keep_->profile() : nullptr;
     content::StoragePartition* partition =
         profile ? profile->GetDefaultStoragePartition() : nullptr;
-    network::mojom::CookieManager* cookie_manager =
-        partition ? partition->GetCookieManagerForBrowserProcess() : nullptr;
+    return partition ? partition->GetCookieManagerForBrowserProcess() : nullptr;
+  }
+  void SessionsUnavailable() {
+    cookies_.clear();
+    later_.sessions = true;
+    LeaveOut("sign_ins", "destination", /*retry=*/true);
+    WaitForModel(0);
+  }
+  // `here` is the one look at what the profile holds, before the first write,
+  // so that nothing of this import counts as having been here. The store has
+  // no way to write a cookie only if there is none: one that a page sets
+  // between this answer and the writes that follow at once can be replaced.
+  void WriteSessions(const std::vector<net::CanonicalCookie>& here) {
+    if (!cookie_wait_.IsRunning())
+      return;
+    cookie_wait_.Stop();
+    auto* cookie_manager = CookieManager();
     if (!cookie_manager) {
-      later_.sessions = true;
-      LeaveOut("sign_ins", "destination", /*retry=*/true);
-      WaitForModel(0);
+      SessionsUnavailable();
       return;
     }
+    auto merge = onboarding::MergeCookies(std::exchange(cookies_, {}), here,
+                                          base::Time::Now());
+    sites_kept_ = merge.kept;
+    if (merge.no_room)
+      LeaveOut("sign_ins", "no_room", /*retry=*/false, merge.no_room);
 
     struct PendingCookie {
       std::unique_ptr<net::CanonicalCookie> cookie;
@@ -1194,11 +1322,8 @@ class TangentOnboardingImport {
       std::string site_key;
     };
     std::vector<PendingCookie> to_write;
-    to_write.reserve(cookies_.size());
-    for (auto& cookie : cookies_) {
-      if (!cookie) {
-        continue;
-      }
+    to_write.reserve(merge.write.size());
+    for (auto& cookie : merge.write) {
       const bool use_https =
           cookie->SecureAttribute() ||
           cookie->SourceScheme() == net::CookieSourceScheme::kSecure;
@@ -1210,7 +1335,7 @@ class TangentOnboardingImport {
       if (!source_url.is_valid()) {
         continue;
       }
-      std::string site_key = SiteKeyForCookieDomain(cookie->Domain());
+      std::string site_key = onboarding::CookieSite(cookie->Domain());
       to_write.push_back(
           {std::move(cookie), std::move(source_url), std::move(site_key)});
     }
@@ -1299,14 +1424,10 @@ class TangentOnboardingImport {
     busy_ = false;
     const bool arrived = links_ || favorites_ || dropped_ || spaces_ ||
                          history_count_ || password_count_ ||
-                         passwords_kept_ || session_sites_ ||
+                         passwords_kept_ || session_sites_ || sites_kept_ ||
                          cookies_imported_ || created_profile_;
-    if (arrived) {
-      record_.profile = profile_key_;
-      const auto& source = sources_[source_];
-      SaveImportRecord(*g_browser_process->local_state(), source.browser,
-                       source.path.BaseName().AsUTF8Unsafe(), record_);
-    }
+    if (arrived)
+      Remember();
     if (arrived || left_.empty()) {
       done_.insert(source_);
       previews_.erase(source_);
@@ -1327,6 +1448,7 @@ class TangentOnboardingImport {
     reply.Set("passwords", password_count_);
     reply.Set("passwords_kept", passwords_kept_);
     reply.Set("sessions", session_sites_);
+    reply.Set("sessions_kept", sites_kept_);
     reply.Set("warning", note_);
     List left;
     for (const auto& part : left_) {
@@ -1338,10 +1460,13 @@ class TangentOnboardingImport {
     }
     reply.Set("left", std::move(left));
     Send(std::move(reply));
+    if (!more_)
+      Release();
   }
 
   const raw_ptr<TangentBrowserView> view_;
-  bool awaiting_consent_ = false, busy_ = false;
+  // `more_`: the next profile of the same import follows.
+  bool awaiting_consent_ = false, busy_ = false, more_ = false;
   std::vector<onboarding::Source> sources_;
   std::map<int, onboarding::Preview> previews_;
   std::set<int> done_;
@@ -1359,9 +1484,11 @@ class TangentOnboardingImport {
   bool again_run_ = false, created_profile_ = false;
   int links_ = 0, favorites_ = 0, spaces_ = 0, overflow_ = 0, dropped_ = 0,
       password_count_ = 0, passwords_kept_ = 0, already_ = 0, conflicts_ = 0,
-      history_count_ = 0, session_sites_ = 0, cookies_imported_ = 0;
+      history_count_ = 0, session_sites_ = 0, sites_kept_ = 0,
+      cookies_imported_ = 0;
   std::vector<onboarding::ImportedLogin> logins_;
   std::vector<std::unique_ptr<net::CanonicalCookie>> cookies_;
+  base::OneShotTimer cookie_wait_;
   base::FilePath password_file_;
   std::optional<gfx::Rect> prompt_;
   onboarding::KeychainPromptWatch watch_;

@@ -17,6 +17,8 @@ use crate::onboarding::{OnboardingBeat as Beat, OnboardingController};
 use crate::theme::PRESETS;
 
 pub const STAGE: &str = "onboarding";
+/// Leaves an import opened from Settings. On screen whenever Escape does too.
+pub(super) const CLOSE: &str = "onboarding-close";
 const BEAT: f32 = 60.0 / 90.0;
 pub(crate) const RELEASE: f32 = 8.0 * BEAT;
 const WHITE: Paint = Paint::Rgba([0.99, 0.98, 0.95, 1.0]);
@@ -41,6 +43,8 @@ pub enum OnboardingAction {
     ToggleSuggestions,
     Transfer(Choice),
     Later,
+    /// End an import opened from Settings.
+    Close,
 }
 
 pub type ActionSink = Rc<dyn Fn(OnboardingAction)>;
@@ -59,6 +63,7 @@ pub struct OnboardingViewModel {
     pub engines: Vec<crate::state::SearchEngineOption>,
     pub selected_engine: Option<String>,
     pub suggest: bool,
+    pub import_only: bool,
     pub transfer: Transfer,
 }
 
@@ -76,6 +81,7 @@ impl From<&OnboardingController> for OnboardingViewModel {
             engines: Vec::new(),
             selected_engine: ctrl.search_engine.clone(),
             suggest: ctrl.suggest,
+            import_only: ctrl.import_only,
             transfer: ctrl.transfer.clone(),
         }
     }
@@ -198,6 +204,17 @@ fn utility(model: &OnboardingViewModel, sink: &ActionSink) -> El {
         ("Mute sound", Glyph::Speaker)
     };
     let quiet = |el: El| quiet_button(el.height(34.), 11.);
+    if model.import_only {
+        let corner = row().right(18.).top(14.);
+        if model.transfer.page == Page::Committing {
+            return corner;
+        }
+        return corner.child(
+            quiet(button(CLOSE, "Close import", OnboardingAction::Close, sink))
+                .padding_xy(12., 0.)
+                .child(text("Close").font_size(13.).weight(520.).ink(WHITE)),
+        );
+    }
     let sound = row().right(18.).top(14.).gap(7.).child(
         quiet(button(
             "onboarding-sound",
@@ -433,7 +450,7 @@ fn setup(cx: &mut Cx, model: &OnboardingViewModel, w: f32, h: f32, sink: &Action
         return import::storage_explanation(&model.storage_item, w, h, skip, sink);
     }
     if model.beat == Beat::Import {
-        return import::panel(cx, &model.transfer, model.prompt, w, h, sink);
+        return import::panel(cx, &model.transfer, model.import_only, model.prompt, w, h, sink);
     }
     if model.beat == Beat::Search {
         return search(model, w, h, sink);
@@ -631,6 +648,7 @@ pub fn element(
                         | Page::Destination
                         | Page::Keychain
                 ))
+            || (model.import_only && model.transfer.page == Page::Browsers)
         {
             root = root.child(
                 ghost_button(
@@ -682,6 +700,7 @@ mod tests {
             engines: crate::state::BrowserSettingsSnapshot::default().search_engines,
             selected_engine: None,
             suggest: false,
+            import_only: false,
             transfer: Default::default(),
             muted: false,
         };
@@ -828,6 +847,200 @@ mod tests {
         ui.input(Input::PointerUp { x, y });
         ui.frame_at(1040., 660., 1.);
         assert_eq!(*sent.borrow(), [OnboardingAction::Skip]);
+    }
+
+    /// A window with an import opened from Settings, and its real key route.
+    fn import_from_settings() -> (super::super::BrowserFrame, super::super::secant_overlay::OverlayRoot, impl Fn(&mut super::super::secant_overlay::OverlayRoot, &mut super::super::BrowserFrame)) {
+        use super::super::{HostBridge, secant_overlay::{OverlayPaint, OverlayRoot}, secant_sidebar::RootRequest};
+        let (mut frame, state) = mount(|_| {});
+        let mut root = OverlayRoot::new(1.);
+        root.attach_sidebar(state.clone(), HostBridge::for_window(state.clone()));
+        let now = std::cell::Cell::new(20.);
+        let layout = move |root: &mut OverlayRoot, frame: &mut super::super::BrowserFrame| {
+            frame.run_root_requests(root.take_requests());
+            frame.advance_unseen();
+            // Long enough for a page to have come in.
+            for _ in 0..90 {
+                let paint = OverlayPaint::capture(&state.borrow(), &frame.theme_shared.borrow(), &frame.root_facts());
+                now.set(now.get() + 1. / 30.);
+                root.layout(paint, 1400., 900., now.get());
+            }
+        };
+        take_events();
+        frame.run_root_requests(vec![RootRequest::ImportFromBrowser]);
+        layout(&mut root, &mut frame);
+        (frame, root, layout)
+    }
+
+    #[test]
+    fn an_import_from_settings_is_only_the_import() {
+        use crate::onboarding::transfer::fixtures;
+        let (mut frame, mut root, layout) = import_from_settings();
+        let events = take_events().join("\n");
+        assert!(events.contains(r#""import_only":true"#) && events.contains("discover"), "{events}");
+        assert!(!events.contains("storage"), "{events}");
+        let on_screen = |root: &mut super::super::secant_overlay::OverlayRoot, key: &str| root.ui().rect_of_key(key).is_some();
+        // No sound, no welcome, no way to skip setup.
+        assert!(on_screen(&mut root, CLOSE) && !on_screen(&mut root, "onboarding-skip") && !on_screen(&mut root, "onboarding-sound"));
+        frame.onboarding_import_reply(fixtures::sources());
+        layout(&mut root, &mut frame);
+        assert!(on_screen(&mut root, "onboarding-back"));
+        assert!(root.ui().find_label("Start fresh").is_none());
+        // Return with nothing focused neither imports nor leaves.
+        root.handle_key(true, "enter", None, 0);
+        root.handle_key(true, "t", None, 8);
+        layout(&mut root, &mut frame);
+        assert_eq!(frame.onboarding_projection().unwrap().transfer.page, Page::Browsers);
+        assert!(!frame.palette.is_open());
+
+        frame.handle_onboarding_action(OnboardingAction::Transfer(Choice::Browser(1)));
+        frame.onboarding_import_reply(fixtures::preview());
+        // Back goes up a page, and from the first page to Settings.
+        frame.handle_onboarding_action(OnboardingAction::Back);
+        assert_eq!(frame.onboarding_projection().unwrap().transfer.page, Page::Browsers);
+        frame.handle_onboarding_action(OnboardingAction::Transfer(Choice::Browser(1)));
+        frame.onboarding_import_reply(fixtures::preview());
+        frame.handle_onboarding_action(OnboardingAction::Transfer(Choice::Commit));
+        layout(&mut root, &mut frame);
+        // An import that is running isn't ended by a stray key.
+        root.handle_key(true, "escape", None, 0);
+        layout(&mut root, &mut frame);
+        assert_eq!(frame.onboarding_projection().unwrap().transfer.page, Page::Committing);
+        frame.onboarding_import_reply(fixtures::finished());
+        layout(&mut root, &mut frame);
+        assert!(root.ui().find_label("Done").is_some() && root.ui().find_label("Continue").is_none());
+        take_events();
+        frame.handle_onboarding_action(OnboardingAction::Advance);
+        assert!(frame.onboarding_projection().is_none());
+        let events = take_events().join("\n");
+        assert!(events.contains("onboarding_finished") && events.contains(r#""import_only":true"#), "{events}");
+        // Settings stays in front: no new tab.
+        assert!(!frame.palette.is_open());
+    }
+
+    #[test]
+    fn every_way_out_of_an_import_leads_back_to_settings() {
+        use crate::onboarding::transfer::{Reply, fixtures};
+        for way in ["escape", "Back", "Close import", "Cancel", "close button", "close button while importing"] {
+            let (mut frame, mut root, layout) = import_from_settings();
+            if way != "Cancel" {
+                frame.onboarding_import_reply(fixtures::sources());
+            }
+            if way == "escape" || way == "close button while importing" {
+                frame.handle_onboarding_action(OnboardingAction::Transfer(Choice::Browser(1)));
+                frame.onboarding_import_reply(fixtures::preview());
+            }
+            if way == "close button while importing" {
+                frame.handle_onboarding_action(OnboardingAction::Transfer(Choice::Commit));
+                assert_eq!(frame.onboarding_projection().unwrap().transfer.page, Page::Committing);
+            }
+            layout(&mut root, &mut frame);
+            take_events();
+            match way {
+                "escape" => {
+                    root.handle_key(true, "escape", None, 0);
+                }
+                "close button" | "close button while importing" => frame.onboarding_import_reply(Reply::Close),
+                label => {
+                    let (x, y) = root.ui().find_label(label).unwrap_or_else(|| panic!("missing {label}"));
+                    for kind in [2, 0, 1] {
+                        root.handle_mouse(kind, x.into(), y.into(), 0, 0, 1, 0., 0.);
+                    }
+                }
+            }
+            layout(&mut root, &mut frame);
+            assert!(frame.onboarding_projection().is_none(), "{way}");
+            assert!(root.ui().rect_of_key(STAGE).is_none(), "{way}");
+            let events = take_events().join("\n");
+            assert_eq!(events.matches("onboarding_finished").count(), 1, "{way}: {events}");
+        }
+        // The button of first setup's window never reaches it.
+        let (mut frame, _) = mount(|_| {});
+        frame.onboarding = Some(OnboardingController::new(true, 0.));
+        frame.onboarding_import_reply(Reply::Close);
+        assert!(frame.onboarding_projection().is_some());
+    }
+
+    #[test]
+    fn a_private_window_starts_no_import() {
+        use super::super::secant_sidebar::RootRequest;
+        let (mut frame, _) = mount(|state| state.seal = crate::state::Seal::Refusing);
+        take_events();
+        frame.run_root_requests(vec![RootRequest::ImportFromBrowser]);
+        assert!(frame.onboarding_projection().is_none());
+        assert!(!take_events().join(" ").contains("onboarding"));
+    }
+
+    /// The pages of an import opened from Settings, with the longest
+    /// sentences, in every size.
+    #[test]
+    fn import_notices_are_on_screen_beside_the_buttons() {
+        use crate::onboarding::transfer::{Reply, fixtures};
+        let mut gpu = std::env::var_os("TANGENT_SECANT_PNG_DIR").map(|_| secant::gpu::Headless::new().unwrap());
+        for (w, h) in [(1040., 660.), (480., 360.), (360., 640.)] {
+            for state in ["browsers", "again", "elsewhere", "elsewhere-review", "second-profile", "result"] {
+                let mut model = OnboardingViewModel::from(&OnboardingController::import_only(0.));
+                let t = &mut model.transfer;
+                t.reply(fixtures::sources());
+                if state != "browsers" {
+                    t.choose(Choice::Browser(if state == "second-profile" { 0 } else { 1 }));
+                    let mut preview = fixtures::preview();
+                    if let Reply::Preview { earlier, .. } = &mut preview
+                        && state != "second-profile"
+                    {
+                        *earlier = "p1".into();
+                    }
+                    t.reply(preview);
+                }
+                if state == "elsewhere-review" {
+                    t.choose(Choice::Manual);
+                    t.reply(fixtures::preview());
+                }
+                if state.starts_with("elsewhere") {
+                    t.reply(Reply::Elsewhere { active: true, profiles: None, earlier: vec![] });
+                }
+                if state == "result" {
+                    t.choose(Choice::Commit);
+                    t.reply(serde_json::from_str(r#"{"kind":"finished","dropped":42,"sessions_kept":3}"#).unwrap());
+                }
+                let notice = t.notice(true);
+                assert_eq!(notice.is_some(), !matches!(state, "browsers" | "result"), "{state}");
+                let sent = Rc::new(RefCell::new(Vec::new()));
+                let record = sent.clone();
+                let sink: ActionSink = Rc::new(move |action| record.borrow_mut().push(action));
+                let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &sink, w, h));
+                ui.set_reduced_motion(true);
+                ui.frame_at(w, h, 0.);
+                ui.settle(w, h, 1. / 60., 120);
+                if let Some(gpu) = &mut gpu {
+                    super::super::secant_about::tests::snapshot(gpu, &ui, (w, h), &format!("import-{state}-{w}"));
+                }
+                let shown = |words: &str| ui.scene().texts().find(|t| t.shaped.shown == words).map(|t| (t.origin, t.shaped.height));
+                if let Some(notice) = notice {
+                    let ([x, y], height) = shown(&notice).unwrap_or_else(|| panic!("{state} at {w}: {notice}"));
+                    let button = ui.rect_of_key("onboarding-next").unwrap();
+                    assert!(x >= 0. && y >= 0. && y + height <= button[1], "{state} at {w}");
+                }
+                if state == "result" {
+                    assert!(shown("Nothing new was imported").is_some());
+                    assert!(shown("3 sites you already use in Tangent kept their sign-in there.").is_some());
+                    assert!(ui.find_label("Try again").is_none());
+                }
+                if state.starts_with("elsewhere") {
+                    let [x, y, a, b] = ui.rect_of_key("onboarding-next").unwrap();
+                    ui.input(Input::PointerDown { x: x + a / 2., y: y + b / 2. });
+                    ui.input(Input::PointerUp { x: x + a / 2., y: y + b / 2. });
+                    assert!(sent.borrow().is_empty(), "{state} at {w}");
+                }
+                for key in [CLOSE, "onboarding-back"] {
+                    if key == "onboarding-back" && state == "result" {
+                        continue;
+                    }
+                    let [x, y, a, b] = ui.rect_of_key(key).unwrap_or_else(|| panic!("{key} in {state}"));
+                    assert!(x >= 0. && y >= 0. && x + a <= w && y + b <= h);
+                }
+            }
+        }
     }
 
     #[test]

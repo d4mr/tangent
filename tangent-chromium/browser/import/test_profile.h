@@ -74,6 +74,8 @@ struct Cookie {
   std::string host;
   std::string name;
   std::string value;
+  // Until it expires. Negative: it already has.
+  int days = 30;
 };
 void WriteCookies(const base::FilePath& profile,
                   const std::vector<Cookie>& cookies,
