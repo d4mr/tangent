@@ -12,7 +12,6 @@
 #include "base/synchronization/lock.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/render_widget_host_view.h"
-#include "content/public/test/test_navigation_observer.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "tangent/browser/sync/tab_reporter.h"
 #include "tangent/browser/test/chrome_control_test.h"
