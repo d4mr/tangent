@@ -128,7 +128,12 @@ fn drags(el: El, control: ThemeControl, size: (f32, f32), offset: (f32, f32), ho
         .on_press_down(|_| {})
         .on_pointer_down(move |act, p| {
             if p.button == secant::Button::Primary && !p.modifiers.ctrl {
-                let rect = (p.x - p.local.0 - offset.0, p.y - p.local.1 - offset.1, size.0, size.1);
+                let rect = (
+                    p.x - p.local.0 - offset.0,
+                    p.y - p.local.1 - offset.1,
+                    size.0,
+                    size.1,
+                );
                 host.begin_theme_drag(control, rect, p.x, p.y);
                 act.stop();
             }
@@ -305,48 +310,92 @@ fn field(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
             .selected(puck.selected);
         surface = surface.child(drags(dot, ThemeControl::Field(Some(puck.index)), square, (left, top), host));
     }
-    let button = |content: El, label: &'static str, tip: &'static str, on: bool, press: ThemePress| {
-        let tip_theme = cx.theme().clone();
-        let fill = if on { model.active } else { model.hover };
-        let highlight = paint(model.ink.alpha(if on { 0.24 } else { 0.15 }));
-        let mut button = row()
-            .key(label)
-            .height(28.0)
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .radius(14.0)
-            .fill(paint(fill))
-            .hairline(paint(if on { model.border_strong } else { model.border }))
-            .border_place(BorderPlace::Inside)
-            .hover(move |s| s.fill(highlight.clone()))
-            .press_scale(0.94)
-            .pressed(|s| s.fill(Tok::Press))
-            .role(Role::Button)
-            .label(label)
-            .tooltip(move || secant_kit::tooltip(&tip_theme, tip).layer(Place::TOOLTIP))
-            .child(content);
-        if press == ThemePress::ToggleLink {
-            button = button.selected(on).description(tip);
-        }
-        ask(button, press, host)
-    };
+    let button =
+        |content: El, label: &'static str, tip: &'static str, on: bool, press: ThemePress| {
+            let tip_theme = cx.theme().clone();
+            let fill = if on { model.active } else { model.hover };
+            let highlight = paint(model.ink.alpha(if on { 0.24 } else { 0.15 }));
+            let mut button = row()
+                .key(label)
+                .height(28.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .radius(14.0)
+                .fill(paint(fill))
+                .hairline(paint(if on {
+                    model.border_strong
+                } else {
+                    model.border
+                }))
+                .border_place(BorderPlace::Inside)
+                .hover(move |s| s.fill(highlight.clone()))
+                .press_scale(0.94)
+                .pressed(|s| s.fill(Tok::Press))
+                .role(Role::Button)
+                .label(label)
+                .tooltip(move || secant_kit::tooltip(&tip_theme, tip).layer(Place::TOOLTIP))
+                .child(content);
+            if press == ThemePress::ToggleLink {
+                button = button.selected(on).description(tip);
+            }
+            ask(button, press, host)
+        };
     let corner = |which, label, press| {
-        let tip = if press == ThemePress::RemoveSeed { "Remove the last colour" } else { label };
-        button(icon(&chrome_glyph(which)).size(14.0, 14.0).ink(Ink::Primary).decorative(), label, tip, false, press).width(28.0)
+        let tip = if press == ThemePress::RemoveSeed {
+            "Remove the last colour"
+        } else {
+            label
+        };
+        button(
+            icon(&chrome_glyph(which))
+                .size(14.0, 14.0)
+                .ink(Ink::Primary)
+                .decorative(),
+            label,
+            tip,
+            false,
+            press,
+        )
+        .width(28.0)
     };
-    let caption = |label: &'static str| text(label).font_size(12.0).weight(550.0).ink(paint(model.ink)).decorative();
+    let caption = |label: &'static str| {
+        text(label)
+            .font_size(12.0)
+            .weight(550.0)
+            .ink(paint(model.ink))
+            .decorative()
+    };
     let wheel_box = stack().size(FIELD_SIZE, FIELD_SIZE).child(surface);
     let mut left = row().gap(6.0);
     if picker.count > 1 {
         let (mark, title, tip) = if picker.linked {
-            ("link-simple", "Linked", "Unlink to move one colour at a time")
+            (
+                "link-simple",
+                "Linked",
+                "Unlink to move one colour at a time",
+            )
         } else {
-            ("link-simple-break", "Unlinked", "Link to move colours together")
+            (
+                "link-simple-break",
+                "Unlinked",
+                "Link to move colours together",
+            )
         };
-        let link = row().align(Align::Center).gap(5.0)
+        let link = row()
+            .align(Align::Center)
+            .gap(5.0)
             .child(glyph(mark, 15.0, model.ink))
             .child(caption(title));
-        left = left.child(button(link, THEME_LINK_LABEL, tip, picker.linked, ThemePress::ToggleLink).width(96.0));
+        left = left.child(
+            button(
+                link,
+                THEME_LINK_LABEL,
+                tip,
+                picker.linked,
+                ThemePress::ToggleLink,
+            )
+            .width(96.0),
+        );
     }
     let tip = if picker.count > 1 && picker.linked {
         "Make all colours vivid"
@@ -356,7 +405,11 @@ fn field(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
     left = left.child(button(caption("Vivid"), "Vivid", tip, false, ThemePress::Vivid).width(58.0));
     let mut right = row().gap(6.0);
     if picker.count > 1 {
-        right = right.child(corner(Glyph::Minus, THEME_REMOVE_LABEL, ThemePress::RemoveSeed));
+        right = right.child(corner(
+            Glyph::Minus,
+            THEME_REMOVE_LABEL,
+            ThemePress::RemoveSeed,
+        ));
     }
     if picker.can_add {
         right = right.child(corner(Glyph::Plus, THEME_ADD_LABEL, ThemePress::AddSeed));
@@ -412,7 +465,12 @@ fn dial(cx: &mut Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
     let picker = &model.picker;
     let width = FIELD_SIZE;
     let thumb_x = DIAL_THUMB_H * 0.5 + picker.depth * (width - DIAL_THUMB_H);
-    let mut layer = stack().fill_width().height(DIAL_H).role(Role::Group).label(THEME_DEPTH_LABEL).value(format!("{:.0}%", picker.depth * 100.0));
+    let mut layer = stack()
+        .fill_width()
+        .height(DIAL_H)
+        .role(Role::Group)
+        .label(THEME_DEPTH_LABEL)
+        .value(format!("{:.0}%", picker.depth * 100.0));
     let runs = picker.wave.len().max(1);
     for (index, color) in picker.wave.iter().enumerate() {
         let (from, to) = (width * index as f32 / runs as f32, width * (index + 1) as f32 / runs as f32);
@@ -440,31 +498,54 @@ fn presets(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
     let picker = &model.picker;
     let size = model.xl * 2.0;
     let per_row = picker.presets.len().div_ceil(2).max(1);
-    let rows = picker.presets.chunks(per_row).enumerate().map(|(line, pots)| {
-        row().fill_width().justify(Justify::Between).children(pots.iter().enumerate().map(|(at, pot)| {
-            let strong = paint(model.border_strong);
-            let tip_theme = cx.theme().clone();
-            let name = pot.name;
-            let mut ring = column()
-                .size(size, size)
-                .padding(2.0)
-                .radius(size / 2.0)
-                .border(2.0, if pot.active { paint(model.ink) } else { paint(model.ink.alpha(0.0)) })
-                .role(Role::Button)
-                .label(name)
-                .tooltip(move || secant_kit::tooltip(&tip_theme, name).layer(Place::TOOLTIP))
-                .press_scale(0.94)
-                .pressed(|s| s.opacity(0.8))
-                .selected(pot.active)
-                .child(el().fill_width().fill_height().radius(size / 2.0).fill(paint(pot.paint)).border(1.0, paint(model.border)).decorative());
-            ring = if pot.active {
-                ring.hover(|s| s.fill(Tok::Hover))
-            } else {
-                ring.hover(move |s| s.border(2.0, strong.clone()))
-            };
-            ask(ring, ThemePress::Preset(line * per_row + at), host)
-        }))
-    });
+    let rows = picker
+        .presets
+        .chunks(per_row)
+        .enumerate()
+        .map(|(line, pots)| {
+            row()
+                .fill_width()
+                .justify(Justify::Between)
+                .children(pots.iter().enumerate().map(|(at, pot)| {
+                    let strong = paint(model.border_strong);
+                    let tip_theme = cx.theme().clone();
+                    let name = pot.name;
+                    let mut ring = column()
+                        .size(size, size)
+                        .padding(2.0)
+                        .radius(size / 2.0)
+                        .border(
+                            2.0,
+                            if pot.active {
+                                paint(model.ink)
+                            } else {
+                                paint(model.ink.alpha(0.0))
+                            },
+                        )
+                        .role(Role::Button)
+                        .label(name)
+                        .tooltip(move || {
+                            secant_kit::tooltip(&tip_theme, name).layer(Place::TOOLTIP)
+                        })
+                        .press_scale(0.94)
+                        .pressed(|s| s.opacity(0.8))
+                        .selected(pot.active)
+                        .child(
+                            el().fill_width()
+                                .fill_height()
+                                .radius(size / 2.0)
+                                .fill(paint(pot.paint))
+                                .border(1.0, paint(model.border))
+                                .decorative(),
+                        );
+                    ring = if pot.active {
+                        ring.hover(|s| s.fill(Tok::Hover))
+                    } else {
+                        ring.hover(move |s| s.border(2.0, strong.clone()))
+                    };
+                    ask(ring, ThemePress::Preset(line * per_row + at), host)
+                }))
+        });
     column().fill_width().gap(model.md).children(rows)
 }
 
@@ -575,11 +656,31 @@ pub(crate) fn element(cx: &mut Cx, model: &ThemePickerModel, host: &Rc<Host>) ->
     let pots = presets(cx, model, host);
     let finish = finish(cx, model, host);
     let (parts, width, bottom) = if picker.compact {
-        let wheel = column().width(FIELD_SIZE).gap(model.md).child(field).child(depth);
-        let options = column().width(FIELD_SIZE).gap(model.xl).child(chip).child(pots).child(finish);
-        (row().gap(model.xl).child(wheel).child(options), FIELD_SIZE * 2.0 + model.xl, model.md)
+        let wheel = column()
+            .width(FIELD_SIZE)
+            .gap(model.md)
+            .child(field)
+            .child(depth);
+        let options = column()
+            .width(FIELD_SIZE)
+            .gap(model.xl)
+            .child(chip)
+            .child(pots)
+            .child(finish);
+        (
+            row().gap(model.xl).child(wheel).child(options),
+            FIELD_SIZE * 2.0 + model.xl,
+            model.md,
+        )
     } else {
-        (column().fill_width().gap(model.xl).children([chip, field, depth, pots, finish]), FIELD_SIZE, BOTTOM)
+        (
+            column()
+                .fill_width()
+                .gap(model.xl)
+                .children([chip, field, depth, pots, finish]),
+            FIELD_SIZE,
+            BOTTOM,
+        )
     };
     let panel = column()
         .key(PANEL)
@@ -603,5 +704,12 @@ pub(crate) fn element(cx: &mut Cx, model: &ThemePickerModel, host: &Rc<Host>) ->
     if !picker.interactive {
         return layer.pass_through().child(panel);
     }
-    layer.child(panel.focus_scope().press_keeps_focus().on_press_down(|_| {}).on_context_menu(|_, _| {}).menu_press(MenuPress::TakenDown))
+    layer.child(
+        panel
+            .focus_scope()
+            .press_keeps_focus()
+            .on_press_down(|_| {})
+            .on_context_menu(|_, _| {})
+            .menu_press(MenuPress::TakenDown),
+    )
 }

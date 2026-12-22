@@ -258,7 +258,13 @@ impl Working {
 
     fn depth(&mut self, band: FieldBand, l: f32) {
         if self.linked {
-            translate_linked_depth_in_band(&mut self.seeds, self.active, l, band.min_l(), band.max_l());
+            translate_linked_depth_in_band(
+                &mut self.seeds,
+                self.active,
+                l,
+                band.min_l(),
+                band.max_l(),
+            );
         } else {
             let (lo, hi) = self.depth_limits(band);
             self.active_pos_mut().l = l.clamp(lo, hi);
@@ -852,7 +858,11 @@ impl ThemePickerState {
         match edit {
             SeedEdit::Count => {
                 seeds.truncate(w.seeds.len());
-                seeds.extend(w.seeds[seeds.len()..].iter().map(|pos| pos.color().to_hsla()));
+                seeds.extend(
+                    w.seeds[seeds.len()..]
+                        .iter()
+                        .map(|pos| pos.color().to_hsla()),
+                );
             }
             SeedEdit::Selection if !w.linked => {
                 *seeds.get_mut(w.active)? = w.active_pos().color().to_hsla();
@@ -871,15 +881,23 @@ impl ThemePickerState {
     }
 
     fn vivid(&mut self) {
-        let Some(theme) = self.target_space_theme() else { return };
-        let Some(w) = self.working.as_mut() else { return };
+        let Some(theme) = self.target_space_theme() else {
+            return;
+        };
+        let Some(w) = self.working.as_mut() else {
+            return;
+        };
         w.vivid(theme.appearance);
         self.commit_selection();
     }
 
     fn nudge(&mut self, control: ThemeControl, dx: f32, dy: f32) {
-        let Some(theme) = self.target_space_theme() else { return };
-        let Some(w) = self.working.as_mut() else { return };
+        let Some(theme) = self.target_space_theme() else {
+            return;
+        };
+        let Some(w) = self.working.as_mut() else {
+            return;
+        };
         let delta = dx + dy;
         match control {
             ThemeControl::Field(index) => {
@@ -887,11 +905,17 @@ impl ThemePickerState {
                     w.active = i;
                 }
                 let pos = w.active_pos();
-                w.colour((pos.s + dy * 0.05).clamp(0.0, 1.0), (pos.h_deg + dx * 5.0).rem_euclid(360.0));
+                w.colour(
+                    (pos.s + dy * 0.05).clamp(0.0, 1.0),
+                    (pos.h_deg + dx * 5.0).rem_euclid(360.0),
+                );
             }
             ThemeControl::Depth => {
                 let band = FieldBand::for_appearance(theme.appearance);
-                w.depth(band, band.lightness(band.radius(w.active_pos().l) + delta * 0.05));
+                w.depth(
+                    band,
+                    band.lightness(band.radius(w.active_pos().l) + delta * 0.05),
+                );
             }
             ThemeControl::Knob | ThemeControl::Glass => {
                 if control == ThemeControl::Knob {

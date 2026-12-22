@@ -303,7 +303,11 @@ impl ManifoldSeed {
             }
         }
         let current = self.l.clamp(lo, hi);
-        self.l = if c_max(current, self.h_deg) > c_max(left, self.h_deg) { current } else { left };
+        self.l = if c_max(current, self.h_deg) > c_max(left, self.h_deg) {
+            current
+        } else {
+            left
+        };
         self.s = 1.0;
     }
 

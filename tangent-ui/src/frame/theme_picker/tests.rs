@@ -95,9 +95,23 @@ fn added_seed_extends_the_arrangement_harmony_step() {
 
 #[test]
 fn suggestions_follow_the_interval_without_rewriting_it() {
-    let primary = SeedPos { l: 0.34, s: 0.93, h_deg: 0.0 };
-    for (hue, expected_step) in [(8., 25.), (37., 37.), (330., -30.), (173., 170.), (230., -145.)] {
-        let secondary = SeedPos { l: 0.28, s: 0.2, h_deg: hue };
+    let primary = SeedPos {
+        l: 0.34,
+        s: 0.93,
+        h_deg: 0.0,
+    };
+    for (hue, expected_step) in [
+        (8., 25.),
+        (37., 37.),
+        (330., -30.),
+        (173., 170.),
+        (230., -145.),
+    ] {
+        let secondary = SeedPos {
+            l: 0.28,
+            s: 0.2,
+            h_deg: hue,
+        };
         let added = derive_new_seed(&[primary, secondary]).unwrap();
         close(added.h_deg, (2.0_f32 * expected_step).rem_euclid(360.0));
         close(added.l, primary.l);
@@ -109,7 +123,14 @@ fn suggestions_follow_the_interval_without_rewriting_it() {
 fn independent_stops_keep_their_intervals_when_relinked() {
     let mut working = Working {
         target: ThemePickerTarget::Draft,
-        seeds: vec![SeedPos { l: 0.35, s: 0.55, h_deg: 20.0 }; 3],
+        seeds: vec![
+            SeedPos {
+                l: 0.35,
+                s: 0.55,
+                h_deg: 20.0
+            };
+            3
+        ],
         active: 0,
         linked: false,
         g: 0.0,
