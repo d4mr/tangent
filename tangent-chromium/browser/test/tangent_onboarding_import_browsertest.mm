@@ -502,7 +502,8 @@ class TangentImportFlowTest : public TangentWorkspacePresentationTest {
     auto cookie = net::CanonicalCookie::CreateUnsafeCookieForTesting(
         name, value, domain, "/", now, now + base::Days(9), now, now,
         /*secure=*/true, /*httponly=*/true, net::CookieSameSite::LAX_MODE,
-        net::COOKIE_PRIORITY_DEFAULT);
+        net::COOKIE_PRIORITY_DEFAULT,
+        /*partition_key=*/std::nullopt);
     ASSERT_TRUE(cookie);
     net::CookieOptions options;
     options.set_include_httponly();
@@ -1037,7 +1038,8 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, SignInsHereMakeNoRoom) {
     return net::CanonicalCookie::CreateUnsafeCookieForTesting(
         "c" + base::NumberToString(i), "v", "." + site + ".test", "/", now,
         now + base::Days(9), now - base::Days(used), now, true, true,
-        net::CookieSameSite::LAX_MODE, net::COOKIE_PRIORITY_DEFAULT);
+        net::CookieSameSite::LAX_MODE, net::COOKIE_PRIORITY_DEFAULT,
+        /*partition_key=*/std::nullopt);
   };
   std::vector<net::CanonicalCookie> here;
   for (int i = 0; i < 170; ++i)
@@ -1803,11 +1805,11 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
     EXPECT_EQ(host_->tab_strip_model()->count(), 3);
     [Window() makeKeyWindow];
     ASSERT_NO_FATAL_FAILURE(ScrollToRow(view_, Window()));
-    EXPECT_EQ(Setup(), setup_);
+    EXPECT_EQ(FirstSetup(), setup_);
   }
   void SetUpOnMainThread() override {
     TangentImportControlsTest::SetUpOnMainThread();
-    setup_ = Setup();
+    setup_ = FirstSetup();
   }
   void TearDownOnMainThread() override {
     settings_ = nullptr;
@@ -1816,7 +1818,7 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
   }
 
   // What says whether first setup happened.
-  static std::pair<bool, bool> Setup() {
+  static std::pair<bool, bool> FirstSetup() {
     const auto* state = g_browser_process->local_state();
     return {state->GetBoolean(kOnboardingCompletedPref),
             state->GetBoolean(kOnboardingSkippedPref)};
