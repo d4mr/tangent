@@ -64,7 +64,10 @@ source_set("page_placements") {
     "tangent_page_placements.h",
   ]
 
-  public_deps = [ "//ui/gfx/geometry" ]
+  public_deps = [
+    "//base",
+    "//ui/gfx/geometry",
+  ]
 }
 
 if (is_mac) {
