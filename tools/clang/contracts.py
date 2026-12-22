@@ -354,6 +354,7 @@ def collect(rows, changed, *, require_menu=False):
                         "FullscreenAccessForPage", "IsFullscreenForPage", "FullscreenPageForWindow", "CursorAfterMove",
                         "PresentationWindowForTab", "PresentUnownedSurface",
                         "IsWindowlessTabOpen", "OpenUrlInLastUsedProfile", "OpenWindowlessTab",
+                        "IsPagePopup", "OpenPagePopup",
                         "IsTangentLogicalBrowser", "MaybeOpenLinkInSplit", "VisibleWindowForContents",
                         "WindowShowingProfile", "IsNeverATabTarget", "MaybeOpenContextMenuLinkInSplit",
                         "MaybeOpenPeekForNewWindow", "MaybeAddPeekNavigationThrottle",

@@ -85,6 +85,7 @@ BrowserHandler::GetWindowForTarget -> tangent::VisibleWindowForContents
 BrowserViewExclusiveAccessContext::GetWebContentsForExclusiveAccess -> tangent::FullscreenPageForWindow
 BrowserWebContentsDelegate::AddNewContents -> tangent::FullscreenAccessForPage
 BrowserWebContentsDelegate::AddNewContents -> tangent::IsPagePopup
+BrowserWebContentsDelegate::AddNewContents -> ui::mojom::WindowOpenDisposition::kNewPopup
 BrowserWebContentsDelegate::CanEnterFullscreenModeForTab -> tangent::FullscreenAccessForPage
 BrowserWebContentsDelegate::EnterFullscreenModeForTab -> tangent::FullscreenAccessForPage
 BrowserWebContentsDelegate::ExitFullscreenModeForTab -> tangent::FullscreenAccessForPage
@@ -288,6 +289,8 @@ tangent::IsInPeekHost -> tabs::TabInterface::GetBrowserWindowInterface
 tangent::PaneSplitStacked -> tabs::TabInterface::GetBrowserWindowInterface
 tangent::PhysicalTabOwner::ForTab -> tabs::TabInterface::GetBrowserWindowInterface
 tangent::PopulateClosedTabSpace -> tabs::TabInterface::GetBrowserWindowInterface
+# Finds the hidden host of the page that opens a pop-up, never the window a person sees.
+tangent::PopupOpenerHost -> tabs::TabInterface::GetBrowserWindowInterface
 tangent::ProductionProjectionSource::Derive -> TabStripModel::active_index
 tangent::QualifyAnchor -> tabs::TabInterface::GetBrowserWindowInterface
 tangent::SelectedTab -> extensions::WindowController::GetBrowserWindowInterface
