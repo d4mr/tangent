@@ -557,7 +557,7 @@ void ChromeControl::Click(Target target) {
   [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
   Frames();
   auto* held = Save(nil);
-  if (target.ends_on_down) {
+  if (target.ends_on_down || target.swaps_on_down) {
     EXPECT_FALSE(Locate(target.label));
   } else if (!target.navigates) {
     stable();
@@ -584,6 +584,10 @@ void ChromeControl::Click(Target target) {
                                                  target.label, state]
            atomically:YES];
     }
+  }
+  if (target.swaps_on_down) {
+    EXPECT_TRUE(Painted(hover, held, window_.frame, target.paint));
+    return;
   }
   if (target.ends_on_down || target.navigates) {
     // Still require visible change across the target. Do not interpret

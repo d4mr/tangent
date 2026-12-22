@@ -103,6 +103,7 @@ class TangentTabArchiveTest : public TangentWorkspacePresentationTest {
                "</title><input id=field><p>", request.relative_url}));
           return response;
         }));
+    host_resolver()->AddRule("*", "127.0.0.1");
     ASSERT_TRUE(embedded_test_server()->Start());
     archiver().SetClockForTesting(&clock_);
     clock_.SetNow(base::Time::Now());
@@ -767,6 +768,45 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheNoticeLeadsToTheSetting) {
   EXPECT_TRUE(local_state().GetDict(kArchiveNotice).contains("done"));
 }
 
+// The notice, its two destinations and their controls in the smallest window,
+// by day.
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, EverythingFitsASmallWindow) {
+  ShowSpace();
+  service_->SetSpaceTheme(kSpace, {"#b2bef5"}, 0, /*appearance=*/1, 0,
+                          base::DoNothing());
+  BringForward();
+  const NSSize smallest = Window().minSize;
+  NSRect frame = Window().frame;
+  frame.size = NSMakeSize(std::max(smallest.width, 500.),
+                          std::max(smallest.height, 400.));
+  [Window() setFrame:frame display:YES];
+  Frames(700);
+  const std::string one = Open("one");
+  clock_.SetNow(LastUsed(one) + kDefaultArchiveAfter);
+  Check();
+  ASSERT_TRUE(Shows(@"1 unused tab is in the Archive"));
+  Frames(700);
+  control_test::ChromeControl controls(view_, Pictures(@"small"));
+  controls.Save(@"notice");
+  for (NSString* label in @[ @"Change Setting", @"Open Archive", @"Dismiss" ]) {
+    EXPECT_TRUE(InSight(label)) << base::SysNSStringToUTF8(label);
+  }
+  controls.Click(
+      {.label = @"Change Setting", .shot = @"change", .navigates = true});
+  ASSERT_TRUE(base::test::RunUntil([&] { return InSight(@"12 hours"); }));
+  Frames(700);
+  controls.Save(@"setting");
+  for (NSString* label in
+       @[ @"12 hours", @"24 hours", @"7 days", @"30 days", @"Never" ]) {
+    EXPECT_TRUE(InSight(label)) << base::SysNSStringToUTF8(label);
+  }
+  OpenArchive();
+  ASSERT_TRUE(Shows(@"Page one"));
+  controls.Save(@"library");
+  EXPECT_TRUE(InSight(@"Page one"));
+  EXPECT_TRUE(InSight(@"Clear All"));
+}
+
 IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheNoticeCanBeDismissed) {
   ShowSpace();
   BringForward();
@@ -821,7 +861,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheSettingTakesEffectAtOnce) {
   EXPECT_TRUE(IsOpen(old)) << "20 days, and 30 are allowed";
   press(@"7 days", 168);
   ASSERT_TRUE(base::test::RunUntil([&] { return !IsOpen(old); }));
-  EXPECT_TRUE(IsOpen(front_));
+  EXPECT_FALSE(IsOpen(front_)) << "Settings covers it all that time";
+  EXPECT_EQ(host_->tab_strip_model()->count(), 1) << "Settings is on screen";
   // With the keyboard.
   ASSERT_TRUE(controls.TabTo(@"12 hours", @"focus-12"));
   controls.Key(ui::VKEY_RETURN);
@@ -1004,12 +1045,19 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheLibraryBringsATabBack) {
   ASSERT_TRUE(Shows(@"Remove all archived tabs"));
   controls.Save(@"question");
   EXPECT_EQ(entries().size(), 2u);
-  controls.Click({.label = @"Cancel", .shot = @"cancel", .navigates = true});
+  const NSRect frame = Window().frame;
+  const auto away = [&] {
+    controls.Move(NSMakePoint(NSMidX(frame), NSMidY(frame)));
+  };
+  controls.Click(
+      {.label = @"Cancel", .shot = @"cancel", .swaps_on_down = true});
+  away();
   ASSERT_TRUE(Shows(@"Clear All"));
   EXPECT_EQ(entries().size(), 2u);
   controls.Click(
-      {.label = @"Clear All", .shot = @"clear", .ends_on_down = true});
+      {.label = @"Clear All", .shot = @"clear", .swaps_on_down = true});
   ASSERT_TRUE(Shows(@"Remove all archived tabs"));
+  away();
   controls.Click({.label = @"Remove all archived tabs",
                   .shot = @"clear-yes",
                   .navigates = true});

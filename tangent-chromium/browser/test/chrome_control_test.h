@@ -46,6 +46,9 @@ struct Target {
   // The renderer can commit while held or after release. The caller
   // verifies the navigation and card retirement at load stop.
   bool navigates = false;
+  // Primary down puts another control in the same place, so what changes is
+  // the words and not the fill.
+  bool swaps_on_down = false;
 };
 
 class ChromeControl {
