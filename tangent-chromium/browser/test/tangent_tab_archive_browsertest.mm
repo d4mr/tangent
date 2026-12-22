@@ -1,0 +1,1223 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+// Archiving unused tabs (docs/tab-model.md), over the real strips, session
+// file, Local State and Library. The archiver's clock is the test's: nothing
+// here waits for hours to pass.
+
+#include "tangent/browser/archive/tab_archiver.h"
+
+#import <AppKit/AppKit.h>
+
+#include <algorithm>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "base/logging.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/sys_string_conversions.h"
+#include "base/test/bind.h"
+#include "base/test/run_until.h"
+#include "base/test/scoped_run_loop_timeout.h"
+#include "base/test/simple_test_clock.h"
+#include "base/test/test_future.h"
+#include "base/timer/timer.h"
+#include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
+#include "chrome/browser/history/history_service_factory.h"
+#include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+#include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
+#include "chrome/browser/sessions/session_service.h"
+#include "chrome/browser/sessions/session_service_factory.h"
+#include "chrome/browser/sessions/tab_restore_service_factory.h"
+#include "chrome/browser/tab_contents/form_interaction_tab_helper.h"
+#include "components/history/core/browser/history_service.h"
+#include "components/prefs/pref_service.h"
+#include "components/sessions/content/session_tab_helper.h"
+#include "components/sessions/core/tab_restore_service.h"
+#include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/browsing_data_remover.h"
+#include "content/public/browser/download_manager.h"
+#include "content/public/browser/download_request_utils.h"
+#include "content/public/browser/media_stream_request.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/common/content_switches.h"
+#include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
+#include "content/public/test/browsing_data_remover_test_util.h"
+#include "content/public/test/slow_download_http_response.h"
+#include "media/base/media_switches.h"
+#include "net/test/embedded_test_server/http_request.h"
+#include "net/test/embedded_test_server/http_response.h"
+#include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
+#include "tangent/browser/archive/tab_archive.h"
+#include "tangent/browser/surfaces/tangent_tab_capture.h"
+#include "tangent/browser/test/chrome_control_test.h"
+#include "tangent/browser/test/workspace_presentation_test.h"
+#include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "tangent/browser/ui/views/tangent_context_menus.h"
+#include "tangent_gpui.h"
+#include "third_party/blink/public/common/mediastream/media_stream_request.h"
+
+namespace tangent::presentation_test {
+namespace {
+
+using control_test::Find;
+using control_test::Frames;
+
+constexpr char kSpace[] = "a1000000-0000-4000-8000-000000000001";
+constexpr char kOtherSpace[] = "a2000000-0000-4000-8000-000000000002";
+constexpr base::TimeDelta kMoment = base::Milliseconds(1);
+
+class TangentTabArchiveTest : public TangentWorkspacePresentationTest {
+ protected:
+  void SetUpCommandLine(base::CommandLine* line) override {
+    TangentWorkspacePresentationTest::SetUpCommandLine(line);
+    line->AppendSwitch(::switches::kMuteAudio);
+  }
+
+  void SetUpOnMainThread() override {
+    TangentWorkspacePresentationTest::SetUpOnMainThread();
+    embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+        &content::SlowDownloadHttpResponse::HandleSlowDownloadRequest));
+    embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+        [](const net::test_server::HttpRequest& request)
+            -> std::unique_ptr<net::test_server::HttpResponse> {
+          if (!request.relative_url.starts_with("/tab/")) {
+            return nullptr;
+          }
+          auto response =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_content_type("text/html");
+          response->set_content(base::StrCat(
+              {"<title>Page ", request.relative_url.substr(5),
+               "</title><input id=field><p>", request.relative_url}));
+          return response;
+        }));
+    ASSERT_TRUE(embedded_test_server()->Start());
+    archiver().SetClockForTesting(&clock_);
+    clock_.SetNow(base::Time::Now());
+    ASSERT_TRUE(archive());
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return archive()->state() == TabArchive::State::kReady; }));
+  }
+
+  void TearDownOnMainThread() override {
+    archiver().SetClockForTesting(nullptr);
+    host_ = nullptr;
+    TangentWorkspacePresentationTest::TearDownOnMainThread();
+  }
+
+  // A space with one tab on screen. Whatever else opens is behind it.
+  void ShowSpace() {
+    host_ = AddBoundSpace(kSpace);
+    ASSERT_TRUE(host_);
+    SelectSpace(kSpace);
+    front_ = Open("front");
+    SelectTab(front_);
+  }
+
+  static TabArchiver& archiver() { return *TabArchiver::GetInstance(); }
+  TabArchive* archive() {
+    return TabArchive::GetForProfile(browser()->GetProfile());
+  }
+  const TabArchive::Entries& entries() { return archive()->entries(); }
+  static PrefService& local_state() {
+    return *g_browser_process->local_state();
+  }
+
+  GURL Url(const std::string& name) {
+    return embedded_test_server()->GetURL("/tab/" + name);
+  }
+
+  // A tab opened in the background, loaded.
+  std::string Open(const std::string& name, Browser* host = nullptr) {
+    host = host ? host : host_.get();
+    const std::string id = AddTab(host, false, Url(name));
+    content::WebContents* const page = TangentTabId::FindInModel(
+        host->tab_strip_model(), base::Uuid::ParseLowercase(id));
+    EXPECT_TRUE(page && content::WaitForLoadStop(page));
+    return id;
+  }
+
+  content::WebContents* Page(const std::string& id) {
+    const auto tab = service_->Resolve(TabTarget(id));
+    return tab ? tab.contents.get() : nullptr;
+  }
+  bool IsOpen(const std::string& id) { return Page(id) != nullptr; }
+  base::Time LastUsed(const std::string& id) {
+    return Page(id)->GetLastActiveTime();
+  }
+
+  bool IsArchived(const std::string& id) {
+    return std::ranges::any_of(entries(), [&](const ArchivedTab& tab) {
+      return std::ranges::any_of(tab.pages, [&](const ArchivedPage& page) {
+        return page.tab_id.AsLowercaseString() == id;
+      });
+    });
+  }
+
+  // One timed check, through to the last closed tab.
+  void Check() {
+    archiver().CheckForTesting();
+    Settle();
+  }
+  void Settle() {
+    ASSERT_TRUE(
+        base::test::RunUntil([] { return archiver().IsIdleForTesting(); }));
+    base::test::TestFuture<void> written;
+    archive()->FlushForTesting(written.GetCallback());
+    ASSERT_TRUE(written.Wait());
+    base::RunLoop().RunUntilIdle();
+  }
+
+  bool InRecentlyClosed(const std::string& name) {
+    auto* const closed =
+        TabRestoreServiceFactory::GetForProfile(browser()->GetProfile());
+    return std::ranges::any_of(closed->entries(), [&](const auto& entry) {
+      if (entry->type != sessions::tab_restore::Type::TAB) {
+        return false;
+      }
+      const auto& tab = static_cast<const sessions::tab_restore::Tab&>(*entry);
+      return !tab.navigations.empty() &&
+             tab.navigations.back().virtual_url() == Url(name);
+    });
+  }
+
+  // Chooses `label` in the tab's right-click menu. The menu is real; only
+  // AppKit's tracking at the person's pointer is left out.
+  void ChooseInTabMenu(const std::string& id, const std::u16string& label) {
+    TangentContextMenus menus(*view_);
+    bool chosen = false;
+    menus.SetMenuTrackingForTesting(base::BindLambdaForTesting([&] {
+      ui::SimpleMenuModel* const menu = menus.menu_for_testing();
+      for (size_t i = 0; i < menu->GetItemCount(); ++i) {
+        if (menu->GetTypeAt(i) == ui::MenuModel::TYPE_COMMAND &&
+            menu->GetLabelAt(i) == label) {
+          ASSERT_TRUE(menu->IsEnabledAt(i));
+          chosen = true;
+          menu->ActivatedAt(i);
+          return;
+        }
+      }
+    }));
+    menus.ShowTabContextMenu(TabTarget(id));
+    EXPECT_TRUE(chosen) << label;
+  }
+
+  NSWindow* Window(TangentBrowserView* view = nullptr) {
+    return (view ? view : view_.get())
+        ->GetWidget()
+        ->GetNativeWindow()
+        .GetNativeNSWindow();
+  }
+  // Accessibility names come from Secant's own tree, so what is found is drawn.
+  bool Shows(NSString* label, TangentBrowserView* view = nullptr) {
+    NSWindow* const window = Window(view);
+    return base::test::RunUntil([&] { return Find(window, label) != nil; });
+  }
+  bool Loses(NSString* label, TangentBrowserView* view = nullptr) {
+    NSWindow* const window = Window(view);
+    return base::test::RunUntil([&] { return Find(window, label) == nil; });
+  }
+  void BringForward() {
+    Window().level = NSFloatingWindowLevel;
+    [Window() orderFront:nil];
+    Find(Window(), @"Address");
+    Frames(500);
+  }
+  void Run(int command, TangentBrowserView* view = nullptr) {
+    WindowRunCommandGpuiMac((view ? view : view_.get())->gpui_handle(),
+                            command);
+    Frames(600);
+  }
+  void OpenArchive(TangentBrowserView* view = nullptr) {
+    Run(TANGENT_COMMAND_TANGENT_ARCHIVE, view);
+  }
+  // Pictures go where TANGENT_ARCHIVE_PICTURES says, if anywhere.
+  static NSString* Pictures(NSString* name) {
+    NSString* const folder =
+        NSProcessInfo.processInfo.environment[@"TANGENT_ARCHIVE_PICTURES"];
+    return folder ? [folder stringByAppendingPathComponent:name] : nil;
+  }
+
+  ArchivedTab Entry(const std::string& name,
+                    base::TimeDelta ago = base::TimeDelta(),
+                    const std::string& space = kSpace) {
+    ArchivedTab tab;
+    tab.space_id = space;
+    tab.archived = base::Time::Now() - ago;
+    tab.pages.push_back(ArchivedPage{.tab_id = base::Uuid::GenerateRandomV4(),
+                                     .url = Url(name),
+                                     .title = "Page " + name,
+                                     .visited = base::Time::Now() - ago});
+    return tab;
+  }
+  void Put(std::vector<ArchivedTab> tabs) {
+    base::test::TestFuture<bool> saved;
+    archive()->Add(std::move(tabs), saved.GetCallback());
+    ASSERT_TRUE(saved.Get());
+  }
+
+  // A tab of the shown space with this page, when it is on screen.
+  content::WebContents* ShownPage(const std::string& name) {
+    content::WebContents* const page =
+        service_->DisplayedContents(view_->viewport_id());
+    return page && page->GetVisibleURL() == Url(name) ? page : nullptr;
+  }
+
+  base::SimpleTestClock clock_;
+  raw_ptr<Browser> host_ = nullptr;
+  std::string front_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, GoesAtTheLimitAndNotBefore) {
+  ShowSpace();
+  EXPECT_EQ(kDefaultArchiveAfter, base::Hours(12));
+  EXPECT_EQ(local_state().GetInteger(kArchiveAfterHours), 12);
+  const std::string old = Open("old");
+  Frames(20);
+  const std::string young = Open("young");
+  ASSERT_LT(LastUsed(old) + kMoment, LastUsed(young));
+
+  const base::Time due = LastUsed(old) + kDefaultArchiveAfter;
+  clock_.SetNow(due - kMoment);
+  Check();
+  EXPECT_TRUE(IsOpen(old));
+  EXPECT_TRUE(entries().empty());
+
+  clock_.SetNow(due);
+  Check();
+  EXPECT_FALSE(IsOpen(old));
+  EXPECT_TRUE(IsOpen(young));
+  EXPECT_TRUE(IsOpen(front_));
+  ASSERT_EQ(entries().size(), 1u);
+  const ArchivedTab& tab = entries().front();
+  EXPECT_EQ(tab.space_id, kSpace);
+  EXPECT_EQ(tab.archived, due);
+  ASSERT_EQ(tab.pages.size(), 1u);
+  EXPECT_EQ(tab.pages[0].url, Url("old"));
+  EXPECT_EQ(tab.pages[0].title, "Page old");
+  EXPECT_EQ(tab.pages[0].tab_id.AsLowercaseString(), old);
+  EXPECT_FALSE(InRecentlyClosed("old"));
+
+  // In front once more, a tab counts from when it left the screen.
+  SelectTab(young);
+  Frames(100);
+  const base::Time leaving = base::Time::Now();
+  SelectTab(front_);
+  ASSERT_TRUE(base::test::RunUntil([&] { return LastUsed(young) >= leaving; }));
+  clock_.SetNow(LastUsed(young) + kDefaultArchiveAfter - kMoment);
+  Check();
+  EXPECT_TRUE(IsOpen(young));
+  clock_.Advance(kMoment);
+  Check();
+  EXPECT_FALSE(IsOpen(young));
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, WhatIsInUseStays) {
+  ShowSpace();
+  auto* const bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  const base::Uuid space = base::Uuid::ParseLowercase(kSpace);
+  const auto save = [&](const std::string& id, const std::string& name) {
+    return bridge->AddRow(space, "Test space", Url(name), u"Kept", std::nullopt,
+                          base::Uuid::ParseLowercase(id));
+  };
+  const std::string saved = Open("saved");
+  ASSERT_TRUE(save(saved, "saved"));
+  const std::string favorite = Open("favorite");
+  const auto row = save(favorite, "favorite");
+  ASSERT_TRUE(row);
+  base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+  service_->SetFavorite(SavedTarget(kSpace, row->AsLowercaseString()), favorite,
+                        true, favorited.GetCallback());
+  ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+
+  // Another window shows it.
+  const std::string elsewhere = Open("elsewhere");
+  TangentBrowserView* const second = AddViewport();
+  base::test::TestFuture<SelectionOutcome> space_shown;
+  service_->SelectSpace(second->viewport_id(), kSpace,
+                        space_shown.GetCallback());
+  ASSERT_EQ(space_shown.Get(), SelectionOutcome::kCommitted);
+  base::test::TestFuture<TabSelectionOutcome> tab_shown;
+  service_->SelectTab(second->viewport_id(), TabTarget(elsewhere),
+                      tab_shown.GetCallback());
+  ASSERT_EQ(tab_shown.Get(), TabSelectionOutcome::kSelected);
+
+  const std::string sounding = Open("sounding");
+  ASSERT_TRUE(content::ExecJs(Page(sounding), R"JS((async () => {
+    window.sound = new AudioContext();
+    const tone = sound.createOscillator();
+    tone.connect(sound.destination);
+    tone.start();
+    await sound.resume();
+  })())JS"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Page(sounding)->IsCurrentlyAudible(); }));
+
+  // A tab capture and not a camera: a camera puts Chromium's icon into the
+  // menu bar of the person at this Mac. TabCaptureFlags answers for both.
+  const std::string capturing = Open("capturing");
+  blink::mojom::StreamDevices devices;
+  devices.video_device = blink::MediaStreamDevice(
+      blink::mojom::MediaStreamType::GUM_TAB_VIDEO_CAPTURE, "tab", "tab");
+  auto capture = MediaCaptureDevicesDispatcher::GetInstance()
+                     ->GetMediaStreamCaptureIndicator()
+                     ->RegisterMediaStream(Page(capturing), devices);
+  capture->OnStarted(base::RepeatingClosure(),
+                     content::MediaStreamUI::SourceCallback(), "", {},
+                     content::MediaStreamUI::StateChangeCallback());
+
+  const std::string downloading = Open("downloading");
+  content::DownloadManager* const downloads =
+      browser()->GetProfile()->GetDownloadManager();
+  downloads->DownloadUrl(
+      content::DownloadRequestUtils::CreateDownloadForWebContentsMainFrame(
+          Page(downloading),
+          embedded_test_server()->GetURL(
+              content::SlowDownloadHttpResponse::kUnknownSizeUrl),
+          TRAFFIC_ANNOTATION_FOR_TESTS));
+  download::DownloadItem* transfer = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    content::DownloadManager::DownloadVector all;
+    downloads->GetAllDownloads(&all);
+    transfer = all.empty() ? nullptr : all.front().get();
+    return transfer && transfer->GetReceivedBytes() > 0;
+  }));
+
+  const std::string asks = Open("asks");
+  ASSERT_TRUE(content::ExecJs(
+      Page(asks), "onbeforeunload = event => event.preventDefault()"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Page(asks)->NeedToFireBeforeUnload(); }));
+
+  const std::string typed = Open("typed");
+  SelectTab(typed);
+  ASSERT_TRUE(content::ExecJs(Page(typed), "field.focus()"));
+  content::SimulateKeyPress(Page(typed), ui::DomKey::FromCharacter('a'),
+                            ui::DomCode::US_A, ui::VKEY_A, false, false, false,
+                            false);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const auto* const forms = FormInteractionTabHelper::From(
+        tabs::TabInterface::GetFromContents(Page(typed)));
+    return forms && forms->had_form_interaction();
+  }));
+  SelectTab(front_);
+
+  const std::string blank = AddTab(host_, false);
+  const std::string unused = Open("unused");
+
+  clock_.SetNow(LastUsed(unused) + 100 * kDefaultArchiveAfter);
+  Check();
+  EXPECT_FALSE(IsOpen(unused));
+  for (const auto& [id, what] :
+       std::vector<std::pair<std::string, std::string>>{
+           {front_, "on screen"},
+           {elsewhere, "on screen in another window"},
+           {favorite, "a favorite"},
+           {saved, "a saved tab"},
+           {sounding, "playing sound"},
+           {capturing, "capturing"},
+           {downloading, "downloading"},
+           {asks, "asks before it closes"},
+           {typed, "something was typed"},
+           {blank, "nothing to open again"}}) {
+    EXPECT_TRUE(IsOpen(id)) << what;
+  }
+  EXPECT_EQ(entries().size(), 1u);
+
+  // Once it is over they are like any other tab.
+  ASSERT_TRUE(content::ExecJs(Page(sounding), "sound.close()"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !Page(sounding)->IsCurrentlyAudible(); }));
+  capture.reset();
+  transfer->Cancel(/*user_cancel=*/true);
+  ASSERT_TRUE(content::ExecJs(Page(asks), "onbeforeunload = null"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !Page(asks)->NeedToFireBeforeUnload() &&
+           !surfaces::TabCaptureFlags(Page(capturing));
+  }));
+  Check();
+  EXPECT_FALSE(IsOpen(sounding));
+  EXPECT_FALSE(IsOpen(capturing));
+  EXPECT_FALSE(IsOpen(downloading));
+  EXPECT_FALSE(IsOpen(asks));
+  EXPECT_TRUE(IsOpen(saved));
+  EXPECT_TRUE(IsOpen(favorite));
+  EXPECT_TRUE(IsOpen(typed));
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, AVideoInPictureInPictureStays) {
+  ShowSpace();
+  const std::string watched =
+      AddTab(host_, false, embedded_test_server()->GetURL("/empty.html"));
+  SelectTab(watched);
+  ASSERT_TRUE(content::WaitForLoadStop(Page(watched)));
+  {
+    surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting window(
+        "PictureInPictureWindow");
+    ASSERT_TRUE(content::ExecJs(Page(watched), R"JS((async () => {
+      const video = document.body.appendChild(document.createElement('video'));
+      video.src = '/media/bigbuck.webm';
+      video.muted = true;
+      video.loop = true;
+      await video.play();
+      await video.requestPictureInPicture();
+    })())JS"));
+  }
+  SelectTab(front_);
+  clock_.SetNow(LastUsed(watched) + base::Days(3));
+  Check();
+  EXPECT_TRUE(IsOpen(watched));
+  ASSERT_TRUE(
+      content::ExecJs(Page(watched), "document.exitPictureInPicture()"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !Page(watched)->HasPictureInPictureVideo(); }));
+  Check();
+  EXPECT_FALSE(IsOpen(watched));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, PeekAndItsPageStay) {
+  AttachedPeek peek;
+  std::string prior;
+  ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek, &prior));
+  // The page under the Peek leaves the screen with it.
+  const std::string anchor = peek.target.anchor_tab_id.value();
+  SelectTab(prior);
+  clock_.SetNow(base::Time::Now() + base::Days(90));
+  Check();
+  EXPECT_TRUE(IsOpen(anchor));
+  EXPECT_FALSE(service_->CatalogSnapshot().peeks.empty());
+  EXPECT_TRUE(entries().empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, APrivateWindowIsLeftAlone) {
+  ShowSpace();
+  Browser* const window =
+      BrowserForInterface(CreateIncognitoBrowser(browser()->GetProfile()));
+  TangentBrowserView* const view = TangentBrowserView::ForBrowser(window);
+  ASSERT_TRUE(view);
+  view->InitializeWorkspaceViewportForTesting();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !service_->CommittedSpaceId(view->viewport_id()).empty();
+  }));
+  EXPECT_FALSE(TabArchive::GetForProfile(window->GetProfile()));
+  Browser* const host = service_->SpaceHostBrowser(
+      service_->CommittedSpaceId(view->viewport_id()));
+  ASSERT_TRUE(host);
+  const std::string secret = Open("secret", host);
+  Open("shown", host);
+  const workspace::TabTarget target{
+      workspace::ProfileKey(ProfileRuntimeKey(window->GetProfile())),
+      workspace::TabId(secret)};
+  ASSERT_TRUE(service_->Resolve(target));
+  clock_.SetNow(base::Time::Now() + base::Days(90));
+  Check();
+  EXPECT_TRUE(service_->Resolve(target));
+  EXPECT_TRUE(entries().empty());
+
+  // Its menu doesn't promise an archive, and closing writes nothing.
+  EXPECT_FALSE(archiver().CanArchive(target));
+  const std::vector<workspace::TabTarget> targets = {target};
+  EXPECT_EQ(archiver().ArchiveTabs(targets), targets);
+  Settle();
+  EXPECT_TRUE(entries().empty());
+
+  OpenArchive(view);
+  EXPECT_TRUE(Shows(@"No archive here", view));
+}
+
+// The two starts below share a folder: what a quit keeps.
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest,
+                       PRE_ARestartKeepsTimesAndTheArchive) {
+  ShowSpace();
+  const std::string gone = Open("gone");
+  clock_.SetNow(LastUsed(gone) + kDefaultArchiveAfter);
+  Check();
+  ASSERT_TRUE(IsArchived(gone));
+  // Six hours and three hours ago, as the session file has it.
+  SessionService* const session =
+      SessionServiceFactory::GetForProfile(browser()->GetProfile());
+  const base::Time now = base::Time::Now();
+  std::string last;
+  for (const auto& [name, ago] :
+       {std::pair("six", base::Hours(6)), std::pair("three", base::Hours(3))}) {
+    last = Open(name);
+    session->SetLastActiveTime(
+        sessions::SessionTabHelper::IdForWindowContainingTab(Page(last)),
+        sessions::SessionTabHelper::IdForTab(Page(last)), now - ago);
+  }
+  // A crash between the record and the close: the tab is still open.
+  ArchivedTab twice = Entry("three");
+  twice.pages[0].tab_id = base::Uuid::ParseLowercase(last);
+  Put({twice});
+  ASSERT_EQ(entries().size(), 2u);
+  // It has archived for months.
+  local_state().SetTime(kArchiveSince, now - base::Days(90));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ARestartKeepsTimesAndTheArchive) {
+  EXPECT_EQ(base::ClampRound(
+                (base::Time::Now() - local_state().GetTime(kArchiveSince)) /
+                base::Days(1)),
+            90);
+  SelectSpace(kSpace);
+  host_ = service_->SpaceHostBrowser(kSpace);
+  ASSERT_TRUE(host_);
+  content::WebContents* six = nullptr;
+  content::WebContents* three = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    TabStripModel* const model = host_->tab_strip_model();
+    for (int i = 0; i < model->count(); ++i) {
+      content::WebContents* const page = model->GetWebContentsAt(i);
+      const std::string_view path = page->GetVisibleURL().path();
+      if (path == "/tab/six") {
+        six = page;
+      } else if (path == "/tab/three") {
+        three = page;
+      }
+    }
+    return six && three;
+  }));
+  const std::string six_id = TangentTabId::Get(six)->AsLowercaseString();
+  const std::string three_id = TangentTabId::Get(three)->AsLowercaseString();
+  // Neither was loaded in this run.
+  EXPECT_TRUE(six->GetController().NeedsReload());
+  EXPECT_TRUE(three->GetController().NeedsReload());
+  EXPECT_LT((base::Time::Now() - LastUsed(six_id) - base::Hours(6)).magnitude(),
+            base::Minutes(5));
+  EXPECT_LT(
+      (base::Time::Now() - LastUsed(three_id) - base::Hours(3)).magnitude(),
+      base::Minutes(5));
+  // The archive is as it was, without the tab that came back.
+  ASSERT_TRUE(base::test::RunUntil([&] { return entries().size() == 1; }));
+  EXPECT_EQ(entries()[0].pages[0].title, "Page gone");
+
+  clock_.SetNow(LastUsed(six_id) + kDefaultArchiveAfter - kMoment);
+  Check();
+  EXPECT_TRUE(IsOpen(six_id));
+  clock_.Advance(kMoment);
+  Check();
+  EXPECT_FALSE(IsOpen(six_id));
+  EXPECT_TRUE(IsOpen(three_id));
+  ASSERT_EQ(entries().size(), 2u);
+  EXPECT_EQ(entries()[0].pages[0].url.path(), "/tab/six");
+  EXPECT_EQ(entries()[0].pages[0].title, "Page six");
+  ExpectSystemInvariants();
+}
+
+// The update that brings archiving finds tabs nobody opened for days.
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest,
+                       PRE_AnUpdateStartsCountingThenAndNotBefore) {
+  ShowSpace();
+  SessionService* const session =
+      SessionServiceFactory::GetForProfile(browser()->GetProfile());
+  for (const char* name : {"one", "two", "three"}) {
+    const std::string id = Open(name);
+    session->SetLastActiveTime(
+        sessions::SessionTabHelper::IdForWindowContainingTab(Page(id)),
+        sessions::SessionTabHelper::IdForTab(Page(id)),
+        base::Time::Now() - base::Days(5));
+  }
+  local_state().ClearPref(kArchiveSince);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest,
+                       AnUpdateStartsCountingThenAndNotBefore) {
+  const base::Time since = local_state().GetTime(kArchiveSince);
+  EXPECT_LT((base::Time::Now() - since).magnitude(), base::Minutes(5));
+  SelectSpace(kSpace);
+  host_ = service_->SpaceHostBrowser(kSpace);
+  ASSERT_TRUE(host_);
+  BringForward();
+  TabStripModel* const model = host_->tab_strip_model();
+  ASSERT_EQ(model->count(), 4);
+  int old = 0;
+  for (int i = 0; i < model->count(); ++i) {
+    old += base::Time::Now() - model->GetWebContentsAt(i)->GetLastActiveTime() >
+           base::Days(4);
+  }
+  ASSERT_EQ(old, 3);
+  content::WebContents* const shown =
+      service_->DisplayedContents(view_->viewport_id());
+  ASSERT_TRUE(shown);
+
+  clock_.SetNow(base::Time::Now());
+  Check();
+  EXPECT_EQ(model->count(), 4) << "at the update itself";
+  clock_.SetNow(since + kDefaultArchiveAfter - kMoment);
+  Check();
+  EXPECT_EQ(model->count(), 4) << "a moment before the limit";
+  EXPECT_TRUE(entries().empty());
+
+  // The Mac sleeps past the limit. The page it was left on stays.
+  clock_.SetNow(since + base::Hours(14));
+  archiver().OnResume();
+  EXPECT_EQ(model->count(), 4) << "in the middle of waking up";
+  base::test::ScopedRunLoopTimeout longer(FROM_HERE, base::Seconds(40));
+  ASSERT_TRUE(base::test::RunUntil([&] { return model->count() == 1; }));
+  Settle();
+  EXPECT_EQ(model->GetWebContentsAt(0), shown);
+  EXPECT_EQ(entries().size(), 3u);
+  EXPECT_TRUE(Shows(@"3 unused tabs are in the Archive"));
+  ExpectSystemInvariants();
+}
+
+// The very first night with the default, on a Mac that goes to sleep.
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest,
+                       PRE_TheFirstTimeIsSaidOnceAndOpensTheArchive) {
+  ShowSpace();
+  BringForward();
+  const std::string one = Open("one");
+  const std::string two = Open("two");
+  Check();
+  EXPECT_TRUE(IsOpen(one));
+  EXPECT_FALSE(local_state().GetDict(kArchiveNotice).contains("tabs"));
+  clock_.SetNow(LastUsed(two) + base::Hours(14));
+  archiver().OnResume();
+  base::test::ScopedRunLoopTimeout longer(FROM_HERE, base::Seconds(40));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !IsOpen(two); }));
+  Settle();
+  EXPECT_TRUE(IsOpen(front_));
+  ASSERT_TRUE(Shows(@"2 unused tabs are in the Archive"));
+  Frames(700);
+  control_test::ChromeControl(view_, Pictures(@"notice")).Save(@"dark");
+  // More go before anybody answers: the same card counts on.
+  const std::string three = Open("three");
+  clock_.SetNow(LastUsed(three) + base::Hours(14));
+  Check();
+  EXPECT_FALSE(IsOpen(three));
+  EXPECT_TRUE(Shows(@"3 unused tabs are in the Archive"));
+  // Quit without an answer.
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest,
+                       TheFirstTimeIsSaidOnceAndOpensTheArchive) {
+  SelectSpace(kSpace);
+  host_ = service_->SpaceHostBrowser(kSpace);
+  ASSERT_TRUE(host_);
+  BringForward();
+  ASSERT_TRUE(Shows(@"3 unused tabs are in the Archive"));
+  Frames(700);
+  control_test::ChromeControl controls(view_, nil);
+  controls.Click({.label = @"Open Archive",
+                  .shot = @"open",
+                  .cursor = NSCursor.pointingHandCursor,
+                  .ends_on_down = false,
+                  .navigates = true});
+  EXPECT_TRUE(Shows(@"Page three"));
+  EXPECT_TRUE(Loses(@"3 unused tabs are in the Archive"));
+  EXPECT_TRUE(local_state().GetDict(kArchiveNotice).contains("done"));
+
+  // Never again.
+  const std::string later = Open("later");
+  clock_.SetNow(LastUsed(later) + base::Days(1));
+  Check();
+  EXPECT_FALSE(IsOpen(later));
+  Frames(1500);
+  EXPECT_FALSE(Find(Window(), @"1 unused tab is in the Archive"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheNoticeLeadsToTheSetting) {
+  ShowSpace();
+  BringForward();
+  const std::string one = Open("one");
+  clock_.SetNow(LastUsed(one) + kDefaultArchiveAfter);
+  Check();
+  ASSERT_TRUE(Shows(@"1 unused tab is in the Archive"));
+  Frames(700);
+  control_test::ChromeControl(view_, nil)
+      .Click({.label = @"Change Setting",
+              .shot = @"setting",
+              .cursor = NSCursor.pointingHandCursor,
+              .navigates = true});
+  EXPECT_TRUE(Shows(@"12 hours"));
+  EXPECT_TRUE(Loses(@"1 unused tab is in the Archive"));
+  EXPECT_TRUE(local_state().GetDict(kArchiveNotice).contains("done"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheNoticeCanBeDismissed) {
+  ShowSpace();
+  BringForward();
+  const std::string one = Open("one");
+  clock_.SetNow(LastUsed(one) + kDefaultArchiveAfter);
+  Check();
+  ASSERT_TRUE(Shows(@"1 unused tab is in the Archive"));
+  Frames(700);
+  ASSERT_TRUE(
+      control_test::ChromeControl(view_, nil).TabTo(@"Dismiss", @"dismiss"));
+  control_test::ChromeControl(view_, nil).Key(ui::VKEY_RETURN);
+  EXPECT_TRUE(Loses(@"1 unused tab is in the Archive"));
+  EXPECT_TRUE(local_state().GetDict(kArchiveNotice).contains("done"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheSettingTakesEffectAtOnce) {
+  ShowSpace();
+  BringForward();
+  const std::string old = Open("old");
+  clock_.SetNow(LastUsed(old) + kDefaultArchiveAfter - base::Hours(1));
+  Check();
+  ASSERT_TRUE(IsOpen(old));
+  EXPECT_TRUE(archiver().IsTimerRunningForTesting());
+
+  Run(TANGENT_COMMAND_TANGENT_GENERAL_SETTINGS);
+  ASSERT_TRUE(Shows(@"12 hours"));
+  control_test::ChromeControl controls(view_, Pictures(@"setting"));
+  // Tab brings the row into sight.
+  ASSERT_TRUE(controls.TabTo(@"24 hours", @"focus"));
+  Frames(400);
+  const auto press = [&](NSString* label, int hours) {
+    controls.Click({.label = label,
+                    .shot = [label stringByReplacingOccurrencesOfString:@" "
+                                                             withString:@"-"],
+                    .cursor = NSCursor.pointingHandCursor,
+                    .navigates = true});
+    EXPECT_EQ(local_state().GetInteger(kArchiveAfterHours), hours);
+  };
+  press(@"24 hours", 24);
+  clock_.Advance(base::Hours(5));
+  Check();
+  EXPECT_TRUE(IsOpen(old)) << "16 hours, and 24 are allowed";
+  press(@"Never", 0);
+  EXPECT_FALSE(archiver().IsTimerRunningForTesting());
+  clock_.Advance(base::Days(20));
+  Check();
+  EXPECT_TRUE(IsOpen(old)) << "Never";
+  EXPECT_FALSE(archiver().IsTimerRunningForTesting());
+  // A choice acts by itself a few seconds later.
+  press(@"30 days", 720);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return archiver().IsTimerRunningForTesting(); }));
+  EXPECT_TRUE(IsOpen(old)) << "20 days, and 30 are allowed";
+  press(@"7 days", 168);
+  ASSERT_TRUE(base::test::RunUntil([&] { return !IsOpen(old); }));
+  EXPECT_TRUE(IsOpen(front_));
+  // With the keyboard.
+  ASSERT_TRUE(controls.TabTo(@"12 hours", @"focus-12"));
+  controls.Key(ui::VKEY_RETURN);
+  EXPECT_EQ(local_state().GetInteger(kArchiveAfterHours), 12);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheMenuItemsArchive) {
+  ShowSpace();
+  const std::string a = Open("a"), b = Open("b"), c = Open("c"), d = Open("d"),
+                    e = Open("e"), f = Open("f");
+  auto* const journal =
+      TabRestoreServiceFactory::GetForProfile(browser()->GetProfile());
+  journal->LoadTabsFromLastSession();
+  ASSERT_TRUE(base::test::RunUntil([&] { return journal->IsLoaded(); }));
+
+  ChooseInTabMenu(a, u"Archive Tab");
+  Settle();
+  EXPECT_FALSE(IsOpen(a));
+  EXPECT_TRUE(IsArchived(a));
+  EXPECT_TRUE(InRecentlyClosed("a"));
+
+  // Command-W is an ordinary close.
+  SelectTab(b);
+  EXPECT_TRUE(view_->HandleBrowserCommand(IDC_CLOSE_TAB));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !IsOpen(b); }));
+  Settle();
+  EXPECT_FALSE(IsArchived(b));
+  EXPECT_TRUE(InRecentlyClosed("b"));
+  SelectTab(front_);
+
+  TangentContextMenus menus(*view_);
+  auto menu = menus.BuildMultiTabMenu(kSpace, {TabTarget(c), TabTarget(d)}, {});
+  ASSERT_TRUE(menu);
+  size_t item = 0;
+  while (item < menu->GetItemCount() &&
+         menu->GetLabelAt(item) != u"Archive Tabs") {
+    ++item;
+  }
+  ASSERT_LT(item, menu->GetItemCount());
+  menu->ActivatedAt(item);
+  Settle();
+  EXPECT_TRUE(!IsOpen(c) && !IsOpen(d) && IsArchived(c) && IsArchived(d));
+  EXPECT_EQ(entries().size(), 3u);
+
+  // Below `e` is `f`.
+  ChooseInTabMenu(e, u"Archive Tabs Below");
+  Settle();
+  EXPECT_TRUE(IsOpen(e));
+  EXPECT_TRUE(!IsOpen(f) && IsArchived(f));
+
+  // Reopened from Recently Closed it is a tab again and no longer a record.
+  EXPECT_TRUE(view_->HandleBrowserCommand(IDC_RESTORE_TAB));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !IsArchived(f); }));
+  EXPECT_TRUE(IsOpen(f));
+
+  // What the archive can't open again isn't called archiving.
+  const std::string blank = AddTab(host_, false);
+  ChooseInTabMenu(blank, u"Close Tab");
+  ASSERT_TRUE(base::test::RunUntil([&] { return !IsOpen(blank); }));
+  Settle();
+  EXPECT_FALSE(IsArchived(blank));
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, AFailedWriteLosesNothing) {
+  ShowSpace();
+  const std::string old = Open("old");
+  clock_.SetNow(LastUsed(old) + kDefaultArchiveAfter);
+  archive()->FailNextWriteForTesting();
+  Check();
+  EXPECT_TRUE(IsOpen(old));
+  EXPECT_TRUE(entries().empty());
+  // The person said to go: it goes, to Recently Closed.
+  archive()->FailNextWriteForTesting();
+  ChooseInTabMenu(old, u"Archive Tab");
+  ASSERT_TRUE(base::test::RunUntil([&] { return !IsOpen(old); }));
+  EXPECT_TRUE(entries().empty());
+  EXPECT_TRUE(InRecentlyClosed("old"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ATabUsedMeanwhileStays) {
+  ShowSpace();
+  const std::string old = Open("old");
+  clock_.SetNow(LastUsed(old) + kDefaultArchiveAfter);
+  // Between the record and the close.
+  archiver().CheckForTesting();
+  SelectTab(old);
+  Settle();
+  EXPECT_TRUE(IsOpen(old));
+  EXPECT_FALSE(IsArchived(old));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheLibraryBringsATabBack) {
+  ShowSpace();
+  BringForward();
+  local_state().SetDict(kArchiveNotice, base::DictValue().Set("done", true));
+  std::vector<ArchivedTab> tabs = {
+      Entry("tides", base::Minutes(5)), Entry("maps", base::Hours(3)),
+      Entry("letters", base::Days(1)), Entry("bread", base::Days(9))};
+  Put(tabs);
+  OpenArchive();
+  ASSERT_TRUE(Shows(@"Page tides"));
+  control_test::ChromeControl controls(view_, Pictures(@"library"));
+  controls.Save(@"dark");
+  EXPECT_TRUE(Find(Window(), @"Page bread"));
+  // Newest first.
+  EXPECT_GT(NSMinY([Find(Window(), @"Page tides") accessibilityFrame]),
+            NSMinY([Find(Window(), @"Page maps") accessibilityFrame]));
+
+  // One row's own X.
+  id remove = Find(Window(), @"Remove Page maps");
+  ASSERT_TRUE(remove);
+  controls.Click({.label = @"Remove Page maps",
+                  .shot = @"remove",
+                  .cursor = NSCursor.pointingHandCursor,
+                  .navigates = true});
+  EXPECT_TRUE(Loses(@"Page maps"));
+  Settle();
+  EXPECT_EQ(entries().size(), 3u);
+
+  // Search, as typed.
+  view_->OnGpuiEvent(R"({"type":"archive_query","query":"LETT"})");
+  EXPECT_TRUE(Loses(@"Page tides"));
+  EXPECT_TRUE(Find(Window(), @"Page letters"));
+  view_->OnGpuiEvent(R"({"type":"archive_query","query":""})");
+  ASSERT_TRUE(Shows(@"Page tides"));
+  Frames(300);
+
+  const int before = host_->tab_strip_model()->count();
+  controls.Click({.label = @"Page tides",
+                  .shot = @"open",
+                  .cursor = NSCursor.pointingHandCursor,
+                  .navigates = true});
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return ShownPage("tides") != nullptr; }));
+  EXPECT_EQ(host_->tab_strip_model()->count(), before + 1);
+  Settle();
+  EXPECT_EQ(entries().size(), 2u);
+  EXPECT_TRUE(Loses(@"Page bread"));
+
+  // The keyboard alone: a row, then Clear All and its question.
+  OpenArchive();
+  ASSERT_TRUE(Shows(@"Page letters"));
+  ASSERT_TRUE(controls.TabTo(@"Clear All", @"clear-focus"));
+  controls.Key(ui::VKEY_RETURN);
+  ASSERT_TRUE(Shows(@"Remove all archived tabs"));
+  controls.Save(@"question");
+  EXPECT_EQ(entries().size(), 2u);
+  controls.Click({.label = @"Cancel",
+                  .shot = @"cancel",
+                  .cursor = NSCursor.pointingHandCursor,
+                  .navigates = true});
+  ASSERT_TRUE(Shows(@"Clear All"));
+  EXPECT_EQ(entries().size(), 2u);
+  controls.Click({.label = @"Clear All",
+                  .shot = @"clear",
+                  .cursor = NSCursor.pointingHandCursor,
+                  .navigates = true});
+  ASSERT_TRUE(Shows(@"Remove all archived tabs"));
+  controls.Click({.label = @"Remove all archived tabs",
+                  .shot = @"clear-yes",
+                  .cursor = NSCursor.pointingHandCursor,
+                  .navigates = true});
+  EXPECT_TRUE(Shows(@"No archived tabs"));
+  Settle();
+  EXPECT_TRUE(entries().empty());
+  controls.Save(@"empty");
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TabsComeBackWhereTheyBelong) {
+  ShowSpace();
+  Browser* const other = AddBoundSpace(kOtherSpace);
+  ASSERT_TRUE(other);
+  Open("kept", other);
+  const auto restore = [&](const ArchivedTab& tab) {
+    archiver().Restore(browser()->GetProfile(), tab.id(), view_->viewport_id());
+  };
+
+  // Its own space, which the window goes to.
+  const ArchivedTab own = Entry("own", {}, kOtherSpace);
+  Put({own});
+  restore(own);
+  // A second press while it opens isn't a second tab.
+  restore(own);
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return ShownPage("own") != nullptr; }));
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), kOtherSpace);
+  EXPECT_EQ(other->tab_strip_model()->count(), 2);
+  Settle();
+  EXPECT_TRUE(entries().empty());
+
+  // That space is deleted: the one on screen.
+  const ArchivedTab orphan = Entry("orphan", {}, kOtherSpace);
+  Put({orphan});
+  SelectSpace(kSpace);
+  base::test::TestFuture<Status> removed;
+  service_->RemoveSpace(kOtherSpace, removed.GetCallback());
+  ASSERT_EQ(removed.Get(), Status::kOk);
+  restore(orphan);
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return ShownPage("orphan") != nullptr; }));
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), kSpace);
+  Settle();
+  EXPECT_TRUE(entries().empty());
+
+  // Another profile has its own archive, and can't open this one's tabs.
+  Profile* const work = CreateProfile(u"Work");
+  ASSERT_TRUE(work);
+  const std::string work_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_TRUE(AddBoundSpaceForProfile(work_space, work));
+  const ArchivedTab here = Entry("here");
+  Put({here});
+  ASSERT_NE(TabArchive::GetForProfile(work), archive());
+  SelectSpace(work_space);
+  archiver().Restore(work, here.id(), view_->viewport_id());
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(entries().size(), 1u);
+  // Asked for its own profile, it goes home from there.
+  restore(here);
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return ShownPage("here") != nullptr; }));
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), kSpace);
+  Settle();
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ASplitGoesAndComesBackAsOne) {
+  ShowSpace();
+  const std::string left = Open("left"), right = Open("right");
+  SelectTab(left);
+  base::test::TestFuture<TabSelectionOutcome> split;
+  service_->CreateSplit(view_->viewport_id(), TabTarget(right),
+                        split.GetCallback());
+  ASSERT_EQ(split.Get(), TabSelectionOutcome::kSelected);
+  SelectTab(front_);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !service_->IsTabDisplayedInAnyViewport(Page(right)); }));
+  const base::Time due =
+      std::max(LastUsed(left), LastUsed(right)) + kDefaultArchiveAfter;
+  ASSERT_TRUE(content::ExecJs(
+      Page(right), "onbeforeunload = event => event.preventDefault()"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Page(right)->NeedToFireBeforeUnload(); }));
+  clock_.SetNow(due);
+  Check();
+  EXPECT_TRUE(IsOpen(left) && IsOpen(right)) << "one pane has to stay";
+  ASSERT_TRUE(content::ExecJs(Page(right), "onbeforeunload = null"));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !Page(right)->NeedToFireBeforeUnload(); }));
+  clock_.SetNow(due - kMoment);
+  Check();
+  EXPECT_TRUE(IsOpen(left) && IsOpen(right)) << "one pane was used later";
+  clock_.SetNow(due);
+  Check();
+  EXPECT_FALSE(IsOpen(left) || IsOpen(right));
+  ASSERT_EQ(entries().size(), 1u);
+  ASSERT_EQ(entries()[0].pages.size(), 2u);
+
+  archiver().Restore(browser()->GetProfile(), entries()[0].id(),
+                     view_->viewport_id());
+  ASSERT_TRUE(base::test::RunUntil([&] { return entries().empty(); }));
+  const ViewportRecord* const record = Record();
+  ASSERT_TRUE(record && record->displayed);
+  const auto* const shown = std::get_if<DisplayedSplit>(&*record->displayed);
+  ASSERT_TRUE(shown);
+  EXPECT_EQ(view_->transplant_controller()->pane_count(), 2u);
+  EXPECT_EQ(Page(shown->panes[0].tab_id.value())->GetVisibleURL(), Url("left"));
+  EXPECT_EQ(Page(shown->panes[1].tab_id.value())->GetVisibleURL(),
+            Url("right"));
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TwoWindowsShareOneArchive) {
+  ShowSpace();
+  local_state().SetDict(kArchiveNotice, base::DictValue().Set("done", true));
+  TangentBrowserView* const second = AddViewport();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(second->viewport_id(), kSpace, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  OpenArchive();
+  OpenArchive(second);
+  ASSERT_TRUE(Shows(@"No archived tabs"));
+  ASSERT_TRUE(Shows(@"No archived tabs", second));
+
+  const std::string old = Open("old");
+  clock_.SetNow(LastUsed(old) + kDefaultArchiveAfter);
+  Check();
+  EXPECT_TRUE(Shows(@"Page old"));
+  EXPECT_TRUE(Shows(@"Page old", second));
+  // Both windows press the row. One tab comes back.
+  const int before = host_->tab_strip_model()->count();
+  const std::string open =
+      base::StrCat({R"({"type":"archive_open","id":")", old, R"("})"});
+  view_->OnGpuiEvent(open);
+  second->OnGpuiEvent(open);
+  ASSERT_TRUE(base::test::RunUntil([&] { return entries().empty(); }));
+  EXPECT_EQ(host_->tab_strip_model()->count(), before + 1);
+  EXPECT_TRUE(Loses(@"Page old", second));
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ClearingHistoryClearsTheArchive) {
+  ShowSpace();
+  Put({Entry("now"), Entry("yesterday", base::Days(1)),
+       Entry("shared", base::Days(2)), Entry("old", base::Days(8))});
+  const auto titles = [&] {
+    std::vector<std::string> names;
+    for (const ArchivedTab& tab : entries()) {
+      names.push_back(tab.pages[0].title);
+    }
+    return names;
+  };
+  const auto clear = [&](base::Time from) {
+    content::BrowsingDataRemover* const remover =
+        browser()->GetProfile()->GetBrowsingDataRemover();
+    content::BrowsingDataRemoverCompletionObserver done(remover);
+    remover->RemoveAndReply(
+        from, base::Time::Max(),
+        chrome_browsing_data_remover::DATA_TYPE_HISTORY,
+        content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB, &done);
+    done.BlockUntilCompletion();
+    Settle();
+  };
+  clear(base::Time::Now() - base::Hours(1));
+  EXPECT_EQ(titles(), (std::vector<std::string>{"Page yesterday", "Page shared",
+                                                "Page old"}));
+  // One page removed in History.
+  history::HistoryService* const history = HistoryServiceFactory::GetForProfile(
+      browser()->GetProfile(), ServiceAccessType::EXPLICIT_ACCESS);
+  history->AddPage(Url("shared"), base::Time::Now() - base::Days(2),
+                   history::SOURCE_BROWSED);
+  history->DeleteURLs({Url("shared")});
+  ASSERT_TRUE(base::test::RunUntil([&] { return entries().size() == 2; }));
+  EXPECT_EQ(titles(), (std::vector<std::string>{"Page yesterday", "Page old"}));
+  clear(base::Time());
+  EXPECT_TRUE(entries().empty());
+}
+
+// Two hundred tabs are due in the same moment, forty of them loaded.
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TwoHundredAtOnceStaySmooth) {
+  ShowSpace();
+  BringForward();
+  for (int i = 0; i < 40; ++i) {
+    Open(base::StrCat({"live", base::NumberToString(i)}));
+  }
+  for (int i = 0; i < 160; ++i) {
+    // As session restore leaves a tab nobody has opened since.
+    content::WebContents::CreateParams params(browser()->GetProfile());
+    params.initially_hidden = true;
+    params.last_active_time = base::Time::Now();
+    params.last_active_time_ticks = base::TimeTicks::Now();
+    std::unique_ptr<content::WebContents> page =
+        content::WebContents::Create(params);
+    std::vector<std::unique_ptr<content::NavigationEntry>> history;
+    history.push_back(content::NavigationController::CreateNavigationEntry(
+        Url(base::StrCat({"cold", base::NumberToString(i)})),
+        content::Referrer(), std::nullopt, std::nullopt,
+        ui::PAGE_TRANSITION_LINK,
+        /*is_renderer_initiated=*/false, std::string(), browser()->GetProfile(),
+        nullptr));
+    page->GetController().Restore(0, content::RestoreType::kRestored, &history);
+    host_->tab_strip_model()->AppendWebContents(std::move(page), false);
+  }
+  ASSERT_EQ(host_->tab_strip_model()->count(), 201);
+  Frames(2000);
+
+  // The longest time the main thread was away, as a timer on it sees it.
+  base::TimeTicks last;
+  base::TimeDelta longest;
+  base::RepeatingTimer pulse;
+  const auto watch = [&](base::FunctionRef<void()> work) {
+    longest = {};
+    last = base::TimeTicks::Now();
+    pulse.Start(FROM_HERE, base::Milliseconds(1),
+                base::BindLambdaForTesting([&] {
+                  const base::TimeTicks now = base::TimeTicks::Now();
+                  longest = std::max(longest, now - last);
+                  last = now;
+                }));
+    work();
+    pulse.Stop();
+    return longest;
+  };
+  const base::TimeDelta idle = watch([] { Frames(1500); });
+  archiver().TakeLongestCloseForTesting();
+  clock_.SetNow(base::Time::Now() + kDefaultArchiveAfter);
+  const base::TimeTicks start = base::TimeTicks::Now();
+  base::TimeDelta check;
+  base::TimeDelta took;
+  const base::TimeDelta busy = watch([&] {
+    archiver().CheckForTesting();
+    check = base::TimeTicks::Now() - start;
+    base::RunLoop run;
+    base::RepeatingTimer poll;
+    poll.Start(FROM_HERE, base::Milliseconds(4),
+               base::BindLambdaForTesting([&] {
+                 if (archiver().IsIdleForTesting()) {
+                   took = base::TimeTicks::Now() - start;
+                   run.Quit();
+                 }
+               }));
+    run.Run();
+    Frames(500);
+  });
+  Settle();
+  EXPECT_EQ(host_->tab_strip_model()->count(), 1);
+  EXPECT_EQ(entries().size(), 200u);
+  const base::TimeDelta slice = archiver().TakeLongestCloseForTesting();
+  LOG(INFO) << "ARCHIVE 200: check " << check << ", longest close task "
+            << slice << ", longest away " << busy << " (idle " << idle
+            << "), all closed after " << took;
+  EXPECT_LT(slice, base::Milliseconds(50));
+  ExpectSystemInvariants();
+}
+
+}  // namespace
+}  // namespace tangent::presentation_test
