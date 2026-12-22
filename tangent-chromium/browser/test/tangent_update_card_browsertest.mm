@@ -176,18 +176,27 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
       command->AppendSwitch("disable-sync");
   }
 
-  void SetUpOnMainThread() override {
+  void SetUp() override {
     if (GetParam().name == "FavoritesHint") {
       // Browser tests have their own application defaults domain, one for all
-      // of them. The product keeps this setting there, so journeys that run at
-      // the same time take turns.
+      // of them. The product keeps this setting there and reads it as it
+      // starts, so journeys that run at the same time take turns from before
+      // the start, and each begins and ends without it.
       hint_turn_.reset(open("/tmp/tangent-favorites-hint-test.lock",
                             O_CREAT | O_RDWR | O_CLOEXEC, 0600));
       ASSERT_TRUE(hint_turn_.is_valid());
       ASSERT_EQ(HANDLE_EINTR(flock(hint_turn_.get(), LOCK_EX)), 0);
-      previous_hint_ = [NSUserDefaults.standardUserDefaults objectForKey:kHint];
-      [NSUserDefaults.standardUserDefaults setBool:NO forKey:kHint];
+      ForgetHint();
     }
+    TangentWorkspacePresentationTest::SetUp();
+  }
+
+  static void ForgetHint() {
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:kHint];
+    [NSUserDefaults.standardUserDefaults synchronize];
+  }
+
+  void SetUpOnMainThread() override {
     TangentWorkspacePresentationTest::SetUpOnMainThread();
     host_resolver()->AddRule("*", "127.0.0.1");
     const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
@@ -248,12 +257,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     if (window_.attachedSheet)
       [window_.attachedSheet cancelOperation:nil];
     if (GetParam().name == "FavoritesHint") {
-      if (previous_hint_)
-        [NSUserDefaults.standardUserDefaults setObject:previous_hint_
-                                                forKey:kHint];
-      else
-        [NSUserDefaults.standardUserDefaults removeObjectForKey:kHint];
-      [NSUserDefaults.standardUserDefaults synchronize];
+      ForgetHint();
       hint_turn_.reset();
     }
     if (keychain_)
@@ -1360,7 +1364,6 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   void Pause() { Player(@"Pause", @"Play", "video.paused && !video.muted"); }
   void Play() { Player(@"Play", @"Pause", "!video.paused && !video.muted"); }
 
-  id previous_hint_ = nil;
   NSString* file_label_ = nil;
   NSString* crash_scope_ = nil;
   NSString* crash_button_ = nil;
