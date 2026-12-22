@@ -30,6 +30,7 @@ FAMILIES = {
     "AccessState": "onboarding/mod.rs",
     "Page": "onboarding/transfer.rs",
     "DownloadState": "state.rs",
+    "ArchiveState": "state.rs",
     "Stage": "frame/translation.rs",
     "SpaceDraftState": "frame/space_ftux.rs",
     "ProfileCreationState": "frame/space_ftux.rs",

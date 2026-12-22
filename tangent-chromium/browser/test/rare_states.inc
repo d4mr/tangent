@@ -92,6 +92,11 @@ STATE("DownloadState.Paused", PausedFile, Paused, &TangentRareStateTest::OpenDow
 STATE("DownloadState.Held", HeldFile, Held, &TangentRareStateTest::OpenDownloads)
 STATE("DownloadState.Complete", FinishedFile, CompletedFile, &TangentRareStateTest::OpenDownloads)
 
+JOURNEY(Archive)
+STATE("ArchiveState.Loading", ArchiveLoading, ArchiveLoading, &TangentRareStateTest::LeaveArchive)
+STATE("ArchiveState.Unavailable", ArchiveUnavailable, ArchiveUnavailable, &TangentRareStateTest::LeaveArchive)
+STATE("ArchiveState.Ready", ArchiveRows, ArchiveRows, &TangentRareStateTest::LeaveArchive)
+
 JOURNEY(Extension)
 STATE("InstallPhase.Prompt", InstallPrompt, ExtensionPrompt, &TangentRareStateTest::CancelInstall)
 STATE("SurfaceFacts.ExtensionInstall", InstallAccept, ExtensionPrompt, &TangentRareStateTest::AcceptInstall)

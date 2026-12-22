@@ -41,6 +41,7 @@
 
 #include "tangent/browser/ui/views/tangent_keyboard_panes.h"
 #include "tangent/browser/update/tangent_updater_mac.h"
+#include "tangent_gpui.h"
 #include "ui/base/hit_test.h"
 #include "ui/base/test/scoped_fake_full_keyboard_access.h"
 #include "ui/views/focus/focus_manager.h"
@@ -1055,6 +1056,62 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_FALSE(Find(second_, @"Back to tabs"));
     SetActiveDownloadsGpuiMac(view_->gpui_handle(), {});
     Frames();
+  }
+
+  // What the open Archive says before its file is read, when it can't be, and
+  // with a tab in it. The projection is enough: TangentTabArchiveTest has the
+  // records and what each control does to them.
+  void ShowArchive(uint8_t state, NSString* says) {
+    WindowRunCommandGpuiMac(view_->gpui_handle(),
+                            TANGENT_COMMAND_TANGENT_ARCHIVE);
+    Frames(600);
+    std::vector<GpuiArchivedTabInfo> rows;
+    if (state == TANGENT_ARCHIVE_READY) {
+      rows.push_back({.id = "row", .title = "Tides", .site = "example.com"});
+      rows.back().archived_unix_sec = base::Time::Now().ToTimeT();
+      rows.back().panes = 1;
+    }
+    SetArchiveGpuiMac(view_->gpui_handle(), rows, rows.size(), state);
+    Frames(400);
+    ASSERT_TRUE(Find(window_, @"Back to tabs"));
+    EXPECT_FALSE(Find(second_, @"Back to tabs"));
+    for (NSString* words in
+         @[ @"No archived tabs", @"The Archive isn’t available", @"Tides" ]) {
+      EXPECT_EQ(Says(window_, words), [words isEqual:says])
+          << base::SysNSStringToUTF8(words);
+    }
+    EXPECT_EQ(Find(window_, @"Clear All") != nil,
+              state == TANGENT_ARCHIVE_READY);
+  }
+  static bool Says(id node, NSString* words, int depth = 0) {
+    if (depth > 64 ||
+        ![node respondsToSelector:@selector(accessibilityChildren)]) {
+      return false;
+    }
+    if ([[node accessibilityLabel] isEqual:words] ||
+        ([node respondsToSelector:@selector(accessibilityValue)] &&
+         [[node accessibilityValue] isEqual:words])) {
+      return true;
+    }
+    for (id child in [node accessibilityChildren]) {
+      if (Says(child, words, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  void ArchiveLoading() { ShowArchive(TANGENT_ARCHIVE_LOADING, @""); }
+  void ArchiveUnavailable() {
+    ShowArchive(TANGENT_ARCHIVE_UNAVAILABLE, @"The Archive isn’t available");
+  }
+  void ArchiveRows() { ShowArchive(TANGENT_ARCHIVE_READY, @"Tides"); }
+  void LeaveArchive() {
+    ASSERT_NO_FATAL_FAILURE(Press({.label = @"Back to tabs",
+                                   .shot = @"leave-archive",
+                                   .feedback = Feedback::kCircle,
+                                   .navigates = true}));
+    EXPECT_FALSE(Find(window_, @"Back to tabs"));
+    EXPECT_FALSE(Find(second_, @"Back to tabs"));
   }
 
   using Requests = surfaces::TangentTabSurfaces;
