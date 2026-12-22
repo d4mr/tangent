@@ -60,7 +60,7 @@ try {
     for (const source of ["", "Settings"]) {
       const email = "made.up.address.for.onboarding." + (source + appearance).toLowerCase() + "@example.test";
       let codes = 0;
-      for (const name of inbox ? ["Create", "SignIn"] : source ? retry : journeys) {
+      for (const name of inbox ? ["Create", "SignIn", "Close", "Quit"] : source ? retry : journeys) {
         const dir = active = root + "/" + appearance + "-" + source + name;
         mkdirSync(dir);
         message = undefined;

@@ -477,7 +477,7 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           ASSERT_NO_FATAL_FAILURE(refused(@"Continue", unavailable, @"code-error"));
           ASSERT_NO_FATAL_FAILURE(online());
         }
-        if (inbox && !create) {
+        if (inbox && scenario == "login") {
           // A wrong code keeps the same verification and clears only the
           // editor. Then let a real code expire on the local server's clock.
           std::string wrong = digits;
@@ -519,6 +519,27 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           EXPECT_EQ(bool(owner.visible), settings);
           EXPECT_FALSE([account_owner valueForKey:@"record"][@"session"]);
           ASSERT_NO_FATAL_FAILURE(fill(@"first", @"12"));
+          if (scenario == "close") {
+            // Dismissal, unlike browsing, ends the local draft.
+            if (light) {
+              form.Key(ui::VKEY_ESCAPE);
+            } else {
+              ASSERT_NO_FATAL_FAILURE(form.Click({
+                  .label = @"Close", .shot = nil,
+                  .cursor = NSCursor.pointingHandCursor}));
+            }
+            ASSERT_TRUE(base::test::RunUntil([&] {
+              return !parent.attachedSheet && account::CanOfferSignIn();
+            }));
+            EXPECT_FALSE([account_owner valueForKey:@"record"][@"session"]);
+            EXPECT_FALSE([sheet valueForKey:@"password"]);
+            EXPECT_FALSE([sheet valueForKey:@"code"]);
+            EXPECT_FALSE([[[sheet valueForKey:@"first"] stringValue] length]);
+            EXPECT_EQ(IsOnboardingCompleted(g_browser_process->local_state()), settings);
+            if (!settings)
+              EXPECT_TRUE(Find(panel, @"Not now"));
+            return;
+          }
           auto* sibling = CreateBrowser(browser()->GetProfile());
           TangentBrowserView::ForBrowser(sibling)
               ->InitializeWorkspaceViewportForTesting();
@@ -549,6 +570,19 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           EXPECT_FALSE(Find(second, @"Enter sign-in code"));
           EXPECT_FALSE(second.attachedSheet);
           EXPECT_FALSE(account::CanOfferSignIn());
+          if (scenario == "quit") {
+            // Close the owning browser while the code is set aside. A second
+            // window stays open to witness the coordinator after teardown.
+            CloseBrowserSynchronously(browser());
+            ASSERT_TRUE(base::test::RunUntil([] { return account::CanOfferSignIn(); }));
+            EXPECT_FALSE([account_owner valueForKey:@"record"][@"session"]);
+            EXPECT_FALSE([sheet valueForKey:@"password"]);
+            EXPECT_FALSE([[[sheet valueForKey:@"first"] stringValue] length]);
+            EXPECT_TRUE(second.visible && !second.attachedSheet);
+            EXPECT_FALSE(Find(second, @"Enter sign-in code"));
+            EXPECT_EQ(IsOnboardingCompleted(g_browser_process->local_state()), settings);
+            return;
+          }
           EXPECT_EQ(IsOnboardingCompleted(g_browser_process->local_state()), settings);
           [owner makeKeyAndOrderFront:nil];
           Frames(600);
@@ -596,10 +630,24 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           ASSERT_EQ(copied, base::UTF8ToUTF16(digits.substr(0, 3) +
                                               (light ? " " : "-") + digits.substr(3)));
           Frames(500);
+          const NSRect original_frame = owner.frame;
+          [owner setContentSize:NSMakeSize(600, 400)];
+          Frames(500);
+          NSRect resume = [Find(owner, @"Enter sign-in code") accessibilityFrame];
+          ASSERT_FALSE(NSIsEmptyRect(resume));
+          EXPECT_TRUE(NSContainsRect(owner.frame, resume));
+          ASSERT_TRUE(chrome.Save(@"narrow"));
+          [owner setFrame:original_frame display:YES];
+          Frames(500);
           ASSERT_TRUE(chrome.Save(@"inbox"));
-          ASSERT_NO_FATAL_FAILURE(chrome.Click({
-              .label = @"Enter sign-in code", .shot = @"resume",
-              .cursor = NSCursor.pointingHandCursor}));
+          if (light && !create) {
+            ASSERT_TRUE(chrome.TabTo(@"Enter sign-in code", @"return"));
+            chrome.Key(ui::VKEY_RETURN);
+          } else {
+            ASSERT_NO_FATAL_FAILURE(chrome.Click({
+                .label = @"Enter sign-in code", .shot = @"resume",
+                .cursor = NSCursor.pointingHandCursor}));
+          }
           ASSERT_TRUE(base::test::RunUntil([&] {
             return parent.attachedSheet == sheet && code.currentEditor;
           }));
@@ -695,6 +743,14 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
 
 IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncCreate) {
   SyncJourney("create");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncClose) {
+  SyncJourney("close");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncQuit) {
+  SyncJourney("quit");
 }
 
 IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncWrong) {
