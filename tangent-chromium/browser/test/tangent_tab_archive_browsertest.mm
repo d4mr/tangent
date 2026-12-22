@@ -1043,6 +1043,11 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheLibraryBringsATabBack) {
   controls.Key(ui::VKEY_RETURN);
   ASSERT_TRUE(Shows(@"Remove all archived tabs"));
   controls.Save(@"question");
+  // Return twice is Clear All and Cancel.
+  controls.Key(ui::VKEY_RETURN);
+  ASSERT_TRUE(Shows(@"Clear All"));
+  controls.Key(ui::VKEY_RETURN);
+  ASSERT_TRUE(Shows(@"Remove all archived tabs"));
   EXPECT_EQ(entries().size(), 2u);
   const NSRect frame = Window().frame;
   const auto away = [&] {

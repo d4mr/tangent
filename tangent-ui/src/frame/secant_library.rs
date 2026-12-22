@@ -1358,6 +1358,7 @@ fn after_archive(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, d
 }
 
 fn archive_header(host: &Rc<Host>, header: &ArchiveHeader, g: Glaze) -> El {
+    const CLEAR: &str = "library-archive-clear";
     let button = |label: &'static str, name: &'static str, ink: Ink, step: ClearArchive| {
         on_down(
             row()
@@ -1384,12 +1385,13 @@ fn archive_header(host: &Rc<Host>, header: &ArchiveHeader, g: Glaze) -> El {
     match header {
         ArchiveHeader::Count(words) => bar
             .child(row().grow().child(line(words, Ink::Quiet)))
-            .child(button("Clear All", "Clear All", Ink::Quiet, ClearArchive::Ask)),
+            .child(button("Clear All", "Clear All", Ink::Quiet, ClearArchive::Ask).key(CLEAR)),
         ArchiveHeader::Confirm(words) => bar
             .child(row().grow().child(line(words, Ink::Primary).weight(500.0)))
             .child(button("Remove", "Remove all archived tabs", Ink::Primary, ClearArchive::Yes))
-            // Where Clear All was: a double-click on that removes nothing.
-            .child(button("Cancel", "Cancel", Ink::Quiet, ClearArchive::No)),
+            // Where Clear All was, and with the focus it had: neither a
+            // double-click nor a second Return on that removes anything.
+            .child(button("Cancel", "Cancel", Ink::Quiet, ClearArchive::No).key(CLEAR)),
     }
 }
 
@@ -1961,6 +1963,10 @@ mod tests {
         assert!(panel.ui.find_label("Cancel").is_none(), "Escape takes the question back");
         assert!(panel.state.borrow().library.as_ref().unwrap().is_open(), "and leaves the Library open");
         panel.tab_to("Clear All");
+        assert!(panel.key(secant::Key::Enter).is_empty());
+        assert!(panel.ui.find_label("Cancel").is_some());
+        assert!(panel.key(secant::Key::Enter).is_empty(), "a second Return takes the question back");
+        assert!(panel.ui.find_label("Cancel").is_none());
         panel.key(secant::Key::Enter);
         panel.tab_to("Remove all archived tabs");
         assert_eq!(panel.key(secant::Key::Enter), [r#"{"type":"archive_clear"}"#]);
