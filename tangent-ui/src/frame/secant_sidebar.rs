@@ -1273,11 +1273,20 @@ pub(crate) enum SheetMotion {
 /// One column of the sheet.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SheetColumn {
-    /// A space's rows, in that space's own theme and resting backdrop band:
-    /// mid-swipe the frame's is a blend, and a column adopting it would
-    /// re-ink or flip polarity on its rows.
-    Space(Box<SidebarModel>, ThemeSpec, (f32, f32)),
+    Space(Box<SidebarModel>, ColumnLook),
     Draft,
+}
+
+/// A space's own colours: its theme, its resting backdrop band and what its
+/// column takes from them. Mid-swipe the frame's are a blend, and a column
+/// adopting it would re-ink or flip polarity on its rows, and build all of
+/// them for every frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ColumnLook {
+    theme: ThemeSpec,
+    band: (f32, f32),
+    split: SplitLook,
+    hairline: crate::ui_types::Hsla,
 }
 
 /// The sheet this frame: the column that takes input, the display-only one
@@ -1304,8 +1313,12 @@ impl SheetModel {
             let band = super::secant_overlay::composite_band(&resolved, resolved.appearance.is_dark());
             SheetColumn::Space(
                 Box::new(SidebarModel::capture_space(state, Some(space.id))),
-                super::secant_overlay::theme_spec(&resolved),
-                band,
+                ColumnLook {
+                    theme: super::secant_overlay::theme_spec(&resolved),
+                    band,
+                    split: SplitLook::capture(&resolved),
+                    hairline: resolved.border,
+                },
             )
         };
         let active = || spaces.iter().find(|space| Some(space.id) == state.active_space_id);
@@ -1375,7 +1388,7 @@ impl SplitLook {
 /// None is the new-space draft.
 pub(crate) fn live_space(model: &SidebarModel, sheet: Option<&SheetModel>) -> Option<uuid::Uuid> {
     match sheet.map(|sheet| &sheet.live) {
-        Some(SheetColumn::Space(space, _, _)) => space.space,
+        Some(SheetColumn::Space(space, _)) => space.space,
         Some(SheetColumn::Draft) => None,
         None => model.space,
     }
@@ -1388,7 +1401,7 @@ pub(crate) fn row_is_gone(key: &str, model: &SidebarModel, sheet: Option<&SheetM
         return false;
     }
     let shown = match sheet.map(|sheet| &sheet.live) {
-        Some(SheetColumn::Space(space, _, _)) => space.as_ref(),
+        Some(SheetColumn::Space(space, _)) => space.as_ref(),
         Some(SheetColumn::Draft) => return true,
         None => model,
     };
@@ -2323,9 +2336,6 @@ impl<'a> SavedTree<'a> {
     }
 }
 
-/// A space's column among the sidebar's views, and the scope of its states.
-const COLUMN: &str = "column";
-
 /// Lists from this many rows on hold only the rows in sight.
 const WINDOWED: usize = 80;
 
@@ -2335,19 +2345,40 @@ fn keeps_stops(cx: &Cx, model: &SidebarModel) -> bool {
     model.saved.len() + model.today.len() >= WINDOWED && cx.focused()
 }
 
-/// The live column with no sheet moving. It is remembered, and given only
-/// what it shows: the playing card, an update's notice, a folder's hover
-/// panel and the sidebar's width while it slides are the strip's, and none
-/// of them builds sixty rows again. A drag needs its catchers, so its
-/// builds are not kept.
-fn resting_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, catchers: &mut Vec<El>) -> El {
+/// Where a space's column stands.
+#[derive(Clone, Copy, PartialEq)]
+enum Standing {
+    /// It takes input and its rows move: at rest, and under a finger, which
+    /// carries it as it rested.
+    Resting,
+    /// It takes input, and arrives without the motion of its rows.
+    Arriving,
+    /// Shown only.
+    Inert,
+}
+
+/// A space's column in `theme`, remembered and given only what it shows: the
+/// playing card, an update's notice, a folder's hover panel, the sidebar's
+/// width while it slides and the place of the sheet are the strip's, and none
+/// of them builds sixty rows again. It is remembered as its space's, so the
+/// column a swipe takes hold of is the one that rested. A drag needs its
+/// catchers, so its builds are not kept.
+#[allow(clippy::too_many_arguments)]
+fn remembered_column(cx: &mut Cx, theme: &secant::theme::Theme, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, standing: Standing, catchers: &mut Vec<El>) -> El {
+    let live = standing != Standing::Inert;
+    let key = format!("column/{}", model.space.map_or_else(String::new, |space| space.to_string()));
     let focused = keeps_stops(cx, model);
-    if cx.drag_source().is_some() {
-        return cx.scope(COLUMN, |cx| space_column(cx, model, host, reading, extras, true, focused, catchers));
-    }
-    let extras = SidebarExtras { media: None, update: None, effective_width: None, sidebar_bar: None, ..extras.clone() };
-    let facts = (Through(host.clone()), model.clone(), reading.cloned(), extras, focused, super::secant_feedback::is_after());
-    cx.memo(COLUMN, facts, |cx, (host, model, reading, extras, focused, _)| space_column(cx, model, &host.0, reading.as_ref(), extras, true, *focused, &mut Vec::new()))
+    cx.themed(theme, |cx| {
+        if cx.drag_source().is_some() {
+            let steady = live && extras.sheet.is_none();
+            return cx.scope(key, |cx| space_column(cx, model, host, reading, extras, live, steady, focused, catchers));
+        }
+        let extras = SidebarExtras { media: None, update: None, effective_width: None, sidebar_bar: None, sheet: None, ..extras.clone() };
+        let facts = (Through(host.clone()), model.clone(), reading.cloned(), extras, standing, focused);
+        cx.memo(key, facts, |cx, (host, model, reading, extras, standing, focused)| {
+            space_column(cx, model, &host.0, reading.as_ref(), extras, *standing != Standing::Inert, *standing == Standing::Resting, *focused, &mut Vec::new())
+        })
+    })
 }
 
 /// One space's column: its name and favourites stay put, and everything
@@ -2358,14 +2389,13 @@ fn resting_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: O
 /// coordinates) the parts that hold the drag's aim still as its rows move:
 /// the whole destination grid aims into favourites, and the header below
 /// it aims at the top of Saved.
-fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, live: bool, focused: bool, catchers: &mut Vec<El>) -> El {
+fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, live: bool, steady: bool, focused: bool, catchers: &mut Vec<El>) -> El {
     let width = model.presence.width;
     let inner = width - 2.0 * SIDEBAR_INSET;
     let takes = live && !extras.sealed;
-    // Only the column taking input, and only at rest: the kit's motion
-    // springs live per space so a space switch never inherits the previous
-    // space's favourites height or row memory.
-    let steady = live && extras.sheet.is_none();
+    // The rows' motion is on only while `steady`: the kit's springs live per
+    // space so a space switch never inherits the previous space's favourites
+    // height or row memory.
     let drag_on = takes && steady && cx.drag_source().is_some();
     let show_empty_card = model.favorites.is_empty() && !extras.favorites_hint_dismissed && !extras.sealed;
     let tiles: Vec<_> = model.favorites.iter().map(|entry| favorite_tile(cx, entry, host)).collect();
@@ -2810,12 +2840,16 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
     let catchers = std::cell::RefCell::new(Vec::new());
     let build = |cx: &mut Cx, column: &SheetColumn, live: bool| -> Option<El> {
         match column {
-            SheetColumn::Space(space, theme, (lo, hi)) => {
-                let theme = secant::theme::Theme::resolve(*theme);
-                let mut catchers = catchers.borrow_mut();
-                let extras = if live { extras } else { &quiet };
-                let focused = keeps_stops(cx, space);
-                Some(cx.themed(&theme, |cx| cx.scope(COLUMN, |cx| space_column(cx, space, host, reading, extras, live, focused, &mut catchers))).ink_band(*lo, *hi))
+            SheetColumn::Space(space, look) => {
+                let theme = secant::theme::Theme::resolve(look.theme);
+                let standing = match &extras.sheet {
+                    _ if !live => Standing::Inert,
+                    Some(sheet) if sheet.swiping => Standing::Resting,
+                    _ => Standing::Arriving,
+                };
+                let extras = SidebarExtras { split: Some(look.split), hairline: look.hairline, ..if live { extras.clone() } else { quiet.clone() } };
+                let (lo, hi) = look.band;
+                Some(remembered_column(cx, &theme, space, host, reading, &extras, standing, &mut catchers.borrow_mut()).ink_band(lo, hi))
             }
             SheetColumn::Draft => draft.map(|draft| draft_column(cx, width, draft, host)),
         }
@@ -2828,7 +2862,10 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         }
         None => match draft {
             Some(draft) => (draft_column(cx, width, draft, host), true, None),
-            None => (resting_column(cx, model, host, reading, extras, &mut catchers.borrow_mut()), false, None),
+            None => {
+                let theme = cx.theme().clone();
+                (remembered_column(cx, &theme, model, host, reading, extras, Standing::Resting, &mut catchers.borrow_mut()), false, None)
+            }
         },
     };
     // Keyed by what it holds, so a focused row keeps its place in the tree

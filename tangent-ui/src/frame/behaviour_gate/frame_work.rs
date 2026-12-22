@@ -219,6 +219,15 @@ impl Window {
         self.driver.frame.run_root_requests(requests);
     }
 
+    /// Two fingers on the sidebar, sideways.
+    fn wheel(&mut self, kind: u32, dx: f32) {
+        secant_overlay::dispatch(&self.driver.root, |root| {
+            root.handle_mouse(kind, 100.0, 500.0, 0, 0, 1, dx as f64, 0.0)
+        });
+        let requests = self.driver.root.borrow_mut().take_requests();
+        self.driver.frame.run_root_requests(requests);
+    }
+
     fn key(&mut self, key: &str) -> Cost {
         for down in [true, false] {
             secant_overlay::dispatch(&self.driver.root, |root| {
@@ -247,9 +256,15 @@ fn icon(n: u32) -> Option<std::sync::Arc<crate::ui_types::PngImage>> {
     )))
 }
 
-/// Sixty tabs with icons, two folders of saved tabs, a second space.
+/// Sixty tabs with icons, two folders of saved tabs, a second space in a
+/// theme of its own: between the two, the window's changes in every frame.
 fn busy(state: &mut WindowState) {
     page_seed(state);
+    BROWSER.with(|browser| {
+        let mut browser = browser.borrow_mut();
+        let home = browser.spaces.iter_mut().find(|space| space.id == HOME);
+        home.expect("Home").theme = crate::theme::PRESETS[3].space_theme();
+    });
     for n in 20..80 {
         let mut tab = tab(n, &format!("Field notes {n}"));
         tab.favicon_png = icon(n as u32);
@@ -311,6 +326,17 @@ const STILL: Most = Most {
 const BACK: Most = Most {
     built: 850,
     measures: 750,
+    shapes: 0,
+    passes: 6,
+    ..LIST
+};
+/// Another space's list comes in beside this one's.
+const ARRIVES: Most = Most { built: 200, ..LIST };
+/// Two spaces' lists move: what is around them takes on the window's theme
+/// between the two and is built, neither list is.
+const RIDES: Most = Most {
+    built: 80,
+    measures: 0,
     shapes: 0,
     passes: 6,
     ..LIST
@@ -463,6 +489,19 @@ fn every_motion_keeps_to_its_work_per_frame() {
         window.push(|state| state.active_space_id = Some(SPACE)),
         BACK,
     );
+
+    // Under the finger the two spaces' lists only move. The one that rested
+    // is taken as it is, and the one arriving is built once.
+    window.mouse(1, 100.0, 500.0, 0.0);
+    window.rest();
+    window.wheel(5, 0.0);
+    for n in 0..12 {
+        window.wheel(3, -6.0);
+        let most = if n == 0 { ARRIVES } else { RIDES };
+        report.note("space.swipe", window.run(FRAME * 0.9), most);
+    }
+    window.wheel(6, 0.0);
+    report.note("space.swipe.back", window.rest(), RIDES);
 
     report.note("bar.open", window.command(Command::OpenLocation), OVER);
     report.note("bar.type", window.key("f"), OVER);
