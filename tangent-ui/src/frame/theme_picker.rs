@@ -244,13 +244,7 @@ impl Working {
         let band = FieldBand::for_appearance(appearance);
         let quiet = self.quiet_l;
         if self.linked {
-            // Keep full gradients in one contrast band. In the dark,
-            // teal reaches its gamut boundary later than violet does.
-            let hi = if self.seeds.len() > 1 && appearance.is_dark() {
-                0.38 + oklch::HARMONY_L_BAND
-            } else {
-                band.max_l()
-            };
+            let hi = highest_l(appearance, self.seeds.len());
             let lead = followed_l(&self.active_pos(), appearance, quiet, band.min_l(), hi);
             for seed in &mut self.seeds {
                 seed.l = followed_l(seed, appearance, quiet, band.min_l(), hi)
@@ -318,6 +312,17 @@ fn full_strength(appearance: Appearance) -> f32 {
     if appearance.is_dark() { 1.0 } else { secant::color::LIGHT_FULL }
 }
 
+/// The highest depth a pick gives one of `count` linked colours. Full gradients
+/// keep to one contrast band: in the dark, teal reaches its gamut boundary
+/// later than violet does.
+fn highest_l(appearance: Appearance, count: usize) -> f32 {
+    if count > 1 && appearance.is_dark() {
+        0.38 + oklch::HARMONY_L_BAND
+    } else {
+        FieldBand::for_appearance(appearance).max_l()
+    }
+}
+
 /// The depth a pick gives `seed` ([`Working::follow_depth`]). In the light, the
 /// rim is at the disc's own lightness, where the pick is the colour it shows.
 fn followed_l(seed: &SeedPos, appearance: Appearance, quiet: f32, lo: f32, hi: f32) -> f32 {
@@ -345,9 +350,11 @@ fn stored_depth(theme: &SpaceTheme, first: SeedPos) -> (f32, bool) {
     let band = FieldBand::for_appearance(theme.appearance);
     let start = starting_l(theme.appearance);
     let near = |l: f32| (first.l - l).abs() < 0.015;
-    let picked = [band.max_l(), 0.38 + oklch::HARMONY_L_BAND]
-        .into_iter()
-        .any(|hi| near(followed_l(&first, theme.appearance, start, band.min_l(), hi)));
+    // One colour may be left of several.
+    let picked = [1, UI_MAX_SEEDS].into_iter().any(|count| {
+        let hi = highest_l(theme.appearance, count);
+        near(followed_l(&first, theme.appearance, start, band.min_l(), hi))
+    });
     (start, !near(start) && !picked)
 }
 

@@ -358,6 +358,33 @@ fn a_picked_colour_is_as_strong_as_the_disc_shows_it() {
     }
 }
 
+/// The catalog can hold any color, from an import or an older version. The
+/// picker opens on it, shows it, and edits it.
+#[test]
+fn every_saved_colour_opens_and_edits() {
+    let level = [0x00_u32, 0x55, 0xaa, 0xff];
+    let colours: Vec<_> = (0..64)
+        .map(|i| (level[i / 16] << 24) | (level[i / 4 % 4] << 16) | (level[i % 4] << 8) | 0xff)
+        .map(|word| crate::theme::hsla_from_rgba_u32(word).unwrap())
+        .collect();
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        for (i, &colour) in colours.iter().enumerate() {
+            for count in 1..=UI_MAX_SEEDS {
+                let seed_colors = (0..count).map(|n| if n == 0 { colour } else { colours[(i + n * 23) % 64] }).collect();
+                let theme = SpaceTheme { seed_colors, appearance, ..Default::default() };
+                let other = if appearance.is_dark() { Appearance::Light } else { Appearance::Dark };
+                for presses in [
+                    vec![ThemePress::Nudge(ThemeControl::Depth, 1., 0.)],
+                    vec![pick(20., 190.), ThemePress::End, ThemePress::Appearance(other), pick(180., 100.)],
+                    vec![ThemePress::ToggleLink, pick(180., 100.), ThemePress::End, ThemePress::AddSeed],
+                ] {
+                    assert!(!picked(theme.clone(), &presses).seeds.is_empty());
+                }
+            }
+        }
+    }
+}
+
 /// A light space keeps readable text at full strength on the whole wave.
 #[test]
 fn every_light_depth_is_readable_at_full_strength() {

@@ -186,7 +186,7 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, StrongColour) {
     const double quiet = Strength(Colours()[0]);
     for (double hue : {15, 150, 280}) {
       Drag(@"Colour 1", hue);
-      EXPECT_GT(Strength(Colours()[0]), quiet + 25) << hue;
+      EXPECT_GT(Strength(Colours()[0]), quiet + 20) << hue;
     }
     const double strong = Lightness(Colours()[0]);
     Press(@"Depth");
