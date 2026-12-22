@@ -84,7 +84,7 @@ impl ThemePickerModel {
 
 fn ask(el: El, press: ThemePress, host: &Rc<Host>) -> El {
     let (pointer, keys) = (host.clone(), host.clone());
-    el.cursor(Cursor::Pointer)
+    el.native_cursor(Cursor::Pointer)
         .focusable()
         .on_press_down(move |_| pointer.request(RootRequest::ThemePicker(press)))
         .on_press(move |_| keys.request(RootRequest::ThemePicker(press)))
@@ -123,7 +123,8 @@ fn drags(el: El, control: ThemeControl, size: (f32, f32), offset: (f32, f32), ho
         ThemeControl::Field(None) => el.hover(|s| s.border(1.0, Paint::white(0.5))),
         _ => el.radius(10.0).hover(|s| s.fill(Tok::Hover)),
     };
-    el.pressed(|s| s.opacity(0.82))
+    el.native_cursor(Cursor::Pointer)
+        .pressed(|s| s.opacity(0.82))
         .on_press_down(|_| {})
         .on_pointer_down(move |act, p| {
             if p.button == secant::Button::Primary && !p.modifiers.ctrl {
@@ -262,7 +263,6 @@ fn field(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
         .shadow(Shadow::drop(2.0, 10.0).paint(Paint::black(if picker.dark { 0.35 } else { 0.14 })))
         .role(Role::Group)
         .label(THEME_COLOUR_LABEL)
-        .cursor(Cursor::Crosshair)
         .children(disc(model));
     surface = drags(surface, ThemeControl::Field(None), square, (0.0, 0.0), host);
     if picker.linked && picker.count > 1 {
@@ -299,7 +299,6 @@ fn field(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
             .shadow(Shadow::drop(2.0, 6.0).paint(Paint::black(0.45)))
             .border(rim, paint(crate::ui_types::white().alpha(if puck.selected { 0.96 } else { 0.78 })))
             .hover(move |s| s.border(rim + 1.0, paint(crate::ui_types::white())))
-            .cursor(Cursor::Grab)
             .role(Role::Button)
             .label(puck_label(puck.index))
             .description("Left and right change hue. Up and down change colour strength.")
@@ -413,7 +412,7 @@ fn dial(cx: &mut Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
     let picker = &model.picker;
     let width = FIELD_SIZE;
     let thumb_x = DIAL_THUMB_H * 0.5 + picker.depth * (width - DIAL_THUMB_H);
-    let mut layer = stack().fill_width().height(DIAL_H).role(Role::Group).label(THEME_DEPTH_LABEL).value(format!("{:.0}%", picker.depth * 100.0)).cursor(Cursor::Pointer);
+    let mut layer = stack().fill_width().height(DIAL_H).role(Role::Group).label(THEME_DEPTH_LABEL).value(format!("{:.0}%", picker.depth * 100.0));
     let runs = picker.wave.len().max(1);
     for (index, color) in picker.wave.iter().enumerate() {
         let (from, to) = (width * index as f32 / runs as f32, width * (index + 1) as f32 / runs as f32);
@@ -504,7 +503,6 @@ fn knob(model: &ThemePickerModel, host: &Rc<Host>) -> El {
         .role(Role::Group)
         .label(THEME_TEXTURE_LABEL)
         .value(format!("{:.0}%", picker.g * 100.0))
-        .cursor(Cursor::Pointer)
         .child(line(knob_arc(KNOB_START, -KNOB_START, ring, 2.0), model.border_strong));
     if picker.angle > KNOB_START + 0.5 {
         layer = layer.child(line(knob_arc(KNOB_START, picker.angle, ring, 2.0), model.accent));
@@ -546,7 +544,6 @@ fn glass(cx: &mut Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
         .role(Role::Group)
         .label(THEME_GLASS_LABEL)
         .value(format!("{:.0}%", value * 100.0))
-        .cursor(Cursor::Pointer)
         .child(track(GLASS_W, model.border_strong))
         .child(track(GLASS_THUMB / 2.0 + thumb_left, model.accent))
         .child(thumb);

@@ -211,6 +211,45 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, ControlsAndSecondWindow) {
   EXPECT_TRUE(Find(other, @"Colour 1"));
 }
 
+IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, PointerFeedback) {
+  ChromeControl camera(
+      view_, NSProcessInfo.processInfo.environment[@"TANGENT_THEME_STUDY"],
+      @"Theme");
+  Press(@"Add Colour");
+  for (NSString* label in @[
+         @"Light", @"Colour", @"Colour 1", @"Colour 2", @"Depth", @"Texture",
+         @"Glass", @"Remove Colour", @"Add Colour", @"Deep Sea", @"Pine",
+         @"Merlot", @"Slate", @"Mauve", @"Sage", @"Clay", @"Linen", @"Shell",
+         @"Graphite", @"Fog", @"Midnight"
+       ]) {
+    camera.Move(Centre(label));
+    EXPECT_TRUE([NSCursor.currentCursor isEqual:NSCursor.pointingHandCursor])
+        << base::SysNSStringToUTF8(label);
+  }
+  // Check both transitions on the toggle. Move away between clicks to
+  // compare the resting paint with hover, then hover with the held button.
+  for (NSString* state in @[ @"linked", @"unlinked" ]) {
+    camera.Move(Centre(@"Colour"));
+    camera.Click({.label = @"Link Colours",
+                  .shot = state,
+                  .cursor = NSCursor.pointingHandCursor});
+  }
+  // Vivid repaints the surrounding theme on press, too.
+  camera.Click({.label = @"Vivid",
+                .shot = @"vivid",
+                .guard = [Control(@"Vivid") accessibilityFrame],
+                .cursor = NSCursor.pointingHandCursor});
+  Press(@"Light");
+  camera.Move(Centre(@"Dark"));
+  EXPECT_TRUE([NSCursor.currentCursor isEqual:NSCursor.pointingHandCursor]);
+  Press(@"Add Colour");
+  camera.Move(Centre(@"Colour 3"));
+  EXPECT_TRUE([NSCursor.currentCursor isEqual:NSCursor.pointingHandCursor]);
+  camera.Click({.label = @"Add Colour",
+                .shot = @"limit",
+                .feedback = control_test::Feedback::kDisabled});
+}
+
 IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, Keyboard) {
   [window_ makeKeyWindow];
   Frames();
