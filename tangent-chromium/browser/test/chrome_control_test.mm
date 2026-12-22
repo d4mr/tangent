@@ -245,6 +245,26 @@ void Frames(int ms) {
   loop.Run();
 }
 
+void CommandW(NSWindow* window) {
+  for (auto type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+    NSEvent* event =
+        [NSEvent keyEventWithType:type
+                               location:NSZeroPoint
+                          modifierFlags:NSEventModifierFlagCommand
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:window.windowNumber
+                                context:nil
+                             characters:@"w"
+            charactersIgnoringModifiers:@"w"
+                              isARepeat:NO
+                                keyCode:13];
+    if (type == NSEventTypeKeyDown && ([window performKeyEquivalent:event] ||
+                                       [NSApp.mainMenu performKeyEquivalent:event]))
+      continue;
+    [window sendEvent:event];
+  }
+}
+
 ChromeControl::ChromeControl(TangentBrowserView* view,
                              NSString* prefix,
                              NSString* scope)

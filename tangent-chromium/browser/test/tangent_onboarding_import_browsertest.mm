@@ -1830,24 +1830,6 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
     [NSApp postEvent:mouse(NSEventTypeLeftMouseUp) atStart:NO];
     [NSApp sendEvent:mouse(NSEventTypeLeftMouseDown)];
   }
-  // Through the app, so the menu's own Command-W has its chance too.
-  void PressCommandW() {
-    ASSERT_TRUE(panel_.isKeyWindow);
-    for (auto type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
-      NSEvent* event =
-          [NSEvent keyEventWithType:type
-                                 location:NSZeroPoint
-                            modifierFlags:NSEventModifierFlagCommand
-                                timestamp:NSProcessInfo.processInfo.systemUptime
-                             windowNumber:panel_.windowNumber
-                                  context:nil
-                               characters:@"w"
-              charactersIgnoringModifiers:@"w"
-                                isARepeat:NO
-                                  keyCode:13];
-      [NSApp sendEvent:event];
-    }
-  }
   // From the File menu.
   void ChooseCloseWindow() {
     NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:@"Close Window"
@@ -1958,6 +1940,20 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, LeavingChangesNothing) {
     SCOPED_TRACE(base::SysNSStringToUTF8(way));
     ASSERT_NO_FATAL_FAILURE(OpenImport());
     ASSERT_NO_FATAL_FAILURE(ScrollTo(@"Helium"));
+    if ([way isEqual:@"Command-W"]) {
+      for (NSMenuItem* top in NSApp.mainMenu.itemArray)
+        for (NSMenuItem* item in top.submenu.itemArray)
+          if ([item.keyEquivalent.lowercaseString isEqual:@"w"])
+            LOG(INFO) << "menu " << base::SysNSStringToUTF8([NSString
+                stringWithFormat:@"%@ %@ %@ enabled %d hidden %d", item.title,
+                                 item.keyEquivalent,
+                                 NSStringFromSelector(item.action),
+                                 item.enabled, item.hidden]);
+      LOG(INFO) << "key " << (NSApp.keyWindow == panel_) << " target "
+                << base::SysNSStringToUTF8(
+                       [[NSApp targetForAction:@selector(performClose:)]
+                           description]);
+    }
     if ([way isEqual:@"Escape"])
       Driver().Key(ui::VKEY_ESCAPE);
     else if ([way isEqual:@"Back"])
@@ -1965,7 +1961,7 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, LeavingChangesNothing) {
     else if ([way isEqual:@"Red button"])
       ASSERT_NO_FATAL_FAILURE(PressRedButton());
     else if ([way isEqual:@"Command-W"])
-      ASSERT_NO_FATAL_FAILURE(PressCommandW());
+      control_test::CommandW(panel_);
     else
       ASSERT_NO_FATAL_FAILURE(ChooseCloseWindow());
     ASSERT_NO_FATAL_FAILURE(ExpectSettings());

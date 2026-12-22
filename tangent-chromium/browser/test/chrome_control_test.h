@@ -16,6 +16,10 @@ class TangentBrowserView;
 namespace control_test {
 id Find(id node, NSString* label, int depth = 0);
 void Frames(int ms = 200);
+// Command-W the way AppKit hands out a shortcut: first the key window, then
+// the menu, then the window as a plain key. The app isn't active on a virtual
+// display, so NSApp itself wouldn't ask the window.
+void CommandW(NSWindow* window);
 // `screen` cut out of a picture ChromeControl::Save took of `window`.
 NSBitmapImageRep* Cut(NSBitmapImageRep* picture, NSWindow* window, NSRect screen);
 // The largest difference of one color channel, of 255 (255 if the sizes

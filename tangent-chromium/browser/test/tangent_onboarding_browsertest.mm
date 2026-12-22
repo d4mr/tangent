@@ -933,18 +933,7 @@ IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, PRE_InterruptedSync) {
   EXPECT_FALSE(Find(second, @"Not now"));
   EXPECT_EQ(VisibleWelcomes(), 1);
   [panel makeKeyWindow];
-  // Through the app: the menu has a Command-W of its own.
-  [NSApp sendEvent:[NSEvent keyEventWithType:NSEventTypeKeyDown
-                                          location:NSZeroPoint
-                                     modifierFlags:NSEventModifierFlagCommand
-                                         timestamp:NSProcessInfo.processInfo
-                                                       .systemUptime
-                                      windowNumber:panel.windowNumber
-                                           context:nil
-                                        characters:@"w"
-                       charactersIgnoringModifiers:@"w"
-                                         isARepeat:NO
-                                           keyCode:13]];
+  control_test::CommandW(panel);
   ASSERT_TRUE(base::test::RunUntil([] { return VisibleWelcomes() == 0; }));
   EXPECT_TRUE(second.visible);
   EXPECT_FALSE(second.attachedSheet);
