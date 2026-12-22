@@ -1260,6 +1260,14 @@ void TangentBrowserView::OnWindowVisibilityChanged(bool visible) {
   if (window_visibility_forced_for_testing_) {
     return;
   }
+  // Moving the chrome from the welcome panel to the browser can leave
+  // the clock visible throughout. Metal still skips a drawable while the
+  // new NSWindow is occluded. Wake on its actual reveal even if the clock
+  // never stopped. Post as usual, outside AppKit's notification stack.
+  if (visible && window_visible_ && frame_clock_) {
+    TangentFrameClock::OnFrameWake(frame_clock_->frame_wake_context());
+    return;
+  }
   // Browser tests run in windows that real ones may cover, and declare that
   // occlusion must not background them.
   if (base::CommandLine::ForCurrentProcess()->HasSwitch(

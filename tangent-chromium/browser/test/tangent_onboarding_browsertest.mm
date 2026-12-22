@@ -573,16 +573,28 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           ASSERT_FALSE(panel.visible);
           ASSERT_FALSE(sheet.visible);
           ASSERT_EQ(host.window, owner);
+          if (light && scenario == "quit") {
+            // Re-expose the host after Metal had to skip a drawable. Its
+            // frame clock can remain active throughout in browser tests.
+            [owner orderOut:nil];
+            Frames(300);
+          }
           [owner makeKeyAndOrderFront:nil];
           ChromeControl chrome(view, prefix);
-          Find(owner, @"Enter sign-in code");
-          Frames(450);
+          ASSERT_TRUE(base::test::RunUntil([&] {
+            return Find(owner, @"Enter sign-in code") != nil;
+          }));
           ASSERT_TRUE(chrome.Save(@"browsing"));
-          ASSERT_TRUE(Find(owner, @"Enter sign-in code"));
           EXPECT_FALSE(Find(second, @"Enter sign-in code"));
           EXPECT_FALSE(second.attachedSheet);
           EXPECT_FALSE(account::CanOfferSignIn());
           if (scenario == "quit") {
+            if (light) {
+              // Leave the draft live for normal browser shutdown. The next
+              // process uses this same user data directory.
+              EXPECT_EQ(IsOnboardingCompleted(g_browser_process->local_state()), settings);
+              return;
+            }
             // Close the owning browser while the code is set aside. A second
             // window stays open to witness the coordinator after teardown.
             CloseBrowserSynchronously(browser());
@@ -781,8 +793,23 @@ IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncClose) {
   SyncJourney("close");
 }
 
-IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncQuit) {
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_PRE_SyncQuit) {
   SyncJourney("quit");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncQuit) {
+  const auto* cmd = base::CommandLine::ForCurrentProcess();
+  ASSERT_TRUE(cmd->HasSwitch("tangent-sync-lab"));
+  const bool settings = cmd->HasSwitch("tangent-sync-settings");
+  base::ScopedPathOverride home(base::DIR_HOME);
+  ASSERT_NO_FATAL_FAILURE(StartViewport());
+  EXPECT_EQ(IsOnboardingCompleted(g_browser_process->local_state()), settings);
+  ASSERT_TRUE(base::test::RunUntil([] { return account::CanOfferSignIn(); }));
+  auto* view = TangentBrowserView::ForBrowser(browser());
+  auto* host = gpui_bridge_internal::HostViewFor(view->gpui_handle());
+  EXPECT_EQ(VisibleWelcomes(), settings ? 0 : 1);
+  EXPECT_FALSE(host.window.attachedSheet);
+  EXPECT_FALSE(control_test::Find(host.window, @"Enter sign-in code"));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncWrong) {
