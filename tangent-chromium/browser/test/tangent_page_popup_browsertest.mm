@@ -177,6 +177,15 @@ class TangentPagePopupTest : public TangentWorkspacePresentationTest {
         content::EXECUTE_SCRIPT_NO_USER_GESTURE));
   }
 
+  // Leads `page` to the made-up provider at an address that counts as secure.
+  void LoadLocal(content::WebContents* page) {
+    content::TestNavigationObserver loaded(page);
+    content::ExecuteScriptAsync(
+        page, content::JsReplace("location=$1", embedded_test_server()->GetURL(
+                                                    "127.0.0.1", "/allow")));
+    loaded.Wait();
+  }
+
   void Focus(TangentBrowserView* view) {
     base::test::TestFuture<Status> focused;
     service_->SetFocusedViewport(view->viewport_id(), focused.GetCallback());
@@ -514,6 +523,9 @@ IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, OfAFavoriteIsATabInFront) {
 IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, OfAPeekLeadsBackToThePeek) {
   AttachedPeek shown;
   ASSERT_NO_FATAL_FAILURE(AttachPeek(&shown));
+  // Beside the sidebar, where the window would lay it.
+  view_->peek_presentation().SetBounds(gfx::Rect(320, 80, 700, 600),
+                                       /*corner_radius=*/12);
   Focus(view_);
   Browser* host = service_->CommittedSpaceBrowser(view_->viewport_id());
   Aim(shown.peek);
@@ -809,15 +821,40 @@ IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, CannotMoveOrResizeTheWindow) {
   EXPECT_EQ(popup->GetContainerBounds(), pane);
   EXPECT_EQ(Panes(view_), (std::vector{shop, popup}));
 
-  // A question of the pop-up's page stands on its own pane.
-  content::ExecuteScriptAsync(popup, "confirm('Continue?')");
-  EXPECT_TRUE(base::test::RunUntil([&] {
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, AsksOnItsOwnPane) {
+  ASSERT_NO_FATAL_FAILURE(Open(2));
+  content::WebContents* shop = Page(host_, shops_[0]);
+  content::WebContents* popup = PressForPopup(shop, host_);
+  ASSERT_TRUE(popup);
+  WaitForPanes({shop, popup});
+  LoadLocal(popup);
+  content::ExecuteScriptAsync(
+      popup, "document.title=confirm('Continue?')?'yes':'no'");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return window_.attachedSheet &&
+           ViewSays(window_.attachedSheet.contentView, @"Continue?");
+  }));
+  content::TitleWatcher answered(popup, u"no");
+  NSButton* cancel = ButtonTitled(window_.attachedSheet.contentView, @"Cancel");
+  ASSERT_TRUE(cancel);
+  [cancel performClick:nil];
+  EXPECT_EQ(answered.WaitAndGetTitle(), u"no");
+  ASSERT_TRUE(base::test::RunUntil([&] { return !window_.attachedSheet; }));
+
+  content::ExecuteScriptAsync(popup, "navigator.clipboard.readText()");
+  ASSERT_TRUE(base::test::RunUntil([&] {
     return TangentTabSurfaces::SurfacesOf(popup).size() == 1;
   }));
+  EXPECT_TRUE(std::holds_alternative<surfaces::PermissionPromptFacts>(
+      TangentTabSurfaces::SurfacesOf(popup)[0].facts));
   EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(shop).empty());
   EXPECT_TRUE(TangentTabSurfaces::Dispatch(
       popup, TangentTabSurfaces::SurfacesOf(popup)[0].id,
       surfaces::SurfaceAction::kDismiss));
+  EXPECT_EQ(Panes(view_), (std::vector{shop, popup}));
   ExpectSystemInvariants();
 }
 
@@ -835,12 +872,8 @@ IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, ItsDownloadOutlivesIt) {
     return items.size() == 1 &&
            items[0]->GetState() == download::DownloadItem::COMPLETE;
   };
-  // Chromium holds back files of an insecure site; this Mac counts as secure.
-  content::TestNavigationObserver local(popup);
-  content::ExecuteScriptAsync(
-      popup, content::JsReplace("location=$1", embedded_test_server()->GetURL(
-                                                   "127.0.0.1", "/allow")));
-  local.Wait();
+  // Chromium holds back the files of an insecure site.
+  LoadLocal(popup);
   ASSERT_TRUE(content::ExecJs(
       popup, "location='/file';setTimeout(()=>close(),1000)"));
   WaitForPanes({shop});
