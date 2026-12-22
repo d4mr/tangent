@@ -761,7 +761,9 @@ void TangentBrowserView::ComposeIslandFrame() {
 
 void TangentBrowserView::OnChromeKeyboard(bool held) {
   SetSecantTextInputFocused(held);
-  WindowSetChromeKeyboardGpuiMac(gpui_handle_, held);
+  // Preserve Secant's focused control across temporary window deactivation.
+  if (held || (GetWidget() && GetWidget()->IsActive()))
+    WindowSetChromeKeyboardGpuiMac(gpui_handle_, held);
 }
 
 void TangentBrowserView::FocusDisplayedPage() {

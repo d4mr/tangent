@@ -84,10 +84,10 @@ void TangentChromePane::OnFocus() {
 
 void TangentChromePane::OnBlur() {
   const views::Widget* widget = GetWidget();
-  if (!widget || !widget->IsActive()) {
-    return;
-  }
-  holds_keyboard_ = false;
+  // Losing key status preserves the restore target, but the input method
+  // must detach its client on every blur, including a native sheet opening.
+  if (widget && widget->IsActive())
+    holds_keyboard_ = false;
   on_keyboard_.Run(false);
 }
 
