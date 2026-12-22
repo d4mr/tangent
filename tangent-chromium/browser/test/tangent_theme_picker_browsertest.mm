@@ -3,9 +3,12 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 
+#include "base/strings/string_number_conversions.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "ui/events/event.h"
@@ -112,6 +115,35 @@ class TangentThemePickerTest : public TangentWorkspacePresentationTest {
 
   std::vector<std::string> Colours() { return Record().theme_colors; }
 
+  static std::array<double, 3> Channels(const std::string& hex) {
+    unsigned value = 0;
+    EXPECT_TRUE(base::HexStringToUInt(hex.substr(1), &value)) << hex;
+    return {static_cast<double>(value >> 16),
+            static_cast<double>((value >> 8) & 0xff),
+            static_cast<double>(value & 0xff)};
+  }
+
+  // How far the colour is from grey, 0 to 255.
+  static double Strength(const std::string& hex) {
+    const auto c = Channels(hex);
+    return std::ranges::max(c) - std::ranges::min(c);
+  }
+
+  // OKLab lightness, the value the Depth wave moves.
+  static double Lightness(const std::string& hex) {
+    auto c = Channels(hex);
+    for (double& v : c) {
+      v /= 255;
+      v = v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    }
+    return 0.2104542553 * std::cbrt(0.4122214708 * c[0] + 0.5363325363 * c[1] +
+                                    0.0514459929 * c[2]) +
+           0.7936177850 * std::cbrt(0.2119034982 * c[0] + 0.6806995451 * c[1] +
+                                    0.1073969566 * c[2]) -
+           0.0040720468 * std::cbrt(0.0883024619 * c[0] + 0.2817188376 * c[1] +
+                                    0.6299787005 * c[2]);
+  }
+
   NSWindow* window_;
   const std::string space_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
 };
@@ -141,16 +173,28 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, IndependentThenTogether) {
   EXPECT_NE(apart[1], together[1]);
 }
 
+// A pick at the rim is the strong colour the disc shows, without another
+// step. Once the wave sets the depth, a pick changes the hue and leaves it.
 IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, StrongColour) {
-  Drag(@"Colour 1", 280);
-  Press(@"Add Colour");
-  const auto before = Colours();
-  ASSERT_EQ(before.size(), 2u);
-  Press(@"Vivid");
-  const auto vivid = Colours();
-  ASSERT_EQ(vivid.size(), 2u);
-  EXPECT_NE(before[0], vivid[0]);
-  EXPECT_NE(before[1], vivid[1]);
+  for (bool light : {false, true}) {
+    SCOPED_TRACE(light ? "light" : "dark");
+    Press(@"Midnight");
+    if (light)
+      Press(@"Light");
+    const double quiet = Strength(Colours()[0]);
+    for (double hue : {15, 150, 280}) {
+      Drag(@"Colour 1", hue);
+      EXPECT_GT(Strength(Colours()[0]), quiet + (light ? 20 : 45)) << hue;
+    }
+    const double strong = Lightness(Colours()[0]);
+    Press(@"Depth");
+    const double chosen = Lightness(Colours()[0]);
+    EXPECT_GT(std::abs(chosen - strong), 0.02);
+    Drag(@"Colour 1", 15);
+    EXPECT_NEAR(Lightness(Colours()[0]), chosen, 0.02);
+    Drag(@"Colour 1", 150);
+    EXPECT_NEAR(Lightness(Colours()[0]), chosen, 0.02);
+  }
 }
 
 IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, ControlsAndSecondWindow) {
@@ -254,11 +298,6 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, PointerFeedback) {
                   .shot = state,
                   .cursor = NSCursor.pointingHandCursor});
   }
-  // Vivid repaints the surrounding theme on press, too.
-  camera.Click({.label = @"Vivid",
-                .shot = @"vivid",
-                .guard = [Control(@"Vivid") accessibilityFrame],
-                .cursor = NSCursor.pointingHandCursor});
   Press(@"Light");
   camera.Move(Centre(@"Dark"));
   EXPECT_TRUE([NSCursor.currentCursor isEqual:NSCursor.pointingHandCursor]);
@@ -355,8 +394,6 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, ColourStudy) {
           Press(@"Add Colour");
         if (i == 8)
           Press(@"Add Colour");
-        if (Control(@"Vivid"))
-          Press(@"Vivid");
         ASSERT_EQ(Colours().size(), i < 6 ? 1u : i == 8 ? 3u : 2u);
         NSString* name =
             [NSString stringWithFormat:@"%@-%d-%d", light ? @"light" : @"dark",

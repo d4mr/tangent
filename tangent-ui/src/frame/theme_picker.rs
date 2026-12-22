@@ -147,7 +147,6 @@ pub(crate) enum ThemePress {
     Appearance(Appearance),
     Preset(usize),
     ToggleLink,
-    Vivid,
     Select(usize),
     Nudge(ThemeControl, f32, f32),
     AddSeed,
@@ -194,6 +193,10 @@ struct Working {
     /// Linked pucks translate together in OKLCH, preserving pairwise delta-L
     /// and shortest-arc delta-H. This is picker-local and defaults on.
     linked: bool,
+    /// The depth a colourless pick has: the theme's own before the pick.
+    quiet_l: f32,
+    /// The person chose the depth on the wave, so a pick leaves it alone.
+    own_depth: bool,
     /// Texture value 0..=1 — continuous during a knob drag, always one of
     /// [`KNOB_DETENTS`] at rest.
     g: f32,
@@ -214,8 +217,29 @@ enum SeedEdit {
 }
 
 impl Working {
-    fn vivid(&mut self, appearance: Appearance) {
+    /// A pick on the disc: the hue and strength of the active colour, and its
+    /// depth with them unless the depth is the person's own.
+    fn colour(&mut self, appearance: Appearance, s: f32, h_deg: f32) {
+        if self.linked && self.seeds.len() > 1 {
+            translate_linked_colour(&mut self.seeds, self.active, s, h_deg);
+        } else {
+            let pos = self.active_pos_mut();
+            pos.s = s;
+            pos.h_deg = h_deg;
+        }
+        self.follow_depth(appearance);
+    }
+
+    /// The disc shows strong colours, and a colour can only be strong at its
+    /// own depth. So the depth goes from the theme's quiet one at the disc's
+    /// centre to the colour's strongest at its rim: what is picked is what
+    /// shows. A depth set on the wave stays.
+    fn follow_depth(&mut self, appearance: Appearance) {
+        if self.own_depth {
+            return;
+        }
         let band = FieldBand::for_appearance(appearance);
+        let quiet = self.quiet_l;
         if self.linked {
             // Keep full gradients in one contrast band. In the dark,
             // teal reaches its gamut boundary later than violet does.
@@ -224,23 +248,24 @@ impl Working {
             } else {
                 band.max_l()
             };
+            let lead = followed_l(&self.active_pos(), quiet, band.min_l(), hi);
             for seed in &mut self.seeds {
-                seed.vivid(band.min_l(), hi);
+                seed.l = followed_l(seed, quiet, band.min_l(), hi)
+                    .clamp(lead - oklch::HARMONY_L_BAND, lead + oklch::HARMONY_L_BAND);
             }
         } else {
             let (lo, hi) = self.depth_limits(band);
-            self.active_pos_mut().vivid(lo, hi);
+            let pos = self.active_pos_mut();
+            pos.l = followed_l(pos, quiet, lo, hi);
         }
     }
 
-    fn colour(&mut self, s: f32, h_deg: f32) {
-        if self.linked && self.seeds.len() > 1 {
-            translate_linked_colour(&mut self.seeds, self.active, s, h_deg);
-        } else {
-            let pos = self.active_pos_mut();
-            pos.s = s;
-            pos.h_deg = h_deg;
-        }
+    /// A colour just added takes its own hue's depth; the others stay as they
+    /// are stored.
+    fn follow_new_depth(&mut self, appearance: Appearance) {
+        let linked = std::mem::replace(&mut self.linked, false);
+        self.follow_depth(appearance);
+        self.linked = linked;
     }
 
     // Preserve the contrast band by limiting the moving stop. Never pull a
@@ -257,6 +282,7 @@ impl Working {
     }
 
     fn depth(&mut self, band: FieldBand, l: f32) {
+        self.own_depth = true;
         if self.linked {
             translate_linked_depth_in_band(
                 &mut self.seeds,
@@ -283,6 +309,33 @@ impl Working {
 }
 
 use crate::oklch::hue_delta;
+
+/// The depth a pick gives `seed` ([`Working::follow_depth`]).
+fn followed_l(seed: &SeedPos, quiet: f32, lo: f32, hi: f32) -> f32 {
+    let quiet = quiet.clamp(lo, hi);
+    quiet + (seed.strongest_l(lo, hi) - quiet) * seed.s
+}
+
+/// The depth every space starts from in `appearance`.
+fn starting_l(appearance: Appearance) -> f32 {
+    oklch::seed_for_appearance(PRESETS[0].seed(), PRESETS[0].s, appearance).l
+}
+
+/// What a stored theme says about its depth: the quiet depth its picks start
+/// from, and whether the depth was set by hand. A preset, the depth every
+/// space starts from and one a pick gave were not. Colours are stored rounded.
+fn stored_depth(theme: &SpaceTheme, first: SeedPos) -> (f32, bool) {
+    if PRESETS.iter().any(|preset| theme.approx_eq(&preset.space_theme())) {
+        return (first.l, false);
+    }
+    let band = FieldBand::for_appearance(theme.appearance);
+    let start = starting_l(theme.appearance);
+    let near = |l: f32| (first.l - l).abs() < 0.015;
+    let picked = [band.max_l(), 0.38 + oklch::HARMONY_L_BAND]
+        .into_iter()
+        .any(|hi| near(followed_l(&first, start, band.min_l(), hi)));
+    (start, !near(start) && !picked)
+}
 
 /// Move a linked arrangement's depth by the one L delta the wave asks of the
 /// active seed, bounded as a group by the first seed to reach `min_l..=max_l`,
@@ -644,7 +697,6 @@ impl ThemePickerState {
                 }
             }
             ThemePress::Nudge(control, dx, dy) => self.nudge(control, dx, dy),
-            ThemePress::Vivid => self.vivid(),
             ThemePress::ToggleLink => self.toggle_seed_link(),
             ThemePress::AddSeed => self.add_seed(),
             ThemePress::RemoveSeed => self.remove_last_seed(),
@@ -757,9 +809,8 @@ impl ThemePickerState {
     fn sync_working(&mut self) {
         let target = self.target;
         self.working = match (target, self.target_space_theme()) {
-            (Some(target), Some(theme)) => Some(Working {
-                target,
-                seeds: theme
+            (Some(target), Some(theme)) => {
+                let seeds: Vec<SeedPos> = theme
                     .manifold_seeds()
                     .into_iter()
                     .take(UI_MAX_SEEDS)
@@ -768,12 +819,19 @@ impl ThemePickerState {
                         s,
                         h_deg: seed.h_deg,
                     })
-                    .collect(),
-                active: 0,
-                linked: true,
-                g: nearest_detent(theme.grain),
-                translucency: theme.translucency.clamp(0.0, 1.0),
-            }),
+                    .collect();
+                let (quiet_l, own_depth) = stored_depth(&theme, seeds[0]);
+                Some(Working {
+                    target,
+                    seeds,
+                    active: 0,
+                    linked: true,
+                    quiet_l,
+                    own_depth,
+                    g: nearest_detent(theme.grain),
+                    translucency: theme.translucency.clamp(0.0, 1.0),
+                })
+            }
             _ => None,
         };
     }
@@ -880,17 +938,6 @@ impl ThemePickerState {
         }
     }
 
-    fn vivid(&mut self) {
-        let Some(theme) = self.target_space_theme() else {
-            return;
-        };
-        let Some(w) = self.working.as_mut() else {
-            return;
-        };
-        w.vivid(theme.appearance);
-        self.commit_selection();
-    }
-
     fn nudge(&mut self, control: ThemeControl, dx: f32, dy: f32) {
         let Some(theme) = self.target_space_theme() else {
             return;
@@ -906,6 +953,7 @@ impl ThemePickerState {
                 }
                 let pos = w.active_pos();
                 w.colour(
+                    theme.appearance,
                     (pos.s + dy * 0.05).clamp(0.0, 1.0),
                     (pos.h_deg + dx * 5.0).rem_euclid(360.0),
                 );
@@ -946,9 +994,18 @@ impl ThemePickerState {
             pattern: HapticPattern::LevelChange,
         });
         if let Some(working) = self.working.as_mut() {
+            // An untouched theme keeps its depth across; a picked colour is
+            // as strong in the other appearance.
+            let picked = (working.active_pos().l - working.quiet_l).abs() > 1e-3;
             for pos in &mut working.seeds {
                 let reprojected = oklch::seed_for_appearance(pos.color(), pos.s, appearance);
                 pos.l = reprojected.l;
+            }
+            working.quiet_l = if picked { starting_l(appearance) } else { working.active_pos().l };
+            if picked {
+                let linked = std::mem::replace(&mut working.linked, true);
+                working.follow_depth(appearance);
+                working.linked = linked;
             }
         }
         self.write_working_seeds(SeedEdit::All);
@@ -981,6 +1038,8 @@ impl ThemePickerState {
                 }],
                 active: 0,
                 linked: true,
+                quiet_l: preset.l.clamp(oklch::PUCK_L_MIN, oklch::PUCK_L_MAX),
+                own_depth: false,
                 g: preset.grain,
                 translucency: theme.translucency,
             });
@@ -999,6 +1058,9 @@ impl ThemePickerState {
     /// Suggest a harmonic colour without changing existing stops.
     fn add_seed(&mut self) {
         {
+            let Some(appearance) = self.target_space_theme().map(|theme| theme.appearance) else {
+                return;
+            };
             let Some(working) = self.working.as_mut() else {
                 return;
             };
@@ -1010,6 +1072,7 @@ impl ThemePickerState {
             };
             working.seeds.push(pos);
             working.active = working.seeds.len() - 1;
+            working.follow_new_depth(appearance);
         }
         if let Some((id, theme)) = self.write_working_seeds(SeedEdit::Count) {
             self.emit_active_space_theme(id, &theme);
@@ -1103,8 +1166,11 @@ impl ThemePickerState {
             });
         }
 
+        let Some(appearance) = self.target_space_theme().map(|theme| theme.appearance) else {
+            return;
+        };
         if let Some(working) = self.working.as_mut() {
-            working.colour(rho, hue);
+            working.colour(appearance, rho, hue);
         }
         self.write_working_seeds(SeedEdit::Selection);
     }

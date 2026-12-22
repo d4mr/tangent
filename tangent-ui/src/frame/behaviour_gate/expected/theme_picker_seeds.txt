@@ -24,7 +24,6 @@ step 0: host: the host opens the theme picker
   names + Button "Light"
   names + Button "Dark" selected
   names + Group "Colour"
-  names + Button "Vivid"
   names + Button "Colour 1" selected
   names + Button "Add Colour"
   names + Group "Depth"
@@ -44,7 +43,7 @@ step 0: host: the host opens the theme picker
   names + Group "Glass"
 step 1: click Button "Add Colour"
   took down true, up false
-  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#0f0f21","#170d1c"],"grain":0.0,"appearance":0,"translucency":0.0}
+  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#0f0f21","#231428"],"grain":0.0,"appearance":0,"translucency":0.0}
   names - Status "Midnight"
   names - Button "Colour 1" selected
   names - Button "Midnight" selected
@@ -56,7 +55,7 @@ step 1: click Button "Add Colour"
   names + Button "Midnight"
 step 2: click Button "Add Colour"
   took down true, up false
-  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#0f0f21","#170d1c","#1c0c13"],"grain":0.0,"appearance":0,"translucency":0.0}
+  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#0f0f21","#231428","#29131d"],"grain":0.0,"appearance":0,"translucency":0.0}
   names - Button "Colour 2" selected
   names - Button "Add Colour"
   names + Button "Colour 2"
@@ -68,7 +67,7 @@ step 3: click Button "Link Colours"
   names + Button "Link Colours"
 step 4: click Button "Remove Colour"
   took down true, up false
-  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#0f0f21","#170d1c"],"grain":0.0,"appearance":0,"translucency":0.0}
+  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#0f0f21","#231428"],"grain":0.0,"appearance":0,"translucency":0.0}
   names - Button "Colour 2"
   names - Button "Colour 3" selected
   names - Button "Add Colour" disabled

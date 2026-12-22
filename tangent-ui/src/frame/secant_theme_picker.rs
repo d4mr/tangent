@@ -397,12 +397,6 @@ fn field(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
             .width(96.0),
         );
     }
-    let tip = if picker.count > 1 && picker.linked {
-        "Make all colours vivid"
-    } else {
-        "Make the selected colour vivid"
-    };
-    left = left.child(button(caption("Vivid"), "Vivid", tip, false, ThemePress::Vivid).width(58.0));
     let mut right = row().gap(6.0);
     if picker.count > 1 {
         right = right.child(corner(

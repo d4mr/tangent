@@ -133,18 +133,20 @@ fn independent_stops_keep_their_intervals_when_relinked() {
         ],
         active: 0,
         linked: false,
+        quiet_l: 0.35,
+        own_depth: true,
         g: 0.0,
         translucency: 0.0,
     };
     let band = FieldBand::for_appearance(Appearance::Dark);
     for (i, hue) in [350., 90., 170.].into_iter().enumerate() {
         working.active = i;
-        working.colour(0.15 + 0.35 * i as f32, hue);
+        working.colour(Appearance::Dark, 0.15 + 0.35 * i as f32, hue);
         working.depth(band, if i == 1 { band.max_l() } else { band.min_l() });
     }
     let chosen = working.seeds.clone();
     working.linked = true;
-    working.colour(0.90, 190.);
+    working.colour(Appearance::Dark, 0.90, 190.);
     for (i, (&seed, &old)) in working.seeds.iter().zip(&chosen).enumerate() {
         close(seed.h_deg, [10., 110., 190.][i]);
         close(seed.s, 0.20 + 0.35 * i as f32);
@@ -188,7 +190,7 @@ mod field_dots_tests {
 }
 
 #[test]
-fn unlink_preserves_raw_neighbours_through_colour_depth_and_vivid_edits() {
+fn unlink_preserves_raw_neighbours_through_colour_and_depth_edits() {
     let (mut frame, state) = test_frame::mount(|_| {});
     let raw = [0xff0000ff, 0x0f0f21ff, 0x0000ffff]
         .map(|word| crate::theme::hsla_from_rgba_u32(word).unwrap());
@@ -201,7 +203,7 @@ fn unlink_preserves_raw_neighbours_through_colour_depth_and_vivid_edits() {
     for press in [
         ThemePress::Nudge(ThemeControl::Field(Some(1)), 1., 0.),
         ThemePress::Nudge(ThemeControl::Depth, 1., 0.),
-        ThemePress::Vivid,
+        ThemePress::Nudge(ThemeControl::Field(Some(1)), 1., 0.),
     ] {
         picker.from_chrome(press);
         let changed = picker.target_space_theme().unwrap().seed_colors;
@@ -224,7 +226,7 @@ fn unlink_preserves_raw_neighbours_through_colour_depth_and_vivid_edits() {
 }
 
 #[test]
-fn every_hue_gains_chroma_at_full_strength_and_keeps_contrast_after_storage() {
+fn a_pick_at_the_rim_is_strong_in_every_hue_and_keeps_contrast_after_storage() {
     use crate::oklch::Oklch;
     for appearance in [Appearance::Light, Appearance::Dark] {
         let band = FieldBand::for_appearance(appearance);
@@ -242,10 +244,12 @@ fn every_hue_gains_chroma_at_full_strength_and_keeps_contrast_after_storage() {
                         .collect(),
                     active: 0,
                     linked: true,
+                    quiet_l: start,
+                    own_depth: false,
                     g: 0.0,
                     translucency: 0.0,
                 };
-                working.vivid(appearance);
+                working.colour(appearance, 1.0, hue as f32);
                 let mut seeds = Vec::new();
                 for seed in working.seeds {
                     assert!((band.min_l()..=band.max_l()).contains(&seed.l));
@@ -310,4 +314,74 @@ fn legacy_stops_keep_their_exact_paint() {
         assert_eq!(crate::theme::hsla_to_rgb_hex(stops[0]), first);
         assert_eq!(crate::theme::hsla_to_rgb_hex(*stops.last().unwrap()), last);
     }
+}
+
+/// What the picker holds after `presses`, opened on `theme`.
+fn picked(theme: SpaceTheme, presses: &[ThemePress]) -> Working {
+    let (mut frame, _state) = test_frame::mount(|_| {});
+    BROWSER.with(|catalog| catalog.borrow_mut().spaces[0].theme = theme);
+    let picker = &mut frame.theme_picker;
+    picker.open_for_space(test_frame::SPACE);
+    for press in presses {
+        picker.from_chrome(*press);
+    }
+    picker.working.clone().unwrap()
+}
+
+/// A pick on the disc, whose rect is a 200 point square at the origin.
+fn pick(x: f32, y: f32) -> ThemePress {
+    ThemePress::Begin { control: ThemeControl::Field(None), rect: (0., 0., 200., 200.), x, y }
+}
+
+#[test]
+fn a_picked_colour_is_as_strong_as_the_disc_shows_it() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let start = |presses: &[ThemePress]| {
+            let mut all = vec![ThemePress::Appearance(appearance)];
+            all.extend_from_slice(presses);
+            picked(PRESETS[0].space_theme(), &all).active_pos()
+        };
+        let quiet = start(&[]);
+        let rim = start(&[pick(20., 190.)]);
+        assert!(rim.color().c > oklch::c_max(quiet.l, rim.h_deg) * 1.15, "{appearance:?} {rim:?}");
+        // The middle keeps the theme's quiet depth, and the way there is even.
+        let centre = start(&[pick(20., 190.), ThemePress::Move { x: 100., y: 100. }]);
+        close(centre.s, 0.0);
+        assert!((centre.l - quiet.l).abs() < 0.01, "{appearance:?} {centre:?} {quiet:?}");
+        // Coming and going gives the same colour.
+        assert_eq!(start(&[pick(180., 100.), ThemePress::Move { x: 20., y: 190. }]), rim);
+    }
+}
+
+#[test]
+fn a_depth_set_on_the_wave_stays_through_every_pick() {
+    let own = [
+        pick(20., 190.),
+        ThemePress::End,
+        ThemePress::Nudge(ThemeControl::Depth, -4., 0.),
+    ];
+    let set = picked(PRESETS[0].space_theme(), &own).active_pos().l;
+    let after = [own.as_slice(), &[pick(180., 100.)]].concat();
+    assert_eq!(picked(PRESETS[0].space_theme(), &after).active_pos().l, set);
+
+    // And after the picker is closed and opened again.
+    let stored = |l: f32, s: f32| SpaceTheme {
+        seed_colors: vec![SeedPos { l, s, h_deg: 200. }.color().to_hsla()],
+        ..Default::default()
+    };
+    let deep = picked(stored(0.30, 0.9), &[]);
+    assert!(deep.own_depth);
+    let again = picked(stored(0.30, 0.9), &[pick(180., 100.)]).active_pos();
+    assert!((again.l - 0.30).abs() < 0.01, "{again:?}");
+    // A theme from before, with a colour at the depth every space starts from,
+    // never had its depth set: a pick makes it strong.
+    let dull = picked(stored(starting_l(Appearance::Dark), 0.9), &[pick(180., 100.)]).active_pos();
+    assert!(dull.l > 0.36, "{dull:?}");
+}
+
+#[test]
+fn a_picked_colour_opens_again_as_picked() {
+    let rim = picked(PRESETS[0].space_theme(), &[pick(20., 190.)]);
+    let theme = SpaceTheme { seed_colors: vec![rim.active_pos().color().to_hsla()], ..PRESETS[0].space_theme() };
+    assert!(!picked(theme, &[]).own_depth);
 }

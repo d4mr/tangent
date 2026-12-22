@@ -28,7 +28,6 @@ step 1: host: the host opens the theme picker for the draft
   names + Button "Light"
   names + Button "Dark" selected
   names + Group "Colour"
-  names + Button "Vivid"
   names + Button "Colour 1" selected
   names + Button "Add Colour"
   names + Group "Depth"
@@ -63,7 +62,6 @@ step 3: key escape
   names - Button "Light"
   names - Button "Dark" selected
   names - Group "Colour"
-  names - Button "Vivid"
   names - Button "Colour 1" selected
   names - Button "Add Colour"
   names - Group "Depth"

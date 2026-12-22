@@ -24,7 +24,6 @@ step 0: host: the host opens the theme picker
   names + Button "Light"
   names + Button "Dark" selected
   names + Group "Colour"
-  names + Button "Vivid"
   names + Button "Colour 1" selected
   names + Button "Add Colour"
   names + Group "Depth"
@@ -45,7 +44,7 @@ step 0: host: the host opens the theme picker
 step 1: drag Group "Colour" at (0.5, 0.5) to Group "Colour" at (0.85, 0.3)
   took down true, drag false false false false false false false false, up false
   haptic alignment (one or more)
-  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#21051c"],"grain":0.0,"appearance":0,"translucency":0.0}
+  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#5f2c55"],"grain":0.0,"appearance":0,"translucency":0.0}
   names - Status "Midnight"
   names - Button "Midnight" selected
   names + Status "Custom"
@@ -53,7 +52,7 @@ step 1: drag Group "Colour" at (0.5, 0.5) to Group "Colour" at (0.85, 0.3)
 step 2: drag Group "Colour" at (0.2, 0.7) to the page beside the panel (1000, 300)
   took down true, drag false false false false false false false false, up false
   haptic alignment (one or more)
-  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#230416"],"grain":0.0,"appearance":0,"translucency":0.0}
+  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#642c4b"],"grain":0.0,"appearance":0,"translucency":0.0}
 step 3: click Group "Colour" at (0.5, 0.5)
   took down true, up false
   haptic alignment (one or more)

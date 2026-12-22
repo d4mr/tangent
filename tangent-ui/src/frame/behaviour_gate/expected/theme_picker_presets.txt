@@ -24,7 +24,6 @@ step 0: host: the host opens the theme picker
   names + Button "Light"
   names + Button "Dark" selected
   names + Group "Colour"
-  names + Button "Vivid"
   names + Button "Colour 1" selected
   names + Button "Add Colour"
   names + Group "Depth"
@@ -90,7 +89,6 @@ step 4: click the page beside the panel (1000, 300)
   names - Button "Light"
   names - Button "Dark" selected
   names - Group "Colour"
-  names - Button "Vivid"
   names - Button "Colour 1" selected
   names - Button "Add Colour"
   names - Group "Depth"

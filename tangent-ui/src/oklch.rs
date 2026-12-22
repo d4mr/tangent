@@ -287,11 +287,11 @@ pub struct ManifoldSeed {
 }
 
 impl ManifoldSeed {
-    /// Find a strong depth within the reader's existing chroma curve.
-    /// Above the dark plateau the budget falls as gamut grows, until
-    /// they meet. Light seeds start past that point. Keep a sample of
-    /// the current depth for colours already at the boundary.
-    pub(crate) fn vivid(&mut self, lo: f32, hi: f32) {
+    /// The depth in `lo..=hi` where this hue can be strongest, within the
+    /// reader's existing chroma curve. Above the dark plateau the budget
+    /// falls as gamut grows, until they meet; light seeds start past that
+    /// point, so the ends are compared too.
+    pub(crate) fn strongest_l(&self, lo: f32, hi: f32) -> f32 {
         let mut left = 0.38_f32.clamp(lo, hi);
         let mut right = hi;
         for _ in 0..10 {
@@ -302,13 +302,7 @@ impl ManifoldSeed {
                 right = l;
             }
         }
-        let current = self.l.clamp(lo, hi);
-        self.l = if c_max(current, self.h_deg) > c_max(left, self.h_deg) {
-            current
-        } else {
-            left
-        };
-        self.s = 1.0;
+        [lo, hi].into_iter().fold(left, |best, l| if c_max(l, self.h_deg) > c_max(best, self.h_deg) { l } else { best })
     }
 
     /// The concrete, always-in-gamut color at this position.

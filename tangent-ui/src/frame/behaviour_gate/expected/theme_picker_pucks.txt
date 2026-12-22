@@ -24,7 +24,6 @@ step 0: host: the host opens the theme picker
   names + Button "Light"
   names + Button "Dark" selected
   names + Group "Colour"
-  names + Button "Vivid"
   names + Button "Colour 1" selected
   names + Button "Add Colour"
   names + Group "Depth"
@@ -44,7 +43,7 @@ step 0: host: the host opens the theme picker
   names + Group "Glass"
 step 1: click Button "Add Colour"
   took down true, up false
-  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#0f0f21","#170d1c"],"grain":0.0,"appearance":0,"translucency":0.0}
+  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#0f0f21","#231428"],"grain":0.0,"appearance":0,"translucency":0.0}
   names - Status "Midnight"
   names - Button "Colour 1" selected
   names - Button "Midnight" selected
@@ -56,7 +55,7 @@ step 1: click Button "Add Colour"
   names + Button "Midnight"
 step 2: drag Button "Colour 2" to Group "Colour" at (0.8, 0.2)
   took down true, drag false false false false false false false false, up false
-  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#0d0b2f","#1c0625"],"grain":0.0,"appearance":0,"translucency":0.0}
+  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#383978","#562f66"],"grain":0.0,"appearance":0,"translucency":0.0}
 step 3: click Button "Link Colours"
   took down true, up false
   names - Button "Link Colours" selected
@@ -64,7 +63,7 @@ step 3: click Button "Link Colours"
 step 4: drag Button "Colour 1" to Group "Colour" at (0.2, 0.3)
   took down true, drag false false false false false false false false, up false
   haptic alignment (one or more)
-  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#021519","#1c0625"],"grain":0.0,"appearance":0,"translucency":0.0}
+  event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#1c5d6a","#562f66"],"grain":0.0,"appearance":0,"translucency":0.0}
   names - Button "Colour 1"
   names - Button "Colour 2" selected
   names + Button "Colour 2"
