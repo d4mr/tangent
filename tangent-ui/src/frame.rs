@@ -1476,12 +1476,10 @@ impl BrowserFrame {
                 self.open_settings_tab();
             }
             WindowCommand::SettingsPage(section) => {
-                {
-                    let mut s = self.state.borrow_mut();
-                    let serial = s.settings_visit.map_or(0, |(serial, _)| serial) + 1;
-                    s.settings_visit = Some((serial, section));
-                }
-                self.open_settings_tab();
+                self.visit_settings(section, false);
+            }
+            WindowCommand::ArchiveSetting => {
+                self.visit_settings(crate::commands::SettingsSection::General, true);
             }
             WindowCommand::Service(crate::commands::ServicePage::Account) => {
                 self.close_transient_ui();
@@ -1511,6 +1509,15 @@ impl BrowserFrame {
                 self.open_dev_tab();
             }
         }
+    }
+
+    fn visit_settings(&mut self, section: crate::commands::SettingsSection, archive_row: bool) {
+        {
+            let mut s = self.state.borrow_mut();
+            let serial = s.settings_visit.map_or(0, |visit| visit.serial) + 1;
+            s.settings_visit = Some(crate::state::SettingsVisit { serial, section, archive_row });
+        }
+        self.open_settings_tab();
     }
 
     /// Open Tangent's live `tangent://dev` UI Lab tab (reusing an existing UI

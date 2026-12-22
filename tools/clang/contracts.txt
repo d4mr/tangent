@@ -253,6 +253,7 @@ content::VideoPictureInPictureWindowControllerImpl::RequestMute -> media::mojom:
 tangent::TangentAgentSessions::Start -> BrowserCollection::ForEach
 tangent::TangentWindowTagController::TangentWindowTagController -> BrowserCollection::ForEach
 # Model notifications and receipts, never page presentation decisions.
+SessionServiceBrowserHelper::OnTabStripModelChanged -> TabStripSelectionChange::new_contents
 TabStripModel::MoveTabForSplit -> TabStripSelectionChange::new_contents
 TabStripModel::MoveTabForSplit -> TabStripSelectionChange::new_tab
 tangent::TangentBrowserView::OnTabStripModelChanged -> TabStripSelectionChange::active_tab_changed

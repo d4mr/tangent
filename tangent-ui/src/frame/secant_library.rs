@@ -1362,9 +1362,11 @@ fn archive_header(host: &Rc<Host>, header: &ArchiveHeader, g: Glaze) -> El {
         on_down(
             row()
                 .height(24.0)
+                .min_width(72.0)
                 .padding_xy(9.0, 0.0)
                 .radius(12.0)
                 .align(Align::Center)
+                .justify(Justify::Center)
                 .cursor(Cursor::Pointer)
                 .role(Role::Button)
                 .label(name)
@@ -1385,8 +1387,9 @@ fn archive_header(host: &Rc<Host>, header: &ArchiveHeader, g: Glaze) -> El {
             .child(button("Clear All", "Clear All", Ink::Quiet, ClearArchive::Ask)),
         ArchiveHeader::Confirm(words) => bar
             .child(row().grow().child(line(words, Ink::Primary).weight(500.0)))
-            .child(button("Cancel", "Cancel", Ink::Quiet, ClearArchive::No))
-            .child(button("Remove", "Remove all archived tabs", Ink::Primary, ClearArchive::Yes)),
+            .child(button("Remove", "Remove all archived tabs", Ink::Primary, ClearArchive::Yes))
+            // Where Clear All was: a double-click on that removes nothing.
+            .child(button("Cancel", "Cancel", Ink::Quiet, ClearArchive::No)),
     }
 }
 
@@ -1947,7 +1950,10 @@ mod tests {
     fn clear_all_asks_first() {
         let mut panel = ArchivePanel::new(Appearance::Dark, 340., three_archived);
         test_frame::take_events();
+        let clear = panel.ui.find_label("Clear All").unwrap();
         assert!(panel.click("Clear All").is_empty());
+        // Both end at the right edge, so with one middle they are one place.
+        assert_eq!(panel.ui.find_label("Cancel").unwrap(), clear, "a double-click's second click lands on Cancel");
         assert!(panel.click("Cancel").is_empty());
         panel.click("Clear All");
         panel.frame.sidebar.downloads_key("escape", false);

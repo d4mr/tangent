@@ -12,6 +12,7 @@
 #include <string_view>
 
 #include "base/memory/raw_ptr.h"
+#include "base/time/time.h"
 #include "base/uuid.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
@@ -92,6 +93,11 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId>,
   static bool SetCustomTitle(content::WebContents* contents,
                              std::string_view title);
 
+  // Writes when this tab was last in front to the session, which is what a
+  // restart gives back to its page.
+  static void SaveLastActiveTime(content::WebContents* contents,
+                                 base::Time time);
+
   // Resolves identity only inside an already-chosen authoritative model.
   // Callers must resolve the space host first; this API deliberately cannot
   // scan BrowserList or infer ownership from a profile.
@@ -122,8 +128,6 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId>,
 
   // content::WebContentsObserver:
   void AboutToBeDiscarded(content::WebContents* new_contents) override;
-  // Chromium knows when the page was last in front; this writes that to the
-  // session, so it survives a restart.
   void OnVisibilityChanged(content::Visibility visibility) override;
   void BeforeUnloadDialogCancelled() override;
 

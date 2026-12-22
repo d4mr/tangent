@@ -69,7 +69,7 @@ const COMMAND_TANGENT_SWAP_SPLIT_SIDES: i32 = 56013;
 const COMMAND_TANGENT_FOCUS_OTHER_PANE: i32 = 56014;
 const COMMAND_TANGENT_TOGGLE_URL_BAR: i32 = 56015;
 const COMMAND_TANGENT_ARCHIVE: i32 = 56016;
-const COMMAND_TANGENT_GENERAL_SETTINGS: i32 = 56017;
+const COMMAND_TANGENT_ARCHIVE_SETTING: i32 = 56017;
 const COMMAND_TANGENT_LAST: i32 = 56017;
 const _: () = assert!(
     COMMAND_TANGENT_FIRST == COMMAND_TANGENT_TOGGLE_SIDEBAR
@@ -80,9 +80,9 @@ const _: () = assert!(
         && COMMAND_TANGENT_FOCUS_OTHER_PANE == COMMAND_TANGENT_SWAP_SPLIT_SIDES + 1
         && COMMAND_TANGENT_TOGGLE_URL_BAR == COMMAND_TANGENT_FOCUS_OTHER_PANE + 1
         && COMMAND_TANGENT_ARCHIVE == COMMAND_TANGENT_TOGGLE_URL_BAR + 1
-        && COMMAND_TANGENT_GENERAL_SETTINGS == COMMAND_TANGENT_ARCHIVE + 1
-        && COMMAND_TANGENT_LAST == COMMAND_TANGENT_GENERAL_SETTINGS,
-    "Tangent's command block is contiguous: sidebar, downloads, nine spaces, four split keys, URL bar, archive, general settings"
+        && COMMAND_TANGENT_ARCHIVE_SETTING == COMMAND_TANGENT_ARCHIVE + 1
+        && COMMAND_TANGENT_LAST == COMMAND_TANGENT_ARCHIVE_SETTING,
+    "Tangent's command block is contiguous: sidebar, downloads, nine spaces, four split keys, URL bar, archive, archive setting"
 );
 
 // Key modifier bits of a [`Key`] (`TangentCommandBindingInfo::modifiers`).
@@ -201,6 +201,8 @@ pub enum Command {
     Settings,
     /// Tangent Settings, showing this page of it.
     SettingsPage(SettingsSection),
+    /// General settings, with the choice of when unused tabs go in sight.
+    ArchiveSetting,
     SavedData(SavedData),
     Service(ServicePage),
     About,
@@ -302,6 +304,8 @@ pub enum WindowCommand {
     ResetSplitRatio,
     Settings,
     SettingsPage(SettingsSection),
+    /// General settings, with the choice of when unused tabs go in sight.
+    ArchiveSetting,
     Service(ServicePage),
     About,
     SurfaceGallery,
@@ -633,12 +637,13 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
                 &["settings"],
                 crate::icons::SETTINGS,
             ),
-        CommandRow::new(C::SettingsPage(SettingsSection::General)).claims(&[COMMAND_TANGENT_GENERAL_SETTINGS]).palette(
+        CommandRow::new(C::SettingsPage(SettingsSection::General)).palette(
             c"General Settings",
             "general settings default browser startup downloads zoom sidebar archive unused tabs import from another browser",
             &["general settings", "default browser", "import from another browser"],
             crate::icons::SETTINGS,
         ),
+        CommandRow::new(C::ArchiveSetting).claims(&[COMMAND_TANGENT_ARCHIVE_SETTING]),
         CommandRow::new(C::SettingsPage(SettingsSection::Search)).palette(
             c"Search Engine Settings",
             "search engine settings default suggestions provider",
@@ -903,6 +908,7 @@ impl Command {
             C::PictureInPicture => Route::Host(HostEvent::PipToggle),
             C::Settings => Route::Window(W::Settings),
             C::SettingsPage(section) => Route::Window(W::SettingsPage(section)),
+            C::ArchiveSetting => Route::Window(W::ArchiveSetting),
             C::SavedData(kind) => Route::Host(HostEvent::BrowserSettingAction {
                 key: "saved_data".into(),
                 value: kind.key().into(),
@@ -1367,6 +1373,7 @@ mod tests {
             (Command::History, W::History),
             (Command::Downloads, W::Downloads),
             (Command::Archive, W::Archive),
+            (Command::ArchiveSetting, W::ArchiveSetting),
             (Command::ToggleSidebar, W::ToggleSidebar),
             (Command::ToggleUrlBarPlacement, W::ToggleUrlBarPlacement),
         ] {

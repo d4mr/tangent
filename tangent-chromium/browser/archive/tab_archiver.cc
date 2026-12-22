@@ -18,8 +18,6 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/sessions/session_service.h"
-#include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/tab_contents/form_interaction_tab_helper.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -27,7 +25,6 @@
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
-#include "components/sessions/content/session_tab_helper.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
 #include "components/tabs/public/tab_interface.h"
@@ -290,8 +287,6 @@ void TabArchiver::CheckProfile(TabArchive& archive,
   if (!saved || !saved->ready()) {
     return;  // Which tabs are saved isn't known yet.
   }
-  SessionService* const session =
-      SessionServiceFactory::GetForProfileIfExisting(profile);
   std::optional<base::flat_set<content::WebContents*>> downloading;
   std::vector<Candidate> candidates;
   for (const auto& [space_id, host] : Workspace().LiveSpaceHosts()) {
@@ -305,10 +300,8 @@ void TabArchiver::CheckProfile(TabArchive& archive,
       // A page on screen was last in front just now. Chromium notes it when
       // the page leaves the screen, which a crash would skip.
       for (content::WebContents* pane : panes) {
-        if (session && Workspace().IsTabDisplayedInAnyViewport(pane)) {
-          session->SetLastActiveTime(
-              sessions::SessionTabHelper::IdForWindowContainingTab(pane),
-              sessions::SessionTabHelper::IdForTab(pane), base::Time::Now());
+        if (Workspace().IsTabDisplayedInAnyViewport(pane)) {
+          TangentTabId::SaveLastActiveTime(pane, base::Time::Now());
         }
       }
       if (!std::ranges::all_of(panes, [&](content::WebContents* pane) {
@@ -673,14 +666,22 @@ void TabArchiver::OpenPages(base::WeakPtr<Profile> profile,
 void TabArchiver::FinishRestore(base::WeakPtr<Profile> profile,
                                 const ArchivedTab& tab,
                                 bool restored) {
-  restoring_.erase(tab.id());
-  if (!restored || !profile) {
+  TabArchive* const archive =
+      profile ? TabArchive::GetForProfile(profile.get()) : nullptr;
+  if (!restored || !archive) {
     LOG(WARNING) << "tangent-diag: archived tab couldn't be opened";
+    restoring_.erase(tab.id());
     return;
   }
-  if (TabArchive* const archive = TabArchive::GetForProfile(profile.get())) {
-    archive->Remove({tab.id()});
-  }
+  // Until the record is gone, one more press must not open a second tab.
+  archive->Remove({tab.id()},
+                  base::BindOnce(
+                      [](base::WeakPtr<TabArchiver> self, base::Uuid id, bool) {
+                        if (self) {
+                          self->restoring_.erase(id);
+                        }
+                      },
+                      weak_factory_.GetWeakPtr(), tab.id()));
 }
 
 void TabArchiver::OnTabStays(content::WebContents* contents) {

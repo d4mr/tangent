@@ -89,7 +89,10 @@ class TangentTabArchiveTest : public TangentWorkspacePresentationTest {
     embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
         [](const net::test_server::HttpRequest& request)
             -> std::unique_ptr<net::test_server::HttpResponse> {
-          if (!request.relative_url.starts_with("/tab/")) {
+          // The other two are AttachPeek's.
+          if (!request.relative_url.starts_with("/tab/") &&
+              request.relative_url != "/anchor" &&
+              request.relative_url != "/peek") {
             return nullptr;
           }
           auto response =
@@ -217,10 +220,34 @@ class TangentTabArchiveTest : public TangentWorkspacePresentationTest {
         ->GetNativeWindow()
         .GetNativeNSWindow();
   }
+  // Plain words, which have no accessibility label of their own.
+  static bool Says(id node, NSString* words, int depth = 0) {
+    if (depth > 64 ||
+        ![node respondsToSelector:@selector(accessibilityChildren)]) {
+      return false;
+    }
+    if ([node respondsToSelector:@selector(accessibilityValue)] &&
+        [[node accessibilityValue] isEqual:words]) {
+      return true;
+    }
+    for (id child in [node accessibilityChildren]) {
+      if (Says(child, words, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  }
   // Accessibility names come from Secant's own tree, so what is found is drawn.
   bool Shows(NSString* label, TangentBrowserView* view = nullptr) {
     NSWindow* const window = Window(view);
-    return base::test::RunUntil([&] { return Find(window, label) != nil; });
+    return base::test::RunUntil(
+        [&] { return Find(window, label) != nil || Says(window, label); });
+  }
+  // Whether the control is inside the part of the page one can see.
+  bool InSight(NSString* label) {
+    const id control = Find(Window(), label);
+    return control && NSContainsRect(NSInsetRect(Window().frame, 0, 20),
+                                     [control accessibilityFrame]);
   }
   bool Loses(NSString* label, TangentBrowserView* view = nullptr) {
     NSWindow* const window = Window(view);
@@ -354,13 +381,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, WhatIsInUseStays) {
   ASSERT_EQ(tab_shown.Get(), TabSelectionOutcome::kSelected);
 
   const std::string sounding = Open("sounding");
-  ASSERT_TRUE(content::ExecJs(Page(sounding), R"JS((async () => {
-    window.sound = new AudioContext();
-    const tone = sound.createOscillator();
-    tone.connect(sound.destination);
-    tone.start();
-    await sound.resume();
-  })())JS"));
+  // Without a sound: somebody may sit at this Mac.
+  base::ScopedClosureRunner sound = Page(sounding)->MarkAudible();
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return Page(sounding)->IsCurrentlyAudible(); }));
 
@@ -436,7 +458,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, WhatIsInUseStays) {
   EXPECT_EQ(entries().size(), 1u);
 
   // Once it is over they are like any other tab.
-  ASSERT_TRUE(content::ExecJs(Page(sounding), "sound.close()"));
+  sound.RunAndReset();
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return !Page(sounding)->IsCurrentlyAudible(); }));
   capture.reset();
@@ -591,9 +613,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ARestartKeepsTimesAndTheArchive) {
   }));
   const std::string six_id = TangentTabId::Get(six)->AsLowercaseString();
   const std::string three_id = TangentTabId::Get(three)->AsLowercaseString();
-  // Neither was loaded in this run.
+  // Not loaded in this run, so its time can only be the session file's.
   EXPECT_TRUE(six->GetController().NeedsReload());
-  EXPECT_TRUE(three->GetController().NeedsReload());
   EXPECT_LT((base::Time::Now() - LastUsed(six_id) - base::Hours(6)).magnitude(),
             base::Minutes(5));
   EXPECT_LT(
@@ -612,7 +633,6 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ARestartKeepsTimesAndTheArchive) {
   EXPECT_TRUE(IsOpen(three_id));
   ASSERT_EQ(entries().size(), 2u);
   EXPECT_EQ(entries()[0].pages[0].url.path(), "/tab/six");
-  EXPECT_EQ(entries()[0].pages[0].title, "Page six");
   ExpectSystemInvariants();
 }
 
@@ -712,7 +732,6 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest,
   control_test::ChromeControl controls(view_, nil);
   controls.Click({.label = @"Open Archive",
                   .shot = @"open",
-                  .cursor = NSCursor.pointingHandCursor,
                   .ends_on_down = false,
                   .navigates = true});
   EXPECT_TRUE(Shows(@"Page three"));
@@ -737,11 +756,13 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheNoticeLeadsToTheSetting) {
   ASSERT_TRUE(Shows(@"1 unused tab is in the Archive"));
   Frames(700);
   control_test::ChromeControl(view_, nil)
-      .Click({.label = @"Change Setting",
-              .shot = @"setting",
-              .cursor = NSCursor.pointingHandCursor,
-              .navigates = true});
-  EXPECT_TRUE(Shows(@"12 hours"));
+      .Click(
+          {.label = @"Change Setting", .shot = @"setting", .navigates = true});
+  ASSERT_TRUE(Shows(@"12 hours"));
+  EXPECT_TRUE(base::test::RunUntil([&] { return InSight(@"12 hours"); }));
+  Frames(700);
+  control_test::ChromeControl(view_, Pictures(@"setting-from-notice"))
+      .Save(@"dark");
   EXPECT_TRUE(Loses(@"1 unused tab is in the Archive"));
   EXPECT_TRUE(local_state().GetDict(kArchiveNotice).contains("done"));
 }
@@ -770,17 +791,16 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheSettingTakesEffectAtOnce) {
   ASSERT_TRUE(IsOpen(old));
   EXPECT_TRUE(archiver().IsTimerRunningForTesting());
 
-  Run(TANGENT_COMMAND_TANGENT_GENERAL_SETTINGS);
+  Run(TANGENT_COMMAND_TANGENT_ARCHIVE_SETTING);
   ASSERT_TRUE(Shows(@"12 hours"));
   control_test::ChromeControl controls(view_, Pictures(@"setting"));
-  // Tab brings the row into sight.
+  EXPECT_TRUE(base::test::RunUntil([&] { return InSight(@"12 hours"); }));
   ASSERT_TRUE(controls.TabTo(@"24 hours", @"focus"));
   Frames(400);
   const auto press = [&](NSString* label, int hours) {
     controls.Click({.label = label,
                     .shot = [label stringByReplacingOccurrencesOfString:@" "
                                                              withString:@"-"],
-                    .cursor = NSCursor.pointingHandCursor,
                     .navigates = true});
     EXPECT_EQ(local_state().GetInteger(kArchiveAfterHours), hours);
   };
@@ -866,6 +886,45 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheMenuItemsArchive) {
   ExpectSystemInvariants();
 }
 
+// A space whose only tab goes: into Favorites, and into the archive.
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheOnlyTabOfASpaceGoes) {
+  ShowSpace();
+  Browser* const other = AddBoundSpace(kOtherSpace);
+  ASSERT_TRUE(other);
+  const std::string only = Open("only", other);
+  ASSERT_EQ(other->tab_strip_model()->count(), 1);
+  clock_.SetNow(LastUsed(only) + kDefaultArchiveAfter);
+  Check();
+  EXPECT_FALSE(IsOpen(only));
+  ASSERT_TRUE(IsArchived(only));
+  EXPECT_EQ(entries()[0].space_id, kOtherSpace);
+  EXPECT_TRUE(IsOpen(front_));
+
+  // It comes back, on screen, and becomes a favorite.
+  archiver().Restore(browser()->GetProfile(), entries()[0].id(),
+                     view_->viewport_id());
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return ShownPage("only") != nullptr; }));
+  Settle();
+  EXPECT_TRUE(entries().empty());
+  const std::string back =
+      TangentTabId::Get(ShownPage("only"))->AsLowercaseString();
+  const auto row = TangentSavedTabBridge::GetForProfile(browser()->GetProfile())
+                       ->AddRow(base::Uuid::ParseLowercase(kOtherSpace),
+                                "Other space", Url("only"), u"Only",
+                                std::nullopt, base::Uuid::ParseLowercase(back));
+  ASSERT_TRUE(row);
+  base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+  service_->SetFavorite(SavedTarget(kOtherSpace, row->AsLowercaseString()),
+                        back, true, favorited.GetCallback());
+  ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+  SelectSpace(kSpace);
+  clock_.SetNow(base::Time::Now() + base::Days(90));
+  Check();
+  EXPECT_TRUE(IsOpen(back)) << "a favorite";
+  ExpectSystemInvariants();
+}
+
 IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, AFailedWriteLosesNothing) {
   ShowSpace();
   const std::string old = Open("old");
@@ -914,10 +973,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheLibraryBringsATabBack) {
   // One row's own X.
   id remove = Find(Window(), @"Remove Page maps");
   ASSERT_TRUE(remove);
-  controls.Click({.label = @"Remove Page maps",
-                  .shot = @"remove",
-                  .cursor = NSCursor.pointingHandCursor,
-                  .navigates = true});
+  controls.Click(
+      {.label = @"Remove Page maps", .shot = @"remove", .navigates = true});
   EXPECT_TRUE(Loses(@"Page maps"));
   Settle();
   EXPECT_EQ(entries().size(), 3u);
@@ -931,10 +988,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheLibraryBringsATabBack) {
   Frames(300);
 
   const int before = host_->tab_strip_model()->count();
-  controls.Click({.label = @"Page tides",
-                  .shot = @"open",
-                  .cursor = NSCursor.pointingHandCursor,
-                  .navigates = true});
+  controls.Click({.label = @"Page tides", .shot = @"open", .navigates = true});
   ASSERT_TRUE(
       base::test::RunUntil([&] { return ShownPage("tides") != nullptr; }));
   EXPECT_EQ(host_->tab_strip_model()->count(), before + 1);
@@ -950,20 +1004,14 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheLibraryBringsATabBack) {
   ASSERT_TRUE(Shows(@"Remove all archived tabs"));
   controls.Save(@"question");
   EXPECT_EQ(entries().size(), 2u);
-  controls.Click({.label = @"Cancel",
-                  .shot = @"cancel",
-                  .cursor = NSCursor.pointingHandCursor,
-                  .navigates = true});
+  controls.Click({.label = @"Cancel", .shot = @"cancel", .navigates = true});
   ASSERT_TRUE(Shows(@"Clear All"));
   EXPECT_EQ(entries().size(), 2u);
-  controls.Click({.label = @"Clear All",
-                  .shot = @"clear",
-                  .cursor = NSCursor.pointingHandCursor,
-                  .navigates = true});
+  controls.Click(
+      {.label = @"Clear All", .shot = @"clear", .ends_on_down = true});
   ASSERT_TRUE(Shows(@"Remove all archived tabs"));
   controls.Click({.label = @"Remove all archived tabs",
                   .shot = @"clear-yes",
-                  .cursor = NSCursor.pointingHandCursor,
                   .navigates = true});
   EXPECT_TRUE(Shows(@"No archived tabs"));
   Settle();

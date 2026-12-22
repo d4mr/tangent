@@ -74,7 +74,7 @@ bool TabArchiveNotice::OnSurfaceAction(const surfaces::SurfaceAnswer& answer) {
       command = TANGENT_COMMAND_TANGENT_ARCHIVE;
       break;
     case surfaces::SurfaceAction::kDeny:
-      command = TANGENT_COMMAND_TANGENT_GENERAL_SETTINGS;
+      command = TANGENT_COMMAND_TANGENT_ARCHIVE_SETTING;
       break;
     case surfaces::SurfaceAction::kDismiss:
       break;

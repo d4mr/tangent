@@ -1229,6 +1229,16 @@ pub fn profile_deletion_refused_message(
     }
 }
 
+/// A command that asked for a page of Settings, numbered so each asking is
+/// shown once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettingsVisit {
+    pub serial: u64,
+    pub section: crate::commands::SettingsSection,
+    /// It was for the row about archiving unused tabs, which comes into sight.
+    pub archive_row: bool,
+}
+
 /// Which surface the Library (the view that replaces the sidebar) is showing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LibrarySection {
@@ -1754,9 +1764,9 @@ pub struct WindowState {
     pub about_open: bool,
     /// Whether the full-window Tangent Settings frosted modal is open.
     pub settings_open: bool,
-    /// The Settings page a command last asked for, numbered so each asking
-    /// is shown once. The page shown afterwards is the settings rail's.
-    pub settings_visit: Option<(u64, crate::commands::SettingsSection)>,
+    /// The Settings page a command last asked for. The page shown afterwards
+    /// is the settings rail's.
+    pub settings_visit: Option<SettingsVisit>,
     /// The site menu's facts for the page it opened on: one Chromium
     /// PageInfo session, pushed whole on every change while the menu is open
     /// and kept after it closes so the closing motion shows what it showed.

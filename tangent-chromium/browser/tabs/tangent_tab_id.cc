@@ -191,18 +191,24 @@ void TangentTabId::AboutToBeDiscarded(content::WebContents* new_contents) {
   Migrate(web_contents(), new_contents);
 }
 
+// static
+void TangentTabId::SaveLastActiveTime(content::WebContents* contents,
+                                      base::Time time) {
+  SessionService* const session =
+      SessionServiceFactory::GetForProfileIfExisting(
+          Profile::FromBrowserContext(contents->GetBrowserContext()));
+  const sessions::SessionTabHelper* const tab =
+      sessions::SessionTabHelper::FromWebContents(contents);
+  if (session && tab) {
+    session->SetLastActiveTime(tab->window_id(), tab->session_id(), time);
+  }
+}
+
 void TangentTabId::OnVisibilityChanged(content::Visibility visibility) {
   if (released_) {
     return;
   }
-  SessionService* session = SessionServiceFactory::GetForProfileIfExisting(
-      Profile::FromBrowserContext(contents_->GetBrowserContext()));
-  const sessions::SessionTabHelper* tab =
-      sessions::SessionTabHelper::FromWebContents(contents_);
-  if (session && tab) {
-    session->SetLastActiveTime(tab->window_id(), tab->session_id(),
-                               contents_->GetLastActiveTime());
-  }
+  SaveLastActiveTime(contents_, contents_->GetLastActiveTime());
   if (visibility == content::Visibility::VISIBLE) {
     TabArchiver::GetInstance()->OnTabShown();
   }

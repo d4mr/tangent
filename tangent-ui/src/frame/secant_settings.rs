@@ -260,7 +260,7 @@ pub(crate) struct SettingsModel {
     /// margin moves the window.
     pub has_top_bar: bool,
     /// The page a command last asked for ([`WindowState::settings_visit`]).
-    pub visit: Option<(u64, SettingsSection)>,
+    pub visit: Option<crate::state::SettingsVisit>,
     pub spaces: Vec<SettingsSpace>,
     pub profiles: Vec<SettingsProfile>,
     pub active_space_name: String,
@@ -405,6 +405,7 @@ fn front_tab(state: &WindowState) -> FrontTab {
 
 /// The button that opens an import.
 pub(super) const IMPORT_ROW: &str = "settings-import-browser";
+const ARCHIVE_ROW: &str = "settings-archive";
 
 /// The About sheet's craft, set for a clear page over the space's own
 /// plate rather than for Thick glass. Every surface here is a wash, never a
@@ -879,6 +880,11 @@ fn compact_download_path(path: &str) -> String {
     path.to_string()
 }
 
+/// The chosen one of the archive's five choices: its key.
+pub(crate) fn archive_choice(model: &SettingsModel) -> String {
+    format!("{ARCHIVE_ROW}-{}", model.browser_settings.archive_after_hours)
+}
+
 /// One choice of a few, by pointer or keyboard.
 fn segmented_pills<const N: usize>(craft: &Craft, options: [(&'static str, &'static str); N], active: &str, key_prefix: &str, setting_key: &'static str, host: &Rc<Host>) -> El {
     let c = *craft;
@@ -1085,7 +1091,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
             &craft,
             [("12", "12 hours"), ("24", "24 hours"), ("168", "7 days"), ("720", "30 days"), ("0", "Never")],
             &archive_after,
-            "settings-archive",
+            ARCHIVE_ROW,
             "archive_after_hours",
             host,
         )

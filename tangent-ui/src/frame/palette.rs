@@ -524,7 +524,7 @@ pub(super) fn command_glyph(command: Command) -> secant_kit::chrome::Glyph {
         Command::DeveloperTools => Glyph::Code,
         Command::ToggleFrameRateMonitor => Glyph::Bolt,
         Command::PictureInPicture => Glyph::PictureInPicture,
-        Command::Settings | Command::SettingsPage(_) => Glyph::Cog,
+        Command::Settings | Command::SettingsPage(_) | Command::ArchiveSetting => Glyph::Cog,
         Command::SavedData(kind) => super::secant_saved_data::section_icon(kind),
         Command::Service(page) => match page {
             crate::commands::ServicePage::Account => Glyph::UserRound,
