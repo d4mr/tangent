@@ -23,7 +23,8 @@ const MONTH: i64 = 30 * DAY;
 const UPLOAD: usize = 700 * 1024;
 /// What a newer app has written since then stays as it is, until this app can read it.
 const TO_SEND: &str = "waiting AND id NOT IN (SELECT id FROM newer)";
-/// How long history, forms and repeated changes of a cookie may wait for others, in milliseconds.
+/// Each device divides its time into parts this long, in milliseconds. History, forms and repeated changes of a cookie or of the open tabs wait for the end
+/// of a part, and then go in one upload.
 const PATIENCE: i64 = 300_000;
 
 #[derive(Debug, PartialEq)]
@@ -87,8 +88,8 @@ pub struct Engine {
 /// One item on its way to the server.
 struct Sending {
     time: i64,
-    /// For a cookie: whether this removes it.
-    removes_cookie: Option<bool>,
+    /// For what can change all the time: whether this removes it.
+    removes: Option<bool>,
     record: Record,
 }
 
@@ -136,7 +137,7 @@ impl Engine {
              CREATE TABLE IF NOT EXISTS newer(id BLOB PRIMARY KEY) WITHOUT ROWID;
              -- Waiting items that needn't be sent before `due`, by the server's clock. Every other waiting item is urgent.
              CREATE TABLE IF NOT EXISTS held(id BLOB PRIMARY KEY, due INTEGER NOT NULL) WITHOUT ROWID;
-             -- Cookies that this device sent just now, and whether that removed them.
+             -- Cookies and open tabs that this device sent just now, and whether that removed them.
              CREATE TABLE IF NOT EXISTS cookies_sent(id BLOB PRIMARY KEY, at INTEGER NOT NULL, removed INTEGER NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS lost(id BLOB PRIMARY KEY, sealed BLOB NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
              -- What [`crate::Jar`] remembers about each site.
@@ -338,8 +339,9 @@ impl Engine {
 
     /// Until when this edit, which isn't stored yet, may wait for others, by the server's clock. `None`: it must go at once.
     ///
-    /// Some sites change the same few cookies with every answer. So a cookie goes at once if this device hasn't sent it for a while, and then again
-    /// when that time is over, with the value it has by then. Removing one never waits, unless the others already have it as removed.
+    /// Some sites change the same few cookies with every answer, and each new page changes the list of open tabs. So these go at once if this device
+    /// hasn't sent them for a while, and then with [`Engine::next_part`], with the value they have by then. Removing one never waits, unless the others
+    /// already have it as removed.
     fn may_wait(&self, id: &Bytes<16>, new: &Contents, now: i64) -> Result<Option<i64>, Error> {
         let row = |r: &rusqlite::Row| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<i64>>(1)?));
         let unsent = "SELECT waiting, due FROM items LEFT JOIN held USING(id) WHERE id = ?";
@@ -348,14 +350,21 @@ impl Engine {
             Some((true, due)) => due,
             _ => None,
         };
-        let due = if new.key.kind == "cookie" {
+        let due = if let Some(removes) = removes(new) {
             let row = |r: &rusqlite::Row| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?));
             let sent = self.db.prepare_cached("SELECT at, removed FROM cookies_sent WHERE id = ?")?.query_row([id.0], row).optional()?;
-            sent.filter(|(at, removed)| now.abs_diff(*at) < self.patience as u64 && (*removed || !cookies::removes(new))).map(|(at, _)| at + self.patience)
+            sent.filter(|(at, removed)| now.abs_diff(*at) < self.patience as u64 && (*removed || !removes)).map(|_| self.next_part(now))
         } else {
-            (self.unhurried && !new.deleted).then_some(now + self.patience)
+            (self.unhurried && !new.deleted).then(|| self.next_part(now))
         };
         Ok(due.map(|due| earlier.map_or(due, |earlier| earlier.min(due))))
+    }
+
+    /// When the current part of this device's time ends. All that waits goes together then. Devices have different parts, so that they don't all come at once.
+    fn next_part(&self, now: i64) -> i64 {
+        let (length, id) = (self.patience.max(1), self.session.device.id.0);
+        let start = i64::from(u32::from_le_bytes([id[0], id[1], id[2], id[3]]));
+        now + length - (now - start).rem_euclid(length)
     }
 
     fn can_write(&self, key: &Key) -> Result<bool, Error> {
@@ -933,7 +942,7 @@ impl Engine {
         if let Some(ask) = self.many_deletes()? {
             return Ok(Progress::AskAboutDeletes(ask));
         }
-        let batch = self.next_batch()?;
+        let batch = self.next_batch(all, self.corrected(now())?)?;
         if batch.is_empty() {
             self.confirmed.clear();
             return Ok(Progress::Idle);
@@ -950,18 +959,18 @@ impl Engine {
         }
         let at = self.corrected(now())?;
         let tx = self.db.transaction()?;
-        for Sending { time, removes_cookie, record } in &batch {
+        for Sending { time, removes, record } in &batch {
             // An item that was edited while it was being sent keeps waiting.
             tx.execute("UPDATE items SET waiting = 0 WHERE id = ? AND time = ?", params![record.id.0, time])?;
             tx.execute("DELETE FROM held WHERE id = ?", [record.id.0])?;
-            if let Some(removed) = removes_cookie {
+            if let Some(removed) = removes {
                 tx.execute("INSERT OR REPLACE INTO cookies_sent VALUES (?, ?, ?)", params![record.id.0, at, removed])?;
             }
         }
         set(&tx, "position", stored.n as i64)?;
         tx.commit()?;
         // The server stored it right after the last upload that this device has. So there's nothing to fetch either.
-        if self.db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM items WHERE {TO_SEND})"), [], |r| r.get(0))? {
+        if self.next_due()?.is_some_and(|due| all || self.until(due, now()).is_ok_and(|wait| wait == 0)) {
             return Ok(Progress::More);
         }
         self.confirmed.clear();
@@ -997,8 +1006,25 @@ impl Engine {
         Ok(tx.commit()?)
     }
 
-    fn next_batch(&self) -> Result<Vec<Sending>, Error> {
+    /// `all`: also what could still wait.
+    fn next_batch(&self, all: bool, now: i64) -> Result<Vec<Sending>, Error> {
         let (mut batch, mut size) = (Vec::new(), 0);
+        // The same as in `until`. Nothing waits for a deleted profile or space, because it can be in there.
+        let closes = format!("SELECT EXISTS(SELECT 1 FROM items WHERE {TO_SEND} AND gone AND kind IN ('space', 'profile'))");
+        let all = all || self.db.query_row(&closes, [], |r| r.get(0))?;
+        let waits = format!("{} AND id IN (SELECT id FROM held WHERE due > {now} AND due <= {})", !all, now.saturating_add(2 * self.patience));
+        // A site can change several cookies when someone signs in. The others must never get only some of them.
+        let mut sites = HashSet::new();
+        if !all {
+            let mut rows = self.db.prepare(&format!(
+                "SELECT id, kind, sealed FROM items WHERE {TO_SEND} AND NOT ({waits}) AND kind IN (SELECT value FROM json_each(?))",
+            ))?;
+            let mut rows = rows.query([json!(cookies::KINDS).to_string()])?;
+            while let Some(r) = rows.next()? {
+                let key = self.unseal(&Bytes(r.get(0)?), &r.get::<_, String>(1)?, r.get(2)?)?.key;
+                sites.insert((key.profile.clone(), key.part(0).to_string()));
+            }
+        }
         // Deleted spaces and profiles come after what was in them, and there must always be a profile (5.3).
         for part in [
             "NOT (gone AND kind IN ('space', 'profile'))",
@@ -1006,18 +1032,20 @@ impl Engine {
             "gone AND kind = 'profile' AND EXISTS(SELECT 1 FROM items WHERE kind = 'profile' AND NOT gone)",
         ] {
             let mut rows = self.db.prepare(&format!(
-                "SELECT id, kind, time, sealed FROM items WHERE {TO_SEND} AND {part} ORDER BY time, id",
+                "SELECT id, kind, time, sealed, {waits} FROM items WHERE {TO_SEND} AND {part} ORDER BY time, id",
             ))?;
             let mut rows = rows.query([])?;
             while let Some(r) = rows.next()? {
                 let (id, kind, sealed): (_, String, Vec<u8>) = (Bytes(r.get(0)?), r.get(1)?, r.get(3)?);
                 let contents = self.unseal(&id, &kind, sealed.clone())?; // what can't be read here can't be read anywhere
+                if r.get(4)? && !(kind == "cookie" && sites.contains(&(contents.key.profile.clone(), contents.key.part(0).to_string()))) {
+                    continue;
+                }
                 size += sealed.len() + 100;
                 if size > UPLOAD && !batch.is_empty() {
                     return Ok(batch);
                 }
-                let removes_cookie = (kind == "cookie").then(|| cookies::removes(&contents));
-                batch.push(Sending { time: r.get(2)?, removes_cookie, record: Record { id, days: days(&kind), sealed: Blob(sealed) } });
+                batch.push(Sending { time: r.get(2)?, removes: removes(&contents), record: Record { id, days: days(&kind), sealed: Blob(sealed) } });
             }
         }
         Ok(batch)
@@ -1483,6 +1511,15 @@ pub(crate) fn page(net: &dyn Transport, session: &Session, store: Option<Bytes<1
         return Err(Error::Broken("uploads are out of order"));
     }
     Ok(page)
+}
+
+/// For what a website or the browser can change all the time: whether this removes it.
+fn removes(c: &Contents) -> Option<bool> {
+    match c.key.kind.as_str() {
+        "cookie" => Some(cookies::removes(c)),
+        "tabs" => Some(c.deleted),
+        _ => None,
+    }
 }
 
 fn field(c: &Contents, name: &str) -> String {

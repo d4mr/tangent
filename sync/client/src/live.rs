@@ -63,7 +63,7 @@ pub enum When {
 pub struct Pace {
     /// Waits this long for more changes, to send them together.
     pub at_once: Duration,
-    /// Also how long a cookie that was just sent waits before it's sent again.
+    /// How often history and what changes all the time are sent, all together.
     pub soon: Duration,
     pub ping: Duration,
     /// In case the socket missed something.

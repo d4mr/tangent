@@ -178,12 +178,20 @@ impl Mac {
     }
 
     fn engine(&self, db: Connection) -> Engine {
-        let choice = Choice { kinds: ["item", "visit"].iter().chain(cookies::KINDS).map(|k| k.to_string()).collect(), ..Default::default() };
+        let choice = Choice { kinds: ["item", "visit", "tabs", "space"].iter().chain(cookies::KINDS).map(|k| k.to_string()).collect(), ..Default::default() };
         Engine::open(db, self.session.clone(), choice).unwrap()
     }
 
     fn run(&mut self, db: Connection) {
         self.live = Some(Live::start(self.engine(db), Arc::new(self.computer.clone()), self.pace.clone()));
+    }
+
+    /// Waits until the next part of this device's time has begun. What waits for the end of it then has most of `soon` left.
+    fn next_part(&self) {
+        let id = self.session.device.id.0;
+        let (length, start) = (self.pace.soon.as_millis() as i64, i64::from(u32::from_le_bytes([id[0], id[1], id[2], id[3]])));
+        let left = length - (self.computer.server.now() - start).rem_euclid(length);
+        std::thread::sleep(ms(left as u64 + 30));
     }
 
     fn live(&self) -> &Live {
@@ -324,15 +332,18 @@ fn changes_arrive_by_themselves() {
     until("the last change arrives", ms(2000), || b.has("item", "tab") == Some(json!({"title": 199})));
     assert!(a.computer.calls.load(Relaxed) - calls <= 12, "{} calls", a.computer.calls.load(Relaxed) - calls);
 
-    // History waits a little, and goes along with something urgent.
+    // History waits a little, also when something urgent goes.
     a.settle();
+    a.next_part();
     a.edit(When::Soon, "visit", "1", json!({}));
-    std::thread::sleep(ms(400));
-    assert_eq!(b.has("visit", "1"), None);
+    std::thread::sleep(ms(300));
     a.edit(When::AtOnce, "item", "tab", json!({"title": "Urgent"}));
-    until("history goes along", ms(800), || b.has("visit", "1").is_some());
+    until("something urgent goes", ms(700), || b.has("item", "tab") == Some(json!({"title": "Urgent"})));
+    assert_eq!(b.has("visit", "1"), None);
+    let before = a.uploads();
     a.edit(When::Soon, "visit", "2", json!({}));
-    until("history goes by itself", ms(3000), || b.has("visit", "2").is_some());
+    until("history goes by itself", ms(3000), || b.has("visit", "1").is_some() && b.has("visit", "2").is_some());
+    assert_eq!(a.uploads() - before, 1);
 
     // Nothing happens when there's nothing to do, except pings.
     std::thread::sleep(ms(300));
@@ -368,6 +379,69 @@ fn cookies_that_change_all_the_time_become_few_uploads() {
     assert!(theirs <= 3, "{theirs} calls by the device that only receives");
 }
 
+/// The same hour with pages that open and close all the time, and cookies that change at different times. All of it shares its uploads, and what's
+/// urgent takes none of it along.
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn open_tabs_and_cookies_share_their_uploads() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let [a, b] = [0, 1].map(|i| Mac::start(server, sessions[i].clone()));
+    [&a, &b].into_iter().for_each(Mac::settle);
+    a.set("session", "stays");
+    a.settle();
+    let tabs = |i: usize| a.edit(When::AtOnce, "tabs", "a", json!({"tabs": i}));
+    let sees = |i: usize| b.has("tabs", "a") == Some(json!({"tabs": i}));
+
+    // The first list goes at once. What follows waits, also when something urgent goes.
+    a.next_part();
+    tabs(1);
+    until("the first list arrives", ms(700), || sees(1));
+    tabs(2);
+    a.edit(When::AtOnce, "item", "x", json!("urgent"));
+    until("something urgent goes", ms(700), || b.has("item", "x").is_some());
+    assert!(sees(1));
+    until("the last list arrives", ms(1700), || sees(2));
+
+    // A list that's gone, because its space is or the person no longer wants to share it, doesn't wait.
+    tabs(3);
+    let (key, now) = (Key::new("tabs", "", "a"), server.now());
+    a.live().with(When::AtOnce, move |e| e.delete(key, now).unwrap());
+    until("the list is gone", ms(700), || b.has("tabs", "a").is_none());
+
+    a.settle();
+    let (start, before) = (Instant::now(), a.uploads());
+    for i in 0..300 {
+        tabs(i);
+        a.set(["one", "two", "three", "four"][i % 4], i);
+        std::thread::sleep(ms(20));
+    }
+    let uploads = a.uploads() - before;
+    // Each of the five may go at once the first time.
+    let most = 5 + 1 + start.elapsed().as_millis() as usize / 1500;
+    println!("{uploads} uploads, at most {most}");
+    assert!(uploads <= most, "{uploads} uploads, at most {most}");
+    until("the last values arrive", ms(2500), || sees(299) && b.sees("one", 296) && b.sees("two", 297) && b.sees("three", 298) && b.sees("four", 299));
+}
+
+/// Nothing may arrive in a space after the space is gone. So what was waiting goes with it.
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn a_deleted_space_takes_along_what_waits() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let [a, b] = [0, 1].map(|i| Mac::start(server, sessions[i].clone()));
+    [&a, &b].into_iter().for_each(Mac::settle);
+    a.edit(When::AtOnce, "space", "s", json!({"title": "One"}));
+    until("the space arrives", ms(1000), || b.has("space", "s").is_some());
+    a.next_part();
+    a.edit(When::Soon, "visit", "1", json!({}));
+    let (key, now) = (Key::new("space", "", "s"), server.now());
+    a.live().with(When::AtOnce, move |e| e.delete(key, now).unwrap());
+    until("the space is gone", ms(700), || b.has("space", "s").is_none());
+    assert!(b.has("visit", "1").is_some());
+}
+
 #[test]
 #[ignore = "needs Node and sync/server"]
 fn a_cookie_that_was_just_sent_waits_but_nothing_else_does() {
@@ -378,6 +452,7 @@ fn a_cookie_that_was_just_sent_waits_but_nothing_else_does() {
     let soon = |what: &str, done: &dyn Fn() -> bool| assert!(until(what, ms(700), done) < ms(700));
 
     // The first change goes at once, and the next one when the time is over, with the last value.
+    a.next_part();
     a.set("session", 1);
     soon("a new cookie arrives", &|| b.sees("session", 1));
     a.set("other", 1);
@@ -399,14 +474,27 @@ fn a_cookie_that_was_just_sent_waits_but_nothing_else_does() {
     assert_eq!((a.uploads(), a.computer.calls.load(Relaxed)), before);
     assert!(b.sees("other", 4));
 
-    // Something urgent takes it along, and that counts as sending it.
+    // Something urgent leaves it behind.
     a.edit(When::AtOnce, "item", "tab", json!("Urgent"));
-    soon("it goes along", &|| b.sees("other", 5));
+    soon("something urgent goes", &|| b.has("item", "tab").is_some());
+    assert!(b.sees("other", 4));
+    until("it goes when the time is over", ms(1700), || b.sees("other", 5));
+
+    // Another cookie of the same site takes it along, and that counts as sending it. A sign-in can be in several of them.
     a.set("other", 6);
-    std::thread::sleep(ms(1000));
+    std::thread::sleep(ms(300));
     assert!(b.sees("other", 5));
+    a.set("new", 1);
+    soon("both arrive", &|| b.sees("new", 1));
+    assert!(b.sees("other", 6));
+    a.set("other", 7);
+    std::thread::sleep(ms(600));
+    assert!(b.sees("other", 6));
+    until("the last value arrives", ms(1700), || b.sees("other", 7));
+    a.set("other", 6);
 
     // Removing a cookie doesn't wait, however short ago it was sent. If the site keeps setting and removing it, that does.
+    a.next_part();
     a.set("short", 1);
     soon("a new cookie arrives", &|| b.sees("short", 1));
     a.cookie(Cause::Expired, "short", "1");
@@ -448,6 +536,7 @@ fn a_cookie_that_was_just_sent_waits_but_nothing_else_does() {
     a.set("other", "waits");
     a.cookie(Cause::ExpiredOverwrite, "session", "1");
     a.cookie(Cause::ExpiredOverwrite, "other", "waits");
+    a.cookie(Cause::ExpiredOverwrite, "new", "1");
     let ended = |m: &Mac| m.ask(|e| e.list("sign-in-ended", "p").unwrap().len());
     soon("signing out arrives", &|| ended(&b) == 1);
     let now = server.now();
