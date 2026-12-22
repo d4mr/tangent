@@ -216,12 +216,18 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, PointerFeedback) {
       view_, NSProcessInfo.processInfo.environment[@"TANGENT_THEME_STUDY"],
       @"Theme");
   Press(@"Add Colour");
+  // Approach from the panel padding so a previous hand cannot pass the
+  // next check. Light and the add control overhang the page host.
+  NSPoint padding = Centre(@"Colour");
+  padding.x -= 140;
   for (NSString* label in @[
          @"Light", @"Colour", @"Colour 1", @"Colour 2", @"Depth", @"Texture",
          @"Glass", @"Remove Colour", @"Add Colour", @"Deep Sea", @"Pine",
          @"Merlot", @"Slate", @"Mauve", @"Sage", @"Clay", @"Linen", @"Shell",
          @"Graphite", @"Fog", @"Midnight"
        ]) {
+    camera.Move(padding, 80);
+    EXPECT_TRUE([NSCursor.currentCursor isEqual:NSCursor.arrowCursor]);
     camera.Move(Centre(label));
     EXPECT_TRUE([NSCursor.currentCursor isEqual:NSCursor.pointingHandCursor])
         << base::SysNSStringToUTF8(label);

@@ -377,6 +377,15 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
   return NSPointInRect(in_panel_super, panel.frame);
 }
 
+// Over the page, AppKit routes clicks and cursor updates around the Views
+// tree. Both need the same bounds, including the part of a floating picker
+// that extends past the sidebar.
+- (BOOL)tangentHitsChromePanel:(NSPoint)local {
+  return [self tangentHitsInputClaim:local] ||
+         [self tangentHitsOverlayGlass:[self convertPoint:local
+                                                  toView:self.superview]];
+}
+
 // While GPUI floats a palette or menu over the window (interceptEvents) the
 // dividers are under it and show no resize cursor; their cursor rects follow
 // the flag.
@@ -458,10 +467,7 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
   if ([self tangentHitsPeekClaim:local]) {
     return [super hitTest:point];
   }
-  if ([self tangentHitsInputClaim:local]) {
-    return [super hitTest:point];
-  }
-  if ([self tangentHitsOverlayGlass:point]) {
+  if ([self tangentHitsChromePanel:local]) {
     return [super hitTest:point];
   }
   return nil;
@@ -579,10 +585,10 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
   if (!_dividerDragCursor) {
     NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
     if (self.window && self.tangentHandle && !self.trackingContextMenu &&
-        [self tangentHitsInputClaim:local]) {
+        [self tangentHitsChromePanel:local]) {
       // Native page hosts bypass RootView's cursor query. Consult the
       // same laid-out Secant hit as TangentBrowserView::GetCursor. Only
-      // publish inside the claimed card, never over the page beneath it.
+      // publish inside the claimed card or floating panel.
       auto* widget = views::Widget::GetWidgetForNativeWindow(
           gfx::NativeWindow(self.window));
       if (widget) {
