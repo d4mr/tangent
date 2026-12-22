@@ -51,7 +51,9 @@
 #include "content/public/browser/web_contents.h"
 #include "net/base/network_change_notifier.h"
 #include "tangent/browser/profile_directory.h"
+#include "tangent/browser/archive/tab_archive.h"
 #include "tangent/browser/sync/account_requests_mac.h"
+#include "tangent/browser/sync/archive_reporter.h"
 #include "tangent/browser/sync/data_removal_mac.h"
 #include "tangent/browser/sync/history_recorder.h"
 #include "tangent/browser/sync/payment_recorder.h"
@@ -283,6 +285,8 @@ struct ProfileStores : content_settings::Observer {
   }
 
   std::unique_ptr<tangent::CookieRecorder> cookies;
+  std::unique_ptr<tangent::ArchiveReporter> archived;
+  bool archive_error = false;
   base::ScopedObservation<HostContentSettingsMap, content_settings::Observer>
       settings{this};
   std::vector<std::string> paused;
@@ -317,6 +321,23 @@ struct ProfileStores : content_settings::Observer {
         }),
         base::BindRepeating(&ProfileStores::CookiesSettled,
                             base::Unretained(this), report));
+  }
+
+  void ObserveArchive(Profile* profile,
+                      const tangent::SyncPort& port,
+                      tangent::StoreSync::Report report) {
+    auto* archive = tangent::TabArchive::GetForProfile(profile);
+    if (!archive)
+      return;
+    archived = std::make_unique<tangent::ArchiveReporter>(
+        port, profile->GetPath().BaseName().value(), *archive,
+        base::BindRepeating([](const std::string& space) {
+          return TangentWorkspaceService::GetInstance()->FindSpace(space).has_value();
+        }),
+        base::BindRepeating([](bool* error, tangent::StoreSync::Report report) {
+          *error = true;
+          report.Run();
+        }, base::Unretained(&archive_error), std::move(report)));
   }
 
   void CookiesSettled(tangent::StoreSync::Report report, base::DictValue reply) {
@@ -502,6 +523,8 @@ class SyncProfiles : public ProfileManagerObserver {
     for (const auto& [path, owner] : stores_) {
       if (owner.cookie_error)
         return @"Cookies stopped syncing in one profile.";
+      if (owner.archive_error)
+        return @"Archived tabs couldn’t sync in one profile.";
       for (const auto& [type, model] : owner.models) {
         if (model.result() == Result::kFailed)
           return [NSString stringWithFormat:@"%@ stopped syncing in one profile. Your local data is safe.",
@@ -579,6 +602,7 @@ class SyncProfiles : public ProfileManagerObserver {
     for (auto& [path, owner] : stores_) {
       owner.settings.Reset();
       owner.cookies.reset();
+      owner.archived.reset();
     }
     if (port_)
       tangent::tangent_sync_stop(port_.get(), quitting);
@@ -643,6 +667,7 @@ class SyncProfiles : public ProfileManagerObserver {
     auto& stores = stores_[profile->GetPath()];
     if (excluded_)
       stores.ObserveCookies(profile, *port_, excluded_, report_);
+    stores.ObserveArchive(profile, *port_, report_);
     stores.policy.Init(profile->GetPrefs());
     stores.policy.Add(autofill::prefs::kAutofillProfileEnabled,
                       base::BindRepeating(&SyncProfiles::Autofill,

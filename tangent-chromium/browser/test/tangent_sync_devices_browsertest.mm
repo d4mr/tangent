@@ -79,6 +79,8 @@
 #include "net/test/embedded_test_server/http_response.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "components/split_tabs/split_tab_visual_data.h"
+#include "tangent/browser/archive/tab_archive.h"
+#include "tangent/browser/archive/tab_archiver.h"
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/data_removal_mac.h"
 #include "tangent/browser/sync/payment_recorder.h"
@@ -1079,6 +1081,40 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
 
   static autofill::PersonalDataManager& Data(Profile* profile) {
     return *autofill::PersonalDataManagerFactory::GetForBrowserContext(profile);
+  }
+
+  // ---- Archived tabs. The query names the page. ----
+
+  TabArchive& Archive() { return *TabArchive::GetForProfile(home_); }
+  const ArchivedTab* Archived(const std::string& name) {
+    for (const ArchivedTab& tab : Archive().entries()) {
+      if (std::ranges::any_of(tab.pages, [&](const ArchivedPage& page) {
+            return page.url.query() == name;
+          }))
+        return &tab;
+    }
+    return nullptr;
+  }
+  std::string AddPage(Browser* host, const std::string& name) {
+    const auto id = AddTab(
+        host, false,
+        embedded_https_test_server().GetURL("a.test", "/guide?" + name));
+    auto* page = TangentTabId::FindInModel(host->tab_strip_model(), Id(id));
+    EXPECT_TRUE(page && content::WaitForLoadStop(page));
+    return id;
+  }
+  // Archive Tab in the menu.
+  void ArchiveTabs(const std::vector<std::string>& ids) {
+    std::vector<workspace::TabTarget> targets;
+    for (const auto& id : ids)
+      targets.push_back(TabTarget(id));
+    EXPECT_TRUE(TabArchiver::GetInstance()->ArchiveTabs(targets).empty());
+    EXPECT_TRUE(Until([&] {
+      return TabArchiver::GetInstance()->IsIdleForTesting() &&
+             std::ranges::none_of(targets, [&](const auto& target) {
+               return bool(service_->Resolve(target));
+             });
+    }));
   }
 
   std::optional<workspace::SpaceRecord> Space(const std::string& id) {
@@ -3183,6 +3219,130 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
     }
   }
   Meet("read split");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Archived) {
+  ASSERT_TRUE(Until(
+      [&] { return Archive().state() == TabArchive::State::kReady; }));
+  // From before syncing was turned on, in a space the other one has to get
+  // first.
+  if (a()) {
+    ArchiveTabs({AddPage(AddBoundSpace(kOffice), "early")});
+    ASSERT_TRUE(Archived("early"));
+  }
+  ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+  ASSERT_TRUE(Until([&] { return Archived("early"); }));
+  EXPECT_EQ(Archived("early")->space_id, kOffice);
+  Browser* school = a() ? AddBoundSpace(kSchool) : nullptr;
+  ASSERT_TRUE(Until([&] { return Space(kSchool).has_value(); }));
+  Meet("ready to archive");
+  if (a()) {
+    const auto named = AddPage(school, "named");
+    ASSERT_TRUE(TangentTabId::SetCustomTitle(
+        TangentTabId::FindInModel(school->tab_strip_model(), Id(named)),
+        "Read later"));
+    const auto left = AddPage(school, "left");
+    const auto right = AddPage(school, "right");
+    auto* strip = school->tab_strip_model();
+    const int first = strip->GetIndexOfWebContents(
+        TangentTabId::FindInModel(strip, Id(left)));
+    strip->ActivateTabAt(first + 1);
+    strip->AddToNewSplit({first},
+                         split_tabs::SplitTabVisualData(
+                             split_tabs::SplitTabLayout::kStacked, 0.375),
+                         split_tabs::SplitTabCreatedSource::kToolbarButton);
+    ASSERT_TRUE(strip->GetSplitForTab(first));
+    AddTab(school, true);
+    ArchiveTabs({named, left, right});
+    ArchiveTabs({AddPage(school, "crossing")});
+    ArchiveTabs({AddPage(school, "kept")});
+  }
+  ASSERT_TRUE(Until([&] {
+    return Archived("named") && Archived("left") && Archived("crossing") &&
+           Archived("kept");
+  }));
+  EXPECT_EQ(Archive().entries().size(), 5u);
+  EXPECT_EQ(Archived("named")->space_id, kSchool);
+  EXPECT_EQ(Archived("named")->pages[0].title, "Read later");
+  EXPECT_TRUE(Archived("named")->pages[0].renamed);
+  EXPECT_EQ(Archived("kept")->pages[0].title, "Trail guide");
+  const ArchivedTab split = *Archived("left");
+  ASSERT_EQ(split.pages.size(), 2u);
+  EXPECT_EQ(split.pages[1].url.query(), "right");
+  EXPECT_TRUE(split.stacked);
+  EXPECT_EQ(split.ratio, 0.375);
+  const auto when = base::NumberToString(
+      Archived("named")->archived.InMillisecondsSinceUnixEpoch());
+  Meet("all archived", when);
+  EXPECT_EQ(*Theirs("all archived"), when);
+
+  // Bring it back on the other Mac.
+  if (!a()) {
+    base::test::TestFuture<bool> opened;
+    TabArchiver::GetInstance()->Restore(home_, Archived("named")->id(),
+                                        view_->viewport_id(),
+                                        opened.GetCallback());
+    ASSERT_TRUE(opened.Get());
+    auto* strip = service_->SpaceHostBrowser(kSchool)->tab_strip_model();
+    EXPECT_EQ(TangentTabId::CustomTitle(strip->GetActiveWebContents()),
+              u"Read later");
+  }
+  EXPECT_TRUE(Until([&] { return !Archived("named"); }));
+  Meet("brought back");
+  EXPECT_EQ(Archive().entries().size(), 4u);
+
+  // Offline, one deletes from its history what the other one still has, and
+  // each archives something.
+  ASSERT_EQ(a() ? Ask("offline") : "done", "done");
+  Meet("offline");
+  if (a()) {
+    History(home_)->DeleteURLs({Archived("crossing")->pages[0].url});
+    EXPECT_TRUE(Until([&] { return !Archived("crossing"); }));
+    ArchiveTabs({AddPage(school, "from-a")});
+  } else {
+    ArchiveTabs({AddPage(service_->SpaceHostBrowser(kSchool), "from-b")});
+  }
+  Meet("changed offline");
+  EXPECT_EQ(!!Archived("crossing"), !a());
+  ASSERT_EQ(a() ? Ask("online") : "done", "done");
+  EXPECT_TRUE(Until([&] {
+    return Archived("from-a") && Archived("from-b") && !Archived("crossing");
+  }));
+  EXPECT_EQ(Archive().entries().size(), 5u);
+  Meet("agree again");
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_ArchivedReturn) {
+  ASSERT_TRUE(Until([&] { return Archive().entries().size() == 5; }));
+  // Before it's connected again.
+  if (a()) {
+    Archive().ForgetTab(Archived("kept")->id());
+    EXPECT_TRUE(Until([&] { return !Archived("kept"); }));
+  } else {
+    SelectSpace(kSchool);
+    ArchiveTabs({AddPage(service_->SpaceHostBrowser(kSchool), "later")});
+  }
+  ASSERT_NO_FATAL_FAILURE(JoinDevices(false));
+  EXPECT_TRUE(Until([&] { return Archived("later") && !Archived("kept"); }));
+  Meet("both returned");
+  EXPECT_EQ(Archive().entries().size(), 5u);
+  EXPECT_FALSE(Archived("crossing") || Archived("named"));
+
+  // Clearing history on one takes everything on both.
+  if (!a()) {
+    auto* remover = home_->GetBrowsingDataRemover();
+    content::BrowsingDataRemoverCompletionObserver done(remover);
+    remover->RemoveAndReply(
+        base::Time(), base::Time::Max(),
+        chrome_browsing_data_remover::DATA_TYPE_HISTORY,
+        content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB, &done);
+    done.BlockUntilCompletion();
+  }
+  EXPECT_TRUE(Until([&] { return Archive().entries().empty(); }));
+  Meet("cleared");
+  Pause(base::Seconds(5));
+  EXPECT_TRUE(Archive().entries().empty());
+  Meet("nothing came back");
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_BookmarkMove) {

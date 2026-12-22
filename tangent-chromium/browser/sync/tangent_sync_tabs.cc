@@ -1,12 +1,14 @@
 // Copyright 2026 The Tangent Authors
 #include "tangent/browser/sync/tab_reporter.h"
 
+#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/memory/raw_ref.h"
 #include "base/path_service.h"
 #include "base/task/current_thread.h"
 #include "base/task/task_observer.h"
 #include "base/test/bind.h"
+#include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
@@ -24,6 +26,8 @@
 #include "content/public/test/test_content_client_initializer.h"
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
+#include "tangent/browser/archive/tab_archive.h"
+#include "tangent/browser/sync/archive_reporter.h"
 #include "tangent/browser/sync/sync_profile_test_process.h"
 #include "tangent/browser/sync/sync_test_support.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
@@ -127,6 +131,98 @@ TEST_F(TangentSyncTabs, OnlyAJoinedSpaceReachesTheAccount) {
     EXPECT_EQ(sync_test::sync_test_count(account.get(), "tabs"),
               joined ? 1u : 0u);
   }
+}
+
+TEST_F(TangentSyncTabs, TheArchiveAndTheAccountAgree) {
+  base::ScopedTempDir dir;
+  ASSERT_TRUE(dir.CreateUniqueTempDir());
+  sync_test::AccountPtr account(
+      sync_test::sync_test_new(
+          dir.GetPath().AppendASCII("engine").value().c_str()),
+      sync_test::sync_test_drop);
+  constexpr char space[] = "20000000-0000-4000-8000-000000000001";
+  constexpr char mine[] = "50000000-0000-4000-8000-000000000001";
+  constexpr char popup[] = "50000000-0000-4000-8000-000000000002";
+  constexpr char theirs[] = "50000000-0000-4000-8000-000000000003";
+  sync_test_space(account.get(), space, false);
+
+  std::unique_ptr<TabArchive> archive;
+  std::unique_ptr<ArchiveReporter> reporter;
+  bool failed = false;
+  auto open = [&] {
+    reporter.reset();
+    archive = std::make_unique<TabArchive>(nullptr, dir.GetPath(), nullptr);
+    reporter = std::make_unique<ArchiveReporter>(
+        *sync_test::sync_test_port(account.get()), sync_test::kProfile,
+        *archive,
+        base::BindLambdaForTesting(
+            [&](const std::string& id) { return id == space; }),
+        base::BindLambdaForTesting([&] { failed = true; }));
+  };
+  auto has = [&](const char* id) {
+    return !!archive->Find(base::Uuid::ParseLowercase(id));
+  };
+  auto until = [&](base::FunctionRef<bool()> is) {
+    return base::test::RunUntil(is);
+  };
+  open();
+  TabArchive::Entries entries;
+  for (const char* id : {mine, popup}) {
+    ArchivedTab tab;
+    tab.space_id = space;
+    tab.archived = base::Time::Now();
+    tab.pages.push_back({.tab_id = base::Uuid::ParseLowercase(id),
+                         .url = GURL("https://one.test/"),
+                         .title = "One",
+                         .visited = tab.archived});
+    tab.pages[0].popup = id == popup;
+    entries.push_back(tab);
+  }
+  archive->Add(entries, base::DoNothing());
+  ASSERT_TRUE(until([&] {
+    return sync_test::sync_test_count(account.get(), "archived") == 1u;
+  }));
+  EXPECT_TRUE(sync_test::sync_test_record(account.get(), false, "archived",
+                                          mine, R"({"title":"One"})"));
+
+  // From another Mac: a tab of a space that is gone, and one without a name
+  // this archive could read again.
+  sync_test::sync_test_change(
+      account.get(), "archived", theirs,
+      R"({"url":"https://two.test/","label":"Two","at":1765843200000})");
+  sync_test::sync_test_change(account.get(), "archived", "unknown",
+                              R"({"url":"https://three.test/","at":1})");
+  ASSERT_TRUE(until([&] { return has(theirs); }));
+  EXPECT_EQ(archive->entries().size(), 3u);
+  EXPECT_TRUE(archive->Find(base::Uuid::ParseLowercase(theirs))
+                  ->pages[0].renamed);
+
+  // A damaged file removes nothing elsewhere, and what was in it comes back.
+  base::test::TestFuture<void> written;
+  archive->FlushForTesting(written.GetCallback());
+  ASSERT_TRUE(written.Wait());
+  reporter.reset();
+  archive.reset();
+  ASSERT_TRUE(base::WriteFile(dir.GetPath().Append("Tangent Tab Archive"),
+                              "damaged"));
+  open();
+  ASSERT_TRUE(until([&] { return has(mine) && has(theirs); }));
+  EXPECT_EQ(sync_test::sync_test_count(account.get(), "archived"), 3u);
+  EXPECT_FALSE(has(popup));
+
+  // Brought back on the other Mac, and here.
+  sync_test::sync_test_change(account.get(), "archived", mine, nullptr);
+  ASSERT_TRUE(until([&] { return !has(mine); }));
+  archive->ForgetTab(base::Uuid::ParseLowercase(theirs));
+  ASSERT_TRUE(until([&] {
+    return sync_test::sync_test_count(account.get(), "archived") == 1u;
+  }));
+  EXPECT_TRUE(archive->entries().empty());
+  EXPECT_FALSE(failed);
+
+  // The profile closes first.
+  archive->Shutdown();
+  reporter.reset();
 }
 
 // RunUntilIdle also waits for unrelated work. Count only main-thread tasks

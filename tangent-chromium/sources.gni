@@ -163,6 +163,8 @@ tangent_ui_sources = [
   "//tangent/browser/sync/cookie_recorder.cc",
   "//tangent/browser/sync/cookie_recorder.h",
   "//tangent/browser/sync/observed_channel.h",
+  "//tangent/browser/sync/archive_reporter.cc",
+  "//tangent/browser/sync/archive_reporter.h",
   "//tangent/browser/sync/tab_reporter.cc",
   "//tangent/browser/sync/tab_reporter.h",
   "//tangent/browser/sync/store_sync.cc",
