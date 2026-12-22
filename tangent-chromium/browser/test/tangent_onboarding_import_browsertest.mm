@@ -408,7 +408,8 @@ class TangentImportFlowTest : public TangentWorkspacePresentationTest {
 
   // --- What arrived ---------------------------------------------------------
 
-  // A profile the import made, by the order of its creation.
+  // The profiles the import made, in the order of their creation. Their
+  // folders have random names.
   std::vector<Profile*> NewProfiles() {
     std::vector<Profile*> out;
     for (auto* profile :
@@ -417,9 +418,7 @@ class TangentImportFlowTest : public TangentWorkspacePresentationTest {
           !profile->IsGuestSession())
         out.push_back(profile);
     }
-    std::ranges::sort(out, {}, [](Profile* profile) {
-      return profile->GetBaseName();
-    });
+    std::ranges::sort(out, {}, &Profile::GetCreationTime);
     return out;
   }
   std::string Saved(Profile* profile) {
