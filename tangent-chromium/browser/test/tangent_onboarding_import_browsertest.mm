@@ -1203,11 +1203,6 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, OneWindowAtATime) {
     keychain_->Answer(end == End::kFailed ? errSecUserCanceled : noErr);
     keychain_->Hold();
     replies_.clear();
-    auto made = [&](int line) {
-      LOG(INFO) << line << " made " << NewProfiles().size() << " asked "
-                << keychain_->asked().size();
-    };
-    made(1);
     Tell(commit.Clone());
     EXPECT_TRUE(*to(other, "elsewhere").FindBool("active"));
     ASSERT_TRUE(base::test::RunUntil(
@@ -1215,7 +1210,6 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, OneWindowAtATime) {
     // Refused, and says why.
     TellWindow(other, commit.Clone());
     EXPECT_TRUE(*to(other, "elsewhere").FindBool("active"));
-    made(2);
     // As is a window that only opens now.
     other->OnGpuiEvent(kClose);
     other->OnGpuiEvent(kOpen);
@@ -1226,10 +1220,8 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, OneWindowAtATime) {
                DictValue().Set("action", "preview").Set("source", source));
     to(other, "preview");
     EXPECT_EQ(keychain_->asked().size(), asked + 1);
-    made(3);
     if (end == End::kClosed) {
       view_->OnGpuiEvent(kClose);
-      made(4);
     } else {
       keychain_->Release();
       to(view_, "finished");
@@ -1239,7 +1231,9 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, OneWindowAtATime) {
     ASSERT_TRUE(over.FindList("earlier"));
     const std::string profile =
         (*over.FindList("earlier"))[source].GetString();
-    keychain_->Release();
+    // Once per Hold: a second signal would outlast the next one.
+    if (end == End::kClosed)
+      keychain_->Release();
     if (end != End::kFinished) {
       view_->OnGpuiEvent(kClose);
       base::ThreadPoolInstance::Get()->FlushForTesting();
@@ -1249,7 +1243,6 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, OneWindowAtATime) {
       TellWindow(view_,
                  DictValue().Set("action", "preview").Set("source", source));
       to(view_, "preview");
-      made(5);
     }
     if (end != End::kFinished) {
       EXPECT_EQ(profile, "");
@@ -1721,6 +1714,19 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
                                                                   : "wide"]
                    : nil);
   }
+  static id Focused(id node, int depth = 0) {
+    if (depth > 64 ||
+        ![node respondsToSelector:@selector(accessibilityChildren)])
+      return nil;
+    for (id child in [node accessibilityChildren]) {
+      if (id found = Focused(child, depth + 1))
+        return found;
+    }
+    return [node respondsToSelector:@selector(isAccessibilityFocused)] &&
+                   [node isAccessibilityFocused]
+               ? node
+               : nil;
+  }
   // Brings the row into view, the way a person does.
   void ScrollToRow(TangentBrowserView* view, NSWindow* window) {
     auto* host = gpui_bridge_internal::HostViewFor(view->gpui_handle());
@@ -1782,7 +1788,15 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
     Frames(400);
     if (GetParam().keyboard) {
       // The tab list and the sections come first, so it can take two rounds.
-      ASSERT_TRUE(InWindow().TabTo(kRow, nil) || InWindow().TabTo(kRow, nil));
+      if (!InWindow().TabTo(kRow, nil) && !InWindow().TabTo(kRow, nil)) {
+        for (int i = 0; i < 60; ++i) {
+          InWindow().Key(ui::VKEY_TAB);
+          id at = Focused(Window());
+          LOG(INFO) << "Tab goes to "
+                    << base::SysNSStringToUTF8([at accessibilityLabel] ?: @"-");
+        }
+        FAIL() << "Tab doesn't reach it";
+      }
       InWindow().Key(ui::VKEY_RETURN);
     } else {
       // It can still be where it pressed the row the last time.
