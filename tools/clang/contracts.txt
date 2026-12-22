@@ -84,6 +84,7 @@ tabs::TabDialogManager::GetDialogWidgetVisibility -> tangent::PresentationWindow
 BrowserHandler::GetWindowForTarget -> tangent::VisibleWindowForContents
 BrowserViewExclusiveAccessContext::GetWebContentsForExclusiveAccess -> tangent::FullscreenPageForWindow
 BrowserWebContentsDelegate::AddNewContents -> tangent::FullscreenAccessForPage
+BrowserWebContentsDelegate::AddNewContents -> tangent::IsPagePopup
 BrowserWebContentsDelegate::CanEnterFullscreenModeForTab -> tangent::FullscreenAccessForPage
 BrowserWebContentsDelegate::EnterFullscreenModeForTab -> tangent::FullscreenAccessForPage
 BrowserWebContentsDelegate::ExitFullscreenModeForTab -> tangent::FullscreenAccessForPage
@@ -217,7 +218,9 @@ extensions::WebRequestInfoInitParams::WebRequestInfoInitParams -> g_event_id_res
 extensions::api::DeveloperPrivateOpenDevToolsFunction::Run -> TabListInterface::ActivateTab
 extensions::browser_window_util::BrowserMatchesHelper -> tangent::IsNeverATabTarget
 extensions::browser_window_util::GetLastActiveNormalBrowserWithProfile -> tangent::WindowShowingProfile
+internal::NavigateImpl -> tangent::IsPagePopup
 internal::NavigateImpl -> tangent::IsWindowlessTabOpen
+internal::NavigateImpl -> tangent::OpenPagePopup
 internal::NavigateImpl -> tangent::RouteWindowlessOpen
 tabs::GetModalDialogBounds -> tangent::PresentationWindowForTab
 tabs::TabDialogManager::GetHostWidget -> tangent::PresentationWindowForTab
