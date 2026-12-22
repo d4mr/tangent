@@ -844,7 +844,7 @@ IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, AsksOnItsOwnPane) {
   EXPECT_EQ(answered.WaitAndGetTitle(), u"no");
   ASSERT_TRUE(base::test::RunUntil([&] { return !window_.attachedSheet; }));
 
-  content::ExecuteScriptAsync(popup, "navigator.clipboard.readText()");
+  content::ExecuteScriptAsync(popup, "navigator.requestMIDIAccess({sysex:true})");
   ASSERT_TRUE(base::test::RunUntil([&] {
     return TangentTabSurfaces::SurfacesOf(popup).size() == 1;
   }));
