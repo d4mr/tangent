@@ -13,12 +13,14 @@
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_path_override.h"
 #include "base/threading/thread_restrictions.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/chrome_browser_main.h"
@@ -37,6 +39,12 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
+#include "ui/base/clipboard/test/clipboard_test_util.h"
+#include "ui/base/clipboard/test/test_clipboard.h"
+#include "ui/base/ime/input_method.h"
+#include "ui/base/ime/text_input_client.h"
+#include "ui/views/widget/widget.h"
 #include "crypto/apple/fake_keychain_v2.h"
 #include "net/base/apple/url_conversions.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
@@ -297,6 +305,7 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
     const bool failure = scenario == "wrong" || scenario == "offline";
     const bool success = !leave && !decline;
     const bool settings = command->HasSwitch("tangent-sync-settings");
+    const bool inbox = command->HasSwitch("tangent-sync-inbox");
     id account_owner = nil;
     if (decline) {
       // Exercise both shortcuts with a live service. Neither exit should
@@ -340,7 +349,18 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
       if (settings) {
         ASSERT_NO_FATAL_FAILURE(welcome.Click({@"Not now", nil}));
         ASSERT_NO_FATAL_FAILURE(finish());
-        openSettings();
+        if (inbox) {
+          ASSERT_TRUE(view->HandleBrowserCommand(IDC_OPTIONS));
+          Frames(750);
+          ChromeControl settings_ui(view, prefix);
+          ASSERT_TRUE(settings_ui.Save(@"settings"));
+          ASSERT_NO_FATAL_FAILURE(settings_ui.Click({
+              .label = @"Tangent Account", .shot = nil,
+              .cursor = NSCursor.pointingHandCursor}));
+          Frames(500);
+        } else {
+          openSettings();
+        }
       } else {
         ASSERT_NO_FATAL_FAILURE(welcome.Click({@"Sign in", @"offer-button"}));
         ASSERT_FALSE(owner.attachedSheet);
@@ -457,7 +477,104 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           ASSERT_NO_FATAL_FAILURE(refused(@"Continue", unavailable, @"code-error"));
           ASSERT_NO_FATAL_FAILURE(online());
         }
-        ASSERT_NO_FATAL_FAILURE(fill(@"first", base::SysUTF8ToNSString(digits)));
+        if (inbox) {
+          ASSERT_TRUE(form.Save(@"code"));
+          ASSERT_TRUE(sheet.isVisible && parent.attachedSheet == sheet);
+          EXPECT_EQ(bool(owner.visible), settings);
+          EXPECT_FALSE([account_owner valueForKey:@"record"][@"session"]);
+          ASSERT_NO_FATAL_FAILURE(fill(@"first", @"12"));
+          auto* sibling = CreateBrowser(browser()->GetProfile());
+          TangentBrowserView::ForBrowser(sibling)
+              ->InitializeWorkspaceViewportForTesting();
+          NSWindow* second =
+              sibling->GetWindow()->GetNativeWindow().GetNativeNSWindow();
+          [second makeKeyAndOrderFront:nil];
+          Frames(300);
+          EXPECT_TRUE(second.visible && !second.attachedSheet);
+          EXPECT_EQ(parent.attachedSheet, sheet);
+          [sheet makeKeyAndOrderFront:nil];
+          Frames(300);
+          NSTextField* code = [sheet valueForKey:@"first"];
+          EXPECT_TRUE([code.stringValue isEqual:@"12"]);
+          ASSERT_TRUE(Find(sheet, @"Browse for code"));
+          if (light) {
+            ASSERT_TRUE(form.TabTo(@"Browse for code", nil));
+            form.Key(ui::VKEY_SPACE);
+          } else {
+            ASSERT_NO_FATAL_FAILURE(form.Click({
+                .label = @"Browse for code", .shot = @"browse",
+                .cursor = NSCursor.pointingHandCursor}));
+          }
+          ASSERT_TRUE(base::test::RunUntil([&] {
+            return owner.visible && !owner.attachedSheet && !panel.visible &&
+                   !sheet.visible && Find(owner, @"Enter sign-in code");
+          }));
+          EXPECT_FALSE(Find(second, @"Enter sign-in code"));
+          EXPECT_FALSE(second.attachedSheet);
+          EXPECT_FALSE(account::CanOfferSignIn());
+          EXPECT_EQ(IsOnboardingCompleted(g_browser_process->local_state()), settings);
+          [owner makeKeyAndOrderFront:nil];
+          Frames(600);
+          ChromeControl chrome(view, prefix);
+          ASSERT_TRUE(view->HandleBrowserCommand(IDC_NEW_TAB));
+          Frames(500);
+          auto* input = view->GetWidget()->GetInputMethod();
+          ASSERT_TRUE(base::test::RunUntil([&] {
+            auto* client = input->GetTextInputClient();
+            return client && client->GetTextInputType() != ui::TEXT_INPUT_TYPE_NONE;
+          }));
+          GURL url(command->GetSwitchValueASCII("tangent-sync-inbox"));
+          ASSERT_EQ(url.host(), "127.0.0.1");
+          input->GetTextInputClient()->InsertText(
+              base::UTF8ToUTF16(url.spec()),
+              ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
+          Frames(500);
+          chrome.Key(ui::VKEY_RETURN);
+          auto* service = TangentWorkspaceService::GetInstance();
+          ASSERT_TRUE(base::test::RunUntil([&] {
+            auto* page = service->DisplayedContents(view->viewport_id());
+            return page && page->GetLastCommittedURL() == url && !page->IsLoading();
+          }));
+          auto* page = service->DisplayedContents(view->viewport_id());
+          ASSERT_TRUE(content::ExecJs(page, R"(
+            const range = document.createRange();
+            range.selectNodeContents(document.querySelector("code"));
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+          )"));
+          // Exercise the renderer's Copy, but never touch a person's clipboard.
+          auto original = ui::Clipboard::TakeForCurrentThread();
+          auto* board = ui::TestClipboard::CreateForCurrentThread();
+          page->Copy();
+          std::u16string copied;
+          bool read = base::test::RunUntil([&] {
+            copied = ui::clipboard_test_util::ReadText(
+                board, ui::ClipboardBuffer::kCopyPaste, nullptr);
+            return !copied.empty();
+          });
+          ui::Clipboard::DestroyClipboardForCurrentThread();
+          if (original)
+            ui::Clipboard::SetClipboardForCurrentThread(std::move(original));
+          ASSERT_TRUE(read);
+          ASSERT_EQ(copied, base::UTF8ToUTF16(digits.substr(0, 3) +
+                                              (light ? " " : "-") + digits.substr(3)));
+          Frames(500);
+          ASSERT_TRUE(chrome.Save(@"inbox"));
+          ASSERT_NO_FATAL_FAILURE(chrome.Click({
+              .label = @"Enter sign-in code", .shot = @"resume",
+              .cursor = NSCursor.pointingHandCursor}));
+          ASSERT_TRUE(base::test::RunUntil([&] {
+            return parent.attachedSheet == sheet && code.currentEditor;
+          }));
+          EXPECT_EQ([sheet valueForKey:@"first"], code);
+          EXPECT_TRUE([code.stringValue isEqual:@"12"]);
+          EXPECT_TRUE([[sheet valueForKey:@"email"] isEqual:email]);
+          EXPECT_TRUE(second.visible && !second.attachedSheet);
+          EXPECT_FALSE([account_owner valueForKey:@"record"][@"session"]);
+          ASSERT_NO_FATAL_FAILURE(fill(@"first", base::SysUTF16ToNSString(copied)));
+        } else {
+          ASSERT_NO_FATAL_FAILURE(fill(@"first", base::SysUTF8ToNSString(digits)));
+        }
         form.Key(ui::VKEY_RETURN);
         Frames(450);
         if (create) {

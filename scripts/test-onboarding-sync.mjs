@@ -4,6 +4,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as httpServer } from "node:http";
 import { createServer, connect } from "node:net";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +19,15 @@ process.chdir(fileURLToPath(new URL("../sync/server", import.meta.url)));
 const { startServer } = await import("../sync/server/test/server.ts");
 const server = await startServer();
 let active;
+const inbox = process.env.TANGENT_INBOX_ONLY;
+let message;
+const mailbox = httpServer((request, response) => {
+  response.setHeader("Cache-Control", "no-store");
+  response.setHeader("Content-Type", "text/html; charset=utf-8");
+  response.end(request.url === "/inbox" && message
+    ? `<title>Inbox</title><h1>Inbox</h1><p>Your Tangent code is <code>${message}</code></p>`
+    : "");
+});
 const sockets = new Set();
 // Count even a connection without a request. The gate can also withhold a
 // response or drop the connection, without changing the server or browser.
@@ -37,6 +47,10 @@ const gate = createServer(async socket => {
   socket.pipe(upstream).pipe(socket);
 });
 try {
+  if (inbox) {
+    mailbox.listen(0, "127.0.0.1");
+    await once(mailbox, "listening");
+  }
   gate.listen(53613, "127.0.0.1");
   await once(gate, "listening");
   for (const appearance of ["Dark", "Light"]) {
@@ -45,10 +59,12 @@ try {
     for (const source of ["", "Settings"]) {
       const email = "made.up.address.for.onboarding." + (source + appearance).toLowerCase() + "@example.test";
       let codes = 0;
-      for (const name of source ? retry : journeys) {
+      for (const name of inbox ? ["Create", "SignIn"] : source ? retry : journeys) {
         const dir = active = root + "/" + appearance + "-" + source + name;
         mkdirSync(dir);
+        message = undefined;
         const child = spawn(launch, [...args, "TangentOnboardingReadyTest.DISABLED_Sync" + name,
+          ...(inbox ? ["--tangent-sync-inbox=http://127.0.0.1:" + mailbox.address().port + "/inbox"] : []),
           ...(source ? ["--tangent-sync-settings"] : []),
           "--gtest_also_run_disabled_tests", "--tangent-sync-lab",
           "--tangent-sync-email=" + email, "--tangent-sync-test-dir=" + dir,
@@ -63,6 +79,7 @@ try {
             const all = mail.flatMap(m => m.text.match(/^[0-9]{6}$/gm) ?? []);
             if (all.length > codes) {
               codes = all.length;
+              message = all.at(-1).replace(/^(...)/, appearance === "Light" ? "$1 " : "$1-");
               writeFileSync(dir + "/digits", all.at(-1));
               rmSync(dir + "/mail");
             }
@@ -79,6 +96,7 @@ try {
     }
   }
 } finally {
+  mailbox.close();
   gate.close();
   for (const socket of sockets) socket.destroy();
   await server.stop();
