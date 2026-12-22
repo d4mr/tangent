@@ -194,29 +194,19 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ButtonIsAtRestAfterLibrary) {
                                       pressure:0]];
     Frames(settle_ms);
   };
-  auto picture = [&](NSString* shot) -> NSData* {
-    NSBitmapImageRep* rep = controls.Save(shot);
-    if (!rep)
-      return nil;
-    const double scale = rep.pixelsWide / NSWidth(window.frame);
-    CGImageRef part = CGImageCreateWithImageInRect(
-        rep.CGImage,
-        CGRectMake((NSMinX(button) - NSMinX(window.frame)) * scale,
-                   (NSMaxY(window.frame) - NSMaxY(button)) * scale,
-                   NSWidth(button) * scale, NSHeight(button) * scale));
-    NSData* data =
-        [[[NSBitmapImageRep alloc] initWithCGImage:part] TIFFRepresentation];
-    CGImageRelease(part);
-    return data;
+  auto picture = [&](NSString* shot) {
+    return control_test::Cut(controls.Save(shot), window, button);
   };
   leave(700);
-  NSData* rest = picture(@"rest");
+  NSBitmapImageRep* rest = picture(@"rest");
   controls.Move(over, 700);
-  NSData* hovered = picture(@"hovered");
+  NSBitmapImageRep* hovered = picture(@"hovered");
   ASSERT_TRUE(rest && hovered);
-  ASSERT_FALSE([rest isEqual:hovered]) << "the picture shows the hover";
+  ASSERT_GT(control_test::Difference(rest, hovered), 60)
+      << "the picture shows the hover";
   leave(900);
-  ASSERT_TRUE([rest isEqual:picture(@"left")]) << "without the Library";
+  ASSERT_LE(control_test::Difference(rest, picture(@"left")), 4)
+      << "without the Library";
   for (bool escape : {false, true}) {
     SCOPED_TRACE(escape ? "Escape" : "Back to tabs");
     press(over);
@@ -229,7 +219,9 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ButtonIsAtRestAfterLibrary) {
     }
     leave(900);
     ASSERT_FALSE(Find(window, @"Back to tabs"));
-    EXPECT_TRUE([rest isEqual:picture(escape ? @"escaped" : @"back")]);
+    EXPECT_LE(control_test::Difference(
+                  rest, picture(escape ? @"escaped" : @"back")),
+              4);
   }
 }
 

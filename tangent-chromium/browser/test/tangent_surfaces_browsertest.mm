@@ -249,36 +249,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     controls.Move(NSMakePoint(NSMidX(play), NSMidY(play)), 700);
     const NSRect rect = [control_test::Find(window, card) accessibilityFrame];
     EXPECT_GT(NSHeight(rect), 80) << "the card is open";
-    NSBitmapImageRep* rep = controls.Save(shot);
-    if (!rep)
-      return nil;
-    const double scale = rep.pixelsWide / NSWidth(window.frame);
-    CGImageRef part = CGImageCreateWithImageInRect(
-        rep.CGImage,
-        CGRectMake((NSMinX(rect) - NSMinX(window.frame)) * scale,
-                   (NSMaxY(window.frame) - NSMaxY(rect)) * scale,
-                   NSWidth(rect) * scale, NSHeight(rect) * scale));
-    NSBitmapImageRep* cut = [[NSBitmapImageRep alloc] initWithCGImage:part];
-    CGImageRelease(part);
-    return cut;
-  };
-  // The largest difference of one color channel, of 255. The same words can
-  // differ by a rounding step; other words differ by more than a hundred.
-  auto difference = [](NSBitmapImageRep* a, NSBitmapImageRep* b) {
-    if (a.pixelsWide != b.pixelsWide || a.pixelsHigh != b.pixelsHigh ||
-        a.bytesPerRow != b.bytesPerRow || a.bitsPerSample != 8 ||
-        b.bitsPerSample != 8) {
-      return 255;
-    }
-    const unsigned char *x = a.bitmapData, *y = b.bitmapData;
-    int most = 0;
-    for (NSInteger row = 0; row < a.pixelsHigh; ++row) {
-      for (NSInteger i = 0; i < a.pixelsWide * a.bitsPerPixel / 8; ++i) {
-        const NSInteger at = row * a.bytesPerRow + i;
-        most = std::max(most, std::abs(x[at] - y[at]));
-      }
-    }
-    return most;
+    return control_test::Cut(controls.Save(shot), window, rect);
   };
   ASSERT_NO_FATAL_FAILURE(
       name("He rang the old shop. \"They asked about all 100 cameras? And I "
@@ -293,8 +264,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
            label));
   NSBitmapImageRep* several = picture(@"several-lines", label);
   ASSERT_TRUE(one_line && other && several);
-  EXPECT_GT(difference(one_line, other), 60) << "the picture shows the title";
-  EXPECT_LE(difference(one_line, several), 4);
+  EXPECT_GT(control_test::Difference(one_line, other), 60) << "the picture shows the title";
+  EXPECT_LE(control_test::Difference(one_line, several), 4);
 
   // The title still leads to its tab.
   const std::string elsewhere = AddTab(host, true, url);

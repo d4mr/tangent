@@ -399,6 +399,41 @@ void ChromeControl::Drag(NSPoint from, NSPoint to, int steps,
   Frames();
 }
 
+NSBitmapImageRep* Cut(NSBitmapImageRep* picture,
+                      NSWindow* window,
+                      NSRect screen) {
+  if (!picture)
+    return nil;
+  const double scale = picture.pixelsWide / NSWidth(window.frame);
+  CGImageRef part = CGImageCreateWithImageInRect(
+      picture.CGImage,
+      CGRectMake((NSMinX(screen) - NSMinX(window.frame)) * scale,
+                 (NSMaxY(window.frame) - NSMaxY(screen)) * scale,
+                 NSWidth(screen) * scale, NSHeight(screen) * scale));
+  if (!part)
+    return nil;
+  NSBitmapImageRep* cut = [[NSBitmapImageRep alloc] initWithCGImage:part];
+  CGImageRelease(part);
+  return cut;
+}
+
+int Difference(NSBitmapImageRep* a, NSBitmapImageRep* b) {
+  if (!a || !b || a.pixelsWide != b.pixelsWide ||
+      a.pixelsHigh != b.pixelsHigh || a.bitsPerPixel != b.bitsPerPixel ||
+      a.bitsPerSample != 8 || b.bitsPerSample != 8) {
+    return 255;
+  }
+  const unsigned char *x = a.bitmapData, *y = b.bitmapData;
+  int most = 0;
+  for (NSInteger row = 0; row < a.pixelsHigh; ++row) {
+    for (NSInteger i = 0; i < a.pixelsWide * a.bitsPerPixel / 8; ++i) {
+      most = std::max(most, std::abs(x[row * a.bytesPerRow + i] -
+                                     y[row * b.bytesPerRow + i]));
+    }
+  }
+  return most;
+}
+
 NSBitmapImageRep* ChromeControl::Save(NSString* state) {
   using Capture = CGImageRef (*)(CGRect, CGWindowListOption, CGWindowID,
                                  CGWindowImageOption);

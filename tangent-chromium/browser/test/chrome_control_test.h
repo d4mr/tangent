@@ -16,6 +16,11 @@ class TangentBrowserView;
 namespace control_test {
 id Find(id node, NSString* label, int depth = 0);
 void Frames(int ms = 200);
+// `screen` cut out of a picture ChromeControl::Save took of `window`.
+NSBitmapImageRep* Cut(NSBitmapImageRep* picture, NSWindow* window, NSRect screen);
+// The largest difference of one color channel, of 255 (255 if the sizes
+// differ). The same drawing can differ by a rounding step.
+int Difference(NSBitmapImageRep* a, NSBitmapImageRep* b);
 
 // Screen coordinates, like accessibilityFrame. The expected paint can be
 // smaller than the accessible hit target (e.g. a text link). The guard
