@@ -369,7 +369,7 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
   Frames(1200);
   controls.Save(@"peek");
   controls.Click({.label = @"Open Peek in Split", .shot = @"split-control",
-                  .feedback = control_test::Feedback::kCircle});
+                  .feedback = control_test::Feedback::kCircle, .ends_on_down = true});
   ASSERT_TRUE(base::test::RunUntil([&] {
     return Record()->displayed &&
            std::holds_alternative<DisplayedSplit>(*Record()->displayed);
@@ -391,71 +391,51 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
   // Both pages follow the divider at every step of a real drag: the view, the
   // page's own width, and what the page drew.
   content::WebContents* right = peek.peek;
-  const auto drawn = [](content::WebContents* page) -> std::string {
+  // The width of the page's last picture in points, or 0 when its right edge
+  // is not the stripe.
+  const auto drawn = [](content::WebContents* page) {
     base::test::TestFuture<content::CopyFromSurfaceResult> copied;
-    page->GetRenderWidgetHostView()->CopyFromSurface(
+    content::RenderWidgetHostView* view = page->GetRenderWidgetHostView();
+    view->CopyFromSurface(
         gfx::Rect(), gfx::Size(), base::Seconds(2),
         base::BindPostTaskToCurrentDefault(
             copied.GetCallback<const content::CopyFromSurfaceResult&>()));
     const auto& result = copied.Get();
-    if (!result.has_value())
-      return base::StringPrintf("no copy %d", int(result.error()));
+    if (!result.has_value() || result->bitmap.drawsNothing())
+      return 0;
     const SkBitmap& bitmap = result->bitmap;
-    int stripe = 0;
-    for (int x = 0; x < bitmap.width(); ++x) {
-      const SkColor c = bitmap.getColor(x, bitmap.height() / 2);
-      stripe += SkColorGetR(c) > 180 && SkColorGetG(c) < 80;
-    }
-    return base::StringPrintf("%dx%d stripe %d", bitmap.width(),
-                              bitmap.height(), stripe);
-  };
-  const auto state = [&](content::WebContents* page) {
-    return base::StringPrintf(
-        "[%s frames %d drawn %s]",
-        content::EvalJs(page, "document.visibilityState",
-                        content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES)
-            .ExtractString(),
-        content::EvalJs(page, R"(new Promise(done => {
-              let n = 0; const tick = () => { ++n; requestAnimationFrame(tick); };
-              requestAnimationFrame(tick); setTimeout(() => done(n), 200); }))")
-            .ExtractInt(),
-        drawn(page));
+    const SkColor edge =
+        bitmap.getColor(bitmap.width() - 4, bitmap.height() / 2);
+    return SkColorGetR(edge) > 180 && SkColorGetG(edge) < 80
+               ? int(bitmap.width() / view->GetDeviceScaleFactor())
+               : 0;
   };
   const auto drag = [&](NSString* shot) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(shot));
     stripes(left);
     stripes(right);
-    Frames(600);
-    LOG(INFO) << "divider " << base::SysNSStringToUTF8(shot) << " before "
-              << state(left) << state(right);
-    controls.Save([shot stringByAppendingString:@"-rest"]);
     for (int way : {-1, 1}) {
       id divider = control_test::Find(window, @"Resize split");
       ASSERT_TRUE(divider);
       const NSRect grip = [divider accessibilityFrame];
       const NSPoint from = NSMakePoint(NSMidX(grip), NSMidY(grip));
-      const int begin = left->GetContainerBounds().width();
+      int before = left->GetContainerBounds().width();
+      const int both = before + right->GetContainerBounds().width();
       controls.Drag(from, NSMakePoint(from.x + way * 150, from.y), 6,
                     [&](int i) {
-        Frames(50);
-        const auto width = [](content::WebContents* page) {
-          return content::EvalJs(page, "innerWidth",
-                                 content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES)
-              .ExtractInt();
-        };
-        LOG(INFO) << "divider " << base::SysNSStringToUTF8(shot) << " step "
-                  << way * i << " views "
-                  << left->GetContainerBounds().width() << "+"
-                  << right->GetContainerBounds().width() << " pages "
-                  << width(left) << "+" << width(right) << " drawn "
-                  << drawn(left) << " + " << drawn(right);
-        if (i == 3)
-          controls.Save([shot stringByAppendingFormat:@"-%d", way]);
+        const int wide = left->GetContainerBounds().width();
+        EXPECT_GT((wide - before) * way, 0) << "step " << i;
+        EXPECT_EQ(wide + right->GetContainerBounds().width(), both);
+        before = wide;
+        int l = 0, r = 0;
+        EXPECT_TRUE(base::test::RunUntil([&] {
+          l = drawn(left);
+          r = drawn(right);
+          return l == wide && r == both - wide;
+        })) << "step " << i << " drew " << l << "+" << r << " of " << wide
+            << "+" << both - wide;
       });
-      Frames(300);
-      EXPECT_NE(left->GetContainerBounds().width(), begin);
-      LOG(INFO) << "divider " << base::SysNSStringToUTF8(shot) << " after "
-                << way << " " << state(left) << state(right);
-      controls.Save([shot stringByAppendingFormat:@"-done%d", way]);
+      controls.Save([shot stringByAppendingFormat:@"-%d", way]);
     }
   };
   drag(@"from-peek");
