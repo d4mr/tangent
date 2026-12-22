@@ -242,7 +242,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   NSString* const label = @"Go to He rang the old shop. \"They asked about all "
                           @"100 cameras? And I told them no.\"";
   // The card's own part of the window, with the pointer on its Play button.
-  auto picture = [&](NSString* shot, NSString* card) -> NSData* {
+  auto picture = [&](NSString* shot, NSString* card) -> NSBitmapImageRep* {
     const NSRect play =
         [control_test::Find(window, @"Play") accessibilityFrame];
     EXPECT_FALSE(NSIsEmptyRect(play));
@@ -258,26 +258,43 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
         CGRectMake((NSMinX(rect) - NSMinX(window.frame)) * scale,
                    (NSMaxY(window.frame) - NSMaxY(rect)) * scale,
                    NSWidth(rect) * scale, NSHeight(rect) * scale));
-    NSData* data =
-        [[[NSBitmapImageRep alloc] initWithCGImage:part] TIFFRepresentation];
+    NSBitmapImageRep* cut = [[NSBitmapImageRep alloc] initWithCGImage:part];
     CGImageRelease(part);
-    return data;
+    return cut;
+  };
+  // The largest difference of one color channel, of 255. The same words can
+  // differ by a rounding step; other words differ by more than a hundred.
+  auto difference = [](NSBitmapImageRep* a, NSBitmapImageRep* b) {
+    if (a.pixelsWide != b.pixelsWide || a.pixelsHigh != b.pixelsHigh ||
+        a.bytesPerRow != b.bytesPerRow || a.bitsPerSample != 8 ||
+        b.bitsPerSample != 8) {
+      return 255;
+    }
+    const unsigned char *x = a.bitmapData, *y = b.bitmapData;
+    int most = 0;
+    for (NSInteger row = 0; row < a.pixelsHigh; ++row) {
+      for (NSInteger i = 0; i < a.pixelsWide * a.bitsPerPixel / 8; ++i) {
+        const NSInteger at = row * a.bytesPerRow + i;
+        most = std::max(most, std::abs(x[at] - y[at]));
+      }
+    }
+    return most;
   };
   ASSERT_NO_FATAL_FAILURE(
       name("He rang the old shop. \"They asked about all 100 cameras? And I "
            "told them no.\"",
            label));
-  NSData* one_line = picture(@"one-line", label);
+  NSBitmapImageRep* one_line = picture(@"one-line", label);
   ASSERT_NO_FATAL_FAILURE(name("Something else", @"Go to Something else"));
-  NSData* other = picture(@"other", @"Go to Something else");
+  NSBitmapImageRep* other = picture(@"other", @"Go to Something else");
   ASSERT_NO_FATAL_FAILURE(
       name("He rang the old shop.\n\n\"They asked about all 100 cameras?\r\n"
            "And I told them no.\"",
            label));
-  NSData* several = picture(@"several-lines", label);
+  NSBitmapImageRep* several = picture(@"several-lines", label);
   ASSERT_TRUE(one_line && other && several);
-  EXPECT_FALSE([one_line isEqual:other]) << "the picture shows the title";
-  EXPECT_TRUE([one_line isEqual:several]);
+  EXPECT_GT(difference(one_line, other), 60) << "the picture shows the title";
+  EXPECT_LE(difference(one_line, several), 4);
 
   // The title still leads to its tab.
   const std::string elsewhere = AddTab(host, true, url);

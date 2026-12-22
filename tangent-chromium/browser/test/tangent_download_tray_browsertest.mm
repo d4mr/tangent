@@ -175,7 +175,25 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ButtonIsAtRestAfterLibrary) {
   const NSRect button = [Find(window, @"Downloads") accessibilityFrame];
   ASSERT_FALSE(NSIsEmptyRect(button));
   const NSPoint over = NSMakePoint(NSMidX(button), NSMidY(button));
-  const NSPoint away = [window convertPointToScreen:NSMakePoint(600, 400)];
+  // Onto the page. AppKit sends such a move to the window's content view as
+  // well, whose tracking area covers all of it; Move() only sends it to the
+  // page, and the chrome would never hear that the pointer left.
+  auto leave = [&](int settle_ms) {
+    const NSPoint page = NSMakePoint(600, 400);
+    controls.Move([window convertPointToScreen:page], 0);
+    [window.contentView
+        mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                      location:page
+                                 modifierFlags:0
+                                     timestamp:NSProcessInfo.processInfo
+                                                   .systemUptime
+                                  windowNumber:window.windowNumber
+                                       context:nil
+                                   eventNumber:0
+                                    clickCount:0
+                                      pressure:0]];
+    Frames(settle_ms);
+  };
   auto picture = [&](NSString* shot) -> NSData* {
     NSBitmapImageRep* rep = controls.Save(shot);
     if (!rep)
@@ -191,23 +209,25 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ButtonIsAtRestAfterLibrary) {
     CGImageRelease(part);
     return data;
   };
-  controls.Move(away, 700);
+  leave(700);
   NSData* rest = picture(@"rest");
   controls.Move(over, 700);
   NSData* hovered = picture(@"hovered");
   ASSERT_TRUE(rest && hovered);
   ASSERT_FALSE([rest isEqual:hovered]) << "the picture shows the hover";
+  leave(900);
+  ASSERT_TRUE([rest isEqual:picture(@"left")]) << "without the Library";
   for (bool escape : {false, true}) {
     SCOPED_TRACE(escape ? "Escape" : "Back to tabs");
     press(over);
     ASSERT_TRUE(Find(window, @"Back to tabs"));
     if (escape) {
-      controls.Move(away);
+      leave(200);
       controls.Key(ui::VKEY_ESCAPE);
     } else {
       press(middle(@"Back to tabs"));
     }
-    controls.Move(away, 900);
+    leave(900);
     ASSERT_FALSE(Find(window, @"Back to tabs"));
     EXPECT_TRUE([rest isEqual:picture(escape ? @"escaped" : @"back")]);
   }
