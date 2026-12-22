@@ -800,7 +800,7 @@ std::vector<std::string> BuildGpuiDylibSearchPaths() {
 
 void EnsureUiServicesStartedOnUiThread() {
   auto& loader = BridgeLoader();
-  if (loader.ui_services_started) {
+  if (loader.ui_services_started || !gpui_bridge_internal::GpuiBridgeReady()) {
     return;
   }
   loader.ui_services_started = true;
