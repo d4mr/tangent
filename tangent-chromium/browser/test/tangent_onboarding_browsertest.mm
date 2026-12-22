@@ -563,10 +563,18 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
                 .feedback = control_test::Feedback::kUnderline,
                 .cursor = NSCursor.pointingHandCursor}));
           }
-          ASSERT_TRUE(base::test::RunUntil([&] {
-            return owner.visible && !owner.attachedSheet && !panel.visible &&
-                   !sheet.visible && Find(owner, @"Enter sign-in code");
-          }));
+          Frames(650);
+          ASSERT_TRUE(owner.visible);
+          ASSERT_FALSE(owner.attachedSheet);
+          ASSERT_FALSE(panel.visible);
+          ASSERT_FALSE(sheet.visible);
+          ASSERT_EQ(host.window, owner);
+          [owner makeKeyAndOrderFront:nil];
+          ChromeControl chrome(view, prefix);
+          Find(owner, @"Enter sign-in code");
+          Frames(450);
+          ASSERT_TRUE(chrome.Save(@"browsing"));
+          ASSERT_TRUE(Find(owner, @"Enter sign-in code"));
           EXPECT_FALSE(Find(second, @"Enter sign-in code"));
           EXPECT_FALSE(second.attachedSheet);
           EXPECT_FALSE(account::CanOfferSignIn());
@@ -584,9 +592,6 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
             return;
           }
           EXPECT_EQ(IsOnboardingCompleted(g_browser_process->local_state()), settings);
-          [owner makeKeyAndOrderFront:nil];
-          Frames(600);
-          ChromeControl chrome(view, prefix);
           ASSERT_TRUE(view->HandleBrowserCommand(IDC_NEW_TAB));
           Frames(500);
           auto* input = view->GetWidget()->GetInputMethod();

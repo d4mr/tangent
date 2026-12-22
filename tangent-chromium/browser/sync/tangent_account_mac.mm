@@ -954,17 +954,28 @@ class AccountNetworkObserver final
         [NSNotificationCenter.defaultCenter removeObserver:self
             name:NSWindowWillCloseNotification object:previous];
         if (response == NSModalResponseContinue && previous) {
-          NSWindow* browser =
-              tangent::SetCheckingMail(gfx::NativeWindow(previous), true)
-                  .GetNativeNSWindow();
-          if (!browser) {
-            [self attach:previous];
-            [sheet showError:@"Couldn’t open the browser. Try again."];
-            return;
-          }
-          self->_codeParent = previous;
-          self->_mailWindow = browser;
-          [self watchClose:browser];
+          // Let AppKit finish removing the sheet and choosing its key
+          // window before moving the chrome out of the welcome panel.
+          [sheet orderOut:nil];
+          dispatch_async(dispatch_get_main_queue(), ^{
+            if (self.sheet != sheet)
+              return;
+            NSWindow* browser =
+                tangent::SetCheckingMail(gfx::NativeWindow(previous), true)
+                    .GetNativeNSWindow();
+            if (!browser) {
+              if (!previous.visible) {
+                [self releaseSheet];
+                return;
+              }
+              [self attach:previous];
+              [sheet showError:@"Couldn’t open the browser. Try again."];
+              return;
+            }
+            self->_codeParent = previous;
+            self->_mailWindow = browser;
+            [self watchClose:browser];
+          });
           return;
         }
         [self releaseSheet];
