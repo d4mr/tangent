@@ -275,10 +275,11 @@ enum Whole {
     Every,
 }
 
-/// The sidebar with its sixty tabs, built once.
+/// The sidebar with its sixty tabs built once, for a change to one of them:
+/// each row is remembered, and only that one is built.
 const LIST: Most = Most {
     builds: 1,
-    built: 850,
+    built: 340,
     measures: 120,
     shapes: 12,
     passes: 4,
@@ -293,13 +294,16 @@ const STILL: Most = Most {
     passes: 2,
     whole: Whole::Frames(0),
 };
-/// The sidebar comes back: all of it is measured, none of it shaped.
+/// The sidebar comes back: all of it is built and measured, none of it shaped.
 const BACK: Most = Most {
+    built: 850,
     measures: 750,
     shapes: 0,
     passes: 6,
     ..LIST
 };
+/// The sidebar around its list: the list itself is remembered.
+const AROUND: Most = Most { built: 60, ..LIST };
 /// A surface over the window, its glass included.
 const OVER: Most = Most {
     builds: 2,
@@ -369,7 +373,7 @@ fn every_motion_keeps_to_its_work_per_frame() {
     // nothing does.
     for y in [300.0, 320.0, 340.0] {
         window.mouse(1, 100.0, y, 0.0);
-        report.note("sidebar.hover.folder", window.run(0.05), LIST);
+        report.note("sidebar.hover.folder", window.run(0.05), AROUND);
     }
     for n in 0..12 {
         window.mouse(1, 100.0, 400.0 + n as f32 * 20.0, 0.0);
@@ -455,7 +459,7 @@ fn every_motion_keeps_to_its_work_per_frame() {
     // The page is as large as the window, and the list goes to its tab.
     let page = Most {
         builds: 2,
-        built: 1650,
+        built: 1100,
         measures: 450,
         shapes: 90,
         passes: 4,
@@ -474,7 +478,15 @@ fn every_motion_keeps_to_its_work_per_frame() {
         state.active_tab_id = Some(key(3));
         state.url_text = "https://beta.example/docs/page".into();
     });
-    report.note("settings.close", settings, Most { shapes: 2, ..page });
+    report.note(
+        "settings.close",
+        settings,
+        Most {
+            shapes: 2,
+            built: 330,
+            ..page
+        },
+    );
     report.note(
         "about.open",
         window.push(|state| state.about_open = true),

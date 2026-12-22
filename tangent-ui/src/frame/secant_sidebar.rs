@@ -25,6 +25,7 @@ use super::drag_regions::probe_keys;
 use super::secant_host::paint;
 use super::secant_library::on_down;
 use super::secant_media_chip::MediaChipModel;
+use super::secant_overlay::Through;
 use super::secant_rename::RenameModel;
 use super::secant_sidebar_edge::{EdgeModel, SidebarResize};
 use super::sections::{READING_LIST_LABEL, ReadingListPress, ReadingListProjection, ReadingListRow, reading_mark_label, reading_remove_label};
@@ -878,8 +879,15 @@ fn with_favicon(row: TabRow, entry: &Entry) -> TabRow {
     }
 }
 
+/// A Today row outside a split, remembered: a change to one tab builds its
+/// row and leaves the others as they are.
 fn today_row(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc<Host>) -> El {
-    today_row_in(cx, entry, rename, host, 0, None)
+    if let EntryId::Live(target) = &entry.id
+        && rename.is_some_and(|model| model.rename.is_tab(target))
+    {
+        return today_row_in(cx, entry, rename, host, 0, None);
+    }
+    cx.memo(row_key(&entry.id), (Through(host.clone()), entry.clone()), |cx, (host, entry)| today_row_in(cx, entry, None, &host.0, 0, None))
 }
 
 /// Select on release. A drag needs the previously shown page as its anchor,
@@ -2240,7 +2248,12 @@ impl<'a> SavedTree<'a> {
                 }
                 return RowWindow::spacer(count);
             }
-            return (saved_row(cx, &row.entry, row.depth, extras.rename.as_ref(), host), ROW_HEIGHT);
+            let element = match (&row.entry.id, &extras.rename) {
+                (EntryId::Saved(key), Some(model)) if model.rename.is_saved(key, false) => saved_row(cx, &row.entry, row.depth, Some(model), host),
+                // Remembered, as a Today row is.
+                _ => cx.memo(row_key(&row.entry.id), (Through(host.clone()), row.entry.clone(), row.depth), |cx, (host, entry, depth)| saved_row(cx, entry, *depth, None, &host.0)),
+            };
+            return (element, ROW_HEIGHT);
         };
 
         let (drop, drop_into, toggle, menu) = (host.clone(), host.clone(), host.clone(), host.clone());
@@ -2306,6 +2319,33 @@ impl<'a> SavedTree<'a> {
     }
 }
 
+/// A space's column among the sidebar's views, and the scope of its states.
+const COLUMN: &str = "column";
+
+/// Lists from this many rows on hold only the rows in sight.
+const WINDOWED: usize = 80;
+
+/// Whether the keyboard is in the sidebar, asked only by a list long enough
+/// to hold fewer rows than it has.
+fn keeps_stops(cx: &Cx, model: &SidebarModel) -> bool {
+    model.saved.len() + model.today.len() >= WINDOWED && cx.focused()
+}
+
+/// The live column with no sheet moving. It is remembered, and given only
+/// what it shows: the playing card, an update's notice, a folder's hover
+/// panel and the sidebar's width while it slides are the strip's, and none
+/// of them builds sixty rows again. A drag needs its catchers, so its
+/// builds are not kept.
+fn resting_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, catchers: &mut Vec<El>) -> El {
+    let focused = keeps_stops(cx, model);
+    if cx.drag_source().is_some() {
+        return cx.scope(COLUMN, |cx| space_column(cx, model, host, reading, extras, true, focused, catchers));
+    }
+    let extras = SidebarExtras { media: None, update: None, effective_width: None, sidebar_bar: None, ..extras.clone() };
+    let facts = (Through(host.clone()), model.clone(), reading.cloned(), extras, focused, super::secant_feedback::is_after());
+    cx.memo(COLUMN, facts, |cx, (host, model, reading, extras, focused, _)| space_column(cx, model, &host.0, reading.as_ref(), extras, true, *focused, &mut Vec::new()))
+}
+
 /// One space's column: its name and favourites stay put, and everything
 /// between them and the rail scrolls as one surface. A
 /// display column (`live` false) shows the same rows and takes nothing.
@@ -2314,7 +2354,7 @@ impl<'a> SavedTree<'a> {
 /// coordinates) the parts that hold the drag's aim still as its rows move:
 /// the whole destination grid aims into favourites, and the header below
 /// it aims at the top of Saved.
-fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, live: bool, catchers: &mut Vec<El>) -> El {
+fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, live: bool, focused: bool, catchers: &mut Vec<El>) -> El {
     let width = model.presence.width;
     let inner = width - 2.0 * SIDEBAR_INSET;
     let takes = live && !extras.sealed;
@@ -2375,7 +2415,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     // Drag slots and landing ghosts address the complete list. Keep all
     // keyboard stops available while focus is in chrome, and all names
     // available to assistive navigation. Small lists need no windowing.
-    let virtualize = shown_saved.len() + model.today.len() >= 80
+    let virtualize = shown_saved.len() + model.today.len() >= WINDOWED
         && extras.rename.is_none()
         && cx.drag_source().is_none()
         && cx.drag_landing().is_none()
@@ -2474,7 +2514,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     });
     let saved = list_in_motion(cx, "saved-rows", model, steady, saved, &window);
     top += 2.0 * RULE_MARGIN + ROW_PITCH;
-    let today_window = if window.0.is_some() && cx.focused() { RowWindow(None) } else { window };
+    let today_window = if window.0.is_some() && focused { RowWindow(None) } else { window };
 
     // Keyed: the Reading List coming and going above it never moves its
     // place in the tree (a focused New Tab keeps focus).
@@ -2769,7 +2809,9 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             SheetColumn::Space(space, theme, (lo, hi)) => {
                 let theme = secant::theme::Theme::resolve(*theme);
                 let mut catchers = catchers.borrow_mut();
-                Some(cx.themed(&theme, |cx| space_column(cx, space, host, reading, if live { extras } else { &quiet }, live, &mut catchers)).ink_band(*lo, *hi))
+                let extras = if live { extras } else { &quiet };
+                let focused = keeps_stops(cx, space);
+                Some(cx.themed(&theme, |cx| cx.scope(COLUMN, |cx| space_column(cx, space, host, reading, extras, live, focused, &mut catchers))).ink_band(*lo, *hi))
             }
             SheetColumn::Draft => draft.map(|draft| draft_column(cx, width, draft, host)),
         }
@@ -2782,7 +2824,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         }
         None => match draft {
             Some(draft) => (draft_column(cx, width, draft, host), true, None),
-            None => (space_column(cx, model, host, reading, extras, true, &mut catchers.borrow_mut()), false, None),
+            None => (resting_column(cx, model, host, reading, extras, &mut catchers.borrow_mut()), false, None),
         },
     };
     // Keyed by what it holds, so a focused row keeps its place in the tree

@@ -519,7 +519,7 @@ fn page_element(page: Option<PageBackdrop>) -> El {
 
 /// The host a remembered surface was built to act through. Its handlers
 /// hold it, so another host is another build.
-struct Through(Rc<secant_sidebar::Host>);
+pub(super) struct Through(pub(super) Rc<secant_sidebar::Host>);
 
 impl PartialEq for Through {
     fn eq(&self, other: &Self) -> bool {
