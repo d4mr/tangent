@@ -232,15 +232,14 @@ pub fn c_max(l: f32, h_deg: f32) -> f32 {
 }
 
 /// The control manifold -> a concrete, always-in-gamut color:
-/// `OKLCH(L, s·C_max(L, H), H)` with L clamped into the curve's domain.
+/// `OKLCH(L, s·C_max(L, H), H)` with L clamped into the curve's domain. `s`
+/// ends at 1 for dark and middle colors and further on for light ones
+/// ([`secant::color::full`]).
 pub fn constrain(l: f32, s: f32, h_deg: f32) -> Oklch {
     let l = l.clamp(PUCK_L_MIN, PUCK_L_MAX);
     let h_deg = h_deg.rem_euclid(360.0);
-    Oklch {
-        l,
-        c: s.clamp(0.0, 1.0) * c_max(l, h_deg),
-        h_deg,
-    }
+    let color = secant::color::constrain(l, s, h_deg);
+    Oklch { l, c: color.c, h_deg }
 }
 
 // --- The seed lightness band -------------------------------------------------
@@ -280,7 +279,8 @@ pub const HARMONY_DEFAULT_STEP: f32 = 36.0;
 pub struct ManifoldSeed {
     /// Seed lightness, in the puck band [`PUCK_L_MIN`]..=[`PUCK_L_MAX`].
     pub l: f32,
-    /// Saturation dial value 0..=1 — the fraction of `C_max(l, h)` taken.
+    /// Saturation dial value 0..=`secant::color::full(l)` — the fraction of
+    /// `C_max(l, h)` taken.
     pub s: f32,
     /// OKLCH hue, degrees.
     pub h_deg: f32,
@@ -406,20 +406,15 @@ pub fn seed_for_appearance(seed: Oklch, s: f32, appearance: Appearance) -> Oklch
 
 /// Project an arbitrary stored color onto the manifold: lightness clamps into
 /// the legal puck band, hue is preserved exactly, chroma projects radially
-/// (constant L, H) onto `[0, C_max]` — the perceptually gentlest correction.
+/// (constant L, H) onto the dial — the perceptually gentlest correction.
 /// Returns the constrained seed and the recovered dial value `s`.
 pub fn project_stored(raw: Oklch) -> (Oklch, f32) {
     let l = raw.l.clamp(PUCK_L_MIN, PUCK_L_MAX);
-    let ceiling = c_max(l, raw.h_deg);
-    let s = if ceiling < 1e-4 {
-        0.0
-    } else {
-        (raw.c / ceiling).clamp(0.0, 1.0)
-    };
+    let s = secant::color::dial(l, raw.c, raw.h_deg);
     (
         Oklch {
             l,
-            c: s * ceiling,
+            c: secant::color::constrain(l, s, raw.h_deg).c,
             h_deg: raw.h_deg,
         },
         s,
@@ -686,7 +681,7 @@ mod tests {
 
     /// The default seed (the whole flat frame under the one-seed model).
     #[test]
-    fn default_seed_matches_spec() {
+    fn default_seed_matches_its_hex() {
         let seed = constrain(0.22, 0.70, 288.0);
         assert_hex(seed, "#1a1535");
         assert!((seed.c - 0.0604).abs() < 0.001);
@@ -758,13 +753,13 @@ mod tests {
     fn hot_legacy_seed_clamps_chroma_only() {
         let neon = from_hex("#00ff00");
         let (seed, s) = project_stored(neon);
-        assert!((s - 1.0).abs() < 1e-6);
+        assert!((s - secant::color::LIGHT_FULL).abs() < 1e-6);
         assert!((seed.h_deg - neon.h_deg).abs() < 1e-3);
         // Green's L (~0.87) is inside the band, so only chroma moves, down to
         // the ceiling.
         assert!((seed.l - neon.l).abs() < 1e-6);
         assert!(seed.c < neon.c);
-        assert!(seed.c <= c_max(seed.l, seed.h_deg) + 1e-5);
+        assert!(seed.c <= secant::color::LIGHT_FULL * c_max(seed.l, seed.h_deg) + 1e-5);
     }
 
     /// Round-trip stability: constrain -> hex -> parse -> project is a fixed

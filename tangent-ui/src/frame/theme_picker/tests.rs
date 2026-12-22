@@ -25,7 +25,7 @@ fn linked_translation_preserves_oklch_relationships() {
     let before = seeds.clone();
     translate_linked_depth(&mut seeds, 1, 0.58);
     let s = seeds[1].s;
-    translate_linked_colour(&mut seeds, 1, s, 85.0);
+    translate_linked_colour(&mut seeds, 1, s, 85.0, 1.0);
 
     for ix in 1..seeds.len() {
         close(seeds[ix].l - seeds[0].l, before[ix].l - before[0].l);
@@ -56,7 +56,7 @@ fn linked_translation_clamps_as_a_group_at_the_puck_band() {
         },
     ];
     translate_linked_depth(&mut seeds, 0, 0.90);
-    translate_linked_colour(&mut seeds, 0, 1.0, 40.0);
+    translate_linked_colour(&mut seeds, 0, 1.0, 40.0, 1.0);
     close(seeds[1].l, oklch::PUCK_L_MAX);
     close(seeds[1].l - seeds[0].l, 0.48);
     close(hue_delta(seeds[1].h_deg, seeds[0].h_deg), 60.0);
@@ -300,8 +300,8 @@ fn legacy_stops_keep_their_exact_paint() {
         ),
         (
             input(&[0x00ff00ff], Appearance::Light),
-            "#c8d8c6",
-            "#c8d8c6",
+            "#bfddbc",
+            "#bfddbc",
         ),
         (
             input(&[0x211d2aff, 0x0f0f21ff], Appearance::Dark),
@@ -344,12 +344,67 @@ fn a_picked_colour_is_as_strong_as_the_disc_shows_it() {
         let quiet = start(&[]);
         let rim = start(&[pick(20., 190.)]);
         assert!(rim.color().c > oklch::c_max(quiet.l, rim.h_deg) * 1.15, "{appearance:?} {rim:?}");
+        if !appearance.is_dark() {
+            // In the light the disc is the colour itself.
+            let shown = disc_tint(1.0, rim.h_deg.to_radians(), disc_lightness(appearance));
+            assert_eq!(crate::theme::hsla_to_rgb_hex(rim.color().to_hsla()), crate::theme::hsla_to_rgb_hex(shown));
+        }
         // The middle keeps the theme's quiet depth, and the way there is even.
         let centre = start(&[pick(20., 190.), ThemePress::Move { x: 100., y: 100. }]);
         close(centre.s, 0.0);
         assert!((centre.l - quiet.l).abs() < 0.01, "{appearance:?} {centre:?} {quiet:?}");
         // Coming and going gives the same colour.
         assert_eq!(start(&[pick(180., 100.), ThemePress::Move { x: 20., y: 190. }]), rim);
+    }
+}
+
+/// A light space keeps readable text at full strength on the whole wave.
+#[test]
+fn every_light_depth_is_readable_at_full_strength() {
+    use crate::oklch::Oklch;
+    let band = FieldBand::for_appearance(Appearance::Light);
+    for depth in 0..=10 {
+        for hue in (0..360).step_by(5) {
+            let seed = SeedPos {
+                l: band.lightness(depth as f32 / 10.0),
+                s: full_strength(Appearance::Light),
+                h_deg: hue as f32,
+            };
+            let theme = Theme::resolve(&SpaceTheme {
+                seed_colors: vec![seed.color().to_hsla()],
+                appearance: Appearance::Light,
+                ..Default::default()
+            });
+            for &stop in &theme.frame_stops {
+                let l = Oklch::from_hsla(stop).l;
+                for (ink, floor) in [
+                    (theme.text_primary, oklch::LC_NORMAL_TEXT),
+                    (theme.text_secondary, oklch::LC_UI_MIN),
+                    (theme.text_muted, oklch::LC_UI_MIN),
+                ] {
+                    let lc = oklch::worst_case_lc(l, 1.0, Oklch::from_hsla(ink).l);
+                    assert!(lc >= floor, "hue {hue} depth {l} scored {lc}");
+                }
+            }
+        }
+    }
+}
+
+/// A pick is as strong after a turn through the other appearance.
+#[test]
+fn a_pick_stays_at_its_place_on_the_disc_in_the_other_appearance() {
+    let place = |presses: &[ThemePress], appearance| {
+        let seed = picked(PRESETS[0].space_theme(), presses).active_pos();
+        (seed.s / full_strength(appearance), seed.h_deg)
+    };
+    let dark = [pick(20., 190.), ThemePress::End];
+    let light = [dark.as_slice(), &[ThemePress::Appearance(Appearance::Light)]].concat();
+    let back = [light.as_slice(), &[ThemePress::Appearance(Appearance::Dark)]].concat();
+    let picked_at = place(&dark, Appearance::Dark);
+    for (presses, appearance) in [(light, Appearance::Light), (back, Appearance::Dark)] {
+        let now = place(&presses, appearance);
+        close(now.0, picked_at.0);
+        close(now.1, picked_at.1);
     }
 }
 

@@ -217,11 +217,14 @@ enum SeedEdit {
 }
 
 impl Working {
-    /// A pick on the disc: the hue and strength of the active colour, and its
-    /// depth with them unless the depth is the person's own.
-    fn colour(&mut self, appearance: Appearance, s: f32, h_deg: f32) {
+    /// A pick on the disc, `reach` of the way to its rim: the hue and strength
+    /// of the active colour, and its depth with them unless the depth is the
+    /// person's own.
+    fn colour(&mut self, appearance: Appearance, reach: f32, h_deg: f32) {
+        let full = full_strength(appearance);
+        let s = reach * full;
         if self.linked && self.seeds.len() > 1 {
-            translate_linked_colour(&mut self.seeds, self.active, s, h_deg);
+            translate_linked_colour(&mut self.seeds, self.active, s, h_deg, full);
         } else {
             let pos = self.active_pos_mut();
             pos.s = s;
@@ -248,15 +251,15 @@ impl Working {
             } else {
                 band.max_l()
             };
-            let lead = followed_l(&self.active_pos(), quiet, band.min_l(), hi);
+            let lead = followed_l(&self.active_pos(), appearance, quiet, band.min_l(), hi);
             for seed in &mut self.seeds {
-                seed.l = followed_l(seed, quiet, band.min_l(), hi)
+                seed.l = followed_l(seed, appearance, quiet, band.min_l(), hi)
                     .clamp(lead - oklch::HARMONY_L_BAND, lead + oklch::HARMONY_L_BAND);
             }
         } else {
             let (lo, hi) = self.depth_limits(band);
             let pos = self.active_pos_mut();
-            pos.l = followed_l(pos, quiet, lo, hi);
+            pos.l = followed_l(pos, appearance, quiet, lo, hi);
         }
     }
 
@@ -310,10 +313,21 @@ impl Working {
 
 use crate::oklch::hue_delta;
 
-/// The depth a pick gives `seed` ([`Working::follow_depth`]).
-fn followed_l(seed: &SeedPos, quiet: f32, lo: f32, hi: f32) -> f32 {
+/// The strength at the disc's rim.
+fn full_strength(appearance: Appearance) -> f32 {
+    if appearance.is_dark() { 1.0 } else { secant::color::LIGHT_FULL }
+}
+
+/// The depth a pick gives `seed` ([`Working::follow_depth`]). In the light, the
+/// rim is at the disc's own lightness, where the pick is the colour it shows.
+fn followed_l(seed: &SeedPos, appearance: Appearance, quiet: f32, lo: f32, hi: f32) -> f32 {
     let quiet = quiet.clamp(lo, hi);
-    quiet + (seed.strongest_l(lo, hi) - quiet) * seed.s
+    let strongest = if appearance.is_dark() {
+        seed.strongest_l(lo, hi)
+    } else {
+        disc_lightness(appearance).clamp(lo, hi)
+    };
+    quiet + (strongest - quiet) * (seed.s / full_strength(appearance)).min(1.0)
 }
 
 /// The depth every space starts from in `appearance`.
@@ -333,7 +347,7 @@ fn stored_depth(theme: &SpaceTheme, first: SeedPos) -> (f32, bool) {
     let near = |l: f32| (first.l - l).abs() < 0.015;
     let picked = [band.max_l(), 0.38 + oklch::HARMONY_L_BAND]
         .into_iter()
-        .any(|hi| near(followed_l(&first, start, band.min_l(), hi)));
+        .any(|hi| near(followed_l(&first, theme.appearance, start, band.min_l(), hi)));
     (start, !near(start) && !picked)
 }
 
@@ -365,16 +379,16 @@ fn translate_linked_depth(seeds: &mut [SeedPos], active: usize, requested_l: f32
 /// Move a linked arrangement across the disc toward the active seed's new
 /// (s, h): one group-bounded `s` delta (every pairwise delta-s survives) and
 /// one shortest-arc hue rotation (hue is circular, so nothing is lost).
-fn translate_linked_colour(seeds: &mut [SeedPos], active: usize, requested_s: f32, requested_h: f32) {
+fn translate_linked_colour(seeds: &mut [SeedPos], active: usize, requested_s: f32, requested_h: f32, full: f32) {
     let Some(anchor) = seeds.get(active).copied() else {
         return;
     };
     let lo = seeds.iter().map(|seed| -seed.s).fold(f32::NEG_INFINITY, f32::max);
-    let hi = seeds.iter().map(|seed| 1.0 - seed.s).fold(f32::INFINITY, f32::min);
+    let hi = seeds.iter().map(|seed| full - seed.s).fold(f32::INFINITY, f32::min);
     let s_delta = (requested_s - anchor.s).clamp(lo, hi);
     let h_delta = hue_delta(requested_h, anchor.h_deg);
     for seed in seeds {
-        seed.s = (seed.s + s_delta).clamp(0.0, 1.0);
+        seed.s = (seed.s + s_delta).clamp(0.0, full);
         seed.h_deg = (seed.h_deg + h_delta).rem_euclid(360.0);
     }
 }
@@ -492,7 +506,8 @@ impl FieldBand {
 /// own low lightness turns yellows muddy and the centre gloomy, so the wheel
 /// stays luminous and inviting while the pucks carry the real Space paint.
 fn disc_lightness(appearance: Appearance) -> f32 {
-    if appearance.is_dark() { 0.72 } else { 0.82 }
+    // 0.80 is the lightest at which every hue reaches the full light strength.
+    if appearance.is_dark() { 0.72 } else { 0.80 }
 }
 
 /// The disc's paint at `rho` of its travel and angle `theta` (radians).
@@ -625,10 +640,11 @@ impl ThemePickerState {
             .map(|index| {
                 let seed = working.seeds[index];
                 let angle = seed.h_deg.to_radians();
+                let reach = (seed.s / full_strength(space_theme.appearance)).min(1.0) * travel;
                 ThemePuck {
                     index,
-                    x: FIELD_SIZE * 0.5 + angle.cos() * seed.s * travel,
-                    y: FIELD_SIZE * 0.5 + angle.sin() * seed.s * travel,
+                    x: FIELD_SIZE * 0.5 + angle.cos() * reach,
+                    y: FIELD_SIZE * 0.5 + angle.sin() * reach,
                     paint: seed.color().to_hsla(),
                     selected: index == working.active,
                 }
@@ -954,7 +970,7 @@ impl ThemePickerState {
                 let pos = w.active_pos();
                 w.colour(
                     theme.appearance,
-                    (pos.s + dy * 0.05).clamp(0.0, 1.0),
+                    (pos.s / full_strength(theme.appearance) + dy * 0.05).clamp(0.0, 1.0),
                     (pos.h_deg + dx * 5.0).rem_euclid(360.0),
                 );
             }
@@ -993,6 +1009,7 @@ impl ThemePickerState {
         self.bridge.emit(HostEvent::Haptic {
             pattern: HapticPattern::LevelChange,
         });
+        let before = self.target_space_theme().map_or(appearance, |theme| theme.appearance);
         if let Some(working) = self.working.as_mut() {
             // An untouched theme keeps its depth across; a picked colour is
             // as strong in the other appearance.
@@ -1000,6 +1017,10 @@ impl ThemePickerState {
             for pos in &mut working.seeds {
                 let reprojected = oklch::seed_for_appearance(pos.color(), pos.s, appearance);
                 pos.l = reprojected.l;
+                if picked {
+                    pos.s *= full_strength(appearance) / full_strength(before);
+                }
+                pos.s = pos.s.min(full_strength(appearance));
             }
             working.quiet_l = if picked { starting_l(appearance) } else { working.active_pos().l };
             if picked {

@@ -101,7 +101,8 @@ impl SpaceTheme {
             .take(Self::MAX_SEEDS)
             .map(|raw| {
                 let (seed, s) = oklch::project_stored(Oklch::from_hsla(*raw));
-                (oklch::seed_for_appearance(seed, s, self.appearance), s)
+                let seed = oklch::seed_for_appearance(seed, s, self.appearance);
+                (seed, s.min(secant::color::full(seed.l)))
             })
             .collect()
     }
@@ -1478,6 +1479,8 @@ fn perceptual_knots(seeds: &[Hsla]) -> Vec<Hsla> {
     knots.push(seeds[0]);
     for pair in seeds.windows(2) {
         let (from, to) = (Oklch::from_hsla(pair[0]), Oklch::from_hsla(pair[1]));
+        // Two strong light colours stay as strong between them.
+        let strength = [from, to].map(|end| secant::color::dial(end.l, end.c, end.h_deg)).into_iter().fold(1.0, f32::max);
         for hop in 1..=hops {
             let knot = oklch::lerp(from, to, hop as f32 / hops as f32);
             // Interior knots are SURFACES the user looks at, so they answer to
@@ -1490,7 +1493,7 @@ fn perceptual_knots(seeds: &[Hsla]) -> Vec<Hsla> {
             // as the budget allows and no further.
             knots.push(
                 Oklch {
-                    c: knot.c.min(oklch::c_max(knot.l, knot.h_deg)),
+                    c: knot.c.min(oklch::constrain(knot.l, strength, knot.h_deg).c),
                     ..knot
                 }
                 .to_hsla()
