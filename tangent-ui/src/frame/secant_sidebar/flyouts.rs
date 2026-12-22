@@ -227,7 +227,9 @@ pub(super) fn beneath_recents(cx: &Cx, sheet: El, media: Option<El>) -> (El, Opt
     } else {
         REVEAL.delay(0.055)
     };
-    let sheet = sheet.opacity_mask(mask).animate_look(fade);
+    // Opening Library reparents the strip into its sliding card. Hand off
+    // the painted mask so the titles don't flash back under departing files.
+    let sheet = sheet.shared("recent-cover").opacity_mask(mask).animate_look(fade);
     let media = media.map(|row| row.opacity(1.0 - strength).animate_look(fade));
     (sheet, media)
 }
@@ -328,7 +330,10 @@ pub(super) fn status(cx: &mut Cx, host: &Rc<Host>) -> Option<El> {
 
 fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width: f32) -> El {
     let height = recent_height(paint.recent.len(), bottom);
-    let mut list = column()
+    // PANEL is the live input claim. Only its clipped child survives
+    // dismissal. Independent row exits lose the scroll offset and clip
+    // when Secant reparents them to the nearest surviving ancestor.
+    let panel = column()
         .key(PANEL)
         .left(0.0)
         .top(bottom - height)
@@ -337,10 +342,28 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
         .label("Recent downloads")
         .on_hover(|act, over| hover(act, Trigger::Downloads, over))
         .on_press_outside(dismiss)
-        .on_press_through(|_| {})
-        .clip();
-    if height < FILE_ROW * paint.recent.len() as f32 {
+        .on_press_through(|_| {});
+    const LIST: &str = "recent-files";
+    const RISE: f32 = 18.0;
+    let count = paint.recent.len();
+    let mut list = column()
+        .key(LIST)
+        .size(width, height)
+        .clip()
+        .enter(|s| s.opacity(0.0))
+        .exit(|s| s.opacity(0.0).translate(0.0, RISE))
+        .animate_look(REVEAL);
+    let mut range = 0..count;
+    if height < FILE_ROW * count as f32 {
         list = list.scroll();
+        if !paint.sidebar_extras.assistive_navigation && !cx.focused() {
+            let visible = cx.scroll_window(LIST, 3.0 * FILE_ROW);
+            range.start = ((visible.start / FILE_ROW).floor() as usize).min(count);
+            range.end = ((visible.end.max(height) / FILE_ROW).ceil() as usize).min(count);
+        }
+    }
+    if range.start > 0 {
+        list = list.child(el().height(range.start as f32 * FILE_ROW));
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -349,7 +372,9 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
     let g = glaze(cx);
     // The last file to arrive sits closest to the tray. Each row rises a
     // little farther than the one beneath it, then settles at its own slot.
-    for (distance, dl) in paint.recent.iter().enumerate().rev() {
+    let visible_rows = (height / FILE_ROW).ceil() as usize;
+    for index in range.clone() {
+        let dl = &paint.recent[count - 1 - index];
         let open = host.clone();
         let id = dl.id;
         let complete = dl.state == DownloadState::Complete;
@@ -366,58 +391,68 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
         } else {
             file
         };
-        let shift = 18.0 + 8.0 * distance as f32;
-        let style = move |s: El| s.opacity(0.0).translate(0.0, shift);
-        list = list.child(
-            file
-                .fill_width()
-                .height(FILE_ROW)
-                .align(Align::Center)
-                .padding_xy(8.0, 0.0)
-                .gap(12.0)
-                .cursor(Cursor::Pointer)
-                .role(Role::Button)
-                .label(dl.filename.clone())
-                .radius(10.0)
-                .hover(move |s| s.fill(g.row_hover))
-                .on_press(move |act| {
-                    dismiss(act);
-                    if complete {
-                        open.emit(HostEvent::DownloadsOpen { id });
-                    } else {
-                        open.request(RootRequest::OpenLibrary(LibrarySection::Downloads));
-                    }
-                })
-                .child(file_mark(dl, 40.0, cx.theme().dark))
-                .child(
-                    column()
-                        .grow()
-                        .min_width(0.0)
-                        .gap(2.0)
-                        .child(
-                            text(dl.filename.clone())
-                                .font_size(14.0)
-                                .weight(500.0)
-                                .ink(Ink::Primary)
-                                .truncate(),
-                        )
-                        .child(
-                            text(info)
-                                .font_size(12.0)
-                                .weight(500.0)
-                                .ink(Ink::Quiet)
-                                .truncate(),
-                        )
-                        .children(progress(dl)),
-                )
-                .enter(style)
-                .exit(style)
-                .animate_look(REVEAL),
-        );
+        // Travel is relative to the visible stack, even with hundreds
+        // of transfers. A newly scrolled-in row is already at rest.
+        let shift = RISE + 8.0 * visible_rows.saturating_sub(index + 1) as f32;
+        let file = file
+            .fill_width()
+            .height(FILE_ROW)
+            .align(Align::Center)
+            .padding_xy(8.0, 0.0)
+            .gap(12.0)
+            .cursor(Cursor::Pointer)
+            .role(Role::Button)
+            .label(dl.filename.clone())
+            .focusable()
+            .radius(10.0)
+            .hover(move |s| s.fill(g.row_hover))
+            .pressed(|s| s.fill(Tok::Press))
+            .on_press(move |act| {
+                dismiss(act);
+                if complete {
+                    open.emit(HostEvent::DownloadsOpen { id });
+                } else {
+                    open.request(RootRequest::OpenLibrary(LibrarySection::Downloads));
+                }
+            })
+            .child(file_mark(dl, 40.0, cx.theme().dark))
+            .child(
+                column()
+                    .grow()
+                    .min_width(0.0)
+                    .gap(2.0)
+                    .child(
+                        text(dl.filename.clone())
+                            .font_size(14.0)
+                            .weight(500.0)
+                            .ink(Ink::Primary)
+                            .truncate(),
+                    )
+                    .child(
+                        text(info)
+                            .font_size(12.0)
+                            .weight(500.0)
+                            .ink(Ink::Quiet)
+                            .truncate(),
+                    )
+                    .children(progress(dl)),
+            );
+        // Hover and press snap their own look. Keep the spring on an
+        // inert parent so pointing at a moving file cannot snap its rise.
+        let slot = column().key(format!("recent-slot-{id}")).fill_width().height(FILE_ROW);
+        let slot = if index < visible_rows {
+            slot.enter(move |s| s.translate(0.0, shift)).animate_look(REVEAL)
+        } else {
+            slot
+        };
+        list = list.child(slot.child(file));
+    }
+    if range.end < count {
+        list = list.child(el().height((count - range.end) as f32 * FILE_ROW));
     }
     let next = cx.now() + refresh as f64;
     cx.rebuild_at("recent-age", Some(next));
-    list
+    panel.child(list)
 }
 
 fn activate(act: &mut Act, host: &Host, folder: &SavedKey, target: &SavedTarget) {
@@ -608,7 +643,9 @@ pub(crate) fn layer(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint) -> Optio
     {
         match target {
             Trigger::Downloads if !paint.recent.is_empty() => {
-                return Some(recent(cx, host, paint, y, sidebar.presence.width));
+                return Some(cx.scope("recent-downloads", |cx| {
+                    recent(cx, host, paint, y, sidebar.presence.width)
+                }));
             }
             Trigger::Folder(key) => {
                 return cx.component(&format!("search-{}", key.uuid()), |cx| {

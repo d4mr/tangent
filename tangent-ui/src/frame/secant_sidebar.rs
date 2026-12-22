@@ -3467,6 +3467,76 @@ mod drag_drop_tests {
     }
 
     #[test]
+    fn recent_files_share_one_fade_and_keep_the_scrolled_clip_through_exit() {
+        use crate::state::{DownloadRow, DownloadState};
+        use secant::scene::Prim;
+
+        let (host, _) = setup_host(vec![]);
+        let (mut root, mut paint) = hover_root(&host);
+        let (mut other, other_paint) = hover_root(&host);
+        paint.recent = (1..=128).map(|id| DownloadRow {
+            filename: format!("Proof-{id}"),
+            id,
+            kind: "pdf".into(),
+            host: "example.com".into(),
+            time_unix_sec: 0,
+            icon_png: None,
+            received_bytes: 4096,
+            total_bytes: Some(4096),
+            state: DownloadState::Complete,
+            actions: Default::default(),
+        }).collect();
+        let tick = |root: &mut OverlayRoot, frame: u32| {
+            root.layout(paint.clone(), 1028., 800., frame as f64 / 120.);
+        };
+        tick(&mut root, 1);
+        let [x, y, w, h] = root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
+        let enter = || Input::PointerMove { x: x + w / 2., y: y + h / 2. };
+        root.ui().input(enter());
+        // A frame is one composite of the visible list. Count the enclosing
+        // layers of the actual labels, independent of icon and toolbar art.
+        let check_fade = |ui: &Ui| {
+            let mut layers = Vec::new();
+            let mut group = None;
+            let mut labels = 0;
+            for (i, prim) in ui.scene().prims.iter().enumerate() {
+                match prim {
+                    Prim::Layer(layer) => layers.push((i, layer.opacity)),
+                    Prim::EndLayer => { layers.pop(); }
+                    Prim::Text(t) if t.shaped.shown.starts_with("Proof-") => {
+                        let &(id, opacity) = layers.last().expect("file list is fading");
+                        assert!(opacity > 0.0 && opacity < 1.0);
+                        assert_eq!(*group.get_or_insert(id), id, "one fade for every row");
+                        assert!(t.clip.is_some());
+                        labels += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert!((2..=15).contains(&labels), "{labels} visible labels");
+        };
+        for frame in 2..=20 { tick(&mut root, frame); }
+        check_fade(root.ui());
+        assert!(root.ui().rect_of_key("recent-1").is_none());
+        for frame in 21..=80 { tick(&mut root, frame); }
+        let max = root.ui().scroll_state("recent-files").unwrap().max;
+        jump(root.ui(), max);
+        let bottom = root.ui().rect_of_key("recent-1").unwrap();
+        assert!((bottom[1] + bottom[3] - y).abs() < 1.);
+        root.ui().input(Input::PointerLeave);
+        for frame in 82..=93 { tick(&mut root, frame); }
+        assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
+        check_fade(root.ui());
+        assert!(root.ui().scene().texts().any(|t| t.shaped.shown == "Proof-1"));
+        root.ui().input(enter());
+        for frame in 94..=111 { tick(&mut root, frame); }
+        assert!(root.ui().rect_of_key(flyouts::PANEL).is_some());
+        check_fade(root.ui());
+        other.layout(other_paint, 1028., 800., 1.);
+        assert!(other.ui().rect_of_key(flyouts::PANEL).is_none());
+    }
+
+    #[test]
     fn hover_tray_shows_completed_files_and_animation_expires() {
         let (host, _) = setup_host(vec![]);
         {
