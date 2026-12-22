@@ -1578,7 +1578,9 @@ impl OverlayRoot {
         let (width, height) = self.size;
         // On the host clock, as the host's frames: input frames move the
         // clock too, never back.
-        host_frame(&mut self.ui, width as f64, height as f64, host_now());
+        super::secant_host::trace::input(|| {
+            host_frame(&mut self.ui, width as f64, height as f64, host_now());
+        });
         // Only what shows is owed a present: a pointer moving over nothing
         // that reacts costs no frame.
         self.touched |= self.ui.changed() || self.ui.wake_in() == Some(0.0);
@@ -2106,7 +2108,7 @@ impl SecantOverlay {
     /// window's destroy detaches it first).
     pub(crate) unsafe fn attach(view: NonNull<c_void>, width: f64, height: f64, scale: f32) -> Result<Self, String> {
         // Safety: forwarded from the caller.
-        let layer = unsafe { HostLayer::attach(view, width, height, scale) }?;
+        let layer = unsafe { HostLayer::attach("over", view, width, height, scale) }?;
         let mut root = OverlayRoot::new(scale);
         root.set_size(width as f32, height as f32);
         Ok(Self { root, schedule: Schedule::default(), layer, eclipse: None, page: PageSlot::default(), held_frame: None })

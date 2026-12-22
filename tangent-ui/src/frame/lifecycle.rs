@@ -377,11 +377,14 @@ pub(crate) fn fire_window_frame(entry: &WindowEntry) -> Option<SurfaceReport> {
     // pending, the wake would read as demand on every tick and the clock
     // could never sleep.
     entry.window.frame_wake().take_pending();
+    use super::secant_host::trace;
     let fired = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let root = entry.frame.borrow_mut().advance_unseen();
-        tick_underlay(entry, now)
-            .join(tick_secant_overlay(entry, now))
-            .join(root)
+        trace::tick(Rc::as_ptr(&entry.frame) as usize, || {
+            let root = trace::part("root", || entry.frame.borrow_mut().advance_unseen());
+            tick_underlay(entry, now)
+                .join(tick_secant_overlay(entry, now))
+                .join(root)
+        })
     }));
     match fired {
         Ok(report) => Some(report),
@@ -408,14 +411,14 @@ fn tick_secant_overlay(entry: &WindowEntry, now: f64) -> SurfaceReport {
     }
     // What only the root holds, read before any borrow of the state.
     let facts = entry.frame.borrow().root_facts();
-    let (paint_spec, content_frame) = {
+    let (paint_spec, content_frame) = secant_host::trace::part("capture", || {
         let state = entry.state.borrow();
         let theme = entry.theme_shared.borrow();
         (
             secant_overlay::OverlayPaint::capture(&state, &theme, &facts),
             state.content_frame.clone(),
         )
-    };
+    });
     let presenting_storage = paint_spec.onboarding.as_ref().is_some_and(|model| {
         matches!(model.beat, crate::onboarding::OnboardingBeat::OpeningStorage { .. })
     });
@@ -435,7 +438,7 @@ fn tick_secant_overlay(entry: &WindowEntry, now: f64) -> SurfaceReport {
             if let Some(access) = &access
                 && (report.drew || report.next_vsync)
             {
-                access.after_frame(&overlay);
+                secant_host::trace::part("access", || access.after_frame(&overlay));
             }
             // Every tick: the frame's gating flags change without this root
             // laying out (a palette opening). Deduped, so only changes leave.

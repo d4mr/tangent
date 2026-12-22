@@ -122,7 +122,7 @@ impl SecantUnderlay {
     /// window's destroy drops it first).
     pub(crate) unsafe fn attach(view: NonNull<c_void>, width: f64, height: f64, scale: f32) -> Result<Self, String> {
         // Safety: forwarded from the caller.
-        let layer = unsafe { HostLayer::attach(view, width, height, scale) }?;
+        let layer = unsafe { HostLayer::attach("under", view, width, height, scale) }?;
         Ok(Self { ui: new_ui(scale), schedule: Schedule::default(), layer })
     }
 

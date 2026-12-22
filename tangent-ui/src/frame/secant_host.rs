@@ -305,6 +305,8 @@ pub(super) mod trace;
 /// A transparent `CAMetalLayer` added on top of a host view's layer, and a
 /// Secant surface on it.
 pub(crate) struct HostLayer {
+    /// Which of the window's surfaces this is, for the frame trace.
+    name: &'static str,
     trace_frames: bool,
     size: (f64, f64, f32),
     // Fields drop in order: the surface before the layer it draws into.
@@ -318,7 +320,7 @@ impl HostLayer {
     /// # Safety
     /// `view` must be the live host NSView; it outlives this layer (the
     /// window's destroy detaches it first).
-    pub(crate) unsafe fn attach(view: NonNull<c_void>, width: f64, height: f64, scale: f32) -> Result<Self, String> {
+    pub(crate) unsafe fn attach(name: &'static str, view: NonNull<c_void>, width: f64, height: f64, scale: f32) -> Result<Self, String> {
         let view = view.as_ptr().cast::<AnyObject>();
         // Safety: `view` is a live NSView per the caller; these are plain
         // NSView/CALayer property calls on the main thread.
@@ -357,9 +359,10 @@ impl HostLayer {
                 Pacing { acquire_late: true, transaction: with_transaction, ..Pacing::default() },
             )
         }?;
-        let trace_frames = std::env::var_os("TANGENT_TRACE_PRESENT").is_some();
+        let trace_frames = trace::on();
         surface.measure_gpu(trace_frames);
         Ok(Self {
+            name,
             trace_frames,
             size: (width, height, scale),
             surface,
@@ -406,10 +409,11 @@ impl HostLayer {
         if !self.surface.ready_to_present() {
             return false; // Schedule keeps the latest frame owed.
         }
-        let started = self.trace_frames.then(std::time::Instant::now);
+        let started = self.trace_frames.then(|| (std::time::Instant::now(), ui.stats()));
         let scene = host_frame(ui, width, height, now);
         let presented = self.surface.present(scene, scale);
-        if presented && let Some(start) = started {
+        if presented && let Some((start, before)) = started {
+            trace::surface(self.name, &self.surface, before, ui, start.elapsed());
             trace::present(Retained::as_ptr(&self.layer), &self.surface, start);
         }
         presented
