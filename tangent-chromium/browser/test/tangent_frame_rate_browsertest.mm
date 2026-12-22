@@ -141,8 +141,13 @@ class TangentFrameRateTest : public TangentWorkspacePresentationTest {
     window_ = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
     window_.level = NSFloatingWindowLevel;
     Seed();
-    [window_ setFrame:NSInsetRect(window_.screen.visibleFrame, 12, 12)
-              display:YES];
+    // macOS opens a window on whichever screen was used last. With the test
+    // display connected that can be the test display on a desktop run too, and
+    // the two screens' numbers don't compare.
+    NSScreen* screen = getenv("SECANT_OFFSCREEN_DISPLAY")
+                           ? window_.screen
+                           : NSScreen.screens.firstObject;
+    [window_ setFrame:NSInsetRect(screen.visibleFrame, 12, 12) display:YES];
     [window_ orderFront:nil];
     [window_ makeKeyWindow];
     Frames(1500);
@@ -152,6 +157,8 @@ class TangentFrameRateTest : public TangentWorkspacePresentationTest {
         window_.backingScaleFactor, NSWidth(window_.frame),
         NSHeight(window_.frame), window_.isKeyWindow,
         base::SysNSStringToUTF8(window_.screen.localizedName).c_str());
+    ASSERT_NSEQ(window_.screen, screen);
+    CheckAims();
     tasks_ = std::make_unique<LongTasks>(window_);
   }
 
@@ -288,6 +295,20 @@ class TangentFrameRateTest : public TangentWorkspacePresentationTest {
     CHECK(read);
     aims_ = std::move(*read);
     aimed_ = true;
+  }
+
+  // The places hold for one window size only. In another they miss, and the
+  // action measured is one that did nothing.
+  void CheckAims() {
+    const std::string size = base::StringPrintf(
+        "%.0fx%.0f", NSWidth(window_.frame), NSHeight(window_.frame));
+    if (aimed_) {
+      const std::string* found = aims_.FindString("window");
+      ASSERT_TRUE(found && *found == size)
+          << "Aims in " << aim_path_ << " are for another window than " << size;
+    } else {
+      aims_.Set("window", size);
+    }
   }
 
   void SaveAims() {
