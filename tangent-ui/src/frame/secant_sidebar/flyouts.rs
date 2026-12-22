@@ -234,6 +234,36 @@ pub(super) fn beneath_recents(cx: &Cx, sheet: El, media: Option<El>) -> (El, Opt
     (sheet, media)
 }
 
+#[test]
+fn library_keeps_the_tab_mask_while_the_files_leave() {
+    let theme = ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark };
+    let mut ui = Ui::new(theme, |cx| {
+        let tabs = column().key("space-sheet").size(200., 400.).child(text("Tab title"));
+        let (sheet, _) = beneath_recents(cx, tabs, None);
+        // A click both dismisses the tray and moves the tab sheet into
+        // a different parent. The new path must inherit the old mask.
+        if cx.read::<Hover>().open {
+            stack().key("sidebar").size(200., 400.).child(sheet)
+        } else {
+            stack().key("sidebar").size(200., 400.)
+                .child(stack().key("card").size(200., 400.).child(sheet))
+        }
+    });
+    let strength = |ui: &Ui| ui.scene().prims.iter().find_map(|prim| match prim {
+        secant::scene::Prim::Layer(layer) => layer.mask.map(|mask| mask.strength),
+        _ => None,
+    }).unwrap_or_default();
+    ui.provide(Anchors { cover: Some(180.), ..Default::default() });
+    ui.provide(Hover { target: Some(Trigger::Downloads), open: true });
+    ui.settle(200., 400., 1. / 120., 120);
+    assert!(strength(&ui) > 0.95);
+    reset(&mut ui);
+    ui.frame(200., 400., 1. / 120.);
+    assert!(strength(&ui) > 0.95);
+    ui.settle(200., 400., 1. / 120., 120);
+    assert!(strength(&ui) < 0.01);
+}
+
 fn transfer_detail(dl: &DownloadRow) -> String {
     if dl.state == DownloadState::InProgress {
         if let Some(fraction) = dl.fraction() {
