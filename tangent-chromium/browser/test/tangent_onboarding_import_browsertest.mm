@@ -503,7 +503,7 @@ class TangentImportFlowTest : public TangentWorkspacePresentationTest {
         name, value, domain, "/", now, now + base::Days(9), now, now,
         /*secure=*/true, /*httponly=*/true, net::CookieSameSite::LAX_MODE,
         net::COOKIE_PRIORITY_DEFAULT,
-        /*partition_key=*/std::nullopt);
+        net::CookieSourceType::kHTTP);
     ASSERT_TRUE(cookie);
     net::CookieOptions options;
     options.set_include_httponly();
@@ -1039,7 +1039,7 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, SignInsHereMakeNoRoom) {
         "c" + base::NumberToString(i), "v", "." + site + ".test", "/", now,
         now + base::Days(9), now - base::Days(used), now, true, true,
         net::CookieSameSite::LAX_MODE, net::COOKIE_PRIORITY_DEFAULT,
-        /*partition_key=*/std::nullopt);
+        net::CookieSourceType::kHTTP);
   };
   std::vector<net::CanonicalCookie> here;
   for (int i = 0; i < 170; ++i)
