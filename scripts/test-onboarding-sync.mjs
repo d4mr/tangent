@@ -21,6 +21,7 @@ const server = await startServer();
 let active;
 const inbox = process.env.TANGENT_INBOX_ONLY;
 let message;
+let ahead = 0;
 const mailbox = httpServer((request, response) => {
   response.setHeader("Cache-Control", "no-store");
   response.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -74,6 +75,11 @@ try {
           if (existsSync(dir + "/offline")) {
             for (const socket of sockets) socket.destroy();
           }
+          if (existsSync(dir + "/expire")) {
+            ahead += 11 * 60 * 1000;
+            await server.hook("clock", { ahead });
+            rmSync(dir + "/expire");
+          }
           if (existsSync(dir + "/mail")) {
             const mail = await server.hook("mail", { to: email });
             const all = mail.flatMap(m => m.text.match(/^[0-9]{6}$/gm) ?? []);
@@ -88,6 +94,11 @@ try {
         }
         for (const socket of sockets) socket.destroy();
         rmSync(dir + "/digits", { force: true });
+        if (inbox) {
+          const mail = await server.hook("mail", { to: email });
+          const count = mail.flatMap(m => m.text.match(/^[0-9]{6}$/gm) ?? []).length;
+          if (count !== codes) throw Error("Unexpected extra code while browsing");
+        }
         if ((await done)[0] !== 0) {
           console.error(appearance + " " + source + name + " failed");
           process.exitCode = 1;

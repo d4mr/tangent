@@ -162,6 +162,7 @@ pub enum Reply {
     StorageItem { name: String },
     StorageReady,
     Account { available: bool },
+    CheckingMail { active: bool },
     Activity { active: bool },
     Sources {
         sources: Vec<Source>,

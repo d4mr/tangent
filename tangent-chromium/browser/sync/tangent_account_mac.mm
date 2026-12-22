@@ -69,6 +69,7 @@
 #include "tangent/browser/sync/observed_channel.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
+#include "tangent/browser/ui/views/tangent_welcome_panel_mac.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "url/origin.h"
 
@@ -862,6 +863,10 @@ class AccountNetworkObserver final
 }  // namespace
 
 @implementation TangentAccount {
+  // Only while the code page has yielded its window. The original parent
+  // can be the welcome panel, which is off screen until the person returns.
+  NSWindow* _codeParent;
+  __weak NSWindow* _mailWindow;
   dispatch_queue_t _queue;
   NSString* _directory;
   NSDictionary* _key;
@@ -890,8 +895,21 @@ class AccountNetworkObserver final
 - (void)presentIn:(NSWindow*)parent
       unavailable:(NSString*)reason
        onboarding:(BOOL)onboarding {
-  if (!parent || parent.attachedSheet || parent.sheetParent || self.sheet)
+  if (!parent || parent.attachedSheet || parent.sheetParent)
     return;
+  if (self.sheet) {
+    if (_codeParent && parent == _mailWindow) {
+      NSWindow* previous = _codeParent;
+      if (!tangent::SetCheckingMail(gfx::NativeWindow(previous), false))
+        return;
+      [NSNotificationCenter.defaultCenter removeObserver:self
+          name:NSWindowWillCloseNotification object:parent];
+      _codeParent = nil;
+      _mailWindow = nil;
+      [self attach:previous];
+    }
+    return;
+  }
   TangentAccountSheet* sheet =
       [[TangentAccountSheet alloc] initWithActions:self lab:self.lab];
   sheet.onboarding = onboarding;
@@ -906,22 +924,50 @@ class AccountNetworkObserver final
     [sheet showMessage:@"Tangent Account" detail:reason allowSignOut:NO];
   else
     [self showStatus];
+  [self attach:parent];
+}
+
+- (void)releaseSheet {
+  [self.sheet clearDraft];
+  self.sheet = nil;
+  _codeParent = nil;
+  _mailWindow = nil;
+  SheetChanges().Notify();
+}
+
+- (void)watchClose:(NSWindow*)window {
   [NSNotificationCenter.defaultCenter addObserver:self
                                          selector:@selector(parentClosing:)
                                              name:NSWindowWillCloseNotification
-                                           object:parent];
+                                           object:window];
+}
+
+- (void)attach:(NSWindow*)parent {
+  TangentAccountSheet* sheet = self.sheet;
+  [self watchClose:parent];
   __weak NSWindow* owner = parent;
   [parent beginSheet:sheet
-      completionHandler:^(NSModalResponse) {
-        [NSNotificationCenter.defaultCenter
-            removeObserver:self
-                      name:NSWindowWillCloseNotification
-                    object:owner];
-        [sheet clearDraft];
-        if (self.sheet == sheet) {
-          self.sheet = nil;
-          SheetChanges().Notify();
+      completionHandler:^(NSModalResponse response) {
+        if (self.sheet != sheet)
+          return;
+        NSWindow* previous = owner;
+        [NSNotificationCenter.defaultCenter removeObserver:self
+            name:NSWindowWillCloseNotification object:previous];
+        if (response == NSModalResponseContinue && previous) {
+          NSWindow* browser =
+              tangent::SetCheckingMail(gfx::NativeWindow(previous), true)
+                  .GetNativeNSWindow();
+          if (!browser) {
+            [self attach:previous];
+            [sheet showError:@"Couldn’t open the browser. Try again."];
+            return;
+          }
+          self->_codeParent = previous;
+          self->_mailWindow = browser;
+          [self watchClose:browser];
+          return;
         }
+        [self releaseSheet];
       }];
 }
 
@@ -946,9 +992,12 @@ class AccountNetworkObserver final
 - (void)parentClosing:(NSNotification*)notification {
   NSWindow* parent = notification.object;
   TangentAccountSheet* sheet = self.sheet;
-  if (sheet && sheet.sheetParent == parent) {
-    [sheet clearDraft];
-    [parent endSheet:sheet];
+  [NSNotificationCenter.defaultCenter removeObserver:self
+      name:NSWindowWillCloseNotification object:parent];
+  if (parent == _mailWindow || sheet.sheetParent == parent) {
+    [self releaseSheet];
+    if (sheet.sheetParent == parent)
+      [parent endSheet:sheet];
   }
 }
 

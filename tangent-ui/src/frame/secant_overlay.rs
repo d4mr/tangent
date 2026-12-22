@@ -62,6 +62,7 @@ pub(crate) struct OverlayPaint {
     pub remote_active: Option<super::secant_remote_active::RemoteActiveModel>,
     /// First-run onboarding surface, while active on this window.
     pub onboarding: Option<super::secant_onboarding::OnboardingViewModel>,
+    pub checking_mail: bool,
     /// A new space's draft, while it is presented (in the sidebar's sheet).
     pub draft: Option<super::secant_space_draft::DraftModel>,
     /// The Library, while it is open or leaving (in the sidebar's place).
@@ -353,7 +354,7 @@ impl OverlayPaint {
         let site_menu_from_lock = state.site_menu_from_lock;
         let download_notice = state.download_arrival.filter(|a| a.after_hold)
             .map(|_| super::surfaces::card_column(crate::surfaces::Pane::Leading, &state.page_layout()));
-        Self { download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { checking_mail: facts.checking_mail && !state.fullscreen, download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -529,6 +530,7 @@ impl PartialEq for Through {
 /// The remembered surfaces' keys in the root (`cx.memo`).
 const TOP_BAR_VIEW: &str = "chrome-top-bar";
 const SIDEBAR_VIEW: &str = "chrome-sidebar";
+const RESUME_ACCOUNT: &str = "resume-account";
 const SETTINGS_VIEW: &str = "chrome-settings";
 const EXTENSIONS_VIEW: &str = "chrome-extensions";
 const DEV_VIEW: &str = "chrome-dev";
@@ -646,6 +648,41 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         }
         if overlay.allows_sidebar_hover() {
             root = root.children(flyouts::layer(cx, host, overlay));
+        }
+        if overlay.checking_mail && overlay.peek.is_none() {
+            use super::secant_about::{Craft, Weight, button_label, push_button};
+            use crate::commands::{Command, ServicePage};
+            let account = host.clone();
+            let label = "Enter sign-in code";
+            // Unlike a sheet, the button can sit over arbitrary page colors.
+            let mut craft = Craft::of(cx.theme());
+            if craft.dark {
+                craft.plate = Paint::rgb8(42, 43, 55);
+                craft.plate_hover = Paint::rgb8(66, 68, 86);
+                craft.plate_press = Paint::rgb8(28, 29, 38);
+            } else {
+                craft.plate = Paint::rgb8(246, 246, 252);
+                craft.plate_hover = Paint::rgb8(223, 225, 246);
+                craft.plate_press = Paint::rgb8(204, 208, 236);
+            }
+            let face = row()
+                .gap(7.)
+                .align(Align::Center)
+                .child(icon(&secant_kit::chrome::glyph(secant_kit::chrome::Glyph::Mail))
+                    .size(16., 16.).ink(Ink::Primary).decorative())
+                .child(button_label(label).decorative());
+            root = root.child(
+                push_button(&craft, Weight::Raised, 36., face)
+                    .key(RESUME_ACCOUNT)
+                    .label(label)
+                    .right(16.)
+                    .bottom(16.)
+                    .focusable()
+                    .focus_ring(true)
+                    .on_press(move |_| account.request(secant_sidebar::RootRequest::Command(
+                        Command::Service(ServicePage::Account),
+                    ))),
+            );
         }
         if let Some(model) = &overlay.overview {
             root = root.child(super::secant_library_overview::element(cx, model, host, overlay.width, overlay.height));
@@ -1082,6 +1119,7 @@ impl OverlayRoot {
             .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
             let panels = [
                 super::secant_onboarding::STAGE,
+                RESUME_ACCOUNT,
                 super::secant_back_history::PANEL,
                 super::secant_history::PANEL,
                 super::secant_translation::PANEL,

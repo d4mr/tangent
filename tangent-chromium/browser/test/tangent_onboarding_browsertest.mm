@@ -477,6 +477,42 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           ASSERT_NO_FATAL_FAILURE(refused(@"Continue", unavailable, @"code-error"));
           ASSERT_NO_FATAL_FAILURE(online());
         }
+        if (inbox && !create) {
+          // A wrong code keeps the same verification and clears only the
+          // editor. Then let a real code expire on the local server's clock.
+          std::string wrong = digits;
+          wrong[0] = wrong[0] == '0' ? '1' : '0';
+          ASSERT_NO_FATAL_FAILURE(fill(@"first", base::SysUTF8ToNSString(wrong)));
+          form.Key(ui::VKEY_RETURN);
+          ASSERT_NO_FATAL_FAILURE(refused(@"Continue", incorrect, @"wrong-code"));
+          mark("expire");
+          ASSERT_TRUE(base::test::RunUntil([&] {
+            base::ScopedAllowBlockingForTesting allow;
+            return !base::PathExists(dir.AppendASCII("expire"));
+          }));
+          ASSERT_NO_FATAL_FAILURE(fill(@"first", base::SysUTF8ToNSString(digits)));
+          form.Key(ui::VKEY_RETURN);
+          ASSERT_NO_FATAL_FAILURE(refused(@"Continue", incorrect, @"expired"));
+          ASSERT_NO_FATAL_FAILURE(form.Click({
+              .label = @"Change email or resend", .shot = nil,
+              .cursor = NSCursor.pointingHandCursor}));
+          EXPECT_TRUE([[[sheet valueForKey:@"first"] stringValue] isEqual:email]);
+          EXPECT_FALSE([sheet valueForKey:@"password"]);
+          ASSERT_NO_FATAL_FAILURE(form.Click({
+              .label = @"Sign in instead", .shot = nil,
+              .cursor = settings ? NSCursor.arrowCursor : NSCursor.pointingHandCursor}));
+          ASSERT_NO_FATAL_FAILURE(fill(@"first", password));
+          form.Key(ui::VKEY_RETURN);
+          ASSERT_TRUE(base::test::RunUntil(
+              [&] { return [sheet.title isEqual:@"Check your email"] == YES; }));
+          mark("mail");
+          ASSERT_TRUE(base::test::RunUntil([&] {
+            base::ScopedAllowBlockingForTesting allow;
+            return !base::PathExists(dir.AppendASCII("mail")) &&
+                   base::ReadFileToString(dir.AppendASCII("digits"), &digits) &&
+                   digits.size() == 6;
+          }));
+        }
         if (inbox) {
           ASSERT_TRUE(form.Save(@"code"));
           ASSERT_TRUE(sheet.isVisible && parent.attachedSheet == sheet);
@@ -503,6 +539,7 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           } else {
             ASSERT_NO_FATAL_FAILURE(form.Click({
                 .label = @"Browse for code", .shot = @"browse",
+                .feedback = control_test::Feedback::kUnderline,
                 .cursor = NSCursor.pointingHandCursor}));
           }
           ASSERT_TRUE(base::test::RunUntil([&] {

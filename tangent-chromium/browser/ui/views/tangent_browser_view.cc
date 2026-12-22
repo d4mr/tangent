@@ -567,7 +567,8 @@ void TangentBrowserView::FinishStartupInitialization() {
 }
 
 bool IsOnboardingWindow(const BrowserWindowInterface* window) {
-  return OnboardingWindow() && OnboardingWindow()->browser() == window;
+  return OnboardingWindow() && OnboardingWindow()->browser() == window &&
+         HasWelcomePanel(OnboardingWindow()->gpui_handle());
 }
 
 bool TangentBrowserView::OwnsFirstRun() const {

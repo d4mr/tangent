@@ -753,6 +753,17 @@
       },
       {
         "at" : [
+          307,
+          192,
+          111,
+          22
+        ],
+        "enabled" : true,
+        "kind" : "aside",
+        "words" : "Browse for code"
+      },
+      {
+        "at" : [
           28,
           195,
           384,
@@ -1507,6 +1518,17 @@
       },
       {
         "at" : [
+          307,
+          192,
+          111,
+          22
+        ],
+        "enabled" : true,
+        "kind" : "aside",
+        "words" : "Browse for code"
+      },
+      {
+        "at" : [
           28,
           195,
           384,
@@ -1673,6 +1695,17 @@
         "size" : 14,
         "weight" : 400,
         "words" : "We sent a code to demo@example.test. Enter it within the time shown in the email.\n\nCan’t open it? If someone changed your password this week, enter the old one instead. If this Mac was signed in before, leave this empty."
+      },
+      {
+        "at" : [
+          307,
+          260,
+          111,
+          22
+        ],
+        "enabled" : true,
+        "kind" : "aside",
+        "words" : "Browse for code"
       },
       {
         "at" : [
@@ -11331,6 +11364,17 @@
         "size" : 14,
         "weight" : 400,
         "words" : "Local test code  012345"
+      },
+      {
+        "at" : [
+          307,
+          175,
+          111,
+          22
+        ],
+        "enabled" : true,
+        "kind" : "aside",
+        "words" : "Browse for code"
       },
       {
         "at" : [

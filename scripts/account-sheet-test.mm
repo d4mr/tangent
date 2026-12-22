@@ -362,7 +362,7 @@ static void CheckCreation(BOOL success) {
   [panel becomeKeyWindow];
   [panel showCode:nil];
   NSTextField* code = [panel valueForKey:@"first"];
-  code.stringValue = @"012345";
+  code.stringValue = @" 012-345 ";
   NSButton* proceed = [panel valueForKey:@"primary"];
   [proceed performClick:nil];
   NSButton* submit = [panel valueForKey:@"primary"];
@@ -504,8 +504,9 @@ static void Exercise(NSString* directory, BOOL lab) {
   field(@"first").stringValue = @"12345a";
   press(@"primary");
   assert(field(@"error").stringValue.length && !host.enables);
-  field(@"first").stringValue = @"012345";
+  field(@"first").stringValue = @"012 345";
   press(@"primary");
+  assert([[panel valueForKey:@"code"] isEqual:@"012345"]);
   assert([field(@"first") isKindOfClass:NSSecureTextField.class]);
   assert([field(@"confirm") isKindOfClass:NSSecureTextField.class]);
   Capture(panel, directory, @"password");

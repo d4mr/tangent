@@ -238,6 +238,7 @@ impl BrowserFrame {
             extension_popup_right: None,
             extension_popup_placed: Default::default(),
             onboarding: None,
+            checking_mail: false,
             onboarding_audio: crate::onboarding::audio::OnboardingAudioEngine::new(),
         }
     }
@@ -489,6 +490,8 @@ pub struct BrowserFrame {
     extension_popup_placed: extension_popup::PopupPlaced,
     /// First-run onboarding controller (active only while onboarding runs on this window).
     onboarding: Option<crate::onboarding::OnboardingController>,
+    /// The native account sheet yielded this window to the browser.
+    checking_mail: bool,
     /// Native macOS AVAudioPlayer stem engine driven purely by `onboarding.audio_cue()`.
     onboarding_audio: crate::onboarding::audio::OnboardingAudioEngine,
 }
@@ -1046,11 +1049,16 @@ impl BrowserFrame {
             sheet: self.sidebar.sheet_motion(),
             scroll_visit: self.sidebar.scroll_visit(),
             onboarding: self.onboarding_projection(),
+            checking_mail: self.checking_mail,
         }
     }
 
+    fn visible_onboarding(&self) -> Option<&crate::onboarding::OnboardingController> {
+        self.onboarding.as_ref().filter(|_| !self.checking_mail)
+    }
+
     pub(crate) fn onboarding_projection(&self) -> Option<secant_onboarding::OnboardingViewModel> {
-        self.onboarding.as_ref().map(|ctrl| {
+        self.visible_onboarding().map(|ctrl| {
             let mut view = secant_onboarding::OnboardingViewModel::from(ctrl);
             if ctrl.beat == crate::onboarding::OnboardingBeat::Search {
                 view.engines = self.state.borrow().browser_settings.search_engines.clone();
@@ -1060,7 +1068,7 @@ impl BrowserFrame {
     }
 
     pub(crate) fn start_onboarding(&mut self, first_run: bool) {
-        if self.onboarding.is_some() || self.state.borrow().seal.refuses_durable() {
+        if self.checking_mail || self.onboarding.is_some() || self.state.borrow().seal.refuses_durable() {
             return;
         }
         let mut ctrl = crate::onboarding::OnboardingController::new(first_run, host_now());
@@ -1075,6 +1083,10 @@ impl BrowserFrame {
     }
 
     pub(crate) fn onboarding_import_reply(&mut self, reply: crate::onboarding::transfer::Reply) {
+        if let crate::onboarding::transfer::Reply::CheckingMail { active } = reply {
+            self.checking_mail = active;
+            return;
+        }
         let Some(ctrl) = &mut self.onboarding else {
             return;
         };
@@ -1132,7 +1144,7 @@ impl BrowserFrame {
     fn handle_onboarding_action(&mut self, action: secant_onboarding::OnboardingAction) {
         use crate::onboarding::{AudioStemCue, OnboardingBeat};
         use secant_onboarding::OnboardingAction as Action;
-        let Some(ctrl) = self.onboarding.as_mut() else {
+        let Some(ctrl) = self.onboarding.as_mut().filter(|_| !self.checking_mail) else {
             return;
         };
         use crate::onboarding::transfer::{Page, Request};
@@ -1272,7 +1284,7 @@ impl BrowserFrame {
 
     pub fn run_command(&mut self, command: crate::commands::Command) {
         use crate::commands::{Ordinal, Route, WindowCommand};
-        if let Some(ctrl) = &self.onboarding {
+        if let Some(ctrl) = self.visible_onboarding() {
             if command == crate::commands::Command::NewTab
                 && ctrl.beat == crate::onboarding::OnboardingBeat::Home
             {
@@ -2377,8 +2389,8 @@ impl BrowserFrame {
     /// Send the keyboard claim when it changed.
     fn update_keyboard_claim(&mut self) {
         let keys = KeySurfaces::read(self);
-        let claimed = self.onboarding.is_some() || keys.claims_keyboard() || self.folder_search_focused;
-        let keyboard_only = self.onboarding.is_none()
+        let claimed = self.visible_onboarding().is_some() || keys.claims_keyboard() || self.folder_search_focused;
+        let keyboard_only = self.visible_onboarding().is_none()
             && ((self.folder_search_focused && !keys.claims_keyboard())
                 || (keys.downloads_only() && self.state.borrow().library.as_ref().is_some_and(|lib| {
                     lib.section != crate::state::LibrarySection::Spaces
@@ -2408,7 +2420,7 @@ impl BrowserFrame {
         let swipe_none = self.swipe_ui.borrow().is_none();
         let sidebar_sup = self.sidebar.drag_zone_suppressed();
         let overview_visible = self.spaces_overview.is_visible();
-        let zones_enabled = self.onboarding.is_none()
+        let zones_enabled = self.visible_onboarding().is_none()
             && state_terms_ok
             && !resizing
             && !layout.library_open

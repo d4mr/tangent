@@ -397,6 +397,7 @@ struct AccountSpring {
 @end
 
 @protocol AccountPresentation <NSObject>
+@property(nonatomic, readonly) BOOL enteringCode;
 @property(nonatomic) BOOL onboarding;
 @end
 
@@ -405,7 +406,8 @@ struct AccountSpring {
 
 @implementation TangentAccountControl
 - (BOOL)acceptsFirstResponder {
-  if (![(id<AccountPresentation>)self.window onboarding] &&
+  if (![(id<AccountPresentation>)self.window enteringCode] &&
+      ![(id<AccountPresentation>)self.window onboarding] &&
       ![NSApp isFullKeyboardAccessEnabled])
     return [super acceptsFirstResponder];
   return self.enabled && !self.hiddenOrHasHiddenAncestor;
@@ -413,7 +415,8 @@ struct AccountSpring {
 - (BOOL)canBecomeKeyView {
   // A borderless button can accept first responder and still be skipped
   // by Tab. Only opt visible buttons into the keyboard navigation loop.
-  if (![(id<AccountPresentation>)self.window onboarding] &&
+  if (![(id<AccountPresentation>)self.window enteringCode] &&
+      ![(id<AccountPresentation>)self.window onboarding] &&
       ![NSApp isFullKeyboardAccessEnabled])
     return [super canBecomeKeyView];
   return self.window && self.acceptsFirstResponder;
@@ -476,7 +479,9 @@ struct AccountSpring {
   return self;
 }
 - (void)cursorUpdate:(NSEvent*)event {
-  if ([(id<AccountPresentation>)self.window onboarding]) {
+  if ([(id<AccountPresentation>)self.window enteringCode]) {
+    [(self.enabled ? NSCursor.pointingHandCursor : NSCursor.arrowCursor) set];
+  } else if ([(id<AccountPresentation>)self.window onboarding]) {
     NSCursor* cursor = self.enabled && (self.link || self.aside)
                            ? NSCursor.pointingHandCursor : NSCursor.arrowCursor;
     [cursor set];
@@ -1353,6 +1358,17 @@ struct AccountSpring {
   [_actions login:_email password:_password code:nil];
 }
 
+- (BOOL)enteringCode {
+  return _primary.action == @selector(next:);
+}
+
+- (void)browseForCode:(id)sender {
+  if (!self.enteringCode || !_primary.enabled || !self.sheetParent)
+    return;
+  [self makeFirstResponder:nil];
+  [self.sheetParent endSheet:self returnCode:NSModalResponseContinue];
+}
+
 - (void)showCode:(NSString*)preview {
   _code = nil;
   _draft = nil;
@@ -1372,6 +1388,7 @@ struct AccountSpring {
   [self start:_preview ? @"Enter the test code" : @"Check your email"
        detail:_preview ? [@"Local test code  " stringByAppendingString:_preview]
                        : detail];
+  [self aside:@"Browse for code" action:@selector(browseForCode:)];
   _first = [self field:@"Sign-in code" placeholder:@"6 digits" secure:YES];
   _first.contentType = NSTextContentTypeOneTimeCode;
   _first.alignment = NSTextAlignmentCenter;
@@ -2481,9 +2498,16 @@ struct AccountSpring {
   NSString* code = [_first.stringValue
       stringByTrimmingCharactersInSet:NSCharacterSet
                                           .whitespaceAndNewlineCharacterSet];
+  // Only normalize a six-digit code. Recovery can instead take a previous
+  // password, which must go to the account exactly as entered.
+  NSMutableCharacterSet* separators =
+      [NSCharacterSet.whitespaceAndNewlineCharacterSet mutableCopy];
+  [separators addCharactersInString:@"-‐‑–—"];
+  NSString* digits = [[code componentsSeparatedByCharactersInSet:separators]
+      componentsJoinedByString:@""];
   BOOL isCode =
-      code.length == 6 &&
-      [code
+      digits.length == 6 &&
+      [digits
           rangeOfCharacterFromSet:
               [NSCharacterSet characterSetWithCharactersInString:@"0123456789"]
                   .invertedSet]
@@ -2494,7 +2518,7 @@ struct AccountSpring {
     [self showError:@"Enter all six digits."];
     return;
   }
-  _code = isCode ? [code copy] : nil;
+  _code = isCode ? digits : nil;
   if (_recovering) {
     _draft = [NSMutableDictionary dictionary];
     if (isCode)
@@ -2508,7 +2532,7 @@ struct AccountSpring {
     [self finish:@"Continue" action:@selector(readKey:) back:@"Cancel reset"];
   } else if (_password) {
     [self waitForAccount:@"Signing in…"];
-    [_actions login:_email password:_password code:code];
+    [_actions login:_email password:_password code:_code];
   } else {
     [self showPassword];
   }

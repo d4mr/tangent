@@ -57,6 +57,7 @@
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
@@ -151,6 +152,8 @@
 @interface TangentWelcomePanel : NSPanel
 - (instancetype)initWithHost:(TangentGpuiHostView*)host;
 - (void)present;
+@property(nonatomic, readonly, weak) NSWindow* browser;
+- (NSWindow*)setCheckingMail:(BOOL)checking;
 - (BOOL)restoreForDockReopen;
 - (void)detachRestoringBrowser:(BOOL)restore;
 @end
@@ -311,6 +314,41 @@
           << " key=" << self.isKeyWindow << " browser_visible=" << _browser.isVisible;
 }
 
+- (NSWindow*)browser {
+  return _browser;
+}
+
+- (NSWindow*)setCheckingMail:(BOOL)checking {
+  TangentGpuiHostView* host = _host;
+  NSWindow* browser = _browser;
+  if (!host.tangentHandle || !browser || !_container || self.attachedSheet)
+    return nil;
+  if (checking) {
+    if (host.welcomePanel != self || host.window != self)
+      return nil;
+    host.welcomePanel = nil;
+    [self detachRestoringBrowser:YES];
+    _host = host;  // The account retains this same panel until return.
+    if (host.window != browser) {
+      host.welcomePanel = self;
+      [self present];
+      return nil;
+    }
+  } else {
+    if (host.welcomePanel || host.window != browser || browser.attachedSheet)
+      return nil;
+    host.welcomePanel = self;
+    [self present];
+    if (host.window != self) {
+      host.welcomePanel = nil;
+      [self detachRestoringBrowser:YES];
+      _host = host;
+      return nil;
+    }
+  }
+  return browser;
+}
+
 - (BOOL)restoreForDockReopen {
   // A detached panel can outlive its host during teardown.
   if (_host.welcomePanel != self || !_browser)
@@ -404,6 +442,34 @@
 @end
 
 namespace tangent {
+
+bool HasWelcomePanel(uintptr_t handle) {
+  return handle && gpui_bridge_internal::HostViewFor(handle).welcomePanel;
+}
+
+gfx::NativeWindow SetCheckingMail(gfx::NativeWindow parent, bool checking) {
+  NSWindow* window = parent.GetNativeNSWindow();
+  TangentWelcomePanel* welcome = nil;
+  if ([window isKindOfClass:TangentWelcomePanel.class]) {
+    welcome = static_cast<TangentWelcomePanel*>(window);
+    window = welcome.browser;
+  }
+  if (!window)
+    return {};
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForNativeWindow(gfx::NativeWindow(window)));
+  if (!view || !view->gpui_handle())
+    return {};
+  auto* host = gpui_bridge_internal::HostViewFor(view->gpui_handle());
+  if (!host.tangentHandle || (welcome ? [welcome setCheckingMail:checking] != window
+                                     : host.window != window))
+    return {};
+  gpui_bridge_internal::g_api.window_onboarding_update(
+      host.tangentHandle,
+      checking ? R"({"kind":"checking_mail","active":true})"
+               : R"({"kind":"checking_mail","active":false})");
+  return gfx::NativeWindow(window);
+}
 
 bool RestoreWelcomePanelForDockReopen() {
   // NSApp.windows includes minimized panels. The Chromium browser list

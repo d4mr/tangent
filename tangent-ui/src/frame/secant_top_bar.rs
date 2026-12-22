@@ -78,6 +78,7 @@ pub(crate) struct RootFacts {
     pub scroll_visit: u64,
     /// First-run onboarding view model, while onboarding is active on this window.
     pub onboarding: Option<super::secant_onboarding::OnboardingViewModel>,
+    pub checking_mail: bool,
 }
 
 /// How long the pill says "Copied" (the kit's turn in, hold and out).
