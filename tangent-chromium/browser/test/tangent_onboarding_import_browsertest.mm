@@ -574,9 +574,10 @@ IN_PROC_BROWSER_TEST_P(TangentImportEveryBrowserTest, EverythingOnce) {
   EXPECT_EQ(import_test::Contents(support_), before);
   EXPECT_EQ(TangentTestOpenPanel.shown, 0);
 
-  // Without its data a browser isn't offered.
-  ASSERT_TRUE(
-      base::DeletePathRecursively(support_.Append(Folder(test.browser))));
+  // Without its data a browser isn't offered. Arc's sidebar lies beside the
+  // folder of its profiles, so everything goes.
+  ASSERT_TRUE(base::DeletePathRecursively(support_));
+  ASSERT_TRUE(base::CreateDirectory(support_));
   EXPECT_TRUE(SourcesOf(test.browser).empty());
 }
 

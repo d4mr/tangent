@@ -563,6 +563,9 @@ pub fn element(
         .clip()
         .focus_scope()
         // Keep accidental presses off the page without advancing the film.
+        // Without a role of its own the stage would be one large button to
+        // VoiceOver, and none of the words on it could be read.
+        .role(Role::Group)
         .on_press(|_| {});
     let mut root = stack()
         .key("onboarding-window")
@@ -1650,6 +1653,14 @@ mod tests {
                 let tree = ui.tree_json().to_string();
                 assert!(tree.contains(expected), "{page:?} at {w}x{h}");
                 assert!(!tree.contains("Safe Storage"), "{page:?} at {w}x{h}");
+                // VoiceOver reads the same words, each as its own text.
+                let spoken = secant::a11y::Bridge::new().full(&ui);
+                assert!(
+                    spoken.nodes.iter().any(|(_, node)| {
+                        node.value().is_some_and(|words| words.contains(expected))
+                    }),
+                    "{page:?} at {w}x{h} isn’t read out"
+                );
             }
         }
     }
