@@ -85,6 +85,9 @@ struct Window {
     schedule: Schedule<OverlayPaint>,
     gpu: Headless,
     uploads: u64,
+    /// What was counted by the end of the last frame: an input settles in a
+    /// build of its own, which counts for the frame that shows it.
+    seen: secant::Stats,
 }
 
 impl Window {
@@ -98,6 +101,7 @@ impl Window {
             schedule: Schedule::default(),
             gpu: Headless::new().expect("a GPU"),
             uploads: 0,
+            seen: secant::Stats::default(),
         };
         window.rest();
         window
@@ -113,13 +117,14 @@ impl Window {
         let theme = driver.frame.theme_shared.borrow().clone();
         let paint = (driver.paint)(&driver.state.borrow(), &theme, &facts);
         let (width, height) = driver.size;
-        let (gpu, uploads) = (&mut self.gpu, &mut self.uploads);
+        let (gpu, uploads, seen) = (&mut self.gpu, &mut self.uploads, &mut self.seen);
         let mut work = None;
         let mut root = driver.root.borrow_mut();
         secant_overlay::tick_root(&mut root, &mut self.schedule, paint, now, |ui, now| {
-            let before = ui.stats();
+            let before = std::mem::take(seen);
             ui.frame_at(width, height, now);
             let after = ui.stats();
+            *seen = after;
             let times = ui.frame_times();
             let (_, drawn) = gpu
                 .redraw(ui.scene(), width, height, 1.0, None)
@@ -176,7 +181,11 @@ impl Window {
             let (work, demand) = self.tick(now);
             cost.frames.extend(work);
             due = match demand {
-                Demand::Idle => break,
+                Demand::Idle => {
+                    // What the host did at rest is no part of a motion.
+                    self.seen = self.driver.root.borrow_mut().ui().stats();
+                    break;
+                }
                 Demand::NextVsync => (due + FRAME).max(now),
                 Demand::After(ms) => {
                     cost.waits += 1;
@@ -260,7 +269,8 @@ fn busy(state: &mut WindowState) {
 /// draw the whole window.
 #[derive(Clone, Copy)]
 struct Most {
-    /// Views built, and the elements in them.
+    /// Views built, and the elements in them. An input settles in builds of
+    /// its own, before the frame that shows it.
     builds: u64,
     built: u64,
     /// Texts measured by layout, and shaped.
@@ -306,10 +316,20 @@ const BACK: Most = Most {
     ..LIST
 };
 /// The sidebar around its list: the list itself is remembered.
-const AROUND: Most = Most { built: 60, ..LIST };
+const AROUND: Most = Most {
+    builds: 2,
+    built: 60,
+    ..LIST
+};
+/// The playing card at the sidebar's foot.
+const CARD: Most = Most {
+    builds: 2,
+    built: 200,
+    ..LIST
+};
 /// A surface over the window, its glass included.
 const OVER: Most = Most {
-    builds: 2,
+    builds: 3,
     built: 430,
     measures: 450,
     shapes: 45,
@@ -515,6 +535,36 @@ fn every_motion_keeps_to_its_work_per_frame() {
     window.driver.frame.open_theme_picker_for_space(SPACE);
     report.note("theme.open", window.rest(), OVER);
     report.note("theme.close", window.key("escape"), OVER);
+
+    // The card's clock runs beside the list, which it leaves alone.
+    let card = window.push(|state| {
+        state.media = Some(crate::state::MediaStatus {
+            key: key(3),
+            player_muted: Some(false),
+            title: "Night drive".into(),
+            playing: true,
+            can_previous: true,
+            can_next: true,
+            artwork_png: None,
+            duration_ms: 240_000,
+            position_ms: 30_000,
+            playback_rate: 1.0,
+            position_updated_at: Some(std::time::Instant::now()),
+        })
+    });
+    report.note("media.shows", card, LIST);
+    report.note("media.playing", window.run(2.2), CARD);
+    let [x, y, w, h] = window
+        .driver
+        .root
+        .borrow_mut()
+        .ui()
+        .rect_of_key(crate::frame::secant_media_chip::CHIP)
+        .expect("the playing card");
+    window.mouse(1, x + w / 2.0, y + h / 2.0, 0.0);
+    report.note("media.expand", window.run(1.5), CARD);
+    window.mouse(1, x + w / 2.0, y - 200.0, 0.0);
+    report.note("media.shrink", window.run(1.5), CARD);
 
     let size = window.driver.size;
     for n in 0..12 {
