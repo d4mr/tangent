@@ -416,9 +416,10 @@ pub(super) fn page_craft(theme: &Theme) -> Craft {
     } else {
         Craft {
             card: Paint::white(0.50),
-            plate: Paint::white(0.84),
-            plate_hover: Paint::white(0.94),
-            plate_press: Paint::white(0.66),
+            // Far enough apart to see on a card that is nearly white itself.
+            plate: Paint::white(0.68),
+            plate_hover: Paint::white(1.0),
+            plate_press: Paint::white(0.30),
             ..craft
         }
     }
