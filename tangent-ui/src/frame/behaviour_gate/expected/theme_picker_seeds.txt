@@ -16,6 +16,7 @@ mount
   model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
   focus Window
 step 0: host: the host opens the theme picker
+  event {"type":"keyboard_claim_changed","claimed":true}
   zones cleared
   glass shown
   names + Dialog "Theme"
@@ -23,6 +24,7 @@ step 0: host: the host opens the theme picker
   names + Button "Light"
   names + Button "Dark" selected
   names + Group "Colour"
+  names + Button "Vivid"
   names + Button "Colour 1" selected
   names + Button "Add Colour"
   names + Group "Depth"
@@ -59,6 +61,7 @@ step 2: click Button "Add Colour"
   names - Button "Add Colour"
   names + Button "Colour 2"
   names + Button "Colour 3" selected
+  names + Button "Add Colour" disabled
 step 3: click Button "Link Colours"
   took down true, up false
   names - Button "Link Colours" selected
@@ -68,6 +71,7 @@ step 4: click Button "Remove Colour"
   event {"type":"space_theme_changed","space_id":"00000000-0000-0000-0000-00000000040e","colors":["#0f0f21","#170d1c"],"grain":0.0,"appearance":0,"translucency":0.0}
   names - Button "Colour 2"
   names - Button "Colour 3" selected
+  names - Button "Add Colour" disabled
   names + Button "Colour 2" selected
   names + Button "Add Colour"
 step 5: click Button "Remove Colour"

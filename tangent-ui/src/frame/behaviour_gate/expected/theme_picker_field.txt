@@ -16,6 +16,7 @@ mount
   model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
   focus Window
 step 0: host: the host opens the theme picker
+  event {"type":"keyboard_claim_changed","claimed":true}
   zones cleared
   glass shown
   names + Dialog "Theme"
@@ -23,6 +24,7 @@ step 0: host: the host opens the theme picker
   names + Button "Light"
   names + Button "Dark" selected
   names + Group "Colour"
+  names + Button "Vivid"
   names + Button "Colour 1" selected
   names + Button "Add Colour"
   names + Group "Depth"

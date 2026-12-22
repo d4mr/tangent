@@ -135,6 +135,7 @@ pub(super) struct KeySurfaces {
     profile_creation: bool,
     rename: bool,
     icon_picker: bool,
+    theme_picker: bool,
     /// An auth or find card's field, or the cards' keyboard cursor, holds the
     /// keyboard.
     surface_cards: bool,
@@ -152,6 +153,7 @@ pub(super) enum KeyOwner {
     CloseProfileCreation,
     Rename,
     IconPicker,
+    ThemePicker,
     SurfaceCards,
     History,
     Downloads,
@@ -176,6 +178,7 @@ impl KeySurfaces {
             profile_creation: frame.profile_creation.borrow().is_open(),
             rename,
             icon_picker,
+            theme_picker: frame.theme_picker.is_open(),
             surface_cards: frame.surface_keyboard_claimed(),
             history: frame.history_panel.is_open(),
             downloads: frame.sidebar.downloads_panel_open(),
@@ -193,7 +196,9 @@ impl KeySurfaces {
     /// cancels a rename or closes the palette.
     pub(super) fn owner(&self, key: &str, platform: bool) -> KeyOwner {
         let escape = key == "escape";
-        if escape && self.space_draft {
+        if self.theme_picker {
+            KeyOwner::ThemePicker
+        } else if escape && self.space_draft {
             KeyOwner::DiscardSpaceDraft
         } else if escape && self.profile_creation {
             KeyOwner::CloseProfileCreation
@@ -234,6 +239,7 @@ impl KeySurfaces {
             || self.space_draft
             || self.profile_creation
             || self.rename
+            || self.theme_picker
             || self.icon_picker
             || self.surface_cards
     }
@@ -376,6 +382,10 @@ mod key_routing_tests {
     #[test]
     fn every_surface_that_takes_typing_claims_the_keyboard() {
         let typing = [
+            KeySurfaces {
+                theme_picker: true,
+                ..KeySurfaces::default()
+            },
             KeySurfaces {
                 rename: true,
                 ..KeySurfaces::default()

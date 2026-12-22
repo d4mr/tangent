@@ -1,10 +1,7 @@
-//! Space theme picker: the seed swatch row, the OKLCH manifold field, the
-//! wavy saturation dial, the rotating texture knob, presets, appearance.
-//!
-//! [`ThemePickerState`] owns the open/drag/selection state and talks to the
-//! host only through its [`HostBridge`] clone. The root frame holds it,
-//! delegates toggles, and advances it each tick, so live edits retint the
-//! chrome on the same frame; the Secant picker draws its projection.
+//! Space theme picker. The disc selects hue and relative chroma, the wave
+//! selects depth. New stops start in harmony. Linking translates the current
+//! arrangement, including any intervals the user made independently.
+//! Only the host commits edits. A draft never leaves this window.
 
 use super::*;
 use crate::host_event::{HapticPattern, HostEvent};
@@ -106,6 +103,7 @@ pub(crate) struct ThemePot {
 pub(crate) struct ThemePickerProjection {
     /// Open, not leaving.
     pub interactive: bool,
+    pub compact: bool,
     pub visibility: f32,
     pub name: &'static str,
     pub dark: bool,
@@ -149,6 +147,9 @@ pub(crate) enum ThemePress {
     Appearance(Appearance),
     Preset(usize),
     ToggleLink,
+    Vivid,
+    Select(usize),
+    Nudge(ThemeControl, f32, f32),
     AddSeed,
     RemoveSeed,
     /// A drag starting on `control`, whose window rect is `rect`.
@@ -206,7 +207,64 @@ pub(crate) enum ThemePickerTarget {
     Draft,
 }
 
+enum SeedEdit {
+    Selection,
+    Count,
+    All,
+}
+
 impl Working {
+    fn vivid(&mut self, appearance: Appearance) {
+        let band = FieldBand::for_appearance(appearance);
+        if self.linked {
+            // Keep full gradients in one contrast band. In the dark,
+            // teal reaches its gamut boundary later than violet does.
+            let hi = if self.seeds.len() > 1 && appearance.is_dark() {
+                0.38 + oklch::HARMONY_L_BAND
+            } else {
+                band.max_l()
+            };
+            for seed in &mut self.seeds {
+                seed.vivid(band.min_l(), hi);
+            }
+        } else {
+            let (lo, hi) = self.depth_limits(band);
+            self.active_pos_mut().vivid(lo, hi);
+        }
+    }
+
+    fn colour(&mut self, s: f32, h_deg: f32) {
+        if self.linked && self.seeds.len() > 1 {
+            translate_linked_colour(&mut self.seeds, self.active, s, h_deg);
+        } else {
+            let pos = self.active_pos_mut();
+            pos.s = s;
+            pos.h_deg = h_deg;
+        }
+    }
+
+    // Preserve the contrast band by limiting the moving stop. Never pull a
+    // stationary stop along with it. Wide legacy intervals can be narrowed.
+    fn depth_limits(&self, band: FieldBand) -> (f32, f32) {
+        let (mut lo, mut hi) = (band.min_l(), band.max_l());
+        for (i, seed) in self.seeds.iter().enumerate() {
+            if i != self.active {
+                lo = lo.max(seed.l - oklch::HARMONY_L_BAND);
+                hi = hi.min(seed.l + oklch::HARMONY_L_BAND);
+            }
+        }
+        if lo > hi { (hi, lo) } else { (lo, hi) }
+    }
+
+    fn depth(&mut self, band: FieldBand, l: f32) {
+        if self.linked {
+            translate_linked_depth_in_band(&mut self.seeds, self.active, l, band.min_l(), band.max_l());
+        } else {
+            let (lo, hi) = self.depth_limits(band);
+            self.active_pos_mut().l = l.clamp(lo, hi);
+        }
+    }
+
     /// The active seed's manifold position.
     fn active_pos(&self) -> SeedPos {
         self.seeds[self.active]
@@ -531,6 +589,7 @@ impl ThemePickerState {
         let count = working.seeds.len();
         Some(ThemePickerProjection {
             interactive: open,
+            compact: self.state.borrow().height < 690.0,
             visibility: self.presence.visibility(),
             name: PRESETS
                 .iter()
@@ -573,6 +632,13 @@ impl ThemePickerState {
                     self.apply_preset(*preset);
                 }
             }
+            ThemePress::Select(index) => {
+                if let Some(w) = self.working.as_mut().filter(|w| index < w.seeds.len()) {
+                    w.active = index;
+                }
+            }
+            ThemePress::Nudge(control, dx, dy) => self.nudge(control, dx, dy),
+            ThemePress::Vivid => self.vivid(),
             ThemePress::ToggleLink => self.toggle_seed_link(),
             ThemePress::AddSeed => self.add_seed(),
             ThemePress::RemoveSeed => self.remove_last_seed(),
@@ -772,38 +838,78 @@ impl ThemePickerState {
         });
     }
 
-    /// Write ALL working positions through to the active space's theme as the
-    /// constrained seed list — a stored multi-seed theme round-trips whole
-    /// (never collapsed to its primary). Does NOT emit to the host — live
-    /// drags persist on release, discrete edits emit via the returned
-    /// `(space id, theme)` themselves.
-    ///
-    /// **This is the harmony gateway.** Every path that changes a seed — puck
-    /// drag, saturation dial, appearance flip, the + control — funnels here,
-    /// so projecting the arrangement onto the harmony constraint at this one
-    /// point is what makes "no stored arrangement is disharmonic" true rather
-    /// than hopeful. The projection writes back into `working` before deriving
-    /// the colors, so the pucks the user is watching and the bytes we persist
-    /// are the same arrangement; a puck that snapped is visible feedback, not
-    /// a hidden correction. The ACTIVE seed anchors the projection: whichever
-    /// puck the user is holding keeps the hue they put it at, and the others
-    /// move to stay in relation to it.
-    ///
-    /// Enforced on WRITE only, never on read: [`SpaceTheme::manifold_seeds`]
-    /// still reports stored arrangements faithfully. Retro-harmonizing on read
-    /// would silently rewrite deliberate arrangements authored before this
-    /// constraint existed — the same policy `project_stored` follows for the
-    /// per-seed manifold, for the same reason.
-    fn write_working_seeds(&mut self) -> Option<(Option<uuid::Uuid>, SpaceTheme)> {
-        let working = self.working.as_mut()?;
-        let anchor = working.active;
-        oklch::harmonize_seeds(&mut working.seeds, anchor);
-        let seeds: Vec<crate::ui_types::Hsla> = working
-            .seeds
-            .iter()
-            .map(|pos| pos.color().to_hsla())
-            .collect();
+    /// The only arrangement writer. Independent edits must preserve even
+    /// out-of-band legacy bytes. Rebuilding a neighbour from its projected
+    /// puck can change its hex value without moving it on screen.
+    fn write_working_seeds(&self, edit: SeedEdit) -> Option<(Option<uuid::Uuid>, SpaceTheme)> {
+        let w = self.working.as_ref()?;
+        let current = self.target_space_theme()?;
+        let mut seeds = if current.seed_colors.is_empty() {
+            vec![current.manifold_seed().0.to_hsla()]
+        } else {
+            current.seed_colors
+        };
+        match edit {
+            SeedEdit::Count => {
+                seeds.truncate(w.seeds.len());
+                seeds.extend(w.seeds[seeds.len()..].iter().map(|pos| pos.color().to_hsla()));
+            }
+            SeedEdit::Selection if !w.linked => {
+                *seeds.get_mut(w.active)? = w.active_pos().color().to_hsla();
+            }
+            SeedEdit::All | SeedEdit::Selection => {
+                seeds = w.seeds.iter().map(|pos| pos.color().to_hsla()).collect();
+            }
+        }
         self.edit_target_space_theme(|theme| theme.seed_colors = seeds)
+    }
+
+    fn commit_selection(&self) {
+        if let Some((id, theme)) = self.write_working_seeds(SeedEdit::Selection) {
+            self.emit_active_space_theme(id, &theme);
+        }
+    }
+
+    fn vivid(&mut self) {
+        let Some(theme) = self.target_space_theme() else { return };
+        let Some(w) = self.working.as_mut() else { return };
+        w.vivid(theme.appearance);
+        self.commit_selection();
+    }
+
+    fn nudge(&mut self, control: ThemeControl, dx: f32, dy: f32) {
+        let Some(theme) = self.target_space_theme() else { return };
+        let Some(w) = self.working.as_mut() else { return };
+        let delta = dx + dy;
+        match control {
+            ThemeControl::Field(index) => {
+                if let Some(i) = index.filter(|i| *i < w.seeds.len()) {
+                    w.active = i;
+                }
+                let pos = w.active_pos();
+                w.colour((pos.s + dy * 0.05).clamp(0.0, 1.0), (pos.h_deg + dx * 5.0).rem_euclid(360.0));
+            }
+            ThemeControl::Depth => {
+                let band = FieldBand::for_appearance(theme.appearance);
+                w.depth(band, band.lightness(band.radius(w.active_pos().l) + delta * 0.05));
+            }
+            ThemeControl::Knob | ThemeControl::Glass => {
+                if control == ThemeControl::Knob {
+                    w.g = nearest_detent(w.g + 0.25 * delta);
+                } else {
+                    w.translucency = (w.translucency + 0.05 * delta).clamp(0.0, 1.0);
+                }
+                let (g, glass) = (w.g, w.translucency);
+                if let Some((id, result)) = self.edit_target_space_theme(|t| match control {
+                    ThemeControl::Knob => t.grain = g,
+                    _ => t.translucency = glass,
+                }) {
+                    self.emit_active_space_theme(id, &result);
+                }
+                return;
+            }
+        }
+        self.commit_selection();
     }
 
     /// Appearance segmented control — updates and persists immediately.
@@ -821,7 +927,7 @@ impl ThemePickerState {
                 pos.l = reprojected.l;
             }
         }
-        self.write_working_seeds();
+        self.write_working_seeds(SeedEdit::All);
         if let Some((id, theme)) = self.edit_target_space_theme(|t| t.appearance = appearance) {
             self.emit_active_space_theme(id, &theme);
         }
@@ -866,11 +972,7 @@ impl ThemePickerState {
         }
     }
 
-    /// Append a color-theory-derived seed, capped at three. A pair starts as
-    /// an analogous 36° relationship. A third continues an existing pleasant
-    /// hue step (18°..=120°), falling back to a 60° step for near-duplicates or
-    /// a harsh interval. L and `s` are averaged so the new hue has equal
-    /// perceived brightness and equal vividness relative to its own gamut.
+    /// Suggest a harmonic colour without changing existing stops.
     fn add_seed(&mut self) {
         {
             let Some(working) = self.working.as_mut() else {
@@ -885,7 +987,7 @@ impl ThemePickerState {
             working.seeds.push(pos);
             working.active = working.seeds.len() - 1;
         }
-        if let Some((id, theme)) = self.write_working_seeds() {
+        if let Some((id, theme)) = self.write_working_seeds(SeedEdit::Count) {
             self.emit_active_space_theme(id, &theme);
         }
     }
@@ -900,9 +1002,10 @@ impl ThemePickerState {
                 return;
             }
             working.seeds.pop();
+            working.linked |= working.seeds.len() == 1;
             working.active = working.active.min(working.seeds.len() - 1);
         }
-        if let Some((id, theme)) = self.write_working_seeds() {
+        if let Some((id, theme)) = self.write_working_seeds(SeedEdit::Count) {
             self.emit_active_space_theme(id, &theme);
         }
     }
@@ -918,14 +1021,16 @@ impl ThemePickerState {
             && ix < working.seeds.len()
         {
             working.active = ix;
+            // Selecting a puck near its edge must not be a colour edit.
+            self.drag = Some(PickerDrag::ColorField);
+            return;
         }
         self.drag = Some(PickerDrag::ColorField);
         self.update_color_field(position);
     }
 
     /// Map a window-space pointer position onto the manifold field for the
-    /// ACTIVE seed: angle -> hue, radius -> depth across the current
-    /// appearance's [`FieldBand`]. Snaps hue to preset hues (±7°) with the alignment haptic
+    /// ACTIVE seed: angle -> hue, radius -> saturation. Snaps hue to preset hues (±7°) with the alignment haptic
     /// on entering a snap.
     fn update_color_field(&mut self, position: crate::ui_types::Point<crate::ui_types::Pixels>) {
         let Some(bounds) = self.bounds.borrow().field else {
@@ -975,15 +1080,9 @@ impl ThemePickerState {
         }
 
         if let Some(working) = self.working.as_mut() {
-            if working.linked && working.seeds.len() > 1 {
-                translate_linked_colour(&mut working.seeds, working.active, rho, hue);
-            } else {
-                let pos = working.active_pos_mut();
-                pos.s = rho;
-                pos.h_deg = hue;
-            }
+            working.colour(rho, hue);
         }
-        self.write_working_seeds();
+        self.write_working_seeds(SeedEdit::Selection);
     }
 
     // --- The depth wave -----------------------------------------------------
@@ -1026,12 +1125,8 @@ impl ThemePickerState {
         let Some(working) = self.working.as_mut() else {
             return;
         };
-        if working.linked && working.seeds.len() > 1 {
-            translate_linked_depth_in_band(&mut working.seeds, working.active, l, band.min_l(), band.max_l());
-        } else {
-            working.active_pos_mut().l = l;
-        }
-        self.write_working_seeds();
+        working.depth(band, l);
+        self.write_working_seeds(SeedEdit::Selection);
     }
 
     /// The wave's current phase and whether it is animating (swimming during
@@ -1256,272 +1351,4 @@ impl ThemePickerState {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn close(a: f32, b: f32) {
-        assert!((a - b).abs() < 1e-5, "{a} != {b}");
-    }
-
-    #[test]
-    fn linked_translation_preserves_oklch_relationships() {
-        let mut seeds = vec![
-            SeedPos {
-                l: 0.28,
-                s: 0.7,
-                h_deg: 350.0,
-            },
-            SeedPos {
-                l: 0.38,
-                s: 0.6,
-                h_deg: 15.0,
-            },
-            SeedPos {
-                l: 0.48,
-                s: 0.8,
-                h_deg: 55.0,
-            },
-        ];
-        let before = seeds.clone();
-        translate_linked_depth(&mut seeds, 1, 0.58);
-        let s = seeds[1].s;
-        translate_linked_colour(&mut seeds, 1, s, 85.0);
-
-        for ix in 1..seeds.len() {
-            close(seeds[ix].l - seeds[0].l, before[ix].l - before[0].l);
-            close(
-                hue_delta(seeds[ix].h_deg, seeds[0].h_deg),
-                hue_delta(before[ix].h_deg, before[0].h_deg),
-            );
-            close(seeds[ix].s, before[ix].s);
-            let color = seeds[ix].color();
-            assert!(color.c <= oklch::gamut_max_chroma(color.l, color.h_deg) + 1e-5);
-        }
-        close(seeds[1].l, 0.58);
-        close(seeds[1].h_deg, 85.0);
-    }
-
-    #[test]
-    fn linked_translation_clamps_as_a_group_at_the_puck_band() {
-        let mut seeds = vec![
-            SeedPos {
-                l: 0.40,
-                s: 0.5,
-                h_deg: 10.0,
-            },
-            SeedPos {
-                l: 0.88,
-                s: 0.8,
-                h_deg: 70.0,
-            },
-        ];
-        translate_linked_depth(&mut seeds, 0, 0.90);
-        translate_linked_colour(&mut seeds, 0, 1.0, 40.0);
-        close(seeds[1].l, oklch::PUCK_L_MAX);
-        close(seeds[1].l - seeds[0].l, 0.48);
-        close(hue_delta(seeds[1].h_deg, seeds[0].h_deg), 60.0);
-        // Chroma clamps as a group too: the rim stops the vivid seed and the
-        // pair keeps its 0.3 spread.
-        close(seeds[1].s, 1.0);
-        close(seeds[0].s, 0.7);
-    }
-
-    /// The + control derives from the PRIMARY at the arrangement's own harmony
-    /// step, and stops at the product cap. A new color is never picked freely.
-    #[test]
-    fn added_seed_extends_the_arrangement_harmony_step() {
-        let first = SeedPos {
-            l: 0.30,
-            s: 0.60,
-            h_deg: 350.0,
-        };
-        let second = derive_new_seed(&[first]).expect("second seed");
-        close(
-            hue_delta(second.h_deg, first.h_deg),
-            oklch::HARMONY_DEFAULT_STEP,
-        );
-        // The primary's depth and vividness carry forward — the new stop is a
-        // sibling of the identity color, not an independent pick.
-        close(second.l, first.l);
-        close(second.s, first.s);
-
-        let third = derive_new_seed(&[first, second]).expect("third seed");
-        close(
-            hue_delta(third.h_deg, second.h_deg),
-            oklch::HARMONY_DEFAULT_STEP,
-        );
-        assert!(derive_new_seed(&[first, second, third]).is_none());
-    }
-
-    /// Every write of a seed arrangement projects it onto the harmony
-    /// constraint — this is the property the picker's whole gateway exists to
-    /// hold, so assert it directly on arrangements a user could produce.
-    #[test]
-    fn harmony_projection_binds_hue_depth_and_vividness() {
-        // A deliberately incoherent arrangement: unrelated hues, one stop far
-        // brighter than the primary, one far more vivid.
-        let mut seeds = vec![
-            SeedPos {
-                l: 0.30,
-                s: 0.55,
-                h_deg: 20.0,
-            },
-            SeedPos {
-                l: 0.85,
-                s: 1.00,
-                h_deg: 200.0,
-            },
-            SeedPos {
-                l: 0.20,
-                s: 0.05,
-                h_deg: 95.0,
-            },
-        ];
-        oklch::harmonize_seeds(&mut seeds, 0);
-
-        // The primary is untouched: it is the space's identity.
-        close(seeds[0].l, 0.30);
-        close(seeds[0].s, 0.55);
-        close(seeds[0].h_deg, 20.0);
-
-        let step = hue_delta(seeds[1].h_deg, seeds[0].h_deg);
-        assert!(
-            (oklch::HARMONY_ANALOGOUS.0..=oklch::HARMONY_ANALOGOUS.1).contains(&step.abs())
-                || (oklch::HARMONY_SOFT_COMPLEMENT.0..=oklch::HARMONY_SOFT_COMPLEMENT.1)
-                    .contains(&step.abs()),
-            "adjacent step {step} is not a legal harmony interval"
-        );
-        // One step, applied uniformly — not a per-seed hue free-for-all.
-        close(hue_delta(seeds[2].h_deg, seeds[1].h_deg), step);
-
-        for seed in &seeds[1..] {
-            assert!(
-                (seed.l - seeds[0].l).abs() <= oklch::HARMONY_L_BAND + 1e-5,
-                "depth {} escaped the band around {}",
-                seed.l,
-                seeds[0].l
-            );
-            assert!(
-                (seed.s - seeds[0].s).abs() <= oklch::HARMONY_S_BAND + 1e-5,
-                "vividness {} escaped the band around {}",
-                seed.s,
-                seeds[0].s
-            );
-        }
-    }
-
-    /// Dragging ANY puck sets the arrangement's step, not just the primary's —
-    /// otherwise the third puck's hue control would do nothing (its hue would
-    /// be recomputed from a step it had no say in and snap straight back).
-    #[test]
-    fn any_dragged_puck_redefines_the_harmony_step() {
-        let arrangement = || {
-            vec![
-                SeedPos {
-                    l: 0.30,
-                    s: 0.55,
-                    h_deg: 0.0,
-                },
-                SeedPos {
-                    l: 0.30,
-                    s: 0.55,
-                    h_deg: 36.0,
-                },
-                SeedPos {
-                    l: 0.30,
-                    s: 0.55,
-                    h_deg: 72.0,
-                },
-            ]
-        };
-
-        // The user widens the arrangement by dragging the LAST puck. Its
-        // offset is two steps from the primary, so the step it implies is half
-        // the distance it travelled.
-        let mut seeds = arrangement();
-        seeds[2].h_deg = 140.0;
-        oklch::harmonize_seeds(&mut seeds, 2);
-        let step = hue_delta(seeds[1].h_deg, seeds[0].h_deg);
-        close(step, oklch::HARMONY_ANALOGOUS.1);
-        close(hue_delta(seeds[2].h_deg, seeds[1].h_deg), step);
-
-        // Reaching the soft-complement family means asking for a step no
-        // analogous clamp can absorb. Only the SECOND puck can express one
-        // directly: it sits a single step out, so its offset IS the step,
-        // while later pucks divide their travel by their index and top out
-        // near 90°.
-        let mut seeds = arrangement();
-        seeds[1].h_deg = 160.0;
-        oklch::harmonize_seeds(&mut seeds, 1);
-        let step = hue_delta(seeds[1].h_deg, seeds[0].h_deg);
-        assert!(
-            (oklch::HARMONY_SOFT_COMPLEMENT.0..=oklch::HARMONY_SOFT_COMPLEMENT.1)
-                .contains(&step.abs()),
-            "step {step} should have snapped to the soft-complement interval"
-        );
-        close(hue_delta(seeds[2].h_deg, seeds[1].h_deg), step);
-    }
-
-    /// Hue travel is signed by the shortest arc, so a puck dragged
-    /// counter-clockwise builds a counter-clockwise arrangement rather than
-    /// being flipped to the long way round.
-    #[test]
-    fn harmony_preserves_the_direction_the_user_dragged() {
-        let mut seeds = vec![
-            SeedPos {
-                l: 0.30,
-                s: 0.55,
-                h_deg: 0.0,
-            },
-            SeedPos {
-                l: 0.30,
-                s: 0.55,
-                h_deg: 36.0,
-            },
-        ];
-        seeds[1].h_deg = 330.0;
-        oklch::harmonize_seeds(&mut seeds, 1);
-        assert!(
-            hue_delta(seeds[1].h_deg, seeds[0].h_deg) < 0.0,
-            "a counter-clockwise drag must not resolve clockwise"
-        );
-    }
-
-    /// A single-seed theme has no relationship to constrain, and presets are
-    /// single-seed: harmonizing must leave them exactly alone.
-    #[test]
-    fn single_seed_arrangements_pass_through_untouched() {
-        let mut seeds = vec![SeedPos {
-            l: 0.41,
-            s: 0.63,
-            h_deg: 271.0,
-        }];
-        oklch::harmonize_seeds(&mut seeds, 0);
-        close(seeds[0].l, 0.41);
-        close(seeds[0].s, 0.63);
-        close(seeds[0].h_deg, 271.0);
-    }
-}
-
-#[cfg(test)]
-mod field_dots_tests {
-    use super::FieldBand;
-    use crate::theme::Appearance;
-
-    /// The wave spans only its appearance's usable depths: no near-black end
-    /// in a light space, no glare in a dark one. Every preset seed of an
-    /// appearance is reachable on its wave.
-    #[test]
-    fn each_wave_spans_its_appearance_and_reaches_its_presets() {
-        let dark = FieldBand::for_appearance(Appearance::Dark);
-        let light = FieldBand::for_appearance(Appearance::Light);
-        assert!(light.lightness(1.0) >= crate::oklch::LIGHT_BAND.0, "the light wave entered the split-polarity dead zone");
-        assert!(dark.lightness(1.0) <= crate::oklch::DARK_SAFE_MAX, "the dark wave entered the split-polarity dead zone");
-        for preset in crate::theme::PRESETS {
-            let band = FieldBand::for_appearance(preset.appearance);
-            let l = preset.seed().l;
-            let back = band.lightness(band.radius(l));
-            assert!((back - l).abs() < 1e-3, "{} is unreachable on its wave", preset.name);
-        }
-    }
-}
+mod tests;

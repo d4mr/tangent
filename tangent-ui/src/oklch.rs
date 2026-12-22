@@ -299,6 +299,26 @@ pub struct ManifoldSeed {
 }
 
 impl ManifoldSeed {
+    /// Find a strong depth within the reader's existing chroma curve.
+    /// Above the dark plateau the budget falls as gamut grows, until
+    /// they meet. Light seeds start past that point. Keep a sample of
+    /// the current depth for colours already at the boundary.
+    pub(crate) fn vivid(&mut self, lo: f32, hi: f32) {
+        let mut left = 0.38_f32.clamp(lo, hi);
+        let mut right = hi;
+        for _ in 0..10 {
+            let l = (left + right) * 0.5;
+            if 0.96 * gamut_max_chroma(l, self.h_deg) < hue_budget(self.h_deg) * base_budget(l) {
+                left = l;
+            } else {
+                right = l;
+            }
+        }
+        let current = self.l.clamp(lo, hi);
+        self.l = if c_max(current, self.h_deg) > c_max(left, self.h_deg) { current } else { left };
+        self.s = 1.0;
+    }
+
     /// The concrete, always-in-gamut color at this position.
     pub fn color(&self) -> Oklch {
         constrain(self.l, self.s, self.h_deg)
@@ -351,9 +371,8 @@ fn arrangement_step(seeds: &[ManifoldSeed], anchor: usize) -> f32 {
 
 /// Project a seed arrangement onto the harmony constraint, holding `anchor`
 /// (the seed the user is actually manipulating) fixed and moving the others.
-/// This is the arrangement's single shaping rule — every write of a working
-/// seed list runs through it, so a stored multi-seed theme is harmonic by
-/// construction rather than by the user's luck.
+/// For suggestions only. Reapplying this to independent edits would move
+/// colours that the user explicitly left alone.
 ///
 /// The PRIMARY (index 0) keeps its own depth and vividness always: it is the
 /// space's identity, and an edit to a secondary must never drag the identity
