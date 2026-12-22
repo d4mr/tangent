@@ -1388,8 +1388,11 @@ struct AccountSpring {
   [self start:_preview ? @"Enter the test code" : @"Check your email"
        detail:_preview ? [@"Local test code  " stringByAppendingString:_preview]
                        : detail];
-  [self aside:@"Browse for code" action:@selector(browseForCode:)];
+  NSButton* browse = [self aside:@"Browse for code" action:@selector(browseForCode:)];
   _first = [self field:@"Sign-in code" placeholder:@"6 digits" secure:YES];
+  // The wrapping field label spans the column. Keep the link above it
+  // for AppKit hit testing, including after a field reveal.
+  [self.contentView addSubview:browse positioned:NSWindowAbove relativeTo:nil];
   _first.contentType = NSTextContentTypeOneTimeCode;
   _first.alignment = NSTextAlignmentCenter;
   NSMutableAttributedString* digits =

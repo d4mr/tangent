@@ -674,6 +674,7 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
             root = root.child(
                 push_button(&craft, Weight::Raised, 36., face)
                     .key(RESUME_ACCOUNT)
+                    .native_cursor(Cursor::Pointer)
                     .label(label)
                     .right(16.)
                     .bottom(16.)

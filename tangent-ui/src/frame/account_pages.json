@@ -753,17 +753,6 @@
       },
       {
         "at" : [
-          307,
-          192,
-          111,
-          22
-        ],
-        "enabled" : true,
-        "kind" : "aside",
-        "words" : "Browse for code"
-      },
-      {
-        "at" : [
           28,
           195,
           384,
@@ -807,6 +796,17 @@
         "icon" : 24,
         "kind" : "eye",
         "words" : "Show sign-in code"
+      },
+      {
+        "at" : [
+          307,
+          192,
+          111,
+          22
+        ],
+        "enabled" : true,
+        "kind" : "aside",
+        "words" : "Browse for code"
       },
       {
         "at" : [
@@ -1518,17 +1518,6 @@
       },
       {
         "at" : [
-          307,
-          192,
-          111,
-          22
-        ],
-        "enabled" : true,
-        "kind" : "aside",
-        "words" : "Browse for code"
-      },
-      {
-        "at" : [
           28,
           195,
           384,
@@ -1572,6 +1561,17 @@
         "icon" : 24,
         "kind" : "eye",
         "words" : "Show sign-in code"
+      },
+      {
+        "at" : [
+          307,
+          192,
+          111,
+          22
+        ],
+        "enabled" : true,
+        "kind" : "aside",
+        "words" : "Browse for code"
       },
       {
         "at" : [
@@ -1698,17 +1698,6 @@
       },
       {
         "at" : [
-          307,
-          260,
-          111,
-          22
-        ],
-        "enabled" : true,
-        "kind" : "aside",
-        "words" : "Browse for code"
-      },
-      {
-        "at" : [
           28,
           263,
           384,
@@ -1752,6 +1741,17 @@
         "icon" : 24,
         "kind" : "eye",
         "words" : "Show sign-in code"
+      },
+      {
+        "at" : [
+          307,
+          260,
+          111,
+          22
+        ],
+        "enabled" : true,
+        "kind" : "aside",
+        "words" : "Browse for code"
       },
       {
         "at" : [
@@ -11367,17 +11367,6 @@
       },
       {
         "at" : [
-          307,
-          175,
-          111,
-          22
-        ],
-        "enabled" : true,
-        "kind" : "aside",
-        "words" : "Browse for code"
-      },
-      {
-        "at" : [
           28,
           178,
           384,
@@ -11421,6 +11410,17 @@
         "icon" : 24,
         "kind" : "eye",
         "words" : "Show sign-in code"
+      },
+      {
+        "at" : [
+          307,
+          175,
+          111,
+          22
+        ],
+        "enabled" : true,
+        "kind" : "aside",
+        "words" : "Browse for code"
       },
       {
         "at" : [

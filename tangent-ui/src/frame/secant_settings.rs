@@ -1000,7 +1000,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
     let account_link = link_row(
         &craft, ph::PROFILE, "Tangent Account", "Manage sync on this Mac.", None, Mark::Caret,
         move |_| send_setting(&account, "tangent_account", ""),
-    );
+    ).native_cursor(Cursor::Pointer);
     let controls = column()
         .key("settings-general-controls")
         .fill_width()
