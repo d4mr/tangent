@@ -1940,20 +1940,6 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, LeavingChangesNothing) {
     SCOPED_TRACE(base::SysNSStringToUTF8(way));
     ASSERT_NO_FATAL_FAILURE(OpenImport());
     ASSERT_NO_FATAL_FAILURE(ScrollTo(@"Helium"));
-    if ([way isEqual:@"Command-W"]) {
-      for (NSMenuItem* top in NSApp.mainMenu.itemArray)
-        for (NSMenuItem* item in top.submenu.itemArray)
-          if ([item.keyEquivalent.lowercaseString isEqual:@"w"])
-            LOG(INFO) << "menu " << base::SysNSStringToUTF8([NSString
-                stringWithFormat:@"%@ %@ %@ enabled %d hidden %d", item.title,
-                                 item.keyEquivalent,
-                                 NSStringFromSelector(item.action),
-                                 item.enabled, item.hidden]);
-      LOG(INFO) << "key " << (NSApp.keyWindow == panel_) << " target "
-                << base::SysNSStringToUTF8(
-                       [[NSApp targetForAction:@selector(performClose:)]
-                           description]);
-    }
     if ([way isEqual:@"Escape"])
       Driver().Key(ui::VKEY_ESCAPE);
     else if ([way isEqual:@"Back"])
@@ -2044,6 +2030,38 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, WhileAnotherImports) {
   EXPECT_TRUE(NewProfiles().empty());
   ASSERT_NO_FATAL_FAILURE(Press(@"Done"));
   ASSERT_NO_FATAL_FAILURE(ExpectSettings());
+}
+
+// The panel's Command-W is only the panel's.
+IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, CommandWElsewhere) {
+  ASSERT_NO_FATAL_FAILURE(UseTangent());
+  auto tabs = [&] { return host_->tab_strip_model()->count(); };
+  ASSERT_EQ(tabs(), 3);
+  // Under a sheet the tabs stay.
+  NSWindow* sheet =
+      [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 200, 100)
+                                 styleMask:NSWindowStyleMaskTitled
+                                   backing:NSBackingStoreBuffered
+                                     defer:NO];
+  sheet.releasedWhenClosed = NO;
+  [Window() beginSheet:sheet completionHandler:nil];
+  [sheet makeKeyWindow];
+  Frames(300);
+  control_test::CommandW(sheet);
+  Frames(500);
+  EXPECT_EQ(tabs(), 3);
+  [Window() endSheet:sheet];
+  [sheet orderOut:nil];
+  [Window() makeKeyWindow];
+  Frames(500);
+  // Settings is a tab, and closes like the one after it.
+  settings_ = nullptr;
+  control_test::CommandW(Window());
+  ASSERT_TRUE(base::test::RunUntil([&] { return tabs() == 2; }));
+  Frames(500);
+  control_test::CommandW(Window());
+  ASSERT_TRUE(base::test::RunUntil([&] { return tabs() == 1; }));
+  EXPECT_TRUE(Window().visible);
 }
 
 // A private window has nowhere to put it.
