@@ -830,6 +830,64 @@ IN_PROC_BROWSER_TEST_F(TangentFrameRateTest, TabsOfOneSiteKeepTheirOwnIcons) {
   }
 }
 
+// The next space's list is built while two fingers rest on the pad. What a
+// swipe brings is still that space as it is now, its rows take a press, and a
+// swipe that stops short or never starts leaves the window where it was.
+IN_PROC_BROWSER_TEST_F(TangentFrameRateTest, ASwipeBringsTheSpaceBesideIt) {
+  const NSPoint list = NSMakePoint(110, 520);
+  auto space = [&] {
+    return service_->CommittedSpaceId(view_->viewport_id());
+  };
+  auto label = [](int n) {
+    return base::SysUTF8ToNSString(base::StringPrintf("Field notes %d", n));
+  };
+  // Presses the row of page `n` and expects that page in the window.
+  auto press = [&](int n) {
+    SCOPED_TRACE(n);
+    auto row = Aim("row." + base::NumberToString(n), label(n));
+    ASSERT_TRUE(row);
+    Click(*row);
+    Frames(500);
+    EXPECT_EQ(Shown()->GetLastCommittedURL(), Page(n));
+  };
+
+  // Fingers that rest and lift.
+  Scroll(kGpuiScrollKindBegan, list, 0, 0);
+  Frames(200);
+  Scroll(kGpuiScrollKindEnded, list, 0, 0);
+  Frames(300);
+  EXPECT_EQ(space(), space_);
+  press(7);
+
+  // A swipe over a tenth of the list.
+  Swipe(list, 600, -24, 0);
+  Frames(700);
+  EXPECT_EQ(space(), space_);
+  press(8);
+
+  // A tab opens in the next space after its list was built.
+  Scroll(kGpuiScrollKindBegan, list, 0, 0);
+  Frames(200);
+  Browser* studio = service_->SpaceHostBrowser(others_[0]);
+  ASSERT_TRUE(studio);
+  AddTab(studio, false, Page(90));
+  EXPECT_TRUE(content::WaitForLoadStop(
+      studio->tab_strip_model()->GetWebContentsAt(
+          studio->tab_strip_model()->count() - 1)));
+  Frames(200);
+  Swipe(list, 300, -190, 0);
+  Frames(700);
+  EXPECT_EQ(space(), others_[0]);
+  EXPECT_FALSE(Find(window_, label(7)));
+  press(90);
+
+  Swipe(list, 300, 190, 0);
+  Frames(700);
+  EXPECT_EQ(space(), space_);
+  EXPECT_FALSE(Find(window_, label(90)));
+  press(7);
+}
+
 IN_PROC_BROWSER_TEST_F(TangentFrameRateTest, MANUAL_StillPage) {
   All();
 }
