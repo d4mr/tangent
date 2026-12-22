@@ -249,20 +249,11 @@ pub fn constrain(l: f32, s: f32, h_deg: f32) -> Oklch {
 pub const PUCK_L_MAX: f32 = secant::color::SEED_L_MAX;
 pub const PUCK_L_MIN: f32 = secant::color::SEED_L_MIN;
 
-// --- The manifold seed & the harmony constraint -------------------------------
+// --- Suggestions for newly added colours -------------------------------------
 //
-//
-// The rule has three parts, all enforced together by [`harmonize_seeds`]:
-//   * hue    — adjacent seeds sit one harmony STEP apart, the same signed
-//              step across the whole arrangement, its magnitude snapped into
-//              one of the two legal intervals below;
-//   * depth  — every seed's L stays within [`HARMONY_L_BAND`] of the anchor's
-//              (a gradient with one bright end and one near-black end reads as
-//              a mistake, not a theme);
-//   * vividness — every seed's dial `s` stays within [`HARMONY_S_BAND`] of the
-//              anchor's. `s` is a FRACTION of the per-(L,H) chroma budget, so
-//              equal `s` means equal perceived vividness across hues; that is
-//              what keeps one stop from screaming next to a dusty neighbor.
+// The picker suggests a related hue when adding a stop. Once placed, stops
+// can have arbitrary intervals. Never project the list back onto the suggested
+// spacing when the user moves one of them.
 
 /// Legal adjacent-hue interval for an ANALOGOUS arrangement, degrees: far
 /// enough apart to read as a gradient, close enough to stay one color family.
@@ -273,11 +264,8 @@ pub const HARMONY_ANALOGOUS: (f32, f32) = (25.0, 45.0);
 /// is the one relationship that reads as vibration rather than contrast.
 pub const HARMONY_SOFT_COMPLEMENT: (f32, f32) = (145.0, 170.0);
 
-/// Maximum |ΔL| any seed may hold against the arrangement's anchor.
+/// Maximum depth separation used when choosing an independent depth.
 pub const HARMONY_L_BAND: f32 = 0.08;
-
-/// Maximum |Δs| any seed may hold against the arrangement's anchor.
-pub const HARMONY_S_BAND: f32 = 0.12;
 
 /// The default step when a single-seed theme grows its second seed: the
 /// middle of the analogous interval.
@@ -353,66 +341,17 @@ pub fn snap_harmony_step(raw_step_deg: f32) -> f32 {
     sign * snapped
 }
 
-/// The arrangement's current harmony step, read from `anchor`'s offset off the
-/// primary and divided by its index — so dragging ANY seed re-derives the step
-/// for the whole arrangement, not just its own hue. A primary anchor (or a
-/// single-seed arrangement) reports the step the second seed already holds.
-fn arrangement_step(seeds: &[ManifoldSeed], anchor: usize) -> f32 {
-    if seeds.len() < 2 {
-        return HARMONY_DEFAULT_STEP;
-    }
-    let (from, index) = if anchor == 0 {
-        (1, 1.0)
-    } else {
-        (anchor, anchor as f32)
-    };
-    snap_harmony_step(hue_delta(seeds[from].h_deg, seeds[0].h_deg) / index)
-}
-
-/// Project a seed arrangement onto the harmony constraint, holding `anchor`
-/// (the seed the user is actually manipulating) fixed and moving the others.
-/// For suggestions only. Reapplying this to independent edits would move
-/// colours that the user explicitly left alone.
-///
-/// The PRIMARY (index 0) keeps its own depth and vividness always: it is the
-/// space's identity, and an edit to a secondary must never drag the identity
-/// with it. When the anchor IS a secondary, its `l`/`s` are pulled into the
-/// primary's band like every other seed — the anchor's privilege is over HUE
-/// (it sets the step) and nothing else.
-pub fn harmonize_seeds(seeds: &mut [ManifoldSeed], anchor: usize) {
-    if seeds.len() < 2 {
-        if let Some(seed) = seeds.first_mut() {
-            seed.l = seed.l.clamp(PUCK_L_MIN, PUCK_L_MAX);
-            seed.s = seed.s.clamp(0.0, 1.0);
-        }
-        return;
-    }
-    let anchor = anchor.min(seeds.len() - 1);
-    let step = arrangement_step(seeds, anchor);
-    let primary = seeds[0];
-    let (l_lo, l_hi) = (
-        (primary.l - HARMONY_L_BAND).max(PUCK_L_MIN),
-        (primary.l + HARMONY_L_BAND).min(PUCK_L_MAX),
-    );
-    let (s_lo, s_hi) = (
-        (primary.s - HARMONY_S_BAND).max(0.0),
-        (primary.s + HARMONY_S_BAND).min(1.0),
-    );
-    seeds[0].l = primary.l.clamp(PUCK_L_MIN, PUCK_L_MAX);
-    seeds[0].s = primary.s.clamp(0.0, 1.0);
-    for (index, seed) in seeds.iter_mut().enumerate().skip(1) {
-        seed.h_deg = (primary.h_deg + step * index as f32).rem_euclid(360.0);
-        seed.l = seed.l.clamp(l_lo, l_hi);
-        seed.s = seed.s.clamp(s_lo, s_hi);
-    }
-}
-
 /// The next seed a harmonic arrangement grows into: the primary's depth and
 /// vividness carried forward at the arrangement's own hue step. Returns `None`
 /// for an empty list (there is no primary to derive from).
 pub fn derive_harmonic_seed(seeds: &[ManifoldSeed]) -> Option<ManifoldSeed> {
     let primary = *seeds.first()?;
-    let step = arrangement_step(seeds, seeds.len().saturating_sub(1));
+    let step = if seeds.len() == 1 {
+        HARMONY_DEFAULT_STEP
+    } else {
+        let last = seeds.last()?;
+        snap_harmony_step(hue_delta(last.h_deg, primary.h_deg) / (seeds.len() - 1) as f32)
+    };
     Some(ManifoldSeed {
         l: primary.l,
         s: primary.s,

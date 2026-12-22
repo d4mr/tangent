@@ -93,151 +93,47 @@ fn added_seed_extends_the_arrangement_harmony_step() {
     assert!(derive_new_seed(&[first, second, third]).is_none());
 }
 
-/// Check the harmony algorithm used for suggested colours.
 #[test]
-fn harmony_projection_binds_hue_depth_and_vividness() {
-    // A deliberately incoherent arrangement: unrelated hues, one stop far
-    // brighter than the primary, one far more vivid.
-    let mut seeds = vec![
-        SeedPos {
-            l: 0.30,
-            s: 0.55,
-            h_deg: 20.0,
-        },
-        SeedPos {
-            l: 0.85,
-            s: 1.00,
-            h_deg: 200.0,
-        },
-        SeedPos {
-            l: 0.20,
-            s: 0.05,
-            h_deg: 95.0,
-        },
-    ];
-    oklch::harmonize_seeds(&mut seeds, 0);
-
-    // The primary is untouched: it is the space's identity.
-    close(seeds[0].l, 0.30);
-    close(seeds[0].s, 0.55);
-    close(seeds[0].h_deg, 20.0);
-
-    let step = hue_delta(seeds[1].h_deg, seeds[0].h_deg);
-    assert!(
-        (oklch::HARMONY_ANALOGOUS.0..=oklch::HARMONY_ANALOGOUS.1).contains(&step.abs())
-            || (oklch::HARMONY_SOFT_COMPLEMENT.0..=oklch::HARMONY_SOFT_COMPLEMENT.1)
-                .contains(&step.abs()),
-        "adjacent step {step} is not a legal harmony interval"
-    );
-    // One step, applied uniformly — not a per-seed hue free-for-all.
-    close(hue_delta(seeds[2].h_deg, seeds[1].h_deg), step);
-
-    for seed in &seeds[1..] {
-        assert!(
-            (seed.l - seeds[0].l).abs() <= oklch::HARMONY_L_BAND + 1e-5,
-            "depth {} escaped the band around {}",
-            seed.l,
-            seeds[0].l
-        );
-        assert!(
-            (seed.s - seeds[0].s).abs() <= oklch::HARMONY_S_BAND + 1e-5,
-            "vividness {} escaped the band around {}",
-            seed.s,
-            seeds[0].s
-        );
+fn suggestions_follow_the_interval_without_rewriting_it() {
+    let primary = SeedPos { l: 0.34, s: 0.93, h_deg: 0.0 };
+    for (hue, expected_step) in [(8., 25.), (37., 37.), (330., -30.), (173., 170.), (230., -145.)] {
+        let secondary = SeedPos { l: 0.28, s: 0.2, h_deg: hue };
+        let added = derive_new_seed(&[primary, secondary]).unwrap();
+        close(added.h_deg, (2.0_f32 * expected_step).rem_euclid(360.0));
+        close(added.l, primary.l);
+        close(added.s, primary.s);
     }
 }
 
-/// Dragging ANY puck sets the arrangement's step, not just the primary's —
-/// otherwise the third puck's hue control would do nothing (its hue would
-/// be recomputed from a step it had no say in and snap straight back).
 #[test]
-fn any_dragged_puck_redefines_the_harmony_step() {
-    let arrangement = || {
-        vec![
-            SeedPos {
-                l: 0.30,
-                s: 0.55,
-                h_deg: 0.0,
-            },
-            SeedPos {
-                l: 0.30,
-                s: 0.55,
-                h_deg: 36.0,
-            },
-            SeedPos {
-                l: 0.30,
-                s: 0.55,
-                h_deg: 72.0,
-            },
-        ]
+fn independent_stops_keep_their_intervals_when_relinked() {
+    let mut working = Working {
+        target: ThemePickerTarget::Draft,
+        seeds: vec![SeedPos { l: 0.35, s: 0.55, h_deg: 20.0 }; 3],
+        active: 0,
+        linked: false,
+        g: 0.0,
+        translucency: 0.0,
     };
-
-    // The user widens the arrangement by dragging the LAST puck. Its
-    // offset is two steps from the primary, so the step it implies is half
-    // the distance it travelled.
-    let mut seeds = arrangement();
-    seeds[2].h_deg = 140.0;
-    oklch::harmonize_seeds(&mut seeds, 2);
-    let step = hue_delta(seeds[1].h_deg, seeds[0].h_deg);
-    close(step, oklch::HARMONY_ANALOGOUS.1);
-    close(hue_delta(seeds[2].h_deg, seeds[1].h_deg), step);
-
-    // Reaching the soft-complement family means asking for a step no
-    // analogous clamp can absorb. Only the SECOND puck can express one
-    // directly: it sits a single step out, so its offset IS the step,
-    // while later pucks divide their travel by their index and top out
-    // near 90°.
-    let mut seeds = arrangement();
-    seeds[1].h_deg = 160.0;
-    oklch::harmonize_seeds(&mut seeds, 1);
-    let step = hue_delta(seeds[1].h_deg, seeds[0].h_deg);
-    assert!(
-        (oklch::HARMONY_SOFT_COMPLEMENT.0..=oklch::HARMONY_SOFT_COMPLEMENT.1).contains(&step.abs()),
-        "step {step} should have snapped to the soft-complement interval"
-    );
-    close(hue_delta(seeds[2].h_deg, seeds[1].h_deg), step);
+    let band = FieldBand::for_appearance(Appearance::Dark);
+    for (i, hue) in [350., 90., 170.].into_iter().enumerate() {
+        working.active = i;
+        working.colour(0.15 + 0.35 * i as f32, hue);
+        working.depth(band, if i == 1 { band.max_l() } else { band.min_l() });
+    }
+    let chosen = working.seeds.clone();
+    working.linked = true;
+    working.colour(0.90, 190.);
+    for (i, (&seed, &old)) in working.seeds.iter().zip(&chosen).enumerate() {
+        close(seed.h_deg, [10., 110., 190.][i]);
+        close(seed.s, 0.20 + 0.35 * i as f32);
+        close(seed.l, old.l);
+        for other in &chosen {
+            assert!((seed.l - other.l).abs() <= oklch::HARMONY_L_BAND + 1e-5);
+        }
+    }
 }
 
-/// Hue travel is signed by the shortest arc, so a puck dragged
-/// counter-clockwise builds a counter-clockwise arrangement rather than
-/// being flipped to the long way round.
-#[test]
-fn harmony_preserves_the_direction_the_user_dragged() {
-    let mut seeds = vec![
-        SeedPos {
-            l: 0.30,
-            s: 0.55,
-            h_deg: 0.0,
-        },
-        SeedPos {
-            l: 0.30,
-            s: 0.55,
-            h_deg: 36.0,
-        },
-    ];
-    seeds[1].h_deg = 330.0;
-    oklch::harmonize_seeds(&mut seeds, 1);
-    assert!(
-        hue_delta(seeds[1].h_deg, seeds[0].h_deg) < 0.0,
-        "a counter-clockwise drag must not resolve clockwise"
-    );
-}
-
-/// A single-seed theme has no relationship to constrain, and presets are
-/// single-seed: harmonizing must leave them exactly alone.
-#[test]
-fn single_seed_arrangements_pass_through_untouched() {
-    let mut seeds = vec![SeedPos {
-        l: 0.41,
-        s: 0.63,
-        h_deg: 271.0,
-    }];
-    oklch::harmonize_seeds(&mut seeds, 0);
-    close(seeds[0].l, 0.41);
-    close(seeds[0].s, 0.63);
-    close(seeds[0].h_deg, 271.0);
-}
 mod field_dots_tests {
     use super::FieldBand;
     use crate::theme::Appearance;
