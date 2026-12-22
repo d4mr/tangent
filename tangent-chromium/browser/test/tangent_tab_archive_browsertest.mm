@@ -263,6 +263,14 @@ class TangentTabArchiveTest : public TangentWorkspacePresentationTest {
     NSWindow* const window = Window(view);
     return base::test::RunUntil([&] { return Find(window, label) == nil; });
   }
+  // Gone from History; a tab that came back is in the sidebar by that name.
+  bool Unlists(NSString* label, TangentBrowserView* view) {
+    NSWindow* const window = Window(view);
+    return base::test::RunUntil([&] {
+      const id history = Find(window, @"History");
+      return history && !Find(history, label);
+    });
+  }
   void BringForward() {
     Window().level = NSFloatingWindowLevel;
     [Window() orderFront:nil];
@@ -1423,9 +1431,9 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ATabThatCannotOpenSaysSo) {
   control_test::ChromeControl controls(view_, Pictures(@"cannot-open"));
   const int before = host_->tab_strip_model()->count();
   const auto press = [&](NSString* shot) {
+    OpenArchived();
     // Off the row, which the last press left the pointer on.
     controls.Move([Window() convertPointToScreen:NSMakePoint(600, 12)]);
-    OpenArchived();
     ASSERT_TRUE(Shows(@"Page tides"));
     EXPECT_FALSE(Find(Window(), message)) << "an old message";
     controls.Click({.label = @"Page tides", .shot = shot, .navigates = true});
@@ -1464,7 +1472,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ATabThatCannotOpenSaysSo) {
   EXPECT_FALSE(Find(Window(), message));
   EXPECT_EQ(entries().size(), 1u);
   EXPECT_EQ(host_->tab_strip_model()->count(), before + 1);
-  EXPECT_TRUE(Loses(@"Page tides", second));
+  EXPECT_TRUE(Unlists(@"Page tides", second));
   ExpectSystemInvariants();
 }
 
@@ -1497,7 +1505,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TwoWindowsListTheSameTabs) {
   second->OnGpuiEvent(open);
   ASSERT_TRUE(base::test::RunUntil([&] { return entries().empty(); }));
   EXPECT_EQ(host_->tab_strip_model()->count(), before + 1);
-  EXPECT_TRUE(Loses(@"Page old", second));
+  EXPECT_TRUE(Unlists(@"Page old", second));
   ExpectSystemInvariants();
 }
 

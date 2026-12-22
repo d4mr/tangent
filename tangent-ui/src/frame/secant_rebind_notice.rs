@@ -29,6 +29,7 @@ pub(crate) struct RebindModel {
     pub gap: f32,
     pub fill: Hsla,
     pub hover: Hsla,
+    pub press: Hsla,
     pub border: Hsla,
 }
 
@@ -43,7 +44,9 @@ impl RebindModel {
             padding: f32::from(theme.space.lg) + f32::from(theme.space.xs),
             gap: theme.space.sm.into(),
             fill: theme.palette_bg,
-            hover: theme.surface_hover,
+            // Over the fill, not in its place: the page must not show through.
+            hover: theme.palette_bg.blend(theme.surface_hover),
+            press: theme.palette_bg.blend(theme.surface_active),
             border: theme.border,
         }
     }
@@ -51,7 +54,7 @@ impl RebindModel {
 
 pub(crate) fn element(cx: &mut Cx, model: &RebindModel, host: &Rc<Host>) -> El {
     let dismiss = host.clone();
-    let hover = paint(model.hover);
+    let (hover, press) = (paint(model.hover), paint(model.press));
     row()
         .key(PILL)
         .role(Role::Button)
@@ -70,8 +73,27 @@ pub(crate) fn element(cx: &mut Cx, model: &RebindModel, host: &Rc<Host>) -> El {
         .focusable()
         .press_keeps_focus()
         .hover(move |s| s.fill(hover.clone()))
-        .pressed(|s| s.fill(Tok::Press))
+        .pressed(move |s| s.fill(press.clone()))
         .child(icon(&glyph(Glyph::Info)).size(MENU_ROW_TEXT, MENU_ROW_TEXT).ink(Ink::Quiet).decorative())
         .child(text(model.message.clone()).font_size(MENU_ROW_TEXT).truncate().decorative())
         .on_press(move |_| dismiss.request(RootRequest::DismissRebindNotice))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{Appearance, SpaceTheme};
+
+    /// The page lies right under the pill, so no state of it may be see-through.
+    #[test]
+    fn every_state_covers_the_page() {
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let theme = SpaceTheme { appearance, ..SpaceTheme::default_dark() };
+            let model = RebindModel::capture("Couldn’t open this tab.".into(), &Theme::resolve(&theme));
+            for fill in [model.fill, model.hover, model.press] {
+                assert_eq!(fill.a, 1.0);
+            }
+            assert!(model.fill != model.hover && model.hover != model.press);
+        }
+    }
 }
