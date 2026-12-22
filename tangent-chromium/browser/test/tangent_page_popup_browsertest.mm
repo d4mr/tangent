@@ -767,6 +767,32 @@ IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, WithoutAnOpenerItHasNone) {
   ExpectSystemInvariants();
 }
 
+IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, OfAFullscreenPageEndsFullscreen) {
+  ASSERT_NO_FATAL_FAILURE(Open(2));
+  content::WebContents* shop = Page(host_, shops_[0]);
+  auto* fullscreen = ExclusiveAccessManager::From(view_->browser())
+                         ->fullscreen_controller();
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting exit_hint(
+      "SubtleNotificationView");
+  ASSERT_TRUE(content::ExecJs(shop, "document.body.requestFullscreen()"));
+  base::test::TestFuture<void> entered;
+  fullscreen->RunOrDeferUntilTransitionIsComplete(entered.GetCallback());
+  ASSERT_TRUE(entered.Wait());
+  ASSERT_TRUE(shop->IsFullscreen());
+  content::WebContents* popup = PressForPopup(shop, host_);
+  ASSERT_TRUE(popup);
+  base::test::TestFuture<void> left;
+  fullscreen->RunOrDeferUntilTransitionIsComplete(left.GetCallback());
+  ASSERT_TRUE(left.Wait());
+  WaitForPanes({shop, popup});
+  EXPECT_FALSE(shop->IsFullscreen());
+  EXPECT_FALSE(view_->IsFullscreen());
+  Press(popup);
+  WaitForPanes({shop});
+  EXPECT_EQ(Js(shop, "got"), "token");
+  ExpectSystemInvariants();
+}
+
 IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, CannotMoveOrResizeTheWindow) {
   ASSERT_NO_FATAL_FAILURE(Open(2));
   content::WebContents* shop = Page(host_, shops_[0]);
