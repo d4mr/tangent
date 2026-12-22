@@ -805,6 +805,39 @@ IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncDecline) {
   SyncJourney("decline");
 }
 
+// Measures the setup pages' frames; see tangent_frame_rate_browsertest.mm.
+IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, MANUAL_FrameRate) {
+  using control_test::ChromeControl;
+  using control_test::Frames;
+  base::ScopedPathOverride home(base::DIR_HOME);
+  ASSERT_NO_FATAL_FAILURE(StartViewport());
+  auto* view = TangentBrowserView::ForBrowser(browser());
+  NSWindow* panel =
+      gpui_bridge_internal::HostViewFor(view->gpui_handle()).welcomePanel;
+  ASSERT_TRUE(panel);
+  [panel makeKeyWindow];
+  auto welcome = ChromeControl::Welcome(view, panel);
+  auto span = [&](const char* name, int ms, base::FunctionRef<void()> work) {
+    LOG(INFO) << "FrameSpan begin=" << name << " page=setup t="
+              << base::NumberToString(CACurrentMediaTime());
+    work();
+    Frames(ms);
+    LOG(INFO) << "FrameSpan end=" << name
+              << " t=" << base::NumberToString(CACurrentMediaTime());
+  };
+  span("setup.arrive", 3000, [] {});
+  span("setup.welcome", 1500, [] {});
+  span("setup.next", 1200, [&] { welcome.Key(ui::VKEY_RETURN); });
+  span("setup.import", 1000, [] {});
+  // Reading the labels turns accessibility on, so this comes after the pages
+  // that need none.
+  ASSERT_TRUE(welcome.TabTo(@"Start fresh", nil));
+  span("setup.fresh", 1200, [&] { welcome.Key(ui::VKEY_RETURN); });
+  span("setup.favorites", 1000, [] {});
+  span("setup.next", 1200, [&] { welcome.Key(ui::VKEY_RETURN); });
+  span("setup.colour", 1000, [] {});
+}
+
 // Closing setup is not declining sync or completing onboarding. Exercise
 // shutdown with a live sibling as well as relaunch with the same Local State.
 IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, PRE_InterruptedSync) {
