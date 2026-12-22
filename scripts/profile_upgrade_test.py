@@ -1,6 +1,9 @@
 """Fast checks for the two-snapshot runner. Never launches Chromium."""
 
+from contextlib import closing
+import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -83,6 +86,126 @@ class ProfileUpgradeTest(unittest.TestCase):
     def test_new_extension_identity_is_a_failure(self):
         with self.assertRaisesRegex(RuntimeError, "original IDs"):
             self.simulate(lambda d: (d / "TangentUpgradeExtension.txt").write_text("new"))
+
+
+class FoldersTest(unittest.TestCase):
+    """A small folder in the place of a real one, and an upgrade that damages it in one way."""
+
+    REPORT = {"spaces": [{"id": "a", "name": "One"}, {"id": "b", "name": "Two"}],
+              "messages": [],
+              "data": {"home": {"history": ["y 2", "x 1"], "cookies": ["a", "b"],
+                                "sites": {"https://a.test/": "kept"}}},
+              "tabs": {"a": {"tabs": [{"id": "t", "pages": ["z", "a"]}]}}}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folders = upgrade.Folders(Path(directory.name) / "folders")
+
+    def browser(self, change=None, damage=None, refuse=()):
+        """`change` edits what the new build answers, `damage` what it leaves in the folder."""
+        def start(folders, snapshot, step, name, kill=None):
+            home = folders.profile / "home"
+            if step == "Write":
+                (home / "IndexedDB/https_a.test_0.indexeddb.leveldb").mkdir(parents=True)
+                (home / "Preferences").write_text('{"zoom": 1, "seen": 1}')
+                with closing(sqlite3.connect(home / "Web Data")) as db:
+                    db.execute("CREATE TABLE forms (name, value)")
+                    db.executemany("INSERT INTO forms VALUES (?, ?)", [("a", 1), ("b", 2)])
+                    db.commit()
+                return {}
+            if name in refuse:
+                raise RuntimeError("refused")
+            if kill is not None:
+                return None
+            report = json.loads(json.dumps(self.REPORT))
+            if snapshot.name == "new":
+                if damage:
+                    damage(home)
+                if change:
+                    change(report)
+            if step == "Use" or name in ("back", "forward"):
+                report["data"]["home"]["cookies"].append("used")
+            (folders.root / f"{name}.json").write_text(json.dumps(report))
+            return report
+        return patch.object(upgrade.Folders, "start", start)
+
+    def outcome(self, back=True, **kind):
+        with self.browser(**kind), patch.object(
+                upgrade.build_snapshot, "read_manifest", return_value={}), patch("builtins.print"):
+            self.folders.write(Path("old"))
+            good = self.folders.check(Path("new"), Path("old") if back else None)
+        self.assertFalse(self.folders.profile.exists())
+        return good, json.loads((self.folders.root / "faults.json").read_text())
+
+    def test_nothing_changes(self):
+        good, faults = self.outcome()
+        self.assertTrue(good, faults)
+        self.assertIn("back", faults)
+        self.assertIn("killed 4", faults)
+
+    def test_every_loss_is_seen(self):
+        def reorder(report):
+            report["tabs"]["a"]["tabs"][0]["pages"].reverse()
+        for change in (lambda r: r["data"]["home"]["history"].pop(),
+                       lambda r: r["data"]["home"]["cookies"].pop(),
+                       lambda r: r["data"]["home"]["cookies"].append("b"),
+                       lambda r: r["data"]["home"]["sites"].clear(),
+                       lambda r: r["spaces"].reverse(),
+                       lambda r: r["spaces"][0].update(name="Other"),
+                       lambda r: r["messages"].append("welcome"), reorder):
+            self.setUp()
+            good, faults = self.outcome(change=change)
+            self.assertFalse(good)
+            self.assertTrue(faults["first start"], change)
+
+    def test_what_the_closed_folder_lost_is_seen(self):
+        def rows(home):
+            with closing(sqlite3.connect(home / "Web Data")) as db:
+                db.execute("DELETE FROM forms WHERE name = 'a'")
+                db.commit()
+
+        def column(home):
+            with closing(sqlite3.connect(home / "Web Data")) as db:
+                if len(db.execute("SELECT * FROM forms").description) > 1:
+                    db.execute("ALTER TABLE forms DROP COLUMN value")
+
+        def origin(home):
+            for path in (home / "IndexedDB").iterdir():
+                path.rmdir()
+        for damage in (rows, column, origin, lambda home: (home / "Web Data").unlink(missing_ok=True),
+                       lambda home: (home / "Preferences").write_text('{"seen": 1}')):
+            self.setUp()
+            good, faults = self.outcome(damage=damage)
+            self.assertFalse(good)
+            self.assertTrue(faults["closed"], damage)
+
+    def test_a_new_column_is_no_loss(self):
+        def column(home):
+            with closing(sqlite3.connect(home / "Web Data")) as db:
+                if len(db.execute("SELECT * FROM forms").description) == 2:
+                    db.execute("ALTER TABLE forms ADD COLUMN extra DEFAULT 7")
+        self.assertTrue(self.outcome(damage=column)[0])
+
+    def test_a_refusal_is_said_and_the_rest_goes_on(self):
+        good, faults = self.outcome(refuse=("back", "killed-1-after"))
+        self.assertFalse(good)
+        self.assertIn("refused", str(faults["back"]))
+        self.assertTrue(faults["killed 1"])
+        self.assertFalse(faults["killed 2"])
+
+    def test_the_kept_folder_is_never_opened(self):
+        with self.browser(), patch.object(upgrade.build_snapshot, "read_manifest", return_value={}):
+            self.folders.write(Path("old"))
+            first = upgrade.content(self.folders.kept)
+
+        def damage(home):
+            (home / "Preferences").write_text("{}")
+        with self.browser(damage=damage), patch("builtins.print"):
+            self.folders.check(Path("new"), None)
+        self.assertEqual(upgrade.content(self.folders.kept), first)
+        with self.assertRaisesRegex(RuntimeError, "filled already"):
+            self.folders.write(Path("old"))
 
 
 if __name__ == "__main__":
