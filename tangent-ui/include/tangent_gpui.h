@@ -1122,8 +1122,8 @@ void tangent_gpui_window_choose_devtools_dock_side(void* window,
  * or UINT32_MAX for no window. */
 uint32_t tangent_gpui_window_devtools_dock_side(void* window);
 
-/* Restore a window's sidebar width (logical px, clamped 160..420) — used by
- * the space-switch handoff so the target window keeps the source's layout. */
+/* The sidebar width a new window starts with (logical px, clamped 160..420):
+ * the one last dragged, which the host remembers. */
 void tangent_gpui_window_set_sidebar_width(void* window, double width);
 
 /* Set the zoom percent of the page this viewport shows (100 = default; an

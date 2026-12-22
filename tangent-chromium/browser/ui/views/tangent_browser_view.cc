@@ -12,6 +12,7 @@
 #include "content/public/common/content_switches.h"
 #include "tangent/browser/import/tangent_onboarding_service.h"
 #include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/ui/sidebar_width.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
@@ -1440,6 +1441,9 @@ bool TangentBrowserView::InitGpuiBridge() {
     WindowSetAppearanceGpuiMac(
         gpui_handle_, GetNativeTheme()->preferred_color_scheme() ==
                           ui::NativeTheme::PreferredColorScheme::kDark);
+    if (const std::optional<double> width = RememberedSidebarWidth()) {
+      WindowSetSidebarWidthGpuiMac(gpui_handle_, *width);
+    }
     RestoreDevToolsDockToGpui();
     displayed_loading_observer_ =
         std::make_unique<DisplayedLoadingObserver>(this);

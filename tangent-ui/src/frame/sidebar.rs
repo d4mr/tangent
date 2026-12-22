@@ -231,14 +231,15 @@ impl BrowserFrame {
     }
 
     pub(super) fn end_sidebar_resize(&mut self) {
-        {
+        let width = {
             let mut state = self.state.borrow_mut();
             if !state.sidebar_resizing {
                 return;
             }
             state.sidebar_resizing = false;
-        }
-        self.emit(HostEvent::SidebarResizeEnded);
+            state.sidebar_width.into()
+        };
+        self.emit(HostEvent::SidebarResizeEnded { width });
         WindowState::report_viewport_geometry(&self.state);
     }
 }

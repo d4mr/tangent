@@ -46,6 +46,7 @@ source_set("browser_tests") {
     "tangent_onboarding_import_browsertest.mm",
     "address_form.h",
     "tangent_address_browsertest.mm",
+    "tangent_sidebar_width_browsertest.mm",
     "tangent_owned_surfaces_browsertest.mm",
     "tangent_page_popup_browsertest.mm",
     "tangent_web_store_browsertest.cc",

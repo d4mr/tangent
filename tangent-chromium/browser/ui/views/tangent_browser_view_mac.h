@@ -931,6 +931,8 @@ void SetUpdateNoticeGpuiMac(uintptr_t handle, const updater::Notice& notice);
 void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour);
 // Page theme color (0xRRGGBBAA; 0 alpha = none) tinting the URL strip.
 void WindowSetUrlBarColorGpuiMac(uintptr_t handle, uint32_t rgba);
+// Logical points; the UI keeps it within what a drag allows.
+void WindowSetSidebarWidthGpuiMac(uintptr_t handle, double width);
 // HTML5 fullscreen: GPUI hides all chrome and the content fills the window.
 void WindowSetFullscreenGpuiMac(uintptr_t handle, bool fullscreen);
 void WindowSetMediaGpuiMac(uintptr_t handle,

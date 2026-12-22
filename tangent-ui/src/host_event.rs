@@ -556,7 +556,10 @@ pub enum HostEvent {
     },
 
     // --- Sidebar / transient chrome ---
-    SidebarResizeEnded,
+    /// The user let go of the sidebar's edge at `width` points.
+    SidebarResizeEnded {
+        width: f32,
+    },
     SidebarResizeStarted,
     /// The frontmost floating glass panel. Geometry is window-local logical
     /// points with a TOP-LEFT origin, matching [`DragZone`] and the host's

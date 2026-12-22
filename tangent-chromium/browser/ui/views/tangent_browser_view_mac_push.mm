@@ -520,6 +520,10 @@ void WindowSetUrlBarColorGpuiMac(uintptr_t handle, uint32_t rgba) {
   CallWindow(handle, &TangentGpuiApi::window_set_url_bar_color, rgba);
 }
 
+void WindowSetSidebarWidthGpuiMac(uintptr_t handle, double width) {
+  CallWindow(handle, &TangentGpuiApi::window_set_sidebar_width, width);
+}
+
 void WindowSetFullscreenGpuiMac(uintptr_t handle, bool fullscreen) {
   CallWindow(handle, &TangentGpuiApi::window_set_fullscreen, fullscreen);
 }

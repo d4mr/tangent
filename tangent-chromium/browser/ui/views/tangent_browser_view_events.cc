@@ -15,6 +15,7 @@
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profiles_state.h"
 #include "components/viz/common/frame_timing_details.h"
+#include "tangent/browser/ui/sidebar_width.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
@@ -1006,7 +1007,11 @@ void TangentBrowserView::RunLiveSidebarResizeStep() {
   sidebar_resize_commit_in_flight_ = false;
 }
 
-void TangentBrowserView::OnEventSidebarResizeEnded(const base::DictValue&) {
+void TangentBrowserView::OnEventSidebarResizeEnded(
+    const base::DictValue& event) {
+  if (const std::optional<double> width = event.FindDouble("width")) {
+    RememberSidebarWidth(*width);
+  }
   sidebar_resizing_ = false;
   sidebar_resize_live_timer_.Stop();
   sidebar_resize_commit_in_flight_ = false;

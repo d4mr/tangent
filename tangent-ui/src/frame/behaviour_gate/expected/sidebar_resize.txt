@@ -44,7 +44,7 @@ step 0: drag the sidebar's edge (200, 500) to the pointer's way (260, 500)
   took down true, drag false false false false false false false false, up false
   event {"type":"sidebar_resize_started"}
   zones cleared
-  event {"type":"sidebar_resize_ended"}
+  event {"type":"sidebar_resize_ended","width":260.0}
   zones present
   model - sidebar width 200
   model + sidebar width 260
@@ -52,7 +52,7 @@ step 1: drag the sidebar's edge (263, 500) to the pointer's way (230, 500)
   took down true, drag false false false false false false false false, up false
   event {"type":"sidebar_resize_started"}
   zones cleared
-  event {"type":"sidebar_resize_ended"}
+  event {"type":"sidebar_resize_ended","width":230.0}
   zones present
   model - sidebar width 260
   model + sidebar width 230

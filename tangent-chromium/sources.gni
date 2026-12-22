@@ -138,6 +138,8 @@ tangent_ui_sources = [
   "//tangent/browser/tangent_switches.h",
   "//tangent/browser/test/tangent_invariants.cc",
   "//tangent/browser/test/tangent_invariants.h",
+  "//tangent/browser/ui/sidebar_width.cc",
+  "//tangent/browser/ui/sidebar_width.h",
   "//tangent/browser/ui/tangent_commands.cc",
   "//tangent/browser/ui/tangent_commands.h",
   "//tangent/browser/ui/tangent_event_names.h",

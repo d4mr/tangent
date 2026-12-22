@@ -2828,8 +2828,8 @@ ffi_window_setter! {
 }
 
 ffi_window_setter! {
-    /// Restore a window's sidebar width (logical px) — used by the space-switch
-    /// handoff so the target window keeps the source's layout.
+    /// The sidebar width (logical px) a new window starts with: the one last
+    /// dragged, which the host remembers.
     fn tangent_gpui_window_set_sidebar_width(width: f64) => |state| {
         // Whole logical pixels (frame/sidebar.rs update_sidebar_resize): the
         // strip and the reported page edge must be one edge.
