@@ -136,11 +136,13 @@ void ArchiveReporter::OnTabArchiveChanged() {
   for (const ArchivedTab& tab : archive_->entries()) {
     tabs.Append(ToDict(tab, has_space_.Run(tab.space_id)));
   }
+  // Times are whole numbers, too large for an int.
   const std::optional<std::string> list =
-      base::WriteJson(base::DictValue()
-                          .Set("number", ++number_)
-                          .Set("found", archive_->found())
-                          .Set("tabs", std::move(tabs)));
+      base::WriteJsonWithOptions(base::DictValue()
+                                     .Set("number", ++number_)
+                                     .Set("found", archive_->found())
+                                     .Set("tabs", std::move(tabs)),
+                                 base::OPTIONS_OMIT_DOUBLE_TYPE_PRESERVATION);
   // It returns false once sync has ended. The next start compares again.
   if (list) {
     std::ignore = observed::tangent_observed_api()->submit_archive(

@@ -163,7 +163,7 @@ TEST_F(TangentSyncTabs, TheArchiveAndTheAccountAgree) {
     return !!archive->Find(base::Uuid::ParseLowercase(id));
   };
   auto until = [&](base::FunctionRef<bool()> is) {
-    return base::test::RunUntil(is);
+    return base::test::RunUntil([&] { return failed || is(); }) && !failed;
   };
   open();
   TabArchive::Entries entries;
