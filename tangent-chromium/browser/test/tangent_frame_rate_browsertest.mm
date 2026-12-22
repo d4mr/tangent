@@ -319,6 +319,8 @@ class TangentFrameRateTest : public TangentWorkspacePresentationTest {
     if (NSIsEmptyRect(rect)) {
       std::vector<std::string> seen;
       Labels(window_, 0, seen);
+      for (NSView* view in window_.contentView.subviews)
+        Labels(view, 0, seen);
       ADD_FAILURE() << "No " << base::SysNSStringToUTF8(label) << " among "
                     << base::JoinString(seen, " | ");
       return std::nullopt;
@@ -630,7 +632,10 @@ void TangentFrameRateTest::Surfaces() {
   Rest("sheet");
   Span("sheet.settings.scroll", 300,
        [&] { Swipe(NSMakePoint(NSWidth(window_.frame) / 2, 560), 700, 0, -500); });
-  Span("sheet.settings.close", 600, [&] { Key(ui::VKEY_ESCAPE); });
+  // Settings is a tab of its own.
+  Span("sheet.settings.close", 600, [&] { Command(IDC_CLOSE_TAB); });
+  SelectTab(tabs_[0]);
+  Frames(400);
   Span("sheet.about.open", 700, [&] { Command(IDC_ABOUT); });
   Span("sheet.about.close", 600, [&] { Key(ui::VKEY_ESCAPE); });
   Span("library.open", 700, [&] { Command(IDC_SHOW_HISTORY); });
@@ -638,6 +643,8 @@ void TangentFrameRateTest::Surfaces() {
   Span("library.scroll", 300,
        [&] { Swipe(NSMakePoint(NSWidth(window_.frame) / 2, 560), 700, 0, -600); });
   Span("library.close", 600, [&] { Key(ui::VKEY_ESCAPE); });
+  SelectTab(tabs_[0]);
+  Frames(400);
 
   if (auto site = Aim("site", @"Site settings")) {
     Span("menu.site.open", 500, [&] { Click(*site); });
