@@ -1024,9 +1024,12 @@ struct AccountSpring {
   eye.icon = secure ? AccountIcon::Eye : AccountIcon::EyeOff;
   eye.needsDisplay = YES;
   eye.toolTip = secure ? @"Show" : @"Hide";
-  eye.accessibilityLabel =
-      [NSString stringWithFormat:@"%@ %@", eye.toolTip,
-                                 field.accessibilityLabel.localizedLowercaseString];
+  // AppKit can expose the cell of this custom-drawn button. Give it the
+  // same name as the view, including when the field editor is active.
+  eye.title = [NSString stringWithFormat:@"%@ %@", eye.toolTip,
+                                        field.accessibilityLabel.localizedLowercaseString];
+  eye.accessibilityLabel = eye.title;
+  eye.accessibilityElement = YES;
 }
 
 // Shows what was typed, or hides it again. AppKit has a class for each.

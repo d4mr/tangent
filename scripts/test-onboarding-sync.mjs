@@ -64,7 +64,9 @@ try {
         const dir = active = root + "/" + appearance + "-" + source + name;
         mkdirSync(dir);
         message = undefined;
-        const child = spawn(launch, [...args, "TangentOnboardingReadyTest.DISABLED_Sync" + name,
+        // Chromium matches the unprefixed name to both the PRE_ process
+        // and its relaunch. A literal DISABLED_ filter skips the former.
+        const child = spawn(launch, [...args, "TangentOnboardingReadyTest.Sync" + name,
           ...(inbox ? ["--tangent-sync-inbox=http://127.0.0.1:" + mailbox.address().port + "/inbox"] : []),
           ...(source ? ["--tangent-sync-settings"] : []),
           "--gtest_also_run_disabled_tests", "--tangent-sync-lab",
@@ -95,6 +97,8 @@ try {
         for (const socket of sockets) socket.destroy();
         rmSync(dir + "/digits", { force: true });
         if (inbox) {
+          if (name === "Quit" && !existsSync(dir + "/contacted"))
+            throw Error("Missing pre-quit code request");
           const mail = await server.hook("mail", { to: email });
           const count = mail.flatMap(m => m.text.match(/^[0-9]{6}$/gm) ?? []).length;
           if (count !== codes) throw Error("Unexpected extra code while browsing");
