@@ -1909,7 +1909,7 @@ impl OverlayRoot {
         if is_down && (sidebar_escape || name == "escape")
             && modifiers(bits) == Modifiers::NONE && self.ui.rect_of_key(flyouts::PANEL).is_some()
         {
-            flyouts::reset(&mut self.ui);
+            flyouts::escape(&mut self.ui);
             if self.ui.focused_key() == Some(flyouts::FIELD) { self.ui.blur(); }
             return self.settle(true);
         }

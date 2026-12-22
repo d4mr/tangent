@@ -19,10 +19,18 @@ pub(super) enum Trigger {
     Folder(SavedKey),
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Dwell {
+    #[default]
+    Waiting,
+    Open,
+    Dismissed,
+}
+
 #[derive(Clone, Default)]
 struct Hover {
     target: Option<Trigger>,
-    open: bool,
+    dwell: Dwell,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -34,8 +42,12 @@ struct Anchors {
 }
 
 pub(super) fn hover(act: &mut Act, target: Trigger, inside: bool) {
+    let current = act.read::<Hover>();
+    let same = current.target.as_ref() == Some(&target);
+    if same && current.dwell == Dwell::Dismissed {
+        return;
+    }
     if inside {
-        let same = act.read::<Hover>().target.as_ref() == Some(&target);
         let delay = if target == Trigger::Downloads {
             0.11
         } else {
@@ -45,14 +57,14 @@ pub(super) fn hover(act: &mut Act, target: Trigger, inside: bool) {
             act.update::<Hover>(|h| {
                 *h = Hover {
                     target: Some(target.clone()),
-                    open: false,
+                    dwell: Dwell::Waiting,
                 }
             });
         }
         act.after(TIMER, delay, move |act| {
             let hover = act.read::<Hover>();
-            if !hover.open && hover.target.as_ref() == Some(&target) {
-                act.update::<Hover>(|h| h.open = true);
+            if hover.dwell == Dwell::Waiting && hover.target.as_ref() == Some(&target) {
+                act.update::<Hover>(|h| h.dwell = Dwell::Open);
                 // Crossing into the panel also starts a dwell. Only the first
                 // one should focus the field and select its contents.
                 if matches!(target, Trigger::Folder(_)) {
@@ -60,9 +72,9 @@ pub(super) fn hover(act: &mut Act, target: Trigger, inside: bool) {
                 }
             }
         });
-    } else if act.read::<Hover>().target.as_ref() == Some(&target) {
+    } else if same {
         // Give the pointer time to cross the sidebar edge into the panel.
-        if act.read::<Hover>().open {
+        if current.dwell == Dwell::Open {
             act.after(
                 TIMER,
                 if target == Trigger::Downloads {
@@ -88,6 +100,12 @@ pub(crate) fn reset(ui: &mut Ui) {
     }
 }
 
+/// Escape closes the flyout even if the pointer stays on its trigger.
+/// Rebuilding the sidebar can send a fresh hover without any mouse motion.
+pub(crate) fn escape(ui: &mut Ui) {
+    ui.update::<Hover>(|h| h.dwell = Dwell::Dismissed);
+}
+
 pub(crate) fn follow_layout(ui: &mut Ui) {
     let hover = ui.read::<Hover>();
     let paint = ui.read::<OverlayPaint>();
@@ -103,7 +121,11 @@ pub(crate) fn follow_layout(ui: &mut Ui) {
             ui.rect_of_key_in(&row_key(&EntryId::Saved(key.clone())), "folder")
         }
     };
-    if hover.target.is_some() && trigger.is_none() {
+    let left = hover.dwell == Dwell::Dismissed
+        && !trigger.zip(ui.pointer_position()).is_some_and(|([x, y, w, h], (px, py))| {
+            px >= x && px < x + w && py >= y && py < y + h
+        });
+    if left || (hover.target.is_some() && trigger.is_none()) {
         reset(ui);
     }
     let link = flying
@@ -218,7 +240,7 @@ pub(super) fn beneath_recents(cx: &Cx, sheet: El, media: Option<El>) -> (El, Opt
         return (sheet, media);
     };
     let hover = cx.read::<Hover>();
-    let showing = hover.open && hover.target == Some(Trigger::Downloads);
+    let showing = hover.dwell == Dwell::Open && hover.target == Some(Trigger::Downloads);
     let strength = if showing { 1.0 } else { 0.0 };
     let mask = OpacityMask::bottom(covered, 104.0).strength(strength);
     // Let the departing files clear the tab titles before the titles return.
@@ -242,7 +264,7 @@ fn library_keeps_the_tab_mask_while_the_files_leave() {
         let (sheet, _) = beneath_recents(cx, tabs, None);
         // A click both dismisses the tray and moves the tab sheet into
         // a different parent. The new path must inherit the old mask.
-        if cx.read::<Hover>().open {
+        if cx.read::<Hover>().dwell == Dwell::Open {
             stack().key("sidebar").size(200., 400.).child(sheet)
         } else {
             stack().key("sidebar").size(200., 400.)
@@ -254,7 +276,7 @@ fn library_keeps_the_tab_mask_while_the_files_leave() {
         _ => None,
     }).unwrap_or_default();
     ui.provide(Anchors { cover: Some(180.), ..Default::default() });
-    ui.provide(Hover { target: Some(Trigger::Downloads), open: true });
+    ui.provide(Hover { target: Some(Trigger::Downloads), dwell: Dwell::Open });
     ui.settle(200., 400., 1. / 120., 120);
     assert!(strength(&ui) > 0.95);
     reset(&mut ui);
@@ -668,7 +690,7 @@ pub(crate) fn layer(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint) -> Optio
     }
     let hover = cx.read::<Hover>();
     let anchors = cx.read::<Anchors>();
-    if hover.open
+    if hover.dwell == Dwell::Open
         && let (Some(target), Some([_, y, _, _])) = (&hover.target, anchors.trigger)
     {
         match target {
