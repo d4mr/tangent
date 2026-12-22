@@ -258,9 +258,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
         CGRectMake((NSMinX(rect) - NSMinX(window.frame)) * scale,
                    (NSMaxY(window.frame) - NSMaxY(rect)) * scale,
                    NSWidth(rect) * scale, NSHeight(rect) * scale));
-    NSData* data = [[[NSBitmapImageRep alloc] initWithCGImage:part]
-        representationUsingType:NSBitmapImageFileTypeBMP
-                     properties:@{}];
+    NSData* data =
+        [[[NSBitmapImageRep alloc] initWithCGImage:part] TIFFRepresentation];
     CGImageRelease(part);
     return data;
   };

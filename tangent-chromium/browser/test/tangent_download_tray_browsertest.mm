@@ -145,6 +145,74 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, FooterAndRecentFiles) {
   EXPECT_FALSE(Find(window, @"Recent downloads"));
 }
 
+// The press that opens the Library is made with the pointer on the button,
+// which then goes away under it: it must not come back looking hovered.
+IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ButtonIsAtRestAfterLibrary) {
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const auto tab = AddTab(host, true, GURL("data:text/html,<title>Tray</title>"));
+  SelectSpace(space);
+  SelectTab(tab);
+  NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  window.level = NSFloatingWindowLevel;
+  [window orderFront:nil];
+  [window makeKeyWindow];
+  control_test::ChromeControl controls(
+      view_, NSProcessInfo.processInfo.environment[@"TANGENT_TRAY_CAPTURE"]);
+  Frames(500);
+  auto middle = [&](NSString* label) {
+    id item = Find(window, label);
+    EXPECT_TRUE(item);
+    NSRect r = [item accessibilityFrame];
+    return NSMakePoint(NSMidX(r), NSMidY(r));
+  };
+  auto press = [&](NSPoint at) {
+    controls.Move(at, 500);
+    controls.Drag(at, at, 1, [](int) {});
+    Frames(700);
+  };
+  const NSRect button = [Find(window, @"Downloads") accessibilityFrame];
+  ASSERT_FALSE(NSIsEmptyRect(button));
+  const NSPoint over = NSMakePoint(NSMidX(button), NSMidY(button));
+  const NSPoint away = [window convertPointToScreen:NSMakePoint(600, 400)];
+  auto picture = [&](NSString* shot) -> NSData* {
+    NSBitmapImageRep* rep = controls.Save(shot);
+    if (!rep)
+      return nil;
+    const double scale = rep.pixelsWide / NSWidth(window.frame);
+    CGImageRef part = CGImageCreateWithImageInRect(
+        rep.CGImage,
+        CGRectMake((NSMinX(button) - NSMinX(window.frame)) * scale,
+                   (NSMaxY(window.frame) - NSMaxY(button)) * scale,
+                   NSWidth(button) * scale, NSHeight(button) * scale));
+    NSData* data =
+        [[[NSBitmapImageRep alloc] initWithCGImage:part] TIFFRepresentation];
+    CGImageRelease(part);
+    return data;
+  };
+  controls.Move(away, 700);
+  NSData* rest = picture(@"rest");
+  controls.Move(over, 700);
+  NSData* hovered = picture(@"hovered");
+  ASSERT_TRUE(rest && hovered);
+  ASSERT_FALSE([rest isEqual:hovered]) << "the picture shows the hover";
+  for (bool escape : {false, true}) {
+    SCOPED_TRACE(escape ? "Escape" : "Back to tabs");
+    press(over);
+    ASSERT_TRUE(Find(window, @"Back to tabs"));
+    if (escape) {
+      controls.Move(away);
+      controls.Key(ui::VKEY_ESCAPE);
+    } else {
+      press(middle(@"Back to tabs"));
+    }
+    controls.Move(away, 900);
+    ASSERT_FALSE(Find(window, @"Back to tabs"));
+    EXPECT_TRUE([rest isEqual:picture(escape ? @"escaped" : @"back")]);
+  }
+}
+
 IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ControlsAndWindowIsolation) {
   const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
   auto* host = AddBoundSpace(space);

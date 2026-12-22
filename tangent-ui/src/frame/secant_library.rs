@@ -1408,7 +1408,7 @@ fn media_tile(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::{HostBridge, test_frame};
+    use crate::frame::{BrowserFrame, HostBridge, test_frame};
     use crate::state::{DownloadRow, DownloadState};
     use secant::{Button, Input, Modifiers, scene::Prim};
     use secant_kit::chrome::PALETTES;
@@ -1417,7 +1417,7 @@ mod tests {
     fn closing_library_moves_favorites_saved_and_today_as_one_strip() {
         use crate::frame::behaviour_gate::sidebar_seed;
         use crate::frame::secant_overlay::{OverlayPaint, OverlayRoot};
-        use crate::frame::{BrowserFrame, anim::PANEL_ENTER_MS};
+        use crate::frame::anim::PANEL_ENTER_MS;
 
         let (mut frame, state) = test_frame::mount(sidebar_seed);
         let mut root = OverlayRoot::new(1.0);
@@ -1457,6 +1457,52 @@ mod tests {
                 assert!((drawn - x - shift).abs() < 0.01, "{key} at {t}: got {drawn}, expected {}", x + shift);
             }
         }
+    }
+
+    /// The press that opens the Library is made with the pointer on the
+    /// button, which then goes away under it.
+    #[test]
+    fn the_downloads_button_is_at_rest_when_the_library_closes() {
+        use crate::frame::behaviour_gate::sidebar_seed;
+        use crate::frame::{drag_regions::probe_keys, secant_overlay::{OverlayPaint, OverlayRoot}};
+
+        let (mut frame, state) = test_frame::mount(sidebar_seed);
+        let mut root = OverlayRoot::new(1.0);
+        root.attach_sidebar(state.clone(), HostBridge::for_window(state.clone()));
+        root.ui().set_reduced_motion(false);
+        let mut now = 0.0;
+        let mut settle = |root: &mut OverlayRoot, frame: &BrowserFrame| {
+            for _ in 0..90 {
+                now += 1.0 / 60.0;
+                let paint = OverlayPaint::capture(&state.borrow(), &Theme::default_dark(), &frame.root_facts());
+                let size = (paint.width, paint.height);
+                root.layout(paint, size.0, size.1, now);
+            }
+        };
+        // The bloom's opacity: 0 at rest, 1 (not listed) under the pointer.
+        let glow = |root: &mut OverlayRoot| {
+            let tree = root.ui().tree_json();
+            let glow = tree["nodes"].as_array().unwrap().iter().find(|n| n["path"].as_str().unwrap().ends_with("/tray-glow")).unwrap();
+            glow["opacity"].as_f64().unwrap_or(1.0)
+        };
+        settle(&mut root, &frame);
+        assert!(glow(&mut root) < 0.01);
+        let [x, y, w, h] = root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
+        root.ui().input(Input::PointerMove { x: x + w / 2.0, y: y + h / 2.0 });
+        settle(&mut root, &frame);
+        assert!(glow(&mut root) > 0.95);
+        frame.open_library(LibrarySection::Downloads);
+        state.borrow_mut().library.as_mut().unwrap().sample_at(1.0);
+        frame.drain_library_slide();
+        settle(&mut root, &frame);
+        root.ui().input(Input::PointerMove { x: 300.0, y: 300.0 });
+        settle(&mut root, &frame);
+        frame.sidebar.close_downloads_panel();
+        state.borrow_mut().library.as_mut().unwrap().sample_at(1.0);
+        frame.drain_library_slide();
+        settle(&mut root, &frame);
+        assert!(root.ui().rect_of_key("library").is_none());
+        assert!(glow(&mut root) < 0.01, "the button still looks hovered: {}", glow(&mut root));
     }
 
     fn downloads() -> (Ui, Rc<Host>) {
