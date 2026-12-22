@@ -178,6 +178,8 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, IndependentThenTogether) {
 IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, StrongColour) {
   for (bool light : {false, true}) {
     SCOPED_TRACE(light ? "light" : "dark");
+    // A new space stores no colour yet, and starts on Midnight.
+    Press(@"Slate");
     Press(@"Midnight");
     if (light)
       Press(@"Light");

@@ -99,9 +99,11 @@ class TangentSplitDividerTest : public TangentWorkspacePresentationTest {
   }
 
   static Seen What(NSBitmapImageRep* picture, int x, int y) {
-    std::array<NSUInteger, 4> p{};
-    [picture getPixel:p.data() atX:x y:y];
-    const auto [r, g, b, a] = p;
+    // Not getPixel, whose samples come in the picture's own order.
+    NSColor* color = [picture colorAtX:x y:y];
+    const int r = color.redComponent * 255;
+    const int g = color.greenComponent * 255;
+    const int b = color.blueComponent * 255;
     if (r > 150 && g < 110 && b < 110)
       return Seen::kFirst;
     if (r > 150 && g > 150 && b < 130)
@@ -199,12 +201,16 @@ IN_PROC_BROWSER_TEST_F(TangentSplitDividerTest, NeverLiesOverAPage) {
   Drag(/*stacked=*/false, @"beside");
   base::DictValue stack;
   stack.Set("type", "split_set_layout");
-  stack.Set("profile_key", TabTarget(first_).profile_key.value());
-  stack.Set("tab_id", first_);
+  stack.SetByDottedPath("target.profile_key",
+                        TabTarget(first_).profile_key.value());
+  stack.SetByDottedPath("target.tab_id", first_);
   stack.Set("layout", "stacked");
   view_->OnGpuiEvent(EventJson(std::move(stack)));
   Frames(600);
   ASSERT_TRUE(base::test::RunUntil([&] { return Settled(); }));
+  auto* transplant = view_->transplant_controller();
+  ASSERT_GT(transplant->pane_host_view(1)->bounds().y(),
+            transplant->pane_host_view(0)->bounds().bottom());
   Drag(/*stacked=*/true, @"stacked");
   ExpectSystemInvariants();
 }
