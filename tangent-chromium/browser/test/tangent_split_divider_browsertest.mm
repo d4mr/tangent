@@ -143,6 +143,8 @@ class TangentSplitDividerTest : public TangentWorkspacePresentationTest {
         const bool two = seen == Seen::kSecond || seen == Seen::kSecondBack;
         under += at >= from && at < to && (one || two);
         wrong += (at < from && two) || (at >= to + bar && one);
+        if (at >= to && at < to + bar)
+          continue;
         first += seen == Seen::kFirstBack;
         second += seen == Seen::kSecondBack;
       }
