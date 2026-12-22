@@ -399,8 +399,23 @@ static void ForgetPointer(void* handle) {
   [_browser performClose:sender];
 }
 
-// Command-W reaches the panel as the menu's Close Window. AppKit does nothing
-// for a window without a title bar, and leaves the item gray.
+// AppKit asks the window for a shortcut before the menu, whose own Command-W
+// is made for a window with tabs and would swallow it here.
+- (BOOL)performKeyEquivalent:(NSEvent*)event {
+  if (event.type == NSEventTypeKeyDown &&
+      (event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask &
+       ~NSEventModifierFlagCapsLock) == NSEventModifierFlagCommand &&
+      [event.charactersIgnoringModifiers.lowercaseString
+          isEqualToString:@"w"]) {
+    if (!event.isARepeat)
+      [self closeWelcome:nil];
+    return YES;
+  }
+  return [super performKeyEquivalent:event];
+}
+
+// The menu's Close Window. AppKit does nothing for a window without a title
+// bar, and leaves the item gray.
 - (void)performClose:(id)sender {
   [self closeWelcome:sender];
 }
@@ -436,13 +451,6 @@ static void ForgetPointer(void* handle) {
       case kVK_ANSI_T:
         if (command)
           key = "t";
-        break;
-      case kVK_ANSI_W:
-        if (command) {
-          if (down)
-            [self closeWelcome:nil];
-          return;
-        }
         break;
     }
     void* handle = _host.tangentHandle;

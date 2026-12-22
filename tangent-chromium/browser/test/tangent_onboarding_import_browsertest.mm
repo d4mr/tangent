@@ -1830,7 +1830,7 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
     [NSApp postEvent:mouse(NSEventTypeLeftMouseUp) atStart:NO];
     [NSApp sendEvent:mouse(NSEventTypeLeftMouseDown)];
   }
-  // The menu has its own Command-W, which AppKit asks before the window.
+  // Through the app, so the menu's own Command-W has its chance too.
   void PressCommandW() {
     ASSERT_TRUE(panel_.isKeyWindow);
     for (auto type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
@@ -1845,12 +1845,16 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
               charactersIgnoringModifiers:@"w"
                                 isARepeat:NO
                                   keyCode:13];
-      const bool by_menu = type == NSEventTypeKeyDown &&
-                           [NSApp.mainMenu performKeyEquivalent:event];
-      LOG(INFO) << "Command-W went to the " << (by_menu ? "menu" : "panel");
-      if (!by_menu)
-        [panel_ sendEvent:event];
+      [NSApp sendEvent:event];
     }
+  }
+  // From the File menu.
+  void ChooseCloseWindow() {
+    NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:@"Close Window"
+                                                  action:@selector(performClose:)
+                                           keyEquivalent:@""];
+    EXPECT_TRUE([panel_ validateMenuItem:item]);
+    EXPECT_TRUE([NSApp sendAction:item.action to:panel_ from:item]);
   }
   // The same window with Settings where it was.
   void ExpectSettings() {
@@ -1949,9 +1953,9 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, IntoATangentInUse) {
 IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, LeavingChangesNothing) {
   MakeProfile("Helium");
   ASSERT_NO_FATAL_FAILURE(UseTangent());
-  for (NSString* way in @[ @"Escape", @"Back", @"Red button", @"Command-W" ]) {
+  for (NSString* way in
+       @[ @"Escape", @"Back", @"Red button", @"Command-W", @"Close Window" ]) {
     SCOPED_TRACE(base::SysNSStringToUTF8(way));
-    LOG(INFO) << "Leaving with " << base::SysNSStringToUTF8(way);
     ASSERT_NO_FATAL_FAILURE(OpenImport());
     ASSERT_NO_FATAL_FAILURE(ScrollTo(@"Helium"));
     if ([way isEqual:@"Escape"])
@@ -1960,8 +1964,10 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, LeavingChangesNothing) {
       ASSERT_NO_FATAL_FAILURE(Press(@"Back"));
     else if ([way isEqual:@"Red button"])
       ASSERT_NO_FATAL_FAILURE(PressRedButton());
-    else
+    else if ([way isEqual:@"Command-W"])
       ASSERT_NO_FATAL_FAILURE(PressCommandW());
+    else
+      ASSERT_NO_FATAL_FAILURE(ChooseCloseWindow());
     ASSERT_NO_FATAL_FAILURE(ExpectSettings());
   }
   EXPECT_EQ(Saved(browser()->GetProfile()), mine_);
