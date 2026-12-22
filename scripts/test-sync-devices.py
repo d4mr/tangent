@@ -67,7 +67,7 @@ PARTS = {
 class Server:
     """The one on this computer, or the one at SYNC_SERVER."""
 
-    def __init__(self):
+    def __init__(self, keep=None):
         self.process = None
         self.url = os.environ.get("SYNC_SERVER", LOCAL).rstrip("/")
         self.hooks = os.environ.get("SYNC_HOOKS", f"{self.url}/test")
@@ -76,7 +76,8 @@ class Server:
         if "SYNC_SERVER" not in os.environ:
             self.process = subprocess.Popen(
                 ["node", "test/local.ts"], cwd=ROOT / "sync/server", text=True,
-                env=dict(os.environ, PORT="53613"), stdout=subprocess.PIPE,
+                env=dict(os.environ, PORT="53613", **({"SYNC_KEEP": str(keep)} if keep else {})),
+                stdout=subprocess.PIPE,
                 start_new_session=True,
             )
             if LOCAL not in self.process.stdout.readline():
@@ -153,6 +154,18 @@ class Server:
             return str(sum(post["accepted"] for post in self.uploads(root, "cookie")))
         if what == "quiet":
             return "sent passwords" if self.uploads(root) else "quiet"
+        if what.startswith("sent "):
+            # What this device sent since "watch", by kind. IDs are opaque to the server.
+            device = what.split()[1]
+            kinds = {}
+            for folder in ("device-a", "device-b"):
+                database, = (root / folder / "Tangent Sync").glob("*.sqlite")
+                with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+                    for record, kind in db.execute("SELECT id, kind FROM items"):
+                        kinds[base64.urlsafe_b64encode(record).decode().rstrip("=")] = kind
+            sent = [kinds.get(id, "unknown") for post in self.hook("upload-attempts")
+                    if post["device"] == device for id in post["ids"]]
+            return ", ".join(f"{sent.count(k)} {k}" for k in sorted(set(sent))) or "nothing"
         if what.startswith("silent "):
             device = what.split()[1]
             return ("sent records" if any(p["device"] == device
@@ -177,6 +190,7 @@ class Server:
             group = os.getpgid(self.process.pid)
             os.killpg(group, signal.SIGCONT)
             os.killpg(group, signal.SIGTERM)
+            self.process.wait()
 
 
 def answer_questions(root, server, browsers):
@@ -289,6 +303,9 @@ def main():
     parser.add_argument("--only", choices=PARTS, help="run one part")
     parser.add_argument("--legacy-binary", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("--legacy-library", type=lambda p: Path(p).resolve(strict=True))
+    parser.add_argument("--update-folder", type=Path,
+                        help="two devices across an update: the first run fills this folder, "
+                             "each later one, with any build, starts them again from it")
     args = parser.parse_args()
     if args.legacy_binary or args.legacy_library:
         if args.only != "history" or not (args.legacy_binary and args.legacy_library):
@@ -301,6 +318,17 @@ def main():
     ).strip()
     if not display:
         raise RuntimeError("No offscreen display")
+    if args.update_folder:
+        folder = args.update_folder.resolve()
+        name = "UpgradeReturn" if (folder / "device-a").exists() else "UpgradeSeed"
+        folder.mkdir(parents=True, exist_ok=True)
+        if "SYNC_SERVER" in os.environ:
+            parser.error("--update-folder needs the local test server")
+        server = Server(keep=folder / "server")
+        try:
+            return 0 if run(name, "ab", None, folder, args, server, display) else 1
+        finally:
+            server.stop()
     if args.keep:
         args.keep.mkdir(parents=True)
     root = (args.keep or Path(tempfile.mkdtemp(prefix="tangent-sync-"))).resolve()

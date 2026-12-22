@@ -66,6 +66,7 @@ source_set("browser_tests") {
     "tangent_peek_commands_browsertest.mm",
     "tangent_peek_lifetime_browsertest.mm",
     "tangent_privacy_browsertest.mm",
+    "tangent_profile_upgrade_browsertest.mm",
     "tangent_profiles_browsertest.mm",
     "tangent_projection_browsertest.mm",
     "tangent_surfaces_browsertest.mm",

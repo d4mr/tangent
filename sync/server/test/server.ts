@@ -29,8 +29,8 @@ class Collector extends Log {
   }
 }
 
-/** `real` starts the server as it would be deployed, without hooks, and with Miniflare's copy of Cloudflare's email service. */
-export interface Options { real?: boolean; port?: number; storeLimit?: number; evenAnswer?: number; networkLimit?: number; secret?: string; secretCheck?: string; stopped?: Stopped[]; closed?: boolean }
+/** `keep` is a folder for what the server stores, which otherwise ends with it. `real` starts the server as it would be deployed, without hooks, and with Miniflare's copy of Cloudflare's email service. */
+export interface Options { real?: boolean; port?: number; storeLimit?: number; evenAnswer?: number; networkLimit?: number; secret?: string; secretCheck?: string; stopped?: Stopped[]; closed?: boolean; keep?: string }
 
 /** The server to test: the one at SYNC_SERVER if that's set. */
 export async function findServer(): Promise<TestServer> {
@@ -54,6 +54,7 @@ export async function startServer(options: Options = {}): Promise<TestServer> {
   let release = Promise.withResolvers<void>();
   const miniflare = new Miniflare(convertV4MiniflareOptions({
     host: "127.0.0.1", port: options.port ?? 0, cf: false,
+    ...(options.keep && { resourcePersistencePath: options.keep }),
     handleStructuredLogs: ({ message }) => void logs.push(message),
     ...(options.real && { log: new Collector(logs) }),
     workers: [{

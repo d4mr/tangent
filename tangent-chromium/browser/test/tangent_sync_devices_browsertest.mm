@@ -1255,6 +1255,25 @@ class TangentSyncDevicesTest : public TangentWorkspacePresentationTest {
     check(a());
   }
 
+  // ---- Across an update ----
+
+  base::FilePath Kept(const std::string& what) {
+    return root_.AppendASCII("kept-" + what + "-" + role_);
+  }
+  void KeepForUpdate() {
+    Pause(base::Seconds(10));  // until all of it is sent and stored
+    Connected();
+    Write(Kept("everything").BaseName().value(), Everything());
+    NSDictionary* record = [account_ valueForKey:@"record"];
+    NSData* bytes = [NSJSONSerialization dataWithJSONObject:record
+                                                    options:0
+                                                      error:nil];
+    ASSERT_TRUE(bytes.length);
+    Write(Kept("session").BaseName().value(),
+          std::string(static_cast<const char*>(bytes.bytes), bytes.length));
+    Meet("kept");
+  }
+
   // ---- Every kind of data ----
 
   // `space`: a space of this profile that both devices have.
@@ -2558,6 +2577,105 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistoryHungServer) {
   // Includes closing the windows and Chromium's own process teardown.
   EXPECT_LT(base::TimeTicks::Now() - start, base::Seconds(5));
   ASSERT_EQ(Ask("online"), "done");
+}
+
+// Across an update of Chromium. A release finds its session in the Keychain
+// at the start. The lab keeps none, so these two hand it over in a file. The
+// account is made up and the server is on this computer.
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_UpgradeSeed) {
+  ASSERT_NO_FATAL_FAILURE(InstallExtension());
+  ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+  if (a()) {
+    base::test::TestFuture<ProfileResult> created;
+    CreateProfileWithId(u"Work", kWork, created.GetCallback());
+    ASSERT_TRUE(created.Get().has_value());
+    for (const auto& [id, key, name] :
+         {std::tuple(std::string(kSchool), profile_key_, "School"),
+          std::tuple(std::string(kOffice), std::string(kWork), "Office")}) {
+      base::test::TestFuture<Status> added;
+      service_->CreateDetachedSpace(id, key, name, "📚", added.GetCallback());
+      ASSERT_EQ(added.Get(), Status::kOk);
+    }
+  }
+  ASSERT_TRUE(Until([&] {
+    return ProfileWithId(kWork) && Space(kSchool) && Space(kOffice) &&
+           Loaded(ProfileWithId(kWork));
+  })) << Everything();
+  Meet("second profile");
+  const auto home = Kinds(home_, "Home", kSchool);
+  const auto work = Kinds(ProfileWithId(kWork), "Work", kOffice);
+  if (a()) {
+    Put(home, "one");
+    Put(work, "one");
+  }
+  Meet("all is one");
+  if (!a()) {
+    Arrives(home, "one");
+    Arrives(work, "one");
+  }
+  const GURL page("https://history.test/" + role_);
+  const GURL other(a() ? "https://history.test/b" : "https://history.test/a");
+  History(home_)->AddPage(page, base::Time::Now(), history::SOURCE_BROWSED);
+  EXPECT_TRUE(Until([&] { return VisitCount(home_, other) == 1; }));
+  Same("seeded");
+  KeepForUpdate();
+}
+
+// The start after the update, and any later one. Nobody signs in, nothing is
+// gone or there twice, and what this device has isn't sent again. Then each
+// kind takes both ways once more.
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_UpgradeReturn) {
+  const std::string before = File(Kept("everything")).value_or("");
+  ASSERT_FALSE(before.empty());
+  extension_ = extensions::ExtensionRegistry::Get(home_)->GetInstalledExtension(
+      kExtension);
+  if (!extension_)
+    ASSERT_NO_FATAL_FAILURE(InstallExtension());
+  EXPECT_TRUE(Until([&] { return Everything() == before; }))
+      << "Before it's connected:\n"
+      << Everything() << "\ninstead of\n"
+      << before;
+  Meet("started again");
+  if (a())
+    ASSERT_EQ(Ask("watch"), "done");
+  Meet("uploads are watched");
+
+  const std::string text = File(Kept("session")).value_or("");
+  NSDictionary* record = [NSJSONSerialization
+      JSONObjectWithData:[NSData dataWithBytes:text.data() length:text.size()]
+                 options:0
+                   error:nil];
+  ASSERT_TRUE(record[@"session"]);
+  Open();
+  Close();
+  [account_ setValue:record forKey:@"record"];
+  [account_ performSelector:NSSelectorFromString(@"start")];
+  Connected();
+  EXPECT_EQ(DeviceId(), base::SysNSStringToUTF8(record[@"device"][@"id"]));
+  Meet("connected again");
+  // Longer than any change waits before it's sent.
+  Pause(base::Seconds(20));
+  EXPECT_EQ(Everything(), before);
+  printf("SYNC %s sent at the start: %s\n", role_.c_str(),
+         Ask("sent " + DeviceId()).c_str());
+  fflush(stdout);
+  EXPECT_EQ(Devices(), 2u);
+  for (const char* page : {"https://history.test/a", "https://history.test/b"})
+    EXPECT_EQ(VisitCount(home_, GURL(page)), 1u) << page;
+  Meet("nothing changed");
+
+  const auto home = Kinds(home_, "Home", kSchool);
+  const auto work = Kinds(ProfileWithId(kWork), "Work", kOffice);
+  const std::string next = home.front().get() == "one" ? "two" : "one";
+  Meet("next is " + next);
+  if (a())
+    Put(home, next);
+  else
+    Put(work, next);
+  Meet("changed after the update");
+  Arrives(a() ? work : home, next);
+  Same("agree after the update");
+  KeepForUpdate();
 }
 
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_HistoryQuit) {
