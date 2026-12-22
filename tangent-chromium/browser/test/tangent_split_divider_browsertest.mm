@@ -17,6 +17,7 @@
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
 #include "tangent/browser/ui/views/tangent_browser_view_layout.h"
+#include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 
 namespace tangent::presentation_test {
 namespace {
@@ -116,9 +117,14 @@ class TangentSplitDividerTest : public TangentWorkspacePresentationTest {
   }
 
   // Everything from edge to edge of the two cards, across the divider, at two
-  // places along it: through the grip and away from it. Returns how many
-  // points of each page's background fill what its page has not reached.
-  std::pair<int, int> Check(NSBitmapImageRep* picture, bool stacked) {
+  // places along it: through the grip and away from it.
+  struct Look {
+    // Points of each page's background that fill what its page has not reached.
+    int first, second;
+    // Pixels of a page under the divider, and on the other page's side.
+    int under, wrong;
+  };
+  Look LookAt(NSBitmapImageRep* picture, bool stacked) {
     const double scale = picture.pixelsWide / NSWidth(window_.frame);
     const NSRect grab = [Find(window_, @"Resize split") accessibilityFrame];
     const NSRect frame = window_.frame;
@@ -149,9 +155,8 @@ class TangentSplitDividerTest : public TangentWorkspacePresentationTest {
         second += seen == Seen::kSecondBack;
       }
     }
-    EXPECT_EQ(under, 0) << "pixels of a page lie under the divider";
-    EXPECT_EQ(wrong, 0) << "pixels of a page lie on the other page's side";
-    return {first / scale / 2, second / scale / 2};
+    return {static_cast<int>(first / scale / 2),
+            static_cast<int>(second / scale / 2), under, wrong};
   }
 
   void Drag(bool stacked, NSString* name) {
@@ -172,15 +177,26 @@ class TangentSplitDividerTest : public TangentWorkspacePresentationTest {
         SCOPED_TRACE(step);
         Frames(60);
         EXPECT_FALSE(Settled());
-        const auto [first, second] = Check(
+        const auto [first, second, under, wrong] = LookAt(
             controls.Save([name stringByAppendingFormat:@"%d-%d", way, step]),
             stacked);
+        EXPECT_EQ(under, 0);
+        EXPECT_EQ(wrong, 0);
         // The card that grew is filled up to the divider in its own page's
         // color, and the other shows nothing but its page.
         const int moved = step * (stacked ? 100 : 120) / 5;
         EXPECT_NEAR(way > 0 ? first : second, moved, 12);
         EXPECT_LE(way > 0 ? second : first, 1);
       });
+      // Without the cards' protection the same pages do lie there, so the
+      // checks above can fail.
+      SetPageCardsGpuiMac(view_->gpui_handle(), {});
+      Frames(60);
+      const Look bare = LookAt(
+          controls.Save([name stringByAppendingFormat:@"%d-bare", way]),
+          stacked);
+      EXPECT_GT(bare.under, 0);
+      EXPECT_GT(bare.wrong, 0);
       // The pages arrive: nothing is left over them.
       for (CALayer* __strong& picture : pictures_) {
         [picture removeFromSuperlayer];
