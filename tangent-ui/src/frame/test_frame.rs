@@ -82,3 +82,35 @@ pub(super) fn mount(seed: impl FnOnce(&mut WindowState)) -> (BrowserFrame, Rc<Re
     frame.advance_unseen();
     (frame, state)
 }
+
+#[test]
+fn checking_mail_yields_commands_without_finishing_or_restarting_setup() {
+    use crate::commands::Command;
+    use crate::onboarding::{OnboardingBeat, OnboardingController, transfer::Reply};
+
+    let (mut owner, _) = mount(|_| {});
+    let (sibling, _) = mount(|_| {});
+    let mut setup = OnboardingController::new(true, 0.);
+    setup.beat = OnboardingBeat::Sync;
+    setup.preset = Some(2);
+    setup.sound_muted = true;
+    owner.onboarding = Some(setup);
+    take_events();
+
+    owner.run_command(Command::NewTab);
+    assert!(!owner.palette.is_open());
+    owner.onboarding_import_reply(Reply::CheckingMail { active: true });
+    assert!(owner.onboarding_projection().is_none());
+    assert!(owner.root_facts().checking_mail);
+    assert!(!sibling.root_facts().checking_mail);
+    owner.run_command(Command::NewTab);
+    assert!(owner.palette.is_open());
+    assert!(!sibling.palette.is_open());
+    owner.handle_onboarding_action(secant_onboarding::OnboardingAction::Skip);
+    owner.onboarding_import_reply(Reply::CheckingMail { active: false });
+    let returned = owner.onboarding_projection().unwrap();
+    assert_eq!(returned.beat, OnboardingBeat::Sync);
+    assert_eq!(returned.preset, Some(2));
+    assert!(!owner.root_facts().checking_mail);
+    assert!(!take_events().join(" ").contains("onboarding_finished"));
+}
