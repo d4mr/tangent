@@ -370,13 +370,13 @@ fn field(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
     if picker.count > 1 {
         let (mark, title, tip) = if picker.linked {
             (
-                "link-simple",
+                Glyph::Link,
                 "Linked",
                 "Unlink to move one colour at a time",
             )
         } else {
             (
-                "link-simple-break",
+                Glyph::LinkBroken,
                 "Unlinked",
                 "Link to move colours together",
             )
@@ -384,7 +384,7 @@ fn field(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
         let link = row()
             .align(Align::Center)
             .gap(5.0)
-            .child(glyph(mark, 15.0, model.ink))
+            .child(icon(&chrome_glyph(mark)).size(15.0, 15.0).ink(paint(model.ink)).decorative())
             .child(caption(title));
         left = left.child(
             button(
