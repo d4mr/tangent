@@ -219,8 +219,11 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
           GetOrCreateVideoPictureInPictureController(page)
               ->GetWindowForTesting());
   ASSERT_TRUE(window);
+  // In the middle, and never near an edge: a video dragged over it lands on
+  // the next screen, which may be the one that a person is looking at.
   const gfx::Rect area = window->GetWorkAreaBoundsInScreen();
-  window->SetBounds(gfx::Rect(area.x() + 40, area.y() + 40, 284, 160));
+  window->SetBounds(gfx::Rect(area.CenterPoint().x() - 142,
+                              area.CenterPoint().y() - 80, 284, 160));
   control_test::Frames(300);
 
   NSWindow* native = window->GetNativeWindow().GetNativeNSWindow();
@@ -245,7 +248,11 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const gfx::Point from = window->GetBounds().origin();
   gfx::PointF expected(from);
   double plain = 0;
-  for (int i = 0; i < 12; ++i) {
+  int steps = 0;
+  gfx::Rect inside = area;
+  inside.Inset(120);
+  for (; steps < 12 && inside.Contains(window->GetBounds()); ++steps) {
+    const int i = steps;
     NSEvent* event = step(i ? kCGScrollPhaseChanged : kCGScrollPhaseBegan, 16,
                           12, 1000 + i / 120.0);
     const double way = event.directionInvertedFromDevice ? 1 : -1;
@@ -255,12 +262,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     expected.Offset(x * gain, y * gain);
     plain += std::hypot(x, y);
   }
-  // Against the edge of the screen it would stop earlier.
-  const gfx::Rect inside = window->GetWorkAreaBoundsInScreen();
-  expected.set_x(std::clamp<float>(expected.x(), inside.x(),
-                                   inside.right() - 284));
-  expected.set_y(std::clamp<float>(expected.y(), inside.y(),
-                                   inside.bottom() - 160));
+  EXPECT_GE(steps, 4);
   const gfx::Point to = window->GetBounds().origin();
   EXPECT_NE(from, to);
   EXPECT_NEAR(to.x(), expected.x(), 1);
