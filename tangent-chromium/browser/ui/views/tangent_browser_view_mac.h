@@ -1068,6 +1068,22 @@ void SetHistoryGpuiMac(uintptr_t handle,
 void SetDownloadsListGpuiMac(uintptr_t handle,
                              const std::vector<GpuiDownloadRowInfo>& rows,
                              size_t total);
+// One row of the Library's Archive (TangentArchivedTabInfo).
+struct GpuiArchivedTabInfo {
+  std::string id;
+  std::string title;
+  std::string site;
+  int64_t archived_unix_sec = 0;
+  std::vector<uint8_t> favicon_png;
+  uint8_t panes = 1;
+};
+// Push the open Archive's rows: newest first, filtered by the panel's search
+// text, as many pages as it asked for. `total` is how many match; `state` is
+// TANGENT_ARCHIVE_*.
+void SetArchiveGpuiMac(uintptr_t handle,
+                       const std::vector<GpuiArchivedTabInfo>& rows,
+                       size_t total,
+                       uint8_t state);
 // The tray is unfiltered and stays current while the Library is closed.
 void SetRecentDownloadsGpuiMac(uintptr_t handle,
                                const std::vector<GpuiDownloadRowInfo>& rows,

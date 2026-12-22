@@ -14,6 +14,7 @@
 #include "content/public/browser/host_zoom_map.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "ui/base/accelerators/accelerator.h"
+#include "tangent/browser/archive/tab_archiver.h"
 #include "tangent/browser/tabs/split_link_routing.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
@@ -457,12 +458,17 @@ std::unique_ptr<ui::SimpleMenuModel> TangentContextMenus::BuildMultiTabMenu(
           }));
   model->AddSeparator(ui::NORMAL_SEPARATOR);
   selection.unload = all_saved && all_live;
+  // A private window has no archive, so its menu doesn't promise one.
+  const bool archives = std::ranges::any_of(items, [](const auto& item) {
+    return !item.saved && TabArchiver::GetInstance()->CanArchive(*item.live);
+  });
   add(kMultiTabArchive,
       all_saved
           ? (selection.unload ? u"Unload " : u"Remove ") + count + u" Items"
-          : u"Archive Tabs",
+      : archives ? u"Archive Tabs"
+                 : u"Close Tabs",
       true);
-  add(kMultiTabArchiveBelow, u"Archive Tabs Below",
+  add(kMultiTabArchiveBelow, ArchiveBelowLabel(selection.below),
       std::ranges::any_of(selection.below, [&](const auto& target) {
         return ResolveMultiTabItem(selection.space_id, target).has_value();
       }));
@@ -580,15 +586,17 @@ void TangentContextMenus::ExecuteMultiTabCommand(int command_id) {
     case kMultiTabArchive: {
       const bool all_saved = std::ranges::all_of(
           items, [](const auto& item) { return item.saved.has_value(); });
+      std::vector<workspace::TabTarget> today;
       for (const auto& item : items) {
         if (!item.saved) {
-          view_->HandleTabClosed(*item.live);
+          today.push_back(*item.live);
         } else if (selection.unload || !all_saved) {
           view_->saved_tabs_->Unload(*item.saved);
         } else {
           view_->saved_tabs_->Remove(*item.saved);
         }
       }
+      ArchiveOrClose(today);
       return;
     }
     case kMultiTabArchiveBelow: {
@@ -608,9 +616,7 @@ void TangentContextMenus::ExecuteMultiTabCommand(int command_id) {
           targets.push_back(target);
         }
       }
-      for (const auto& target : targets) {
-        view_->HandleTabClosed(target);
-      }
+      ArchiveOrClose(targets);
       return;
     }
   }
@@ -1219,8 +1225,12 @@ void TangentContextMenus::ShowTabContextMenu(workspace::TabTarget command) {
   }
 
   model->AddSeparator(ui::NORMAL_SEPARATOR);
-  model->AddItem(kTabMenuClose, u"Archive Tab");
-  model->AddItem(kTabMenuArchiveBelow, u"Archive Tabs Below");
+  // Only what the archive takes is called archiving: a favorite, a blank page
+  // or a tab of a private window just closes.
+  model->AddItem(kTabMenuClose, TabArchiver::GetInstance()->CanArchive(command)
+                                    ? u"Archive Tab"
+                                    : u"Close Tab");
+  model->AddItem(kTabMenuArchiveBelow, ArchiveBelowLabel(menu_tabs_below_));
   if (menu_tabs_below_.empty()) {
     menu_disabled_commands_.insert(kTabMenuArchiveBelow);
   }
@@ -1229,6 +1239,28 @@ void TangentContextMenus::ShowTabContextMenu(workspace::TabTarget command) {
     model->AddItem(kTabMenuRemoveFavorite, u"Remove Favorite");
   }
   RunContextMenu(std::move(model));
+}
+
+void TangentContextMenus::ArchiveOrClose(
+    const std::vector<workspace::TabTarget>& targets) {
+  for (const workspace::TabTarget& target :
+       TabArchiver::GetInstance()->ArchiveTabs(targets)) {
+    view_->HandleTabClosed(target);
+  }
+}
+
+// static
+std::u16string TangentContextMenus::ArchiveBelowLabel(
+    const std::vector<workspace::TabTarget>& below) {
+  // With nothing below, the disabled item keeps its usual name.
+  return below.empty() ||
+                 std::ranges::any_of(below,
+                                     [](const workspace::TabTarget& target) {
+                                       return TabArchiver::GetInstance()
+                                           ->CanArchive(target);
+                                     })
+             ? u"Archive Tabs Below"
+             : u"Close Tabs Below";
 }
 
 bool TangentContextMenus::ShowSplitContextMenu(
@@ -2141,17 +2173,12 @@ void TangentContextMenus::ExecuteCommand(int command_id, int event_flags) {
     }
     case kTabMenuClose:
       if (resolve_menu_tab()) {
-        view_->HandleTabClosed(*menu_target_tab_);
+        ArchiveOrClose({*menu_target_tab_});
       }
       return;
-    case kTabMenuArchiveBelow: {
-      for (const auto& below_target : menu_tabs_below_) {
-        if (TangentWorkspaceService::GetInstance()->Resolve(below_target)) {
-          view_->HandleTabClosed(below_target);
-        }
-      }
+    case kTabMenuArchiveBelow:
+      ArchiveOrClose(menu_tabs_below_);
       return;
-    }
     case kTabMenuOpenInSplit:
       // The gateway re-validates against the state when the command runs.
       if (menu_target_tab_) {

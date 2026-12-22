@@ -20,6 +20,10 @@ namespace tangent {
 
 class TangentBrowserView;
 
+// What a live tab's row is called: the person's own name for it, else the
+// name of a Tangent page, else the page's title, else its site.
+std::string TabRowTitle(content::WebContents* contents);
+
 // A viewport's per-window projections to GPUI: its tabs and active page, its
 // saved rows, and its attached Peek. Each Sync* derives from the committed
 // workspace authority and the hosts' TabStripModels and pushes the result

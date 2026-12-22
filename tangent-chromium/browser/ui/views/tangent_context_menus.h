@@ -50,6 +50,7 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
 
   // Exercise the real handoff without placing an NSMenu at the user's cursor.
   void SetMenuTrackingForTesting(base::OnceClosure tracking);
+  ui::SimpleMenuModel* menu_for_testing() { return space_menu_model_.get(); }
 
   void ShowDownloadMenu(TangentDownloadsController::FileMenu menu);
   void ShowSpaceContextMenu(const std::string& space_id);
@@ -71,6 +72,11 @@ class TangentContextMenus : public ui::SimpleMenuModel::Delegate {
   // view's ...ForTesting entry points).
   void ExecuteTabCommand(workspace::TabTarget target, int command_id);
   void ExecuteSavedCommand(workspace::SavedTarget target, int command_id);
+
+  // The Archive menu items: what the archive can't take is closed as before.
+  void ArchiveOrClose(const std::vector<workspace::TabTarget>& targets);
+  static std::u16string ArchiveBelowLabel(
+      const std::vector<workspace::TabTarget>& below);
 
   base::WeakPtr<TangentContextMenus> GetWeakPtr() {
     return weak_factory_.GetWeakPtr();

@@ -67,6 +67,8 @@ class TangentSettingsController : public TemplateURLServiceObserver,
       ublock_observation_{this};
   std::string search_signature_;
   PrefChangeRegistrar pref_registrar_;
+  // Browser-wide settings, so every window shows the same choice.
+  PrefChangeRegistrar browser_registrar_;
   base::WeakPtrFactory<TangentSettingsController> weak_factory_{this};
 };
 

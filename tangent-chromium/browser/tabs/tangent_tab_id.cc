@@ -17,6 +17,7 @@
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "tangent/browser/archive/tab_archiver.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/webkit/tangent_content_engine.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -188,6 +189,27 @@ void TangentTabId::AboutToBeDiscarded(content::WebContents* new_contents) {
     return;
   }
   Migrate(web_contents(), new_contents);
+}
+
+void TangentTabId::OnVisibilityChanged(content::Visibility visibility) {
+  if (released_) {
+    return;
+  }
+  SessionService* session = SessionServiceFactory::GetForProfileIfExisting(
+      Profile::FromBrowserContext(contents_->GetBrowserContext()));
+  const sessions::SessionTabHelper* tab =
+      sessions::SessionTabHelper::FromWebContents(contents_);
+  if (session && tab) {
+    session->SetLastActiveTime(tab->window_id(), tab->session_id(),
+                               contents_->GetLastActiveTime());
+  }
+  if (visibility == content::Visibility::VISIBLE) {
+    TabArchiver::GetInstance()->OnTabShown();
+  }
+}
+
+void TangentTabId::BeforeUnloadDialogCancelled() {
+  TabArchiver::GetInstance()->OnTabStays(contents_);
 }
 
 // static

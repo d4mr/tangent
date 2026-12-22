@@ -25,6 +25,7 @@
 #include "components/sessions/core/tab_restore_types.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
+#include "tangent/browser/archive/tab_archiver.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
@@ -120,28 +121,6 @@ std::optional<ClosedEntrySelection> SelectWholeEntry(
   return selection;
 }
 
-// The space an entry restores into: its tagged space while that is still a
-// durable space of the entry's profile; otherwise — untagged, or its space
-// deleted or rebound to another profile — `fallback_space` under the same
-// rule. A tab can only enter a host of its own profile.
-std::string ResolveRestoreSpace(const std::string& profile_key,
-                                const std::string& tag,
-                                const std::string& fallback_space) {
-  TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
-  for (const std::string* candidate : {&tag, &fallback_space}) {
-    if (candidate->empty()) {
-      continue;
-    }
-    const std::optional<workspace::SpaceRecord> space =
-        workspace->FindSpace(*candidate);
-    if (space && space->lifetime == workspace::SpaceLifetime::kDurable &&
-        space->profile_key.value() == profile_key) {
-      return *candidate;
-    }
-  }
-  return std::string();
-}
-
 // The viewport a restore presents in: `requested` while it is registered,
 // else the most recently focused regular viewport. An Incognito viewport is
 // sealed to its own space and never shows a restored tab.
@@ -170,52 +149,6 @@ void SelectRestoredTab(const std::string& viewport_id,
                        << static_cast<int>(outcome);
         }
       }));
-}
-
-// Shows the leading restored tab: in `viewport_id`, or a new window when no
-// regular viewport is open. A viewport on another space switches to the
-// restored tab's space first, since a viewport selects only tabs of its
-// committed space.
-void PresentRestoredTab(Profile* profile,
-                        const std::string& space_id,
-                        workspace::TabTarget target,
-                        const std::string& viewport_id) {
-  TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
-  std::string viewport = PresentationViewport(viewport_id);
-  if (viewport.empty()) {
-    // The new viewport registers while its window is built; the selection
-    // below is queued ahead of its yielding startup selection.
-    BrowserWindowInterface* window = chrome::OpenEmptyWindow(
-        profile, /*should_trigger_session_restore=*/false);
-    Browser* browser = window ? BrowserForInterface(window) : nullptr;
-    viewport = browser ? DisplayContextRegistry::GetInstance()
-                             ->ForViewport(browser)
-                             .viewport_id
-                       : std::string();
-    if (viewport.empty()) {
-      LOG(ERROR) << "tangent-diag: restored tab stays in its space host; no "
-                    "viewport could be opened to show it";
-      return;
-    }
-  }
-  if (workspace->CommittedSpaceId(viewport) == space_id) {
-    SelectRestoredTab(viewport, std::move(target));
-    return;
-  }
-  workspace->SelectSpace(
-      viewport, space_id,
-      base::BindOnce(
-          [](std::string viewport, workspace::TabTarget target,
-             workspace::SelectionOutcome outcome) {
-            if (outcome != workspace::SelectionOutcome::kCommitted) {
-              LOG(WARNING) << "tangent-diag: restored tab stays in its space "
-                              "host; switching to its space failed outcome="
-                           << static_cast<int>(outcome);
-              return;
-            }
-            SelectRestoredTab(viewport, std::move(target));
-          },
-          viewport, std::move(target)));
 }
 
 // Original TabStripModel index recorded for `id` in `entries`, if present.
@@ -345,6 +278,84 @@ void RestoreSelection(Profile* profile,
 }
 
 }  // namespace
+
+std::string ResolveRestoreSpace(const std::string& profile_key,
+                                const std::string& tag,
+                                const std::string& fallback_space) {
+  TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
+  for (const std::string* candidate : {&tag, &fallback_space}) {
+    if (candidate->empty()) {
+      continue;
+    }
+    const std::optional<workspace::SpaceRecord> space =
+        workspace->FindSpace(*candidate);
+    if (space && space->lifetime == workspace::SpaceLifetime::kDurable &&
+        space->profile_key.value() == profile_key) {
+      return *candidate;
+    }
+  }
+  return std::string();
+}
+
+void ShowSpaceForRestore(
+    Profile* profile,
+    const std::string& space_id,
+    const std::string& viewport_id,
+    base::OnceCallback<void(std::string viewport_id)> shown) {
+  TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
+  std::string viewport = PresentationViewport(viewport_id);
+  if (viewport.empty()) {
+    // The new viewport registers while its window is built; what `shown` does
+    // is queued ahead of its yielding startup selection.
+    BrowserWindowInterface* window = chrome::OpenEmptyWindow(
+        profile, /*should_trigger_session_restore=*/false);
+    Browser* browser = window ? BrowserForInterface(window) : nullptr;
+    viewport = browser ? DisplayContextRegistry::GetInstance()
+                             ->ForViewport(browser)
+                             .viewport_id
+                       : std::string();
+    if (viewport.empty()) {
+      LOG(ERROR) << "tangent-diag: restored tab stays in its space host; no "
+                    "viewport could be opened to show it";
+      std::move(shown).Run(std::string());
+      return;
+    }
+  }
+  if (workspace->CommittedSpaceId(viewport) == space_id) {
+    std::move(shown).Run(viewport);
+    return;
+  }
+  workspace->SelectSpace(
+      viewport, space_id,
+      base::BindOnce(
+          [](std::string viewport,
+             base::OnceCallback<void(std::string)> shown,
+             workspace::SelectionOutcome outcome) {
+            const bool ok = outcome == workspace::SelectionOutcome::kCommitted;
+            if (!ok) {
+              LOG(WARNING) << "tangent-diag: restored tab stays in its space "
+                              "host; switching to its space failed outcome="
+                           << static_cast<int>(outcome);
+            }
+            std::move(shown).Run(ok ? viewport : std::string());
+          },
+          viewport, std::move(shown)));
+}
+
+void PresentRestoredTab(Profile* profile,
+                        const std::string& space_id,
+                        workspace::TabTarget target,
+                        const std::string& viewport_id) {
+  ShowSpaceForRestore(
+      profile, space_id, viewport_id,
+      base::BindOnce(
+          [](workspace::TabTarget target, std::string viewport) {
+            if (!viewport.empty()) {
+              SelectRestoredTab(viewport, std::move(target));
+            }
+          },
+          std::move(target)));
+}
 
 bool BrowserRecordsClosedTabs(BrowserWindowInterface* window) {
   if (!window) {
@@ -530,7 +541,12 @@ bool AdmitRestoredTabIdentity(
       return false;
     }
   }
-  return TangentTabId::RestoreFromExtraData(contents, extra_data);
+  if (!TangentTabId::RestoreFromExtraData(contents, extra_data)) {
+    return false;
+  }
+  // An archive entry is a record of a tab that is gone. This one is back.
+  TabArchiver::GetInstance()->OnTabIsBack(contents);
+  return true;
 }
 
 }  // namespace tangent

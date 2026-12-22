@@ -24,10 +24,10 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x3096_662b_0404_b269;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x1525_5c33_a795_4384;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xb862_30fd_d4ed_39f8;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x6548_7d4b_c511_85a7;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x6242_b19b_9c4e_53d2;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xd495_0cab_3969_2679;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x5dd3_289b_ff04_f9a1;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x6910_cc21_8ba1_75b5;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -115,6 +115,7 @@ fn rust_struct_schema(src: &str) -> String {
         "ReadingListEntryInfo",
         "HistoryEntryInfo",
         "DownloadRowInfo",
+        "ArchivedTabInfo",
         "ExtensionActionInfo",
         "InstalledExtensionInfo",
         "SitePermissionInfo",
@@ -715,7 +716,7 @@ macro_rules! assert_layout {
 #[test]
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
-        CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, FrameTickResult, HistoryEntryInfo,
+        ArchivedTabInfo, CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, FrameTickResult, HistoryEntryInfo,
         InstalledExtensionInfo, PaletteSuggestionInfo,
         PageLayoutInfo, PaneLayoutInfo, PeekInfo,
         ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SiteControlsInfo, SitePermissionInfo,
@@ -818,6 +819,15 @@ fn repr_c_struct_layouts_are_frozen() {
             filename: 0, kind: 8, host: 16, time_unix_sec: 24,
             id: 32, icon_png: 40, icon_png_len: 48, received_bytes: 56,
             total_bytes: 64, state: 72, actions: 73,
+        }
+    });
+
+    // header: TangentArchivedTabInfo
+    assert_layout!(ArchivedTabInfo {
+        size: 56, align: 8,
+        offsets: {
+            id: 0, title: 8, site: 16, archived_unix_sec: 24,
+            favicon_png: 32, favicon_png_len: 40, panes: 48,
         }
     });
 
@@ -932,6 +942,7 @@ fn repr_c_struct_names(src: &str) -> BTreeSet<String> {
 #[test]
 fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
     let frozen: BTreeSet<String> = [
+        "ArchivedTabInfo",
         "CommandBindingInfo",
         "DownloadRowInfo",
         "ExtensionActionInfo",

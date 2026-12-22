@@ -99,10 +99,11 @@ diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browse
 index 9a3e612..3468133 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -3,6 +3,13 @@
+@@ -3,6 +3,14 @@
  // found in the LICENSE file.
  
  #include "chrome/browser/prefs/browser_prefs.h"
++#include "tangent/browser/archive/tab_archiver.h"
 +#include "tangent/browser/extensions/bundled_extensions.h"
 +#include "tangent/browser/privacy/tangent_privacy_prefs.h"
 +#include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
@@ -113,18 +114,19 @@ index 9a3e612..3468133 100644
  
  #include <array>
  #include <optional>
-@@ -1825,6 +1832,10 @@ std::string GetCountry() {
+@@ -1825,6 +1833,11 @@ std::string GetCountry() {
  }
  
  void RegisterLocalState(PrefRegistrySimple* registry) {
 +  tangent::privacy::RegisterPrivacyLocalStatePrefs(registry);
++  tangent::TabArchiver::RegisterLocalStatePrefs(*registry);
 +  tangent::webkit::RegisterWebKitLocalStatePrefs(registry);
 +  tangent::RegisterOnboardingLocalStatePrefs(registry);
 +  tangent::ProfileRecorder::RegisterPrefs(*registry);
    // Call outs to individual subsystems that register Local State (browser-wide)
    // prefs en masse. See RegisterProfilePrefs for per-profile prefs. Please
    // keep this list alphabetized.
-@@ -2151,6 +2162,11 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+@@ -2151,6 +2164,11 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
  void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
                            const std::string& locale) {
    TRACE_EVENT0("browser", "chrome::RegisterProfilePrefs");

@@ -6,6 +6,7 @@
 #import <AppKit/AppKit.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -45,6 +46,7 @@
 #include "components/search_engines/template_url_service.h"
 #include "components/universal_optout/prefs.h"
 #include "content/public/browser/host_zoom_map.h"
+#include "tangent/browser/archive/tab_archiver.h"
 #include "tangent/browser/privacy/tangent_privacy_prefs.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
@@ -211,7 +213,16 @@ void TangentSettingsController::SetDefaultZoom(Profile* profile, int percent) {
 }
 
 TangentSettingsController::TangentSettingsController(TangentBrowserView* view)
-    : view_(view) {}
+    : view_(view) {
+  if (PrefService* local_state =
+          g_browser_process ? g_browser_process->local_state() : nullptr) {
+    browser_registrar_.Init(local_state);
+    browser_registrar_.Add(
+        kArchiveAfterHours,
+        base::BindRepeating(&TangentSettingsController::SyncSettings,
+                            base::Unretained(this)));
+  }
+}
 
 TangentSettingsController::~TangentSettingsController() = default;
 
@@ -386,6 +397,8 @@ void TangentSettingsController::SyncSettings() {
                 kDisabled);
     hw_accel =
         local_state->GetBoolean(prefs::kHardwareAccelerationModeEnabled);
+    root.Set("archive_after_hours",
+             std::max(0, local_state->GetInteger(kArchiveAfterHours)));
   }
   root.Set("memory_saver_enabled", memory_saver);
   root.Set("hardware_acceleration", hw_accel);
@@ -622,6 +635,14 @@ void TangentSettingsController::HandleSettingAction(const std::string& key,
         performance_manager::user_tuning::prefs::kMemorySaverModeState,
         static_cast<int>(ParseBoolValue(value) ? State::kEnabled
                                                : State::kDisabled));
+  } else if (key == "archive_after_hours" && local_state) {
+    // The offered choices, in hours; 0 is Never.
+    constexpr auto kChoices = std::to_array<int>({0, 12, 24, 7 * 24, 30 * 24});
+    int hours = 0;
+    if (base::StringToInt(value, &hours) &&
+        std::ranges::contains(kChoices, hours)) {
+      local_state->SetInteger(kArchiveAfterHours, hours);
+    }
   } else if (key == "hardware_acceleration" && local_state) {
     local_state->SetBoolean(prefs::kHardwareAccelerationModeEnabled,
                             ParseBoolValue(value));

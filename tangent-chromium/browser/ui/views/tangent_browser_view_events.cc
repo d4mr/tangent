@@ -3,6 +3,7 @@
 
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
+#include "tangent/browser/ui/views/tangent_archive_controller.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/update/tangent_updater_mac.h"
@@ -1890,6 +1891,45 @@ void TangentBrowserView::OnEventUpdateNotice(const base::DictValue& event) {
   const auto* action = event.FindString("action");
   if (build && action) {
     updater::ActOnNotice(*build, *action);
+  }
+}
+
+void TangentBrowserView::OnEventArchiveQuery(const base::DictValue& event) {
+  const std::string* query = event.FindString("query");
+  if (query && archive_controller_) {
+    archive_controller_->Show(*query);
+  }
+}
+
+void TangentBrowserView::OnEventArchiveShowMore(const base::DictValue&) {
+  if (archive_controller_) {
+    archive_controller_->ShowMore();
+  }
+}
+
+void TangentBrowserView::OnEventArchiveOpen(const base::DictValue& event) {
+  const std::string* id = event.FindString("id");
+  if (id && archive_controller_) {
+    archive_controller_->Open(*id);
+  }
+}
+
+void TangentBrowserView::OnEventArchiveRemove(const base::DictValue& event) {
+  const std::string* id = event.FindString("id");
+  if (id && archive_controller_) {
+    archive_controller_->Remove(*id);
+  }
+}
+
+void TangentBrowserView::OnEventArchiveClear(const base::DictValue&) {
+  if (archive_controller_) {
+    archive_controller_->Clear();
+  }
+}
+
+void TangentBrowserView::OnEventArchiveClosed(const base::DictValue&) {
+  if (archive_controller_) {
+    archive_controller_->Hide();
   }
 }
 

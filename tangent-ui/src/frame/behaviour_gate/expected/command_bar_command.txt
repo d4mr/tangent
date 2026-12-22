@@ -28,6 +28,7 @@ step 0: command NewTab
   names + ListItem "Copy Current URL"
   names + ListItem "Show History"
   names + ListItem "Downloads"
+  names + ListItem "Archive"
   names + ListItem "Next Tab"
   names + ListItem "Previous Tab"
   names + ListItem "Reopen Closed Tab"
@@ -77,6 +78,7 @@ step 1: key t
 step 2: key o
   took key true
   event {"type":"palette_query","input":"to","generation":2}
+  names - ListItem "Archive"
   names - ListItem "Beta"
   names - ListItem "New Space"
   names - ListItem "Copy Current URL"

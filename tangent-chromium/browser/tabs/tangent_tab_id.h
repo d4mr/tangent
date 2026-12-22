@@ -122,6 +122,10 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId>,
 
   // content::WebContentsObserver:
   void AboutToBeDiscarded(content::WebContents* new_contents) override;
+  // Chromium knows when the page was last in front; this writes that to the
+  // session, so it survives a restart.
+  void OnVisibilityChanged(content::Visibility visibility) override;
+  void BeforeUnloadDialogCancelled() override;
 
  private:
   TangentTabId(content::WebContents* contents, base::Uuid value);

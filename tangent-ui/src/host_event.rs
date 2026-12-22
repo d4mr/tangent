@@ -204,6 +204,23 @@ pub enum HostEvent {
         pane: u32,
         side: crate::devtools_dock::DockSide,
     },
+    // --- Archive ---
+    /// The Archive is on screen with this search text.
+    ArchiveQuery {
+        query: String,
+    },
+    ArchiveShowMore,
+    /// Open an archived tab again; it leaves the Archive.
+    ArchiveOpen {
+        id: String,
+    },
+    ArchiveRemove {
+        id: String,
+    },
+    ArchiveClear,
+    /// The Archive left the screen.
+    ArchiveClosed,
+
     // --- Downloads ---
     DownloadsClosed,
     DownloadsCommand {

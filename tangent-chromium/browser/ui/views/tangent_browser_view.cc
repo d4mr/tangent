@@ -4,6 +4,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
 #include "tangent/browser/spaces/space_registry.h"
+#include "tangent/browser/ui/views/tangent_archive_controller.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/update/tangent_updater_mac.h"
 
@@ -1468,6 +1469,7 @@ bool TangentBrowserView::InitGpuiBridge() {
     // DownloadManager and warms DownloadHistory. History / palette controllers
     // are passive until their GPUI events arrive.
     downloads_controller_ = std::make_unique<TangentDownloadsController>(this);
+    archive_controller_ = std::make_unique<TangentArchiveController>(this);
     surfaces_controller_ = std::make_unique<TangentSurfacesController>(this);
     // Process-wide, idempotent: classify every widget Chromium shows from the
     // first Tangent window on.

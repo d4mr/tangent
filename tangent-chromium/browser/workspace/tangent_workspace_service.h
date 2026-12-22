@@ -236,8 +236,10 @@ public:
                       OpenTabCallback callback);
   // The user-close path for one tab, resolved by identity: the same close a
   // gesture takes, so saved rows and history stay consistent. False when
-  // the target does not resolve to a workspace tab.
-  bool CloseTab(const workspace::TabTarget &target);
+  // the target does not resolve to a workspace tab. Recently Closed keeps it
+  // unless `reopenable` is false: the archive has that tab then.
+  bool CloseTab(const workspace::TabTarget &target,
+                bool reopenable = true);
   // Close an exact ordered split as a single recently closed entry.
   bool CloseSplitTabs(const std::string &viewport_id,
                       const std::vector<workspace::TabTarget> &panes);

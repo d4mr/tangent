@@ -9,9 +9,11 @@
 #include <string>
 #include <vector>
 
+#include "base/functional/callback.h"
 #include "base/functional/function_ref.h"
 #include "components/sessions/core/session_id.h"
 #include "components/sessions/core/tab_restore_service.h"
+#include "tangent/browser/workspace/workspace_state.h"
 
 class Browser;
 class BrowserWindowInterface;
@@ -116,6 +118,30 @@ void RestoreClosedEntry(Profile* profile,
 // of other spaces are never touched. Returns false when the space has no
 // closed entry.
 bool RestoreMostRecentClosedEntryForSpace(const std::string& viewport_id);
+
+// The space a gone tab opens in again: `space_id`, its own, while that is
+// still a durable space of its profile; otherwise (untagged, deleted, or
+// rebound to another profile) `fallback_space` under the same rule, or "". A
+// tab can only enter a host of its own profile.
+std::string ResolveRestoreSpace(const std::string& profile_key,
+                                const std::string& space_id,
+                                const std::string& fallback_space);
+
+// Shows `space_id` in `viewport_id`, or, when that is gone, in the most
+// recently focused regular viewport, or in a new window. `shown` gets the
+// viewport that now shows it, or "" when none does.
+void ShowSpaceForRestore(
+    Profile* profile,
+    const std::string& space_id,
+    const std::string& viewport_id,
+    base::OnceCallback<void(std::string viewport_id)> shown);
+
+// Shows a restored tab that is already in its space's host: its space first
+// (a viewport selects only tabs of its committed space), then the tab.
+void PresentRestoredTab(Profile* profile,
+                        const std::string& space_id,
+                        workspace::TabTarget target,
+                        const std::string& viewport_id);
 
 // The one admission rule for an identity arriving from session data
 // (closed-tab restore and crash restore both pass through

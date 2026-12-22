@@ -879,6 +879,7 @@ fn compact_download_path(path: &str) -> String {
     path.to_string()
 }
 
+/// One choice of a few, by pointer or keyboard.
 fn segmented_pills<const N: usize>(craft: &Craft, options: [(&'static str, &'static str); N], active: &str, key_prefix: &str, setting_key: &'static str, host: &Rc<Host>) -> El {
     let c = *craft;
     let mut bar = recessed(row().padding(3.0).gap(2.0).radius(9.0).squircle().align(Align::Center), craft);
@@ -896,6 +897,8 @@ fn segmented_pills<const N: usize>(craft: &Craft, options: [(&'static str, &'sta
             .role(Role::Radio)
             .label(label)
             .selected(chosen)
+            .focusable()
+            .press_keeps_focus()
             .child(text(label).font_size(12.0).weight(if chosen { 600.0 } else { 500.0 }).ink(if chosen { Ink::Primary } else { Ink::Quiet }));
         let pill = if chosen {
             raised(pill, craft)
@@ -1074,6 +1077,22 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         "Choose what Tangent shows when you launch a fresh session.",
         segmented_pills(&craft, [("restore", "Restore Session"), ("landing", "Fresh Landing")], &bs.startup_mode, "settings-startup", "startup_mode", host),
     );
+    let archive_after = bs.archive_after_hours.to_string();
+    let archive_row = setting_row(
+        "Archive Unused Tabs After",
+        "They stay in the Library’s Archive for 30 days. Saved tabs and Favorites stay where they are.",
+        segmented_pills(
+            &craft,
+            [("12", "12 hours"), ("24", "24 hours"), ("168", "7 days"), ("720", "30 days"), ("0", "Never")],
+            &archive_after,
+            "settings-archive",
+            "archive_after_hours",
+            host,
+        )
+        .role(Role::RadioGroup)
+        .label("Archive unused tabs after"),
+    );
+    let tabs_group = group(Some("Tabs"), rows(&craft, 14.0, [archive_row]), None).key("settings-general-tabs");
     let startup_group = group(Some("Startup & System"), rows(&craft, 14.0, [default_browser_row, import_row, startup_row]), None).key("settings-general-startup");
 
     let choose_dl = host.clone();
@@ -1121,6 +1140,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         .child(group(Some("Sidebar"), layouts, None))
         .child(group(Some("URL Bar"), url_bar_modes, None))
         .child(pair(plan, controls, jumps))
+        .child(tabs_group)
         .child(startup_group)
         .child(browsing_group)
 }
@@ -4358,6 +4378,58 @@ mod tests {
 
     /// The theme picker and the jumps open over the page, which is a tab
     /// and stays where it is.
+    #[test]
+    fn every_archive_choice_is_a_press_away_by_pointer_and_keyboard() {
+        let choices = [("12", "12 hours"), ("24", "24 hours"), ("168", "7 days"), ("720", "30 days"), ("0", "Never")];
+        let on = |hours: i32| SettingsModel {
+            browser_settings: BrowserSettingsSnapshot { archive_after_hours: hours, ..Default::default() },
+            island: island(SMALL, SIDEBAR),
+            ..model()
+        };
+        let asked = |value: &str| vec![RootRequest::BrowserSettingAction { key: "archive_after_hours".into(), value: value.into() }];
+        for (value, label) in choices {
+            let current = if value == "12" { 24 } else { 12 };
+            let (mut ui, host) = page_in(PALETTES[0].spec(Appearance::Dark), on(current), SMALL);
+            let key = format!("settings-archive-{value}");
+            assert!(ui.focus_key(&key), "{label} takes the keyboard focus");
+            ui.settle(SMALL.0, SMALL.1, 1.0 / 60.0, 90);
+            let [x, _, width, _] = ui.rect_of_key(&key).unwrap();
+            let [left, _, page, _] = island(SMALL, SIDEBAR);
+            assert!(x >= left && x + width <= left + page, "{label} is cut off");
+            press_key_in(&mut ui, SMALL, &key);
+            assert_eq!(host.take_requests(), asked(value));
+            for _ in 0..200 {
+                ui.input(Input::KeyDown { key: secant::Key::Tab, modifiers: secant::Modifiers::NONE, repeat: false });
+                ui.settle(SMALL.0, SMALL.1, 1.0 / 60.0, 4);
+                if ui.focused_key() == Some(&key) {
+                    break;
+                }
+            }
+            assert_eq!(ui.focused_key(), Some(key.as_str()), "Tab reaches {label}");
+            ui.input(Input::KeyDown { key: secant::Key::Enter, modifiers: secant::Modifiers::NONE, repeat: false });
+            ui.input(Input::KeyUp { key: secant::Key::Enter, modifiers: secant::Modifiers::NONE });
+            ui.settle(SMALL.0, SMALL.1, 1.0 / 60.0, 4);
+            assert_eq!(host.take_requests(), asked(value));
+        }
+    }
+
+    #[test]
+    #[ignore = "Set TANGENT_SECANT_PNG_DIR to inspect the archive setting"]
+    fn archive_setting_pngs() {
+        let mut gpu = secant::gpu::Headless::new().unwrap();
+        for (name, spec) in themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str())) {
+            let model = SettingsModel {
+                browser_settings: BrowserSettingsSnapshot { archive_after_hours: 12, ..Default::default() },
+                island: island(SMALL, SIDEBAR),
+                ..model()
+            };
+            let (mut ui, _) = page_in(spec, model, SMALL);
+            assert!(ui.focus_key("settings-archive-24"));
+            ui.settle(SMALL.0, SMALL.1, 1.0 / 60.0, 90);
+            snapshot(&mut gpu, &ui, SMALL, &format!("archive-setting-{name}"));
+        }
+    }
+
     #[test]
     fn general_links_open_over_the_page() {
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());

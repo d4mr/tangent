@@ -1131,8 +1131,8 @@ bool LoadAndVerifyGpuiDylib(const std::vector<std::string>& search_paths,
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x3096662b0404b269ull, 0x15255c33a7954384ull,
-        0xb86230fdd4ed39f8ull, 0x65487d4bc51185a7ull,
+        0x6242b19b9c4e53d2ull, 0xd4950cab39692679ull,
+        0x5dd3289bff04f9a1ull, 0x6910cc218ba175b5ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -1262,6 +1262,14 @@ bool LoadAndVerifyGpuiDylib(const std::vector<std::string>& search_paths,
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, total_bytes);
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, state);
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, actions);
+    TANGENT_ABI_STRUCT(TangentArchivedTabInfo);
+    TANGENT_ABI_FIELD(TangentArchivedTabInfo, id);
+    TANGENT_ABI_FIELD(TangentArchivedTabInfo, title);
+    TANGENT_ABI_FIELD(TangentArchivedTabInfo, site);
+    TANGENT_ABI_FIELD(TangentArchivedTabInfo, archived_unix_sec);
+    TANGENT_ABI_FIELD(TangentArchivedTabInfo, favicon_png);
+    TANGENT_ABI_FIELD(TangentArchivedTabInfo, favicon_png_len);
+    TANGENT_ABI_FIELD(TangentArchivedTabInfo, panes);
     TANGENT_ABI_STRUCT(TangentProfileInfo);
     TANGENT_ABI_FIELD(TangentProfileInfo, key);
     TANGENT_ABI_FIELD(TangentProfileInfo, name);

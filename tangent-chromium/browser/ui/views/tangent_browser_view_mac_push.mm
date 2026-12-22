@@ -988,6 +988,33 @@ void SetDownloadsListGpuiMac(uintptr_t handle,
                              ffi_rows.size(), total);
 }
 
+void SetArchiveGpuiMac(uintptr_t handle,
+                       const std::vector<GpuiArchivedTabInfo>& rows,
+                       size_t total,
+                       uint8_t state) {
+  if (!handle) {
+    return;
+  }
+  // `rows` outlives the call, and Rust copies during it.
+  std::vector<TangentArchivedTabInfo> ffi_rows;
+  ffi_rows.reserve(rows.size());
+  for (const GpuiArchivedTabInfo& row : rows) {
+    ffi_rows.push_back({
+        .id = row.id.c_str(),
+        .title = row.title.c_str(),
+        .site = row.site.c_str(),
+        .archived_unix_sec = row.archived_unix_sec,
+        .favicon_png =
+            row.favicon_png.empty() ? nullptr : row.favicon_png.data(),
+        .favicon_png_len = row.favicon_png.size(),
+        .panes = row.panes,
+    });
+  }
+  g_api.window_set_archive(reinterpret_cast<void*>(handle),
+                           ffi_rows.empty() ? nullptr : ffi_rows.data(),
+                           ffi_rows.size(), total, state);
+}
+
 void SetRecentDownloadsGpuiMac(uintptr_t handle,
                                const std::vector<GpuiDownloadRowInfo>& rows,
                                uint32_t completed_id) {

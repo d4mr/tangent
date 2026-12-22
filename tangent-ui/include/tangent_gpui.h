@@ -303,6 +303,25 @@ typedef struct {
                                  * the host accepts for this row right now */
 } TangentDownloadRowInfo;
 
+/* One row of the Library's Archive (Rust: ArchivedTabInfo): a tab that was
+ * archived and is gone, or a split of `panes` tabs. Strings and icon bytes are
+ * only valid during the call — Rust copies. Layout (64-bit): size 56, align
+ * 8. */
+typedef struct {
+    const char* id;             /* the record's uuid, null-terminated UTF-8 */
+    const char* title;          /* null-terminated UTF-8 */
+    const char* site;           /* display host, null-terminated UTF-8 */
+    int64_t archived_unix_sec;  /* when it was archived (unix seconds) */
+    const uint8_t* favicon_png; /* NULL while none is known */
+    size_t favicon_png_len;
+    uint8_t panes;              /* 1, or the tabs of a split */
+} TangentArchivedTabInfo;
+
+/* `state` of tangent_gpui_window_set_archive. Append-only. */
+#define TANGENT_ARCHIVE_LOADING 0u
+#define TANGENT_ARCHIVE_READY 1u
+#define TANGENT_ARCHIVE_UNAVAILABLE 2u /* The records can't be read. */
+
 /* TangentDownloadRowInfo::state. The host's DownloadItem state, with a paused
  * in-progress download as its own value. Append-only. */
 #define TANGENT_DOWNLOAD_STATE_IN_PROGRESS 0u
@@ -891,6 +910,15 @@ void tangent_gpui_window_set_downloads(void* window,
                                        size_t count,
                                        size_t total);
 
+/* Replace ONE window's Archive rows (host-pushed, newest first, already
+ * filtered by the current query). `total` is how many match; it exceeds
+ * `count` when the host holds more pages. */
+void tangent_gpui_window_set_archive(void* window,
+                                     const TangentArchivedTabInfo* rows,
+                                     size_t count,
+                                     size_t total,
+                                     uint8_t state);
+
 /* Newest completed downloads, independent of search and paging. A nonzero
  * completed_id identifies a live completion, never a history replay. */
 void tangent_gpui_window_set_recent_downloads(
@@ -1301,7 +1329,9 @@ void tangent_gpui_window_clear_ghost(void* window);
 #define TANGENT_COMMAND_TANGENT_SWAP_SPLIT_SIDES 56013   /* Ctrl+Shift+S */
 #define TANGENT_COMMAND_TANGENT_FOCUS_OTHER_PANE 56014   /* Ctrl+Shift+O */
 #define TANGENT_COMMAND_TANGENT_TOGGLE_URL_BAR 56015
-#define TANGENT_COMMAND_TANGENT_LAST 56015
+#define TANGENT_COMMAND_TANGENT_ARCHIVE 56016
+#define TANGENT_COMMAND_TANGENT_GENERAL_SETTINGS 56017
+#define TANGENT_COMMAND_TANGENT_LAST 56017
 /* TangentCommandBindingInfo.modifiers bits. */
 #define TANGENT_COMMAND_MODIFIER_COMMAND 1
 #define TANGENT_COMMAND_MODIFIER_SHIFT 2
@@ -1670,6 +1700,7 @@ bool tangent_gpui_window_points_at_control(void* window, double x, double y);
   X(window_set_media_position) \
   X(window_set_history) \
   X(window_set_downloads) \
+  X(window_set_archive) \
   X(window_set_recent_downloads) \
   X(window_set_active_downloads) \
   X(window_set_surfaces) \

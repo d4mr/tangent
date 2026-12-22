@@ -262,10 +262,15 @@ index 225084e..e50e142 100644
  #include "components/split_tabs/split_tab_id.h"
  #include "components/split_tabs/split_tab_visual_data.h"
  #include "components/tab_groups/tab_group_id.h"
-@@ -319,6 +321,18 @@ void SessionServiceBase::TabInserted(WebContents* contents) {
+@@ -319,6 +321,23 @@ void SessionServiceBase::TabInserted(WebContents* contents) {
    }
    SetTabWindow(session_tab_helper->window_id(),
                 session_tab_helper->session_id());
++  // A tab opened or restored in the background is never selected, so this is
++  // the only time its last use reaches the log before a compaction.
++  SetLastActiveTime(session_tab_helper->window_id(),
++                    session_tab_helper->session_id(),
++                    contents->GetLastActiveTime());
 +  // Tangent: durable identity must enter the incremental command log at the
 +  // same gateway as tab insertion. Waiting for command-log compaction makes a
 +  // clean quit restore the WebContents with a fresh UUID, so a saved favorite
@@ -281,7 +286,7 @@ index 225084e..e50e142 100644
    std::string app_id = apps::GetAppIdForWebContents(contents);
    if (!app_id.empty()) {
      SetTabExtensionAppID(session_tab_helper->window_id(),
-@@ -677,6 +691,12 @@ void SessionServiceBase::BuildCommandsForTab(
+@@ -677,6 +696,12 @@ void SessionServiceBase::BuildCommandsForTab(
    const SessionID session_id(session_tab_helper->session_id());
    command_storage_manager()->AppendRebuildCommand(
        sessions::CreateSetTabWindowCommand(window_id, session_id));
@@ -294,7 +299,7 @@ index 225084e..e50e142 100644
  
    const int current_index = tab->GetController().GetCurrentEntryIndex();
    const int min_index =
-@@ -759,6 +779,13 @@ void SessionServiceBase::BuildCommandsForBrowser(
+@@ -759,6 +784,13 @@ void SessionServiceBase::BuildCommandsForBrowser(
            browser->GetSessionID(),
            WindowTypeForBrowserType(browser->GetType())));
  
@@ -436,4 +441,20 @@ index 059810b..d827e49 100644
 +           window->extra_data.contains("tangent.viewport_space"));
      for (const auto& tab : window->tabs)
        DCHECK(!tab->navigations.empty());
+   }
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -5461,7 +5461,11 @@ void WebContentsImpl::UpdateVisibilityAndNotifyPageAndView(
+ 
+   // Make sure to call SetVisibilityAndNotifyObservers(VISIBLE) before notifying
+   // the CrossProcessFrameConnector.
+-  if (is_activity && new_visibility == Visibility::VISIBLE) {
++  // The page is in front until it leaves the screen, not only when it comes.
++  const bool leaves_screen = did_first_set_visible_ &&
++                             visibility_ == Visibility::VISIBLE &&
++                             new_visibility != Visibility::VISIBLE;
++  if (is_activity && (new_visibility == Visibility::VISIBLE || leaves_screen)) {
+     last_active_time_ticks_ = base::TimeTicks::Now();
+     last_active_time_ = base::Time::Now();
    }

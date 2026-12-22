@@ -81,6 +81,7 @@ class TangentBrowserViewLayout;
 class TangentChromePane;
 class TangentPagePane;
 class TangentSecantTextInput;
+class TangentArchiveController;
 class TangentDownloadsController;
 class TangentSurfacesController;
 class TangentSiteControls;
@@ -392,6 +393,9 @@ class TangentBrowserView : public BrowserView,
   // True once the GPUI bridge for this window is live (a handle exists).
   // Gates the no-NTP empty-state keep-open so a bridgeless window still closes.
   bool has_gpui_bridge() const { return gpui_handle_ != 0; }
+  TangentArchiveController* archive_controller() {
+    return archive_controller_.get();
+  }
   TangentDownloadsController* downloads_controller_for_testing() {
     return downloads_controller_.get();
   }
@@ -611,6 +615,7 @@ class TangentBrowserView : public BrowserView,
 
  private:
   friend class ProfileDeletionWindows;
+  friend class TangentArchiveController;
   friend class TangentContextMenus;
   friend class TangentExtensionsController;
   friend class TangentMediaController;
@@ -943,6 +948,12 @@ class TangentBrowserView : public BrowserView,
   void OnEventHistoryOpen(const base::DictValue& event);
   void OnEventHistoryDelete(const base::DictValue& event);
   void OnEventUpdateNotice(const base::DictValue& event);
+  void OnEventArchiveQuery(const base::DictValue& event);
+  void OnEventArchiveShowMore(const base::DictValue& event);
+  void OnEventArchiveOpen(const base::DictValue& event);
+  void OnEventArchiveRemove(const base::DictValue& event);
+  void OnEventArchiveClear(const base::DictValue& event);
+  void OnEventArchiveClosed(const base::DictValue& event);
   void OnEventDownloadsOpened(const base::DictValue& event);
   void OnEventDownloadsClosed(const base::DictValue& event);
   void OnEventDownloadsQuery(const base::DictValue& event);
@@ -1211,6 +1222,7 @@ class TangentBrowserView : public BrowserView,
   // the bridge is live. Each owns its feature's observers/state and pushes
   // its own GPUI state; the OnEvent* dispatch methods forward to them.
   std::unique_ptr<TangentDownloadsController> downloads_controller_;
+  std::unique_ptr<TangentArchiveController> archive_controller_;
   // Projects the displayed tabs' owned surfaces (permission prompts, …) to
   // GPUI and routes the answers back to their tabs.
   std::unique_ptr<TangentSurfacesController> surfaces_controller_;

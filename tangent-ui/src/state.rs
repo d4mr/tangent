@@ -885,6 +885,9 @@ pub struct BrowserSettingsSnapshot {
     pub default_zoom_percent: i32,
     pub memory_saver_enabled: bool,
     pub hardware_acceleration: bool,
+    /// Hours a tab may go unused before it is archived; 0 is Never, -1 not
+    /// known yet. The host owns the default.
+    pub archive_after_hours: i32,
     #[serde(default)]
     pub webkit_origins: Vec<String>,
     pub https_only_mode: bool,
@@ -941,6 +944,7 @@ impl Default for BrowserSettingsSnapshot {
             default_zoom_percent: 100,
             memory_saver_enabled: false,
             hardware_acceleration: true,
+            archive_after_hours: -1,
             webkit_origins: Vec::new(),
             https_only_mode: true,
             do_not_track: false,
@@ -1231,6 +1235,7 @@ pub enum LibrarySection {
     Media,
     Downloads,
     Spaces,
+    Archive,
 }
 
 /// The Library panel's minimum width: room for the rail plus a download's whole
@@ -1321,6 +1326,39 @@ pub struct DownloadsPanel {
     pub selection: usize,
     /// The kind filter in force; `None` shows every download.
     pub kind: Option<DownloadKind>,
+    /// Clear All was pressed and asks once more.
+    pub confirm_clear: bool,
+}
+
+/// One row of the Archive: a tab that is gone, or a split of `panes` tabs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArchivedTab {
+    pub id: String,
+    pub title: String,
+    pub site: String,
+    pub archived_unix_sec: i64,
+    pub panes: usize,
+    pub favicon: Option<Png>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArchiveState {
+    #[default]
+    Loading,
+    Ready,
+    /// The records can't be read; nothing is archived meanwhile.
+    Unavailable,
+}
+
+/// The displayed profile's archived tabs as the host last pushed them, for
+/// the open Archive's query.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Archive {
+    /// Newest first.
+    pub rows: Vec<ArchivedTab>,
+    /// Every match, more than `rows` while the host holds further pages.
+    pub total: usize,
+    pub state: ArchiveState,
 }
 
 /// What a download is, for its thumbnail, its colour and the Library's kind
@@ -1749,6 +1787,7 @@ pub struct WindowState {
     /// How many downloads match the Library query; more than
     /// `downloads_list.len()` while the host holds further pages.
     pub downloads_total: usize,
+    pub archive: Archive,
     /// Every visible transfer (including paused and held), newest
     /// first, unfiltered. The Library leads with these.
     pub active_downloads: Vec<DownloadRow>,
@@ -2052,6 +2091,7 @@ impl WindowState {
             history_loading: false,
             downloads_list: Vec::new(),
             downloads_total: 0,
+            archive: Archive::default(),
             active_downloads: Vec::new(),
             recent_downloads: Vec::new(),
             download_arrival: None,

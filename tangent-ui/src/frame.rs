@@ -1402,6 +1402,7 @@ impl BrowserFrame {
             }
             WindowCommand::History => self.open_history_panel(),
             WindowCommand::Downloads => self.open_library(crate::state::LibrarySection::Downloads),
+            WindowCommand::Archive => self.open_library(crate::state::LibrarySection::Archive),
             WindowCommand::ToggleWebKit => {
                 let request = {
                     let state = self.state.borrow();

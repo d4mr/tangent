@@ -641,7 +641,8 @@ void TangentWorkspaceService::OpenTabInSpace(const std::string &space_id,
           space_id, url, std::move(callback)));
 }
 
-bool TangentWorkspaceService::CloseTab(const TabTarget &command) {
+bool TangentWorkspaceService::CloseTab(const TabTarget &command,
+                                       bool reopenable) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const ResolvedTabTarget target = Resolve(command);
   if (!target) {
@@ -655,9 +656,10 @@ bool TangentWorkspaceService::CloseTab(const TabTarget &command) {
   // Detach before destruction: the host's deferred TabStripModel observer
   // owns reconciling any viewport that was displaying the tab onto the next
   // active tab or Landing.
-  model->CloseWebContentsAt(index,
-                            TabCloseTypes::CLOSE_USER_GESTURE |
-                                TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+  model->CloseWebContentsAt(
+      index, TabCloseTypes::CLOSE_USER_GESTURE |
+                 (reopenable ? TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB
+                             : TabCloseTypes::CLOSE_NONE));
   return true;
 }
 

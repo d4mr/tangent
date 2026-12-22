@@ -705,6 +705,20 @@ pub struct DownloadRowInfo {
     pub actions: u8,
 }
 
+/// One row of the Library's Archive from the host. Field order and natural
+/// alignment MUST match `TangentArchivedTabInfo` (NOT packed). Strings and
+/// bytes are only valid during the call — copy.
+#[repr(C)]
+pub struct ArchivedTabInfo {
+    pub id: *const c_char,
+    pub title: *const c_char,
+    pub site: *const c_char,
+    pub archived_unix_sec: i64,
+    pub favicon_png: *const u8,
+    pub favicon_png_len: usize,
+    pub panes: u8,
+}
+
 /// `TANGENT_DOWNLOAD_STATE_IN_PROGRESS`.
 const DOWNLOAD_STATE_IN_PROGRESS: u8 = 0;
 /// `TANGENT_DOWNLOAD_STATE_PAUSED`.
@@ -2192,6 +2206,52 @@ ffi_window_setter! {
         };
         state.downloads_total = total.max(list.len());
         state.downloads_list = list;
+        true
+    }
+}
+
+ffi_window_setter! {
+    /// Replace ONE window's Archive rows (host-pushed, newest first, already
+    /// filtered by the current query). `total` counts every match; it exceeds
+    /// `count` while the host holds more pages. `archive_state` is
+    /// `TANGENT_ARCHIVE_*`. Strings only valid for the call.
+    fn tangent_gpui_window_set_archive(
+        rows: *const ArchivedTabInfo,
+        count: usize,
+        total: usize,
+        archive_state: u8,
+    ) => |state| {
+        use crate::state::{Archive, ArchivedTab, ArchiveState};
+        if rows.is_null() && count > 0 {
+            return false;
+        }
+        let readiness = match archive_state {
+            0 => ArchiveState::Loading,
+            1 => ArchiveState::Ready,
+            2 => ArchiveState::Unavailable,
+            _ => return false,
+        };
+        let rows: &[ArchivedTabInfo] = if count > 0 {
+            std::slice::from_raw_parts(rows, count)
+        } else {
+            &[]
+        };
+        let rows = rows
+            .iter()
+            .map(|row| ArchivedTab {
+                id: c_str_to_string(row.id),
+                title: c_str_to_string(row.title),
+                site: c_str_to_string(row.site),
+                archived_unix_sec: row.archived_unix_sec,
+                panes: usize::from(row.panes.max(1)),
+                favicon: copy_png(row.favicon_png, row.favicon_png_len),
+            })
+            .collect::<Vec<_>>();
+        let next = Archive { total: total.max(rows.len()), rows, state: readiness };
+        if state.archive == next {
+            return false;
+        }
+        state.archive = next;
         true
     }
 }
@@ -4239,10 +4299,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x3096_662b_0404_b269,
-    0x1525_5c33_a795_4384,
-    0xb862_30fd_d4ed_39f8,
-    0x6548_7d4b_c511_85a7,
+    0x6242_b19b_9c4e_53d2,
+    0xd495_0cab_3969_2679,
+    0x5dd3_289b_ff04_f9a1,
+    0x6910_cc21_8ba1_75b5,
 ];
 
 #[cfg(test)]
@@ -5338,6 +5398,15 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 total_bytes,
                 state,
                 actions,
+            });
+            abi_struct!(ArchivedTabInfo {
+                id,
+                title,
+                site,
+                archived_unix_sec,
+                favicon_png,
+                favicon_png_len,
+                panes,
             });
             abi_struct!(ProfileInfo { key, name });
             abi_struct!(SurfaceItemInfo {

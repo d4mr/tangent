@@ -23,7 +23,17 @@ diff --git a/chrome/browser/ui/sessions/session_service_browser_helper.cc b/chro
  #include "content/public/browser/web_contents.h"
  #include "ui/gfx/range/range.h"
  
-@@ -316,8 +317,19 @@
+@@ -200,7 +201,8 @@ void SessionServiceBrowserHelper::OnTabStripModelChanged(
+     service->SetLastActiveTime(
+         session_id_,
+         sessions::SessionTabHelper::IdForTab(selection.new_contents),
+-        base::Time::Now());
++        // A hidden space host selects tabs nobody sees.
++        selection.new_contents->GetLastActiveTime());
+   }
+ }
+ 
+@@ -316,8 +318,19 @@ void SessionServiceBrowserHelper::OnSplitTabChanged(
      }
  
      case SplitTabChange::Type::kContentsChanged: {

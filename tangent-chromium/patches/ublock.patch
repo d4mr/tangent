@@ -213,19 +213,21 @@ index 161b6b5..5dc6e9e 100644
 diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
 --- a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
 +++ b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
-@@ -526,6 +526,7 @@
+@@ -526,6 +526,8 @@
  
  #if BUILDFLAG(IS_MAC)
  #include "chrome/browser/browser_actuator/profile_registry/profile_registry_service_factory.h"
++#include "tangent/browser/archive/tab_archive.h"
 +#include "tangent/browser/extensions/bundled_extensions.h"
  #endif
  
  #if BUILDFLAG(IS_WIN)
-@@ -715,6 +716,9 @@
+@@ -715,6 +717,10 @@ void ChromeBrowserMainExtraPartsProfiles::
    chromeos_extensions::EnsureBrowserContextKeyedServiceFactoriesBuilt();
  #endif
    extensions::EnsureBrowserContextKeyedServiceFactoriesBuilt();
 +#if BUILDFLAG(IS_MAC)
++  tangent::EnsureTabArchiveFactoryBuilt();
 +  tangent::EnsureUBlockBridgeFactoryBuilt();
 +#endif
  #elif BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)

@@ -23,6 +23,40 @@ using browser_view_internal::TangentDisplayUrl;
 using browser_view_internal::UuidBytesFromString;
 using browser_view_internal::VisibleSecurityLevel;
 
+std::string TabRowTitle(content::WebContents* contents) {
+  // A user-set custom title ("Rename tab") overrides the live page title and
+  // suppresses the Untitled/host fallback below.
+  const std::u16string custom_title = TangentTabId::CustomTitle(contents);
+  if (!custom_title.empty()) {
+    return base::UTF16ToUTF8(custom_title);
+  }
+  const GURL url = contents->GetVisibleURL();
+  if (const auto* saved_page = SavedDataPage::Find(url.spec())) {
+    return std::string(saved_page->title);
+  }
+  const std::string shown = TangentDisplayUrl(url);
+  if (shown == "tangent://settings" || shown == "tangent://settings/") {
+    return "Settings";
+  }
+  if (shown == "tangent://extensions" || shown == "tangent://extensions/") {
+    return "Extensions";
+  }
+  if (shown == "tangent://surfaces" || shown == "tangent://surfaces/") {
+    return "Surface Gallery";
+  }
+  if (shown == "tangent://dev" || shown == "tangent://dev/") {
+    return "UI Lab";
+  }
+  std::string title = base::UTF16ToUTF8(contents->GetTitle());
+  // There is no "New Tab"/about:blank concept: an untitled tab shows its host
+  // (mid-load), and a truly blank one shows a quiet placeholder.
+  if (title.empty() || title == "about:blank") {
+    const std::string host(url.host());
+    return host.empty() ? "Untitled" : host;
+  }
+  return title;
+}
+
 TangentTabsProjection::TangentTabsProjection(TangentBrowserView& view)
     : view_(view) {}
 
@@ -104,16 +138,7 @@ void TangentTabsProjection::SyncTabs() {
     // The owning space: GPUI filters its renders to the active space and
     // feeds the swipe's neighbor columns from the other tags.
     tab.space_id = space_id_bytes;
-    const std::u16string custom_title = TangentTabId::CustomTitle(contents);
-    if (!custom_title.empty()) {
-      tab.title = base::UTF16ToUTF8(custom_title);
-    } else {
-      tab.title = base::UTF16ToUTF8(contents->GetTitle());
-      if (tab.title.empty() || tab.title == "about:blank") {
-        std::string host(contents->GetVisibleURL().host());
-        tab.title = host.empty() ? "Untitled" : host;
-      }
-    }
+    tab.title = TabRowTitle(contents);
     tab.url = TangentDisplayUrl(contents->GetVisibleURL());
     if (tab.url == "about:blank") {
       tab.url.clear();
@@ -125,21 +150,6 @@ void TangentTabsProjection::SyncTabs() {
         tab.url == "tangent://extensions/" ||
         tab.url == "tangent://surfaces" || tab.url == "tangent://surfaces/" ||
         tab.url == "tangent://dev" || tab.url == "tangent://dev/";
-    if (custom_title.empty()) {
-      if (saved_page) {
-        tab.title = saved_page->title;
-      } else if (tab.url == "tangent://settings" || tab.url == "tangent://settings/") {
-        tab.title = "Settings";
-      } else if (tab.url == "tangent://extensions" ||
-                 tab.url == "tangent://extensions/") {
-        tab.title = "Extensions";
-      } else if (tab.url == "tangent://surfaces" ||
-                 tab.url == "tangent://surfaces/") {
-        tab.title = "Surface Gallery";
-      } else if (tab.url == "tangent://dev" || tab.url == "tangent://dev/") {
-        tab.title = "UI Lab";
-      }
-    }
     // Split grouping is projected directly from Chromium's TabInterface.
     // FFI needs only a per-snapshot non-zero grouping key, not a durable id.
     if (std::optional<split_tabs::SplitTabId> split =

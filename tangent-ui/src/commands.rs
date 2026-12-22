@@ -68,7 +68,9 @@ const COMMAND_TANGENT_SEPARATE_SPLIT: i32 = 56012;
 const COMMAND_TANGENT_SWAP_SPLIT_SIDES: i32 = 56013;
 const COMMAND_TANGENT_FOCUS_OTHER_PANE: i32 = 56014;
 const COMMAND_TANGENT_TOGGLE_URL_BAR: i32 = 56015;
-const COMMAND_TANGENT_LAST: i32 = 56015;
+const COMMAND_TANGENT_ARCHIVE: i32 = 56016;
+const COMMAND_TANGENT_GENERAL_SETTINGS: i32 = 56017;
+const COMMAND_TANGENT_LAST: i32 = 56017;
 const _: () = assert!(
     COMMAND_TANGENT_FIRST == COMMAND_TANGENT_TOGGLE_SIDEBAR
         && COMMAND_TANGENT_SELECT_SPACE_0 + 8 == COMMAND_TANGENT_SELECT_LAST_SPACE
@@ -77,8 +79,10 @@ const _: () = assert!(
         && COMMAND_TANGENT_SWAP_SPLIT_SIDES == COMMAND_TANGENT_SEPARATE_SPLIT + 1
         && COMMAND_TANGENT_FOCUS_OTHER_PANE == COMMAND_TANGENT_SWAP_SPLIT_SIDES + 1
         && COMMAND_TANGENT_TOGGLE_URL_BAR == COMMAND_TANGENT_FOCUS_OTHER_PANE + 1
-        && COMMAND_TANGENT_LAST == COMMAND_TANGENT_TOGGLE_URL_BAR,
-    "Tangent's command block is contiguous: sidebar, downloads, nine spaces, four split keys, URL bar"
+        && COMMAND_TANGENT_ARCHIVE == COMMAND_TANGENT_TOGGLE_URL_BAR + 1
+        && COMMAND_TANGENT_GENERAL_SETTINGS == COMMAND_TANGENT_ARCHIVE + 1
+        && COMMAND_TANGENT_LAST == COMMAND_TANGENT_GENERAL_SETTINGS,
+    "Tangent's command block is contiguous: sidebar, downloads, nine spaces, four split keys, URL bar, archive, general settings"
 );
 
 // Key modifier bits of a [`Key`] (`TangentCommandBindingInfo::modifiers`).
@@ -179,6 +183,7 @@ pub enum Command {
     CopyCurrentUrl,
     History,
     Downloads,
+    Archive,
     ToggleWebKit,
     /// Open "Split with…" for the shown tab.
     AddSplitView,
@@ -288,6 +293,7 @@ pub enum WindowCommand {
     CopyCurrentUrl,
     History,
     Downloads,
+    Archive,
     ToggleWebKit,
     AddSplitView,
     SeparateSplit,
@@ -509,6 +515,14 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
                 &["downloads"],
                 crate::icons::SQUARE_LIBRARY,
             ),
+        CommandRow::new(C::Archive)
+            .claims(&[COMMAND_TANGENT_ARCHIVE])
+            .palette(
+                c"Archive",
+                "archive archived tabs unused library",
+                &["archive", "archived tabs"],
+                crate::icons::SQUARE_LIBRARY,
+            ),
         CommandRow::new(C::NextTab)
             .claims(&[COMMAND_IDC_CYCLE_TO_NEXT_TAB, COMMAND_IDC_SELECT_NEXT_TAB])
             .key(CTRL, VKEY_TAB, COMMAND_MENU_NONE)
@@ -619,9 +633,9 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
                 &["settings"],
                 crate::icons::SETTINGS,
             ),
-        CommandRow::new(C::SettingsPage(SettingsSection::General)).palette(
+        CommandRow::new(C::SettingsPage(SettingsSection::General)).claims(&[COMMAND_TANGENT_GENERAL_SETTINGS]).palette(
             c"General Settings",
-            "general settings default browser startup downloads zoom sidebar import from another browser",
+            "general settings default browser startup downloads zoom sidebar archive unused tabs import from another browser",
             &["general settings", "default browser", "import from another browser"],
             crate::icons::SETTINGS,
         ),
@@ -878,6 +892,7 @@ impl Command {
             C::CopyCurrentUrl => Route::Window(W::CopyCurrentUrl),
             C::History => Route::Window(W::History),
             C::Downloads => Route::Window(W::Downloads),
+            C::Archive => Route::Window(W::Archive),
             C::ToggleWebKit => Route::Window(W::ToggleWebKit),
             C::AddSplitView => Route::Window(W::AddSplitView),
             C::SeparateSplit => Route::Window(W::SeparateSplit),
@@ -1351,6 +1366,7 @@ mod tests {
             ),
             (Command::History, W::History),
             (Command::Downloads, W::Downloads),
+            (Command::Archive, W::Archive),
             (Command::ToggleSidebar, W::ToggleSidebar),
             (Command::ToggleUrlBarPlacement, W::ToggleUrlBarPlacement),
         ] {
@@ -1513,6 +1529,7 @@ mod tests {
             ("new space", Command::NewSpace),
             ("toggle sidebar", Command::ToggleSidebar),
             ("downloads", Command::Downloads),
+            ("archive", Command::Archive),
             ("settings", Command::Settings),
             ("password manager", Command::SavedData(SavedData::Passwords)),
             ("saved addresses", Command::SavedData(SavedData::Addresses)),
