@@ -1202,6 +1202,8 @@ pub(super) const KNOWN_DIFFERENCES: &[KnownDifference] = &[
     KnownDifference { script: "extension_popup_from_site_menu", intended: POPUP_OWNS_OUTSIDE_CLICKS },
     KnownDifference { script: "extension_popup_resize_and_close", intended: POPUP_OWNS_OUTSIDE_CLICKS },
     KnownDifference { script: "extension_popup_right_click", intended: POPUP_OWNS_OUTSIDE_CLICKS },
+    KnownDifference { script: "rebind_notice", intended: "the notice takes its own press, which was the page's, and claims its place over it" },
+    KnownDifference { script: "profile_sheet_rebind", intended: "the notice claims its place over the page" },
     KnownDifference { script: "history_search", intended: "History searches the full page and opens the returned result" },
     KnownDifference { script: "history_navigate", intended: "History arrows navigate loaded visits on the page" },
     KnownDifference { script: "history_delete", intended: "History confirms removal of all visits to a selected URL" },

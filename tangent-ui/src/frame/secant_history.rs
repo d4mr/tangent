@@ -65,11 +65,11 @@ fn search(cx: &mut Cx, c: &Craft, h: &HistoryProjection, host: &Rc<Host>, wide: 
         }
     } else {
         let clear = send(host, HistoryPress::Search(String::new()));
-        let hover = c.wash.hover;
+        let (hover, press) = (c.wash.hover, c.wash.press);
         bar = bar.child(row().key("history-clear").size(25., 25.).radius(8.)
             .align(Align::Center).justify(Justify::Center).cursor(Cursor::Pointer)
             .role(Role::Button).label("Clear search").press_keeps_focus().focusable()
-            .hover(move |s| s.fill(hover)).on_press(move |act| {
+            .hover(move |s| s.fill(hover)).press_scale(0.94).pressed(move |s| s.fill(press)).on_press(move |act| {
                 query.set(act, String::new());
                 clear(act);
                 act.focus_key(FIELD);

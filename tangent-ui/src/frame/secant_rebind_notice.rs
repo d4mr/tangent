@@ -1,7 +1,7 @@
-//! The profile rebind notice, and the host's own (`host_notice`), drawn by
-//! Secant: a pill under the top bar that stays until it is pressed. The
-//! message is the GPUI root's; a press clears it there and, as GPUI's
-//! listener does not stop it, is still the page's.
+//! The profile rebind notice, and the host's own (`host_notice`): a pill under
+//! the top bar that stays until it is pressed. The message is the frame's; a
+//! press clears it there. It stands over the page, so its place is one of the
+//! window's input claims.
 
 use std::rc::Rc;
 
@@ -11,7 +11,6 @@ use secant_kit::Kit;
 use secant_kit::chrome::{Glyph, glyph};
 
 use super::secant_host::paint;
-use super::secant_library::on_down;
 use super::secant_sidebar::{Host, RootRequest};
 use crate::components::{MENU_ROW_HEIGHT, MENU_ROW_TEXT};
 use crate::theme::Theme;
@@ -53,7 +52,7 @@ impl RebindModel {
 pub(crate) fn element(cx: &mut Cx, model: &RebindModel, host: &Rc<Host>) -> El {
     let dismiss = host.clone();
     let hover = paint(model.hover);
-    let pill = row()
+    row()
         .key(PILL)
         .role(Role::Button)
         .label(model.message.clone())
@@ -73,6 +72,6 @@ pub(crate) fn element(cx: &mut Cx, model: &RebindModel, host: &Rc<Host>) -> El {
         .hover(move |s| s.fill(hover.clone()))
         .pressed(|s| s.fill(Tok::Press))
         .child(icon(&glyph(Glyph::Info)).size(MENU_ROW_TEXT, MENU_ROW_TEXT).ink(Ink::Quiet).decorative())
-        .child(text(model.message.clone()).font_size(MENU_ROW_TEXT).truncate().decorative());
-    on_down(pill, move |_| dismiss.request(RootRequest::DismissRebindNotice))
+        .child(text(model.message.clone()).font_size(MENU_ROW_TEXT).truncate().decorative())
+        .on_press(move |_| dismiss.request(RootRequest::DismissRebindNotice))
 }

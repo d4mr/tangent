@@ -696,7 +696,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ARestartKeepsTimesAndTheArchive) {
   EXPECT_FALSE(IsOpen(six_id));
   EXPECT_TRUE(IsOpen(three_id));
   ASSERT_EQ(entries().size(), 2u);
-  EXPECT_EQ(entries()[0].pages[0].url.path(), "/tab/six");
+  // Newest first: the other one went at a later hour of the test clock.
+  EXPECT_EQ(entries()[1].pages[0].url.path(), "/tab/six");
   ExpectSystemInvariants();
 }
 
@@ -1175,7 +1176,11 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, HistorySaysWhenATabWasArchived) {
   OpenHistory();
   ASSERT_TRUE(Shows(@"Page maps"));
   controls.Click(
-      {.label = @"Delete Page maps", .shot = @"delete", .navigates = true});
+      {.label = @"Delete Page maps",
+       .shot = @"delete",
+       // Its row lights up with it.
+       .guard = [Find(Window(), @"Delete Page maps") accessibilityFrame],
+       .navigates = true});
   ASSERT_TRUE(Shows(@"Remove"));
   Frames(300);
   controls.Click({.label = @"Remove", .shot = @"remove", .navigates = true});
@@ -1223,10 +1228,6 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheFilterListsArchivedTabs) {
   EXPECT_GT(top(@"Delete Settings"), top(@"Page bread"));
 
   // Together with the search.
-  controls.Click({.label = @"Search history…",
-                  .shot = @"search",
-                  .cursor = NSCursor.IBeamCursor,
-                  .navigates = true});
   Type(u"CHART");
   EXPECT_TRUE(Loses(@"Page tides"));
   EXPECT_TRUE(Find(Window(), @"Page maps + Page charts"));
@@ -1239,7 +1240,10 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheFilterListsArchivedTabs) {
   // One row's own button, for a page history knows nothing about.
   const auto remove = [&](NSString* answer) {
     controls.Click(
-        {.label = @"Delete Settings", .shot = @"delete", .navigates = true});
+        {.label = @"Delete Settings",
+         .shot = @"delete",
+         .guard = [Find(Window(), @"Delete Settings") accessibilityFrame],
+         .navigates = true});
     ASSERT_TRUE(Shows(@"Remove this tab and all visits to its pages?"));
     Frames(300);
     controls.Click({.label = answer, .shot = answer, .navigates = true});
@@ -1419,6 +1423,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ATabThatCannotOpenSaysSo) {
   control_test::ChromeControl controls(view_, Pictures(@"cannot-open"));
   const int before = host_->tab_strip_model()->count();
   const auto press = [&](NSString* shot) {
+    // Off the row, which the last press left the pointer on.
+    controls.Move([Window() convertPointToScreen:NSMakePoint(600, 12)]);
     OpenArchived();
     ASSERT_TRUE(Shows(@"Page tides"));
     EXPECT_FALSE(Find(Window(), message)) << "an old message";
@@ -1436,7 +1442,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ATabThatCannotOpenSaysSo) {
   EXPECT_EQ(host_->tab_strip_model()->count(), before);
 
   // It goes with a click, and with the keyboard alone.
-  controls.Click({.label = message, .shot = @"dismiss", .ends_on_down = true});
+  controls.Click({.label = message, .shot = @"dismiss", .navigates = true});
   EXPECT_TRUE(Loses(message));
   service_->FailNextOpenTabForTesting();
   press(@"fails-again");
@@ -1473,6 +1479,9 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TwoWindowsListTheSameTabs) {
   OpenArchived(second);
   ASSERT_TRUE(Shows(@"No archived tabs"));
   ASSERT_TRUE(Shows(@"No archived tabs", second));
+  Frames(400);
+  control_test::ChromeControl(view_, Pictures(@"filter"), @"History")
+      .Save(@"empty-dark");
 
   const std::string old = Open("old");
   clock_.SetNow(LastUsed(old) + kDefaultArchiveAfter);
