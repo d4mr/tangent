@@ -596,6 +596,34 @@ fn every_motion_keeps_to_its_work_per_frame() {
             },
         );
     }
+    // The window under the page takes on another space's theme: only what
+    // shows around the page is drawn.
+    let mut under = crate::frame::secant_underlay::new_ui(1.0);
+    let mut gpu = Headless::new().expect("a GPU");
+    // The page's own color, which no theme changes.
+    let page = crate::oklch::constrain(0.97, 0.0, 0.0).to_hsla();
+    window.driver.state.borrow_mut().url_bar_color = Some(page);
+    let state = window.driver.state.borrow();
+    for hue in [288.0, 235.0, 152.0] {
+        let theme = Theme::resolve(&crate::theme::SpaceTheme {
+            seed_colors: vec![crate::oklch::constrain(0.22, 0.70, hue).to_hsla()],
+            ..crate::theme::SpaceTheme::default_dark()
+        });
+        let facts = crate::frame::underlay::UnderlayFacts::capture(&state, &theme);
+        under.provide(crate::frame::underlay::UnderlayPaint::new(&facts, &theme));
+        under.frame_at(size.0, size.1, 1.0);
+        gpu.redraw(under.scene(), size.0, size.1, 1.0, None)
+            .expect("a frame");
+        let drew = gpu.stats().pixels as f32 / (size.0 * size.1);
+        report
+            .lines
+            .push(format!("space.theme under the page: drew {drew:.2}"));
+        if hue != 288.0 && !(0.01..0.4).contains(&drew) {
+            report.broken.push(format!(
+                "space.theme: {drew:.2} of the window drawn under a page that covers most of it"
+            ));
+        }
+    }
     println!("{}", report.lines.join("\n"));
     assert!(report.broken.is_empty(), "{}", report.broken.join("\n"));
 }
