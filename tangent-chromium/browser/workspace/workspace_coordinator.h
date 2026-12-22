@@ -9,6 +9,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -551,6 +552,24 @@ public:
       const TabId& other,
       std::optional<SplitSide> side,
       const std::vector<TabId>& excluded);
+  // Same as CreateSplit, with `other_tab`'s pane active: a pop-up takes the
+  // focus beside the page that opened it.
+  virtual PresentationReplaceResult CreateSplitActivatingTarget(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const TabId& displayed_tab,
+      const TabId& other_tab,
+      std::optional<SplitSide> other_side,
+      const std::vector<TabId>& excluded_tabs);
+  // Whether the viewport's page area can hold one more pane beside `shown` at
+  // the least size a pane may have. A read of the window, never an effect.
+  virtual bool HasRoomForAnotherPane(const ViewportId& viewport_id,
+                                     HostHandle host,
+                                     const ProfileKey& profile_key,
+                                     const DisplayedPresentation& shown);
+  // Whether the tab is still in one of `profile_key`'s hosts.
+  virtual bool IsTabLive(const ProfileKey& profile_key, const TabId& tab_id);
   // Replays the split pair's pre-effect model order and selection.
   virtual bool UndoCreatedSplit(HostHandle host,
                                 const ProfileKey& profile_key,
@@ -1102,6 +1121,16 @@ public:
   void CreateSplitWithTabs(ViewportId viewport_id,
                            TabTarget first,
                            TabTarget second);
+  // Shows `popup`, a pop-up window `opener`'s page made, which its creator put
+  // into the opener's space in the background. While `viewport_id` shows the
+  // opener, the pop-up becomes the active pane to its right, or the shown tab
+  // where no pane may join (`may_split` false, a favorite, four panes, too
+  // little room). When it doesn't show the opener, nothing is presented:
+  // kInvalidRequest, and the pop-up stays a background tab. Every pop-up is
+  // remembered with its opener, which takes the viewport back when the shown
+  // pop-up closes.
+  void PresentPagePopup(ViewportId viewport_id, TabTarget opener, TabId popup,
+                        bool may_split, TabSelectionCallback callback = {});
   // Why CreateSplit would refuse this right now; nullopt when it would run.
   // The reducer and the "Open in Split View" menu item share this one rule.
   std::optional<TabSelectionOutcome> CreateSplitRefusal(
@@ -1374,7 +1403,17 @@ private:
       std::optional<SplitSide> side,
       TabSelectionCallback callback,
       std::optional<TabTarget> explicit_anchor = std::nullopt,
-      bool place_at_target = false);
+      bool place_at_target = false,
+      bool target_active = false);
+  void ReducePresentPagePopup(ViewportId viewport_id, TabTarget opener,
+                              TabId popup, bool may_split,
+                              TabSelectionCallback callback);
+  // The live tab that takes the place of `tab`, a pop-up that closed: its
+  // opener, or that one's when it was a pop-up that closed too. Null when
+  // `tab` is live, was no pop-up, or no opener is left.
+  std::optional<TabId> OpenerOfClosedPopup(const ProfileKey &profile_key,
+                                           const TabId &tab) const;
+  void ForgetUnusedPopupOpeners();
   void ReduceCloseSplit(ViewportId viewport_id, TabTarget target,
                         TabSelectionCallback callback);
   // The displayed split `target` is a pane of in `viewport_id`, or the
@@ -1620,6 +1659,10 @@ private:
   };
   std::deque<QueuedOperation> queue_;
   std::map<uint64_t, SelectionCallback> selection_callbacks_;
+  // Which tab opened a pop-up, kept because Chromium forgets a tab's opener
+  // with the tab. Written by ReducePresentPagePopup only. An entry outlives
+  // its pop-up just as long as a viewport or another pop-up can lead to it.
+  std::map<std::pair<ProfileKey, TabId>, TabId> popup_openers_;
   struct PendingCreate {
     uint64_t operation_generation = 0;
     uint64_t client_generation = 0;

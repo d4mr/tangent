@@ -56,6 +56,7 @@
 #include "tangent/browser/tabs/peek_navigation.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_browser_view_layout.h"
 #include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/ui/views/tangent_peek_presentation.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
@@ -346,6 +347,53 @@ public:
                               /*place_at_target=*/true);
   }
 
+  PresentationReplaceResult CreateSplitActivatingTarget(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const TabId& anchor,
+      const TabId& other,
+      std::optional<SplitSide> side,
+      const std::vector<TabId>& excluded) override {
+    return CreateSplitForTabs(viewport_id, host, profile_key, anchor, other,
+                              side, excluded, /*allow_background_anchor=*/false,
+                              /*place_at_target=*/false,
+                              /*joining_active=*/true);
+  }
+
+  bool HasRoomForAnotherPane(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const workspace::DisplayedPresentation& shown) override {
+    TangentBrowserView* view = ResolveViewportView(viewport_id.value());
+    const TangentBrowserViewLayout* layout =
+        view ? view->GetTangentLayout() : nullptr;
+    if (!layout) {
+      return false;
+    }
+    const auto* displayed_split = std::get_if<DisplayedSplit>(&shown);
+    if (!displayed_split) {
+      return layout->HasRoomForPanes(2, /*stacked=*/false);
+    }
+    Browser* browser = ResolveHostOwnedBy(host, profile_key);
+    const auto split = browser ? ResolveModelSplit(browser, *displayed_split, {})
+                               : std::nullopt;
+    return split && layout->HasRoomForPanes(
+                        static_cast<int>(split->panes.size()) + 1,
+                        split->visual.split_layout() ==
+                            split_tabs::SplitTabLayout::kStacked);
+  }
+
+  bool IsTabLive(const ProfileKey& profile_key, const TabId& tab_id) override {
+    const base::Uuid id = base::Uuid::ParseLowercase(tab_id.value());
+    content::WebContents* contents =
+        id.is_valid() ? TangentTabId::FindLive(profile_key.value(), id)
+                      : nullptr;
+    return IsPresentableContents(contents) &&
+           tabs::TabInterface::MaybeGetFromContents(contents);
+  }
+
   PresentationReplaceResult CreateSplitWithTabs(
       const ViewportId& viewport_id,
       HostHandle host,
@@ -368,7 +416,8 @@ public:
       std::optional<SplitSide> side,
       const std::vector<TabId>& excluded,
       bool allow_background_anchor,
-      bool place_at_target = false) {
+      bool place_at_target = false,
+      bool joining_active = false) {
     Browser* browser = ResolveHostOwnedBy(host, profile_key);
     if (!browser || std::ranges::contains(excluded, anchor) ||
         std::ranges::contains(excluded, other)) {
@@ -376,7 +425,7 @@ public:
     }
     return FormSplit(viewport_id, browser, ResolveTabInHost(browser, anchor),
                      anchor, ResolveTabInHost(browser, other), other, side,
-                     /*joining_active=*/false,
+                     joining_active,
                      split_tabs::SplitTabCreatedSource::kTabContextMenu,
                      allow_background_anchor, place_at_target);
   }

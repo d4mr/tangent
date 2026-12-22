@@ -1237,6 +1237,16 @@ void TangentWorkspaceService::CreateSplit(const std::string &viewport_id,
                             std::move(callback), side, place_at_target);
 }
 
+void TangentWorkspaceService::PresentPagePopup(const std::string &viewport_id,
+                                               TabTarget opener, TabId popup,
+                                               bool may_split,
+                                               TabSelectionCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->PresentPagePopup(ViewportId(viewport_id), std::move(opener),
+                                 std::move(popup), may_split,
+                                 std::move(callback));
+}
+
 void TangentWorkspaceService::SetSplitRatio(const std::string &viewport_id,
                                             TabTarget target, double ratio,
                                             TabSelectionCallback callback) {

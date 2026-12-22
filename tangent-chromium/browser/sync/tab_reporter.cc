@@ -72,6 +72,11 @@ std::optional<base::DictValue> Page(TabStripModel& strip,
   auto* contents = strip.GetWebContentsAt(i);
   if (!contents || contents->GetBrowserContext() != strip.profile())
     return std::nullopt;
+  // A page's pop-up belongs to the page that opened it: elsewhere it has no
+  // opener, and a sign-in's address holds values meant for this device.
+  if (contents->GetOriginalWindowOpenDisposition() ==
+      ui::mojom::WindowOpenDisposition::kNewPopup)
+    return std::nullopt;
   const GURL& url = contents->GetLastCommittedURL();
   if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || url.has_username() ||
       url.has_password() || url.spec().size() > 8192)

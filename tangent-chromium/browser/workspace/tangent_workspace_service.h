@@ -318,6 +318,11 @@ public:
                    TabSelectionCallback callback = {},
                    std::optional<workspace::SplitSide> side = std::nullopt,
                    bool place_at_target = false);
+  // Shows a page's pop-up beside the page that opened it (WorkspaceCoordinator
+  // decides split or tab). Called by windowless_open.cc's OpenPagePopup only.
+  void PresentPagePopup(const std::string &viewport_id,
+                        workspace::TabTarget opener, workspace::TabId popup,
+                        bool may_split, TabSelectionCallback callback = {});
   void CloseSplit(const std::string &viewport_id, workspace::TabTarget target,
                   TabSelectionCallback callback = {});
   // Sidebar pane drag. Validate both members against the current model.

@@ -15,6 +15,7 @@
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/uuid.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -23,10 +24,15 @@
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "components/tabs/public/split_tab_data.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
+#include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/workspace/profile_key.h"
@@ -43,6 +49,8 @@ struct OpenTarget {
   std::string viewport_id;
   std::string space_id;
   std::string profile_key;
+  // The favorite a page's pop-up goes back to; empty for any other open.
+  std::string popup_opener_tab_id;
 };
 
 // The decision point (docs/tab-model.md "Opens that name no window"). An
@@ -204,7 +212,16 @@ base::WeakPtr<content::NavigationHandle> OpenInHost(NavigateParams* params,
   params->window_action = NavigateParams::WindowAction::kNoAction;
   base::WeakPtr<content::NavigationHandle> handle = Navigate(params);
   content::WebContents* contents = params->navigated_or_inserted_contents;
-  if (contents && foreground) {
+  if (contents && foreground && !target.popup_opener_tab_id.empty()) {
+    // A favorite is never a pane, so this shows as a tab.
+    TangentWorkspaceService::GetInstance()->PresentPagePopup(
+        target.viewport_id,
+        {workspace::ProfileKey(target.profile_key),
+         workspace::TabId(target.popup_opener_tab_id)},
+        workspace::TabId(
+            TangentTabId::GetOrCreate(contents).AsLowercaseString()),
+        /*may_split=*/false);
+  } else if (contents && foreground) {
     PresentWhenShown(
         target, TangentTabId::GetOrCreate(contents).AsLowercaseString(),
         show_window);
@@ -401,6 +418,75 @@ base::WeakPtr<content::NavigationHandle> OpenWhenAWindowShows(
   return handle;
 }
 
+// The Tangent host a page's tab lives in, when its pop-ups open as tabs.
+Browser* PopupOpenerHost(content::WebContents* source) {
+  tabs::TabInterface* tab =
+      source && !source->IsBeingDestroyed()
+          ? tabs::TabInterface::MaybeGetFromContents(source)
+          : nullptr;
+  BrowserWindowInterface* window =
+      tab ? tab->GetBrowserWindowInterface() : nullptr;
+  return window &&
+                 (IsInternalBrowser(window) || IsEphemeralViewportBrowser(window))
+             ? BrowserForInterface(window)
+             : nullptr;
+}
+
+// A saved split's panes are its rows, so nothing else may join it.
+bool IsSavedSplitPane(const workspace::TabTarget& pane) {
+  const auto live = TangentWorkspaceService::GetInstance()->Resolve(pane);
+  if (!live || !live.space_id) {
+    return false;
+  }
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(live.host->GetProfile());
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(live.space_id->value());
+  const base::Uuid tab_id = base::Uuid::ParseLowercase(pane.tab_id.value());
+  return bridge && bridge->ready() && space_id.is_valid() &&
+         tab_id.is_valid() && bridge->SavedSplitForTabId(space_id, tab_id);
+}
+
+// Stock keeps a page fullscreen while its pop-up opens on another screen. The
+// pop-up is a tab of the same window here, so the page always leaves it.
+void LeaveFullscreen(base::WeakPtr<content::WebContents> page) {
+  if (page && !page->IsBeingDestroyed() && page->IsFullscreen()) {
+    page->ExitFullscreen(/*will_cause_resize=*/true);
+  }
+}
+
+// A pop-up of a page in a favorite or a Peek. Their hosts hold no other tabs,
+// so it goes to the space of the window that shows them, and back to the
+// favorite when it closes (which places its Peek again).
+base::WeakPtr<content::NavigationHandle> OpenFavoritePopup(
+    NavigateParams* params,
+    const InternalBrowserInfo& opener_host,
+    const workspace::TabTarget& opener) {
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const std::string favorite =
+      opener_host.role == InternalBrowserRole::kPeek
+          ? opener_host.peek_anchor_tab_id
+          : opener.tab_id.value();
+  const std::string viewport_id =
+      service->DisplayingViewportId(opener.profile_key.value(), favorite);
+  const std::string space_id =
+      viewport_id.empty() ? std::string()
+                          : service->CommittedSpaceId(viewport_id);
+  if (params->window_action ==
+      NavigateParams::WindowAction::kShowWindowInactive) {
+    params->disposition = ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+  }
+  if (!space_id.empty()) {
+    return OpenInSpace(params, {viewport_id, space_id,
+                                opener.profile_key.value(), favorite});
+  }
+  // No window shows the opener, so nobody waits for its pop-up in front. It
+  // takes the way of any background open that names no window.
+  params->browser = nullptr;
+  params->disposition = ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+  return RouteWindowlessOpen(params);
+}
+
 }  // namespace
 
 bool IsViewportShell(const BrowserWindowInterface* browser) {
@@ -537,6 +623,67 @@ base::WeakPtr<content::NavigationHandle> RouteWindowlessOpen(
   }
   return OpenInSpace(
       params, {shown->viewport_id, shown->space_id, shown->profile_key});
+}
+
+bool IsPagePopup(content::WebContents* source,
+                 WindowOpenDisposition disposition) {
+  return disposition == ui::mojom::WindowOpenDisposition::kNewPopup &&
+         PopupOpenerHost(source);
+}
+
+base::WeakPtr<content::NavigationHandle> OpenPagePopup(NavigateParams* params) {
+  CHECK(params);
+  content::WebContents* source = params->source_contents;
+  Browser* host = PopupOpenerHost(source);
+  CHECK(host);
+  const base::WeakPtr<content::WebContents> opener_page = source->GetWeakPtr();
+  const workspace::TabTarget opener{
+      workspace::ProfileKey(ProfileRuntimeKey(host->GetProfile())),
+      workspace::TabId(TangentTabId::GetOrCreate(source).AsLowercaseString())};
+  const InternalBrowserInfo* info =
+      GetInternalBrowserInfo(host->GetSessionID().id());
+  if (info && (info->role == InternalBrowserRole::kFavoritesHost ||
+               info->role == InternalBrowserRole::kPeek)) {
+    auto handle = OpenFavoritePopup(params, *info, opener);
+    params->disposition = ui::mojom::WindowOpenDisposition::kNewPopup;
+    LeaveFullscreen(opener_page);
+    return handle;
+  }
+
+  // A page an agent works in behind the person's back opens its pop-up
+  // without showing it.
+  const bool foreground = params->window_action !=
+                          NavigateParams::WindowAction::kShowWindowInactive;
+  TabStripModel* model = host->tab_strip_model();
+  const int opener_index = model->GetIndexOfWebContents(source);
+  int after = opener_index;
+  if (const auto split = model->GetSplitForTab(opener_index)) {
+    for (const tabs::TabInterface* pane :
+         model->GetSplitData(*split)->ListTabs()) {
+      after = std::max(after, model->GetIndexOfTab(pane));
+    }
+  }
+  params->browser = host;
+  params->initiating_profile = host->GetProfile();
+  params->tabstrip_index = after + 1;
+  params->tabstrip_add_types &= ~AddTabTypes::ADD_ACTIVE;
+  params->tabstrip_add_types |= AddTabTypes::ADD_INHERIT_OPENER;
+  params->disposition = ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+  params->window_action = NavigateParams::WindowAction::kNoAction;
+  base::WeakPtr<content::NavigationHandle> handle = Navigate(params);
+  params->disposition = ui::mojom::WindowOpenDisposition::kNewPopup;
+  content::WebContents* popup = params->navigated_or_inserted_contents;
+  if (popup && foreground) {
+    TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+    service->PresentPagePopup(
+        service->DisplayingViewportId(opener.profile_key.value(),
+                                      opener.tab_id.value()),
+        opener,
+        workspace::TabId(TangentTabId::GetOrCreate(popup).AsLowercaseString()),
+        /*may_split=*/!IsSavedSplitPane(opener));
+  }
+  LeaveFullscreen(opener_page);
+  return handle;
 }
 
 bool IsWindowlessTabOpen(const NavigateParams& params,

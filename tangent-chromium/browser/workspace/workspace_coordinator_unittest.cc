@@ -300,6 +300,55 @@ public:
     return result;
   }
 
+  PresentationReplaceResult CreateSplitActivatingTarget(
+      const ViewportId &viewport_id, HostHandle host,
+      const ProfileKey &profile_key, const TabId &displayed_tab,
+      const TabId &other_tab, std::optional<SplitSide> other_side,
+      const std::vector<TabId> &excluded_tabs) override {
+    PresentationReplaceResult result =
+        CreateSplit(viewport_id, host, profile_key, displayed_tab, other_tab,
+                    other_side, excluded_tabs);
+    if (result.displayed_split) {
+      const auto pane = std::ranges::find(result.displayed_split->panes,
+                                          other_tab, &DisplayedTab::tab_id);
+      result.displayed_split->active_pane =
+          std::exchange(refusable_split_next, false)
+              ? 7
+              : static_cast<int>(pane - result.displayed_split->panes.begin());
+      displayed[viewport_id] = *pane;
+    }
+    return result;
+  }
+
+  PresentationReplaceResult
+  InsertSplitPane(const ViewportId &viewport_id, HostHandle host,
+                  const ProfileKey &profile_key,
+                  const DisplayedSplit &original, int at, const TabId &joining,
+                  const std::vector<TabId> &excluded_tabs) override {
+    split_mutations_were_suppressed &= model_mutation_suppressed;
+    HostSplit *split = FindHostSplit(host, original);
+    if (!split || !std::ranges::contains(host_tabs[host], joining) ||
+        std::exchange(fail_next, false)) {
+      return {};
+    }
+    split->tabs.insert(split->tabs.begin() + at, joining);
+    return Replace(viewport_id, host, host, profile_key, joining,
+                   /*require_target=*/true, excluded_tabs);
+  }
+
+  bool HasRoomForAnotherPane(const ViewportId &, HostHandle,
+                             const ProfileKey &,
+                             const DisplayedPresentation &) override {
+    return has_room;
+  }
+
+  bool IsTabLive(const ProfileKey &profile_key, const TabId &tab_id) override {
+    return std::ranges::contains(favorites_tabs[profile_key], tab_id) ||
+           std::ranges::any_of(host_tabs, [&](const auto &host) {
+             return std::ranges::contains(host.second, tab_id);
+           });
+  }
+
   PresentationReplaceResult
   CloseSplit(const ViewportId &viewport_id, HostHandle host,
              const ProfileKey &profile_key,
@@ -625,6 +674,10 @@ public:
   std::vector<ViewportId> focused;
   base::RepeatingClosure on_replace;
   bool fail_next = false;
+  bool has_room = true;
+  // The next activating split reports a pane it doesn't have, so the
+  // authority refuses it after the effect.
+  bool refusable_split_next = false;
   bool unexpected_display_next = false;
   int fail_next_calls = 0;
   std::optional<size_t> fail_on_call;
@@ -5816,6 +5869,210 @@ TEST_F(WorkspaceCoordinatorTest, PeekToSplitReportsAPromotionWhoseSplitRefused) 
   EXPECT_EQ(DisplayedIn(Viewport(1)),
             std::make_optional<DisplayedPresentation>(
                 DisplayedTab{target.peek_tab_id, false}));
+  ExpectValid();
+}
+
+// A page's pop-up. Every test keeps apart the tab the pop-up must lead back to
+// and the one Chromium itself would activate.
+class WorkspacePagePopupTest : public WorkspaceCoordinatorTest {
+protected:
+  // Viewport 1 shows tab 1 of tabs 1 to 3; tab 7 is a favorite.
+  void SetUp() override {
+    Add(Space(1), Profile(1));
+    AddViewport(Viewport(1));
+    presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2), Tab(3)};
+    presentation.host_active[HostHandle(1)] = Tab(1);
+    presentation.favorites_tabs[Profile(1)] = {Tab(7)};
+    coordinator.SelectSpace(Viewport(1), Space(1));
+    CompleteSelectionWithHost(HostHandle(1));
+    coordinator.SetFocusedViewport(Viewport(1));
+    ASSERT_EQ(Shown(), SpaceDisplay(1));
+  }
+
+  std::optional<DisplayedPresentation> Shown(int viewport = 1) {
+    return coordinator.state().FindViewport(Viewport(viewport))->displayed;
+  }
+
+  // The pop-up is already in the host, in the background.
+  std::optional<TabSelectionOutcome> Open(int opener, int popup,
+                                          bool may_split = true,
+                                          int viewport = 1) {
+    presentation.host_tabs[HostHandle(1)].push_back(Tab(popup));
+    std::optional<TabSelectionOutcome> outcome;
+    coordinator.PresentPagePopup(
+        Viewport(viewport), Target(opener), Tab(popup), may_split,
+        base::BindOnce([](std::optional<TabSelectionOutcome> *out,
+                          TabSelectionOutcome value) { *out = value; },
+                       &outcome));
+    return outcome;
+  }
+
+  // The tab is gone and Chromium activated `next`; the viewport refreshes.
+  void Close(int tab, int next, int viewport = 1) {
+    std::erase(presentation.host_tabs[HostHandle(1)], Tab(tab));
+    auto &splits = presentation.host_splits[HostHandle(1)];
+    for (auto &split : splits) {
+      std::erase(split.tabs, Tab(tab));
+    }
+    std::erase_if(splits,
+                  [](const auto &split) { return split.tabs.size() < 2; });
+    presentation.host_active[HostHandle(1)] = Tab(next);
+    coordinator.RefreshPresentation(Viewport(viewport));
+  }
+};
+
+TEST_F(WorkspacePagePopupTest, JoinsAtTheRightActiveAndGivesThePlaceBack) {
+  EXPECT_EQ(Open(1, 20), TabSelectionOutcome::kSelected);
+  EXPECT_EQ(Shown(), SplitDisplay(101, 1, 20, /*active_pane=*/1));
+  EXPECT_EQ(presentation.host_active[HostHandle(1)], Tab(20));
+  EXPECT_TRUE(presentation.split_mutations_were_suppressed);
+
+  Close(20, /*next=*/3);
+  EXPECT_EQ(Shown(), SpaceDisplay(1));
+  EXPECT_EQ(presentation.host_active[HostHandle(1)], Tab(1));
+  ExpectValid();
+}
+
+TEST_F(WorkspacePagePopupTest, StaysWhenItsOpenerClosesFirst) {
+  Open(1, 20);
+  Close(1, /*next=*/20);
+  EXPECT_EQ(Shown(), SpaceDisplay(20));
+  // No opener is left to go back to, so Chromium's own pick stands.
+  Close(20, /*next=*/3);
+  EXPECT_EQ(Shown(), SpaceDisplay(3));
+  ExpectValid();
+}
+
+TEST_F(WorkspacePagePopupTest, JoinsASplitUntilItHasFourPanes) {
+  presentation.host_splits[HostHandle(1)] = {{SplitIdOf(4), {Tab(1), Tab(2)}}};
+  coordinator.RefreshPresentation(Viewport(1));
+  const auto panes = [&] {
+    std::vector<TabId> ids;
+    for (const DisplayedTab *tab : coordinator.state()
+                                       .FindViewport(Viewport(1))
+                                       ->all_displayed_tabs()) {
+      ids.push_back(tab->tab_id);
+    }
+    return ids;
+  };
+  const auto active = [&] {
+    return coordinator.state()
+        .FindViewport(Viewport(1))
+        ->active_displayed_tab()
+        ->tab_id;
+  };
+  EXPECT_EQ(Open(1, 20), TabSelectionOutcome::kSelected);
+  EXPECT_EQ(panes(), (std::vector{Tab(1), Tab(20), Tab(2)}));
+  EXPECT_EQ(active(), Tab(20));
+  EXPECT_EQ(Open(20, 21), TabSelectionOutcome::kSelected);
+  EXPECT_EQ(panes(), (std::vector{Tab(1), Tab(20), Tab(21), Tab(2)}));
+
+  // Four panes: the next one is a tab in front.
+  EXPECT_EQ(Open(21, 22), TabSelectionOutcome::kSelected);
+  EXPECT_EQ(Shown(), SpaceDisplay(22));
+  Close(22, /*next=*/3);
+  EXPECT_EQ(active(), Tab(21));
+  // Chromium activates the first pane, not the opener.
+  Close(21, /*next=*/1);
+  EXPECT_EQ(active(), Tab(20));
+  Close(20, /*next=*/2);
+  EXPECT_EQ(panes(), (std::vector{Tab(1), Tab(2)}));
+  EXPECT_EQ(active(), Tab(1));
+  ExpectValid();
+}
+
+TEST_F(WorkspacePagePopupTest, IsATabInFrontWhereNoPaneMayJoin) {
+  presentation.has_room = false;
+  EXPECT_EQ(Open(1, 20), TabSelectionOutcome::kSelected);
+  EXPECT_EQ(Shown(), SpaceDisplay(20));
+  Close(20, /*next=*/3);
+  EXPECT_EQ(Shown(), SpaceDisplay(1));
+
+  presentation.has_room = true;
+  EXPECT_EQ(Open(1, 21, /*may_split=*/false), TabSelectionOutcome::kSelected);
+  EXPECT_EQ(Shown(), SpaceDisplay(21));
+  Close(21, /*next=*/3);
+  EXPECT_EQ(Shown(), SpaceDisplay(1));
+  EXPECT_TRUE(presentation.host_splits[HostHandle(1)].empty());
+  ExpectValid();
+}
+
+TEST_F(WorkspacePagePopupTest, OfAFavoriteIsATabThatLeadsBackToTheFavorite) {
+  coordinator.SelectTab(Viewport(1), Target(7));
+  ASSERT_EQ(Shown(), FavoriteDisplay(7));
+  EXPECT_EQ(Open(7, 20), TabSelectionOutcome::kSelected);
+  EXPECT_EQ(Shown(), SpaceDisplay(20));
+  Close(20, /*next=*/3);
+  EXPECT_EQ(Shown(), FavoriteDisplay(7));
+  ExpectValid();
+}
+
+TEST_F(WorkspacePagePopupTest, NeverPullsBackSomeoneWhoMovedOn) {
+  // Closed while another tab is shown.
+  Open(1, 20);
+  coordinator.SelectTab(Viewport(1), Target(3));
+  Close(20, /*next=*/3);
+  EXPECT_EQ(Shown(), SpaceDisplay(3));
+  // Opened by a page that isn't shown any more.
+  EXPECT_EQ(Open(1, 21), TabSelectionOutcome::kInvalidRequest);
+  EXPECT_EQ(Shown(), SpaceDisplay(3));
+  EXPECT_TRUE(presentation.host_splits[HostHandle(1)].empty());
+  // Selected by hand later, it still leads back to its opener.
+  coordinator.SelectTab(Viewport(1), Target(21));
+  Close(21, /*next=*/3);
+  EXPECT_EQ(Shown(), SpaceDisplay(1));
+  ExpectValid();
+}
+
+TEST_F(WorkspacePagePopupTest, ClosedInAnotherSpaceTheOpenerIsThereOnReturn) {
+  Add(Space(2), Profile(1));
+  Open(1, 20, /*may_split=*/false);
+  presentation.host_tabs[HostHandle(2)] = {Tab(30)};
+  presentation.host_active[HostHandle(2)] = Tab(30);
+  coordinator.SelectSpace(Viewport(1), Space(2));
+  CompleteSelectionWithHost(HostHandle(2));
+  ASSERT_EQ(Shown(), SpaceDisplay(30));
+  Close(20, /*next=*/3);
+  EXPECT_EQ(Shown(), SpaceDisplay(30));
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  EXPECT_EQ(Shown(), SpaceDisplay(1));
+  ExpectValid();
+}
+
+TEST_F(WorkspacePagePopupTest, StaysInItsOpenersWindow) {
+  AddViewport(Viewport(2));
+  coordinator.SelectSpace(Viewport(2), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  ASSERT_EQ(Shown(2), SpaceDisplay(2));
+  // Viewport 2 has the focus; viewport 1's page opens and closes a pop-up.
+  coordinator.SetFocusedViewport(Viewport(2));
+  EXPECT_EQ(Open(1, 20), TabSelectionOutcome::kSelected);
+  EXPECT_EQ(Shown(1), SplitDisplay(101, 1, 20, /*active_pane=*/1));
+  EXPECT_EQ(Shown(2), SpaceDisplay(2));
+  Close(20, /*next=*/2);
+  EXPECT_EQ(Shown(1), SpaceDisplay(1));
+  EXPECT_EQ(Shown(2), SpaceDisplay(2));
+  ExpectValid();
+}
+
+TEST_F(WorkspacePagePopupTest, IsATabWhenItsSplitCannotForm) {
+  // The native effect fails.
+  presentation.fail_next = true;
+  EXPECT_EQ(Open(1, 20), TabSelectionOutcome::kSelected);
+  EXPECT_EQ(Shown(), SpaceDisplay(20));
+  EXPECT_TRUE(presentation.host_splits[HostHandle(1)].empty());
+  Close(20, /*next=*/1);
+  ASSERT_EQ(Shown(), SpaceDisplay(1));
+  // The authority refuses it afterwards: the undo dissolves to the opener,
+  // not to the pop-up the split had made active.
+  presentation.refusable_split_next = true;
+  EXPECT_EQ(Open(1, 21), TabSelectionOutcome::kSelected);
+  EXPECT_EQ(Shown(), SpaceDisplay(21));
+  EXPECT_TRUE(presentation.host_splits[HostHandle(1)].empty());
+  EXPECT_TRUE(presentation.detach_calls.empty());
+  Close(21, /*next=*/3);
+  EXPECT_EQ(Shown(), SpaceDisplay(1));
   ExpectValid();
 }
 

@@ -64,6 +64,9 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   // divider drag step never runs a full layout.
   void PlacePanes();
   void SetSplitPreview(int offset);
+  // Whether the island can hold `count` panes at the least size a pane may
+  // have.
+  bool HasRoomForPanes(int count, bool stacked) const;
   // Pushes the pane facts again even when unchanged: the answer to a split
   // ratio request the host refused, so GPUI drops the in-flight ratio it
   // held for the gesture and lays out the standing one.

@@ -165,6 +165,28 @@ PresentationReplaceResult PresentationBackend::CreateSplitWithTabs(
                      excluded);
 }
 
+PresentationReplaceResult PresentationBackend::CreateSplitActivatingTarget(
+    const ViewportId&,
+    HostHandle,
+    const ProfileKey&,
+    const TabId&,
+    const TabId&,
+    std::optional<SplitSide>,
+    const std::vector<TabId>&) {
+  return {};
+}
+
+bool PresentationBackend::HasRoomForAnotherPane(const ViewportId&,
+                                                HostHandle,
+                                                const ProfileKey&,
+                                                const DisplayedPresentation&) {
+  return true;
+}
+
+bool PresentationBackend::IsTabLive(const ProfileKey&, const TabId&) {
+  return true;
+}
+
 bool PresentationBackend::UndoCreatedSplit(
     HostHandle host,
     const ProfileKey& profile_key,
@@ -602,7 +624,20 @@ void WorkspaceCoordinator::CreateSplit(ViewportId viewport_id, TabTarget target,
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceCreateSplit,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
                          std::move(target), side, std::move(callback),
-                         std::nullopt, place_at_target),
+                         std::nullopt, place_at_target,
+                         /*target_active=*/false),
+          std::nullopt, scope);
+}
+
+void WorkspaceCoordinator::PresentPagePopup(ViewportId viewport_id,
+                                            TabTarget opener, TabId popup,
+                                            bool may_split,
+                                            TabSelectionCallback callback) {
+  const ViewportId scope = viewport_id;
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReducePresentPagePopup,
+                         weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         std::move(opener), std::move(popup), may_split,
+                         std::move(callback)),
           std::nullopt, scope);
 }
 
@@ -614,7 +649,7 @@ void WorkspaceCoordinator::CreateSplitWithTabs(ViewportId viewport_id,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
                          std::move(second), std::nullopt,
                          TabSelectionCallback(), std::move(first),
-                         /*place_at_target=*/false),
+                         /*place_at_target=*/false, /*target_active=*/false),
           std::nullopt, scope);
 }
 
@@ -2561,8 +2596,13 @@ void WorkspaceCoordinator::OnHostPrepared(SelectionToken token,
   // case (memory == current displayed tab).
   const DisplayedTab *remembered =
       state_.LastDisplayedForSpace(token.viewport_id, token.target_space_id);
-  const std::optional<TabId> preferred_tab =
+  std::optional<TabId> preferred_tab =
       remembered ? std::make_optional(remembered->tab_id) : std::nullopt;
+  if (preferred_tab) {
+    if (auto opener = OpenerOfClosedPopup(target_profile_key, *preferred_tab)) {
+      preferred_tab = std::move(opener);
+    }
+  }
   const bool committed = RunPresentationTransaction(
       token.viewport_id,
       base::BindOnce(&PresentationBackend::Replace,
@@ -2810,7 +2850,8 @@ void WorkspaceCoordinator::ReduceCreateSplit(
     std::optional<SplitSide> side,
     TabSelectionCallback callback,
     std::optional<TabTarget> explicit_anchor,
-    bool place_at_target) {
+    bool place_at_target,
+    bool target_active) {
   const auto finish = [&callback](TabSelectionOutcome outcome) {
     if (callback) {
       std::move(callback).Run(outcome);
@@ -2836,6 +2877,7 @@ void WorkspaceCoordinator::ReduceCreateSplit(
   presentation_backend_->BeginModelMutationSuppression();
   const auto create_fn =
       explicit_anchor   ? &PresentationBackend::CreateSplitWithTabs
+      : target_active   ? &PresentationBackend::CreateSplitActivatingTarget
       : place_at_target ? &PresentationBackend::CreateSplitAtTarget
                         : &PresentationBackend::CreateSplit;
   const bool created = RunPresentationTransaction(
@@ -2848,7 +2890,7 @@ void WorkspaceCoordinator::ReduceCreateSplit(
           [](WorkspaceCoordinator* self, const ViewportId& viewport_id,
              HostHandle host, const ProfileKey& profile_key,
              const std::optional<DisplayedPresentation>& prior,
-             const std::vector<TabId>& excluded,
+             const std::vector<TabId>& excluded, const TabId& anchor,
              const PresentationReplaceResult& created) {
             if (!created.displayed_split) {
               return false;
@@ -2860,15 +2902,23 @@ void WorkspaceCoordinator::ReduceCreateSplit(
                      self->RestorePresentationReceipt(viewport_id, host,
                                                       profile_key, prior);
             }
-            const auto closed =
-                backend.CloseSplit(viewport_id, host, profile_key,
-                                   *created.displayed_split, excluded);
+            // Dissolve to the anchor, whichever pane the split made active.
+            DisplayedSplit to_anchor = *created.displayed_split;
+            const auto pane = std::ranges::find(to_anchor.panes, anchor,
+                                                &DisplayedTab::tab_id);
+            if (pane == to_anchor.panes.end()) {
+              return false;
+            }
+            to_anchor.active_pane =
+                static_cast<int>(pane - to_anchor.panes.begin());
+            const auto closed = backend.CloseSplit(
+                viewport_id, host, profile_key, to_anchor, excluded);
             return closed.success && !closed.displayed_split &&
                    closed.displayed_tab && prior &&
                    DisplayedPresentation(*closed.displayed_tab) == *prior;
           },
           base::Unretained(this), viewport_id, host, profile_key, prior,
-          excluded),
+          excluded, anchor),
       "split-create");
   if (created) {
     presentation_backend_->Focus(viewport_id);
@@ -2877,6 +2927,113 @@ void WorkspaceCoordinator::ReduceCreateSplit(
   presentation_backend_->EndModelMutationSuppression();
   finish(created ? TabSelectionOutcome::kSelected
                  : TabSelectionOutcome::kPresentationFailed);
+}
+
+void WorkspaceCoordinator::ReducePresentPagePopup(
+    ViewportId viewport_id, TabTarget opener, TabId popup, bool may_split,
+    TabSelectionCallback callback) {
+  const auto finish = [&callback](TabSelectionOutcome outcome) {
+    if (callback) {
+      std::move(callback).Run(outcome);
+    }
+  };
+  if (opener.profile_key.value().empty() || opener.tab_id.value().empty() ||
+      popup.value().empty() || popup == opener.tab_id) {
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
+  ForgetUnusedPopupOpeners();
+  popup_openers_.insert_or_assign({opener.profile_key, popup}, opener.tab_id);
+  const ViewportRecord *viewport = state_.FindViewport(viewport_id);
+  const SpaceRecord *space = state_.CommittedSpace(viewport_id);
+  const std::vector<const DisplayedTab *> shown =
+      viewport ? viewport->all_displayed_tabs()
+               : std::vector<const DisplayedTab *>();
+  const auto shown_opener =
+      std::ranges::find(shown, opener.tab_id, &DisplayedTab::tab_id);
+  if (!viewport || viewport->pending || !space ||
+      space->profile_key != opener.profile_key || shown_opener == shown.end()) {
+    // The person moved on from the opener: its pop-up doesn't pull them back.
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
+  const TabTarget target{opener.profile_key, popup};
+  if (may_split && !(*shown_opener)->is_favorite && space->host &&
+      shown.size() < kMaxSplitPanes &&
+      presentation_backend_->HasRoomForAnotherPane(
+          viewport_id, *space->host, space->profile_key,
+          *viewport->displayed)) {
+    TabSelectionOutcome joined = TabSelectionOutcome::kInvalidRequest;
+    TabSelectionCallback receipt = base::BindOnce(
+        [](TabSelectionOutcome *joined, TabSelectionOutcome outcome) {
+          *joined = outcome;
+        },
+        &joined);
+    if (shown.size() == 1) {
+      ReduceCreateSplit(viewport_id, target, SplitSide::kRight,
+                        std::move(receipt), /*explicit_anchor=*/std::nullopt,
+                        /*place_at_target=*/false, /*target_active=*/true);
+    } else {
+      ReduceReplaceSplitPane(viewport_id, opener, target,
+                             /*replacement_active=*/true, std::move(receipt),
+                             SplitSide::kRight);
+    }
+    if (joined == TabSelectionOutcome::kSelected) {
+      finish(joined);
+      return;
+    }
+    // A pop-up is never lost to a split that could not form.
+    LOG(WARNING) << "tangent-diag: page pop-up shows as a tab; its split "
+                    "could not form outcome="
+                 << static_cast<int>(joined);
+  }
+  ReduceSelectTab(std::move(viewport_id), target, std::move(callback));
+}
+
+std::optional<TabId> WorkspaceCoordinator::OpenerOfClosedPopup(
+    const ProfileKey &profile_key, const TabId &tab) const {
+  if (!popup_openers_.contains({profile_key, tab})) {
+    return std::nullopt;
+  }
+  TabId current = tab;
+  // A chain can't be longer than the record, whatever ids a page's pop-ups
+  // had.
+  for (size_t step = 0; step <= popup_openers_.size(); ++step) {
+    if (presentation_backend_->IsTabLive(profile_key, current)) {
+      return step == 0 ? std::nullopt : std::make_optional(current);
+    }
+    const auto opener = popup_openers_.find({profile_key, current});
+    if (opener == popup_openers_.end()) {
+      return std::nullopt;
+    }
+    current = opener->second;
+  }
+  return std::nullopt;
+}
+
+void WorkspaceCoordinator::ForgetUnusedPopupOpeners() {
+  std::set<std::pair<ProfileKey, TabId>> reachable;
+  for (const auto &[popup, opener] : popup_openers_) {
+    reachable.insert({popup.first, opener});
+  }
+  const auto snapshot = state_.Snapshot();
+  for (const ViewportRecord &viewport : snapshot.viewports) {
+    for (const auto &[space_id, tab] : viewport.last_displayed_by_space) {
+      if (const SpaceRecord *space = state_.FindSpace(space_id)) {
+        reachable.insert({space->profile_key, tab.tab_id});
+      }
+    }
+    if (const SpaceRecord *space = state_.CommittedSpace(viewport.id)) {
+      for (const DisplayedTab *tab : viewport.all_displayed_tabs()) {
+        reachable.insert({space->profile_key, tab->tab_id});
+      }
+    }
+  }
+  std::erase_if(popup_openers_, [&](const auto &entry) {
+    return !reachable.contains(entry.first) &&
+           !presentation_backend_->IsTabLive(entry.first.first,
+                                             entry.first.second);
+  });
 }
 
 void WorkspaceCoordinator::ReduceCloseSplit(ViewportId viewport_id,
@@ -3475,8 +3632,16 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
   const bool keep_displayed =
       displayed &&
       (displayed->is_favorite || !DrivesSpaceHostActivation(state_, *viewport));
-  const std::optional<TabId> preferred_tab =
+  std::optional<TabId> preferred_tab =
       keep_displayed ? std::make_optional(displayed->tab_id) : std::nullopt;
+  // A shown pop-up that closed gives the viewport back to its opener.
+  // Chromium's own pick after a close can be another tab, and never is a
+  // favorite. A viewport that shows something else isn't touched.
+  if (displayed) {
+    if (auto opener = OpenerOfClosedPopup(profile_key, displayed->tab_id)) {
+      preferred_tab = std::move(opener);
+    }
+  }
   // A focused fallback (the displayed tab closed and Chromium activated a
   // neighbour another viewport shows) moves host activation with it inside the
   // transaction, or stock commands keep targeting the neighbour.

@@ -204,6 +204,20 @@ GpuiPageLayout TangentBrowserViewLayout::Placed() const {
   return fallback;
 }
 
+bool TangentBrowserViewLayout::HasRoomForPanes(int count, bool stacked) const {
+  // The least pane sizes, the gap between two panes and a lower pane's own
+  // bar, as tangent-ui devtools_dock.rs lays them out.
+  constexpr int kPaneGap = 8;
+  constexpr int kMinSplitPane = 320;
+  constexpr int kMinStackedPane = 200;
+  constexpr int kStackedBar = 36;
+  const gfx::Rect island = Placed().island;
+  return stacked ? island.height() >= count * kMinStackedPane +
+                                          (count - 1) * (kPaneGap + kStackedBar)
+                 : island.width() >=
+                       count * kMinSplitPane + (count - 1) * kPaneGap;
+}
+
 void TangentBrowserViewLayout::HoldPagesForTesting(bool hold) {
   CHECK_IS_TEST();
   hold_pages_for_testing_ = hold;

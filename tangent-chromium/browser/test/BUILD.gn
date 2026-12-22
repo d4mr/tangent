@@ -47,6 +47,7 @@ source_set("browser_tests") {
     "address_form.h",
     "tangent_address_browsertest.mm",
     "tangent_owned_surfaces_browsertest.mm",
+    "tangent_page_popup_browsertest.mm",
     "tangent_web_store_browsertest.cc",
     "tangent_webkit_tab_browsertest.mm",
     "tangent_devtools_dock_browsertest.mm",

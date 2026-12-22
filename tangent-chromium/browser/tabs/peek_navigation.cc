@@ -600,6 +600,12 @@ bool MaybeOpenPeekForNewWindow(content::RenderFrameHost *opener,
                                bool has_transient_user_activation,
                                bool is_form_submission,
                                bool was_initiated_by_link_click) {
+  // A pop-up window (window.open with features) is never a link click. Its
+  // opener needs the real contents Chromium creates: OpenPagePopup
+  // (windowless_open.h) puts them into the space this window shows.
+  if (disposition == ui::mojom::WindowOpenDisposition::kNewPopup) {
+    return false;
+  }
   content::WebContents *source =
       opener ? content::WebContents::FromRenderFrameHost(opener) : nullptr;
   if (HandleNavigationFromPeek(

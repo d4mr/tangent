@@ -562,7 +562,7 @@ index f87b5de..446a5f6 100644
    mixer[kColorPipWindowSkipAdButtonBorder] = {kColorPipWindowForeground};
    mixer[kColorProfileMenuBackground] = {ui::kColorDialogBackground};
 diff --git a/chrome/browser/ui/navigator/browser_navigator.cc b/chrome/browser/ui/navigator/browser_navigator.cc
-index a0b70b9..e98ca18 100644
+index a0b70b9..53888c7 100644
 --- a/chrome/browser/ui/navigator/browser_navigator.cc
 +++ b/chrome/browser/ui/navigator/browser_navigator.cc
 @@ -53,6 +53,7 @@
@@ -586,10 +586,16 @@ index a0b70b9..e98ca18 100644
      params->window_action = NavigateParams::WindowAction::kShowWindow;
    }
  
-@@ -801,6 +804,14 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+@@ -801,6 +804,20 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
      return nullptr;
    }
  
++  // Tangent: a page's pop-up window is a tab beside the page. Re-enters
++  // Navigate() as a background tab of the opener's host.
++  if (tangent::IsPagePopup(params->source_contents, params->disposition)) {
++    return tangent::OpenPagePopup(params);
++  }
++
 +  // Tangent: a tab open whose window stock would choose by profile (no
 +  // Browser, a viewport shell, or one that cannot hold tabs) goes through
 +  // the one windowless-open gateway. It re-enters Navigate() with the

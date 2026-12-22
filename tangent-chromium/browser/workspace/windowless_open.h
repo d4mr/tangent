@@ -8,6 +8,7 @@
 
 #include "base/files/file_path.h"
 #include "base/memory/weak_ptr.h"
+#include "ui/base/window_open_disposition.h"
 
 class BrowserWindowInterface;
 class Profile;
@@ -94,6 +95,27 @@ bool IsWindowlessTabOpen(const NavigateParams& params,
 // and the open continues there.
 base::WeakPtr<content::NavigationHandle> RouteWindowlessOpen(
     NavigateParams* params);
+
+// Whether this is a pop-up window (window.open with features) of a page that
+// lives in a Tangent tab: a tab of a space, a favorite, a Peek or an Incognito
+// window. Stock would give it a Browser window of its own. A page elsewhere
+// (a real pop-up window, DevTools, an extension's own window) is not one.
+bool IsPagePopup(content::WebContents* source,
+                 WindowOpenDisposition disposition);
+
+// THE gateway for a pop-up IsPagePopup admits: a tab in its opener's window,
+// beside its opener. Navigate() hands it every such pop-up: window.open, one
+// allowed from the blocked pop-up chip, and an identity provider's sign-in
+// window.
+//
+// The contents in `params` are adopted, never loaded again, so the page's
+// link to its pop-up (opener, name, post data) is Chromium's own. They enter
+// the opener's own host right behind it, in the background; a favorite's or a
+// Peek's go to the space its window shows. Then the coordinator shows them,
+// as a pane or as a tab, or leaves them in the background when no window
+// shows the opener. `params->disposition` is kNewPopup again on return, for
+// callers that still ask about it.
+base::WeakPtr<content::NavigationHandle> OpenPagePopup(NavigateParams* params);
 
 }  // namespace tangent
 
