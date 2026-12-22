@@ -433,7 +433,7 @@ fn tick_secant_overlay(entry: &WindowEntry, now: f64) -> SurfaceReport {
             if let Some(access) = &access {
                 access.before_frame(&mut overlay);
             }
-            overlay.sync_page(content_frame.as_ref());
+            secant_host::trace::part("page", || overlay.sync_page(content_frame.as_ref()));
             let report = overlay.tick(paint_spec, now, visible);
             if let Some(access) = &access
                 && (report.drew || report.next_vsync)
