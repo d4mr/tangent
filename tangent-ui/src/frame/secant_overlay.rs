@@ -527,6 +527,11 @@ impl PartialEq for Through {
     }
 }
 
+/// The symbols of keys in shortcut hints. The text's own font lacks some, and
+/// the first use of the system's takes 4 ms: half a frame of the command
+/// bar's opening.
+const KEY_SYMBOLS: &str = "⌃⌥⇧⌘⇥↵⎋";
+
 /// The remembered surfaces' keys in the root (`cx.memo`).
 const TOP_BAR_VIEW: &str = "chrome-top-bar";
 const SIDEBAR_VIEW: &str = "chrome-sidebar";
@@ -984,6 +989,8 @@ pub(crate) struct OverlayRoot {
     frost_fallback: bool,
     /// The focused control when last laid out: a move shows on the next frame.
     focus_seen: Option<String>,
+    /// The fonts for [`KEY_SYMBOLS`] are loaded.
+    key_fonts: bool,
     /// The text an input method is composing, as it sent it. The field's own
     /// reads redact a secure field, so this is what confirming commits.
     composing: Option<String>,
@@ -1052,7 +1059,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -2068,6 +2075,10 @@ pub(super) fn tick_root(
     schedule.rearm(clock, wake_in);
     let paint_spec = root.resolve(paint_spec);
     if !schedule.wants(&paint_spec, now) {
+        // At rest: time for what would hold up a frame of the next motion.
+        if !std::mem::replace(&mut root.key_fonts, true) {
+            root.ui().load_fonts_for(KEY_SYMBOLS);
+        }
         return Tick::Clean;
     }
     // Providing a model dirties Secant's whole view. When only the

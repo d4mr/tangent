@@ -18,6 +18,8 @@ struct Work {
     built: u64,
     measures: u64,
     shapes: u64,
+    /// System fonts loaded for symbols the text's own lack.
+    fonts: u64,
     passes: u32,
     uploads: u64,
     /// How much of the window was drawn, 0 to 1.
@@ -128,6 +130,7 @@ impl Window {
                 built: after.nodes_built - before.nodes_built,
                 measures: after.measures - before.measures,
                 shapes: after.shapes - before.shapes,
+                fonts: after.fonts_loaded - before.fonts_loaded,
                 passes: if drawn == Drawn::Nothing {
                     0
                 } else {
@@ -333,6 +336,7 @@ impl Report {
         over("elements built", cost.most(|w| w.built), most.built);
         over("texts measured", cost.most(|w| w.measures), most.measures);
         over("texts shaped", cost.most(|w| w.shapes), most.shapes);
+        over("fonts loaded", cost.most(|w| w.fonts), 0);
         over(
             "render passes",
             cost.most(|w| w.passes as u64),
