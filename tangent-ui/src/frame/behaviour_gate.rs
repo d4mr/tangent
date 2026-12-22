@@ -38,6 +38,8 @@ use crate::state::{BROWSER, ProfileKey, SavedTab, SavedTarget, Space, Tab, TabKe
 use crate::theme::SpaceTheme;
 use crate::ui_types::size;
 
+mod frame_work;
+
 // ---- scripts -------------------------------------------------------------------
 
 /// Where a pointer step acts.

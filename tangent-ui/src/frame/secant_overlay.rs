@@ -2053,7 +2053,7 @@ pub(crate) fn dispatch<T>(cell: &RefCell<T>, input: impl FnOnce(&mut T) -> bool)
 /// surface abstracted to `present` (the product's is the Metal layer's
 /// [`HostLayer::present`]): draw when the paint changed, a present is owed
 /// or the tree asked to wake by now.
-fn tick_root(
+pub(super) fn tick_root(
     root: &mut OverlayRoot,
     schedule: &mut Schedule<OverlayPaint>,
     paint_spec: OverlayPaint,
