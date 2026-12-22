@@ -23,6 +23,9 @@ PAGE = re.compile(r"FramePage t=([0-9.]+) hidden=(\d)")
 # TangentDownloadTrayTest's own marks.
 TRAY = re.compile(r"TrayTrace (?:count=(\d+) moving=(\d)|(\w+))")
 GAPS = re.compile(r"FramePageGaps name=(\S+) page=(\S+) (.*?)\"?$")
+# Tasks that are the frames themselves: posted by the frame clock, or by the
+# display link that drives it.
+FRAMES = ("tangent_frame_clock", "cv_display_link")
 PRESENT = re.compile(r"Tangent present layer=(\w+) frame=(\d+) .*?shown=\[(.*?)\]$")
 SURFACE = re.compile(r" (under|over|card)\[(.*?)\]")
 
@@ -97,7 +100,7 @@ def read(path, rows, pages, hz):
             return "own"
         long = [(us, src) for t, us, src in tasks
                 if t + us / 1e6 > a["t"] + a["work"] / 1e6 and t < b["t"]
-                and "tangent_frame_clock" not in src]
+                and not any(clock in src for clock in FRAMES)]
         if long and max(long)[0] / 1000 > limit / 3:
             us, src = max(long)
             rows[span].blame[src.split("/")[-1]] += 1
