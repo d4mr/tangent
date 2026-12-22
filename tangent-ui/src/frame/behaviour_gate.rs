@@ -1189,7 +1189,7 @@ const PALETTE_SELECTS_ALL: &str = "the address opens selected, as palette.rs int
 const POPUP_OWNS_OUTSIDE_CLICKS: &str = "the extension popup suspends window dragging until it closes";
 
 pub(super) const KNOWN_DIFFERENCES: &[KnownDifference] = &[
-    KnownDifference { script: "keyboard_walk", intended: "Tab reaches saved folder headers" },
+    KnownDifference { script: "keyboard_walk", intended: "Tab reaches saved folder headers and the Downloads button" },
     KnownDifference { script: "folder", intended: "disclosure waits for the profile preference push" },
     KnownDifference { script: "extension_popup_dismiss", intended: POPUP_OWNS_OUTSIDE_CLICKS },
     KnownDifference { script: "extension_popup_from_site_menu", intended: POPUP_OWNS_OUTSIDE_CLICKS },
@@ -1796,7 +1796,7 @@ pub(super) fn sidebar_scripts() -> Vec<Script> {
         ]),
         s("keyboard_walk", {
             let mut steps = vec![ChromeKeyboard(true)];
-            steps.extend(std::iter::repeat_n(Key("tab"), 14));
+            steps.extend(std::iter::repeat_n(Key("tab"), 15));
             steps.extend([Key("enter"), Key("shift-tab"), Key("space"), Key("escape")]);
             steps
         }),

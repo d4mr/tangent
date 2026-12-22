@@ -250,7 +250,7 @@ fn a_screen_reader_press_selects_a_tab_and_navigates() {
 
 /// Every keyboard stop in the mounted window, in order. Forward is
 /// unavailable (nothing to go forward to), so it is not a stop.
-const STOPS: [&str; 10] = [
+const STOPS: [&str; 11] = [
     "Back",
     "Reload",
     "Address",
@@ -261,6 +261,7 @@ const STOPS: [&str; 10] = [
     "Alpha",
     "Beta",
     "Gamma",
+    "Downloads",
 ];
 
 #[test]
@@ -277,17 +278,18 @@ fn tab_walks_the_top_bar_then_the_sidebar_and_shift_tab_walks_back() {
     assert_eq!(order[..STOPS.len()], STOPS);
     assert_eq!(order[STOPS.len()], "Back");
 
-    keys(&mut cx, "shift-tab");
-    assert_eq!(focused_label(&mut cx), "Gamma");
-    keys(&mut cx, "shift-tab shift-tab shift-tab shift-tab shift-tab");
-    assert_eq!(focused_label(&mut cx), "Site settings");
+    for stop in STOPS.iter().rev() {
+        keys(&mut cx, "shift-tab");
+        assert_eq!(focused_label(&mut cx), *stop);
+    }
 }
 
 #[test]
 fn enter_and_space_activate_the_focused_control() {
     let mut cx = mount();
     focus_chrome(&mut cx);
-    for _ in 0..STOPS.len() - 1 {
+    let gamma_stop = STOPS.iter().position(|stop| *stop == "Gamma").unwrap();
+    for _ in 0..gamma_stop {
         keys(&mut cx, "tab");
     }
     assert_eq!(focused_label(&mut cx), "Gamma");
@@ -301,7 +303,7 @@ fn enter_and_space_activate_the_focused_control() {
             .any(|event| event.contains("\"tab_selected\"") && event.contains(&gamma))
     );
 
-    for _ in 0..STOPS.len() - 1 {
+    for _ in 0..gamma_stop {
         keys(&mut cx, "shift-tab");
     }
     assert_eq!(focused_label(&mut cx), "Back");
