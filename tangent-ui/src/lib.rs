@@ -672,14 +672,17 @@ pub struct ReadingListEntryInfo {
     pub is_read: bool,
 }
 
-/// A History entry from the host. Matches `TangentHistoryEntryInfo`: three
-/// char* (url, title, host) then an int64 — natural alignment, NOT packed.
+/// A History entry from the host. Matches `TangentHistoryEntryInfo` — natural
+/// alignment, NOT packed.
 #[repr(C)]
 pub struct HistoryEntryInfo {
     pub url: *const c_char,
     pub title: *const c_char,
     pub host: *const c_char,
     pub visit_time_unix_sec: i64,
+    /// The archive record of the visit's tab; null when it wasn't archived.
+    pub archived_id: *const c_char,
+    pub archived_unix_sec: i64,
 }
 
 /// One download row from the host, for both download pushes. Field order and
@@ -703,20 +706,6 @@ pub struct DownloadRowInfo {
     pub state: u8,
     /// `TANGENT_DOWNLOAD_ACTION_*` bits: the commands the host accepts now.
     pub actions: u8,
-}
-
-/// One row of the Library's Archive from the host. Field order and natural
-/// alignment MUST match `TangentArchivedTabInfo` (NOT packed). Strings and
-/// bytes are only valid during the call — copy.
-#[repr(C)]
-pub struct ArchivedTabInfo {
-    pub id: *const c_char,
-    pub title: *const c_char,
-    pub site: *const c_char,
-    pub archived_unix_sec: i64,
-    pub favicon_png: *const u8,
-    pub favicon_png_len: usize,
-    pub panes: u8,
 }
 
 /// `TANGENT_DOWNLOAD_STATE_IN_PROGRESS`.
@@ -2147,7 +2136,8 @@ ffi_window_list_setter! {
 ffi_window_setter! {
     /// Replace ONE window's History result set (host-pushed newest-first for the
     /// current query). `midnight_unix_sec` anchors the panel's date grouping;
-    /// `has_more` says the host holds older visits for this query.
+    /// `has_more` says the host holds older visits for this query;
+    /// `archive_unreadable` that the list of archived tabs can't be read.
     ///
     /// Uses the scalar macro (the extra anchor args don't fit the list macro's
     /// fixed signature) with the canonical null/count guard hand-inlined.
@@ -2157,6 +2147,7 @@ ffi_window_setter! {
         midnight_unix_sec: i64,
         generation: u64,
         has_more: bool,
+        archive_unreadable: bool,
     ) => |state| {
         if entries.is_null() && count > 0 {
             return false;
@@ -2177,11 +2168,16 @@ ffi_window_setter! {
                 title: c_str_to_string(e.title),
                 host: c_str_to_string(e.host),
                 visit_time_unix_sec: e.visit_time_unix_sec,
+                archived: (!e.archived_id.is_null()).then(|| crate::state::ArchivedMark {
+                    id: c_str_to_string(e.archived_id),
+                    unix_sec: e.archived_unix_sec,
+                }),
             })
             .collect();
         state.history_midnight_unix_sec = midnight_unix_sec;
         state.history_has_more = has_more;
         state.history_loading = false;
+        state.history_archive_unreadable = archive_unreadable;
         true
     }
 }
@@ -2211,48 +2207,12 @@ ffi_window_setter! {
 }
 
 ffi_window_setter! {
-    /// Replace ONE window's Archive rows (host-pushed, newest first, already
-    /// filtered by the current query). `total` counts every match; it exceeds
-    /// `count` while the host holds more pages. `archive_state` is
-    /// `TANGENT_ARCHIVE_*`. Strings only valid for the call.
-    fn tangent_gpui_window_set_archive(
-        rows: *const ArchivedTabInfo,
-        count: usize,
-        total: usize,
-        archive_state: u8,
-    ) => |state| {
-        use crate::state::{Archive, ArchivedTab, ArchiveState};
-        if rows.is_null() && count > 0 {
-            return false;
-        }
-        let readiness = match archive_state {
-            0 => ArchiveState::Loading,
-            1 => ArchiveState::Ready,
-            2 => ArchiveState::Unavailable,
-            _ => return false,
-        };
-        let rows: &[ArchivedTabInfo] = if count > 0 {
-            std::slice::from_raw_parts(rows, count)
-        } else {
-            &[]
-        };
-        let rows = rows
-            .iter()
-            .map(|row| ArchivedTab {
-                id: c_str_to_string(row.id),
-                title: c_str_to_string(row.title),
-                site: c_str_to_string(row.site),
-                archived_unix_sec: row.archived_unix_sec,
-                panes: usize::from(row.panes.max(1)),
-                favicon: copy_png(row.favicon_png, row.favicon_png_len),
-            })
-            .collect::<Vec<_>>();
-        let next = Archive { total: total.max(rows.len()), rows, state: readiness };
-        if state.archive == next {
-            return false;
-        }
-        state.archive = next;
-        true
+    /// One line about something the window couldn't do; empty takes it back.
+    fn tangent_gpui_window_set_notice(text: *const c_char) => |state| {
+        let next = Some(c_str_to_string(text)).filter(|text| !text.is_empty());
+        let changed = state.host_notice != next;
+        state.host_notice = next;
+        changed
     }
 }
 
@@ -4299,10 +4259,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x6242_b19b_9c4e_53d2,
-    0xd495_0cab_3969_2679,
-    0x5dd3_289b_ff04_f9a1,
-    0x6910_cc21_8ba1_75b5,
+    0xbad0_3e29_c56c_c375,
+    0xb02c_2265_9b4d_dfef,
+    0xbc02_5b09_b0cc_3c12,
+    0x2551_5e69_8b41_f126,
 ];
 
 #[cfg(test)]
@@ -5385,6 +5345,8 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 title,
                 host,
                 visit_time_unix_sec,
+                archived_id,
+                archived_unix_sec,
             });
             abi_struct!(DownloadRowInfo {
                 filename,
@@ -5398,15 +5360,6 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 total_bytes,
                 state,
                 actions,
-            });
-            abi_struct!(ArchivedTabInfo {
-                id,
-                title,
-                site,
-                archived_unix_sec,
-                favicon_png,
-                favicon_png_len,
-                panes,
             });
             abi_struct!(ProfileInfo { key, name });
             abi_struct!(SurfaceItemInfo {

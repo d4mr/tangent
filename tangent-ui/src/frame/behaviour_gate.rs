@@ -2417,6 +2417,7 @@ fn history_results(state: &mut WindowState) {
         title: title.into(),
         host: host.into(),
         visit_time_unix_sec,
+        archived: None,
     };
     state.history = vec![
         entry("https://rust-lang.example/book", "The Rust Book", "rust-lang.example", midnight + 3600),
@@ -4250,6 +4251,7 @@ fn one_visit(state: &mut WindowState) {
         title: "The Rust Book".into(),
         host: "rust-lang.example".into(),
         visit_time_unix_sec: 1_780_000_000,
+        archived: None,
     }];
 }
 
@@ -4453,14 +4455,34 @@ fn history_page_pngs() {
                 state.history.push(crate::state::HistoryEntry {
                     url: format!("https://{host}/home"), host: host.into(), title: title.into(),
                     visit_time_unix_sec: state.history_midnight_unix_sec + 550 - i as i64 * 100,
+                    archived: None,
                 });
             }
             state.history.push(yesterday);
         });
-        driver.clock(250);
-        let mut root = driver.root.borrow_mut();
-        let image = headless.render(root.ui().scene(), w, height, 1.).unwrap();
-        image.write_png(&dir.join(format!("history-{index}.png"))).unwrap();
+        let mut shoot = |driver: &mut SecantDriver, name: &str| {
+            driver.clock(250);
+            let mut root = driver.root.borrow_mut();
+            let image = headless.render(root.ui().scene(), w, height, 1.).unwrap();
+            image.write_png(&dir.join(format!("{name}-{index}.png"))).unwrap();
+        };
+        shoot(&mut driver, "history");
+        driver.host(|state| {
+            state.history[1].archived = archived("tab-1", state.history[1].visit_time_unix_sec + 3600);
+            state.history[3].archived = archived("tab-2", state.history[3].visit_time_unix_sec + 86_400);
+        });
+        shoot(&mut driver, "history-marked");
+        driver.command(crate::commands::Command::ArchivedHistory);
+        driver.host(|state| {
+            history_results(state);
+            for entry in &mut state.history {
+                entry.archived = archived(&entry.url, entry.visit_time_unix_sec);
+            }
+            state.history[1].title = "Secant Guide + The Rust Book".into();
+        });
+        shoot(&mut driver, "history-archived");
+        driver.host(|state| state.history.clear());
+        shoot(&mut driver, "history-archived-empty");
     }
 }
 
@@ -4494,6 +4516,112 @@ fn history_removes_distinct_addresses_only_after_confirmation() {
     let deletes: Vec<_> = log.iter().filter(|line| line.contains("history_delete")).collect();
     assert_eq!(deletes.len(), 1, "{log:#?}");
     assert!(deletes[0].contains(r#""urls":["https://news.example/story","https://rust-lang.example/book"]"#));
+}
+
+fn archived(id: &str, unix_sec: i64) -> Option<crate::state::ArchivedMark> {
+    Some(crate::state::ArchivedMark { id: id.into(), unix_sec })
+}
+
+/// A marked visit brings its tab back; the same page on another day is only a
+/// page. The mark is part of what assistive technology hears.
+#[test]
+fn a_history_row_brings_back_the_tab_that_was_archived_from_it() {
+    let mut driver = SecantDriver::mount_product(history_seed);
+    driver.command(crate::commands::Command::History);
+    driver.host(|state| {
+        history_results(state);
+        state.history.truncate(2);
+        let mut earlier = state.history[0].clone();
+        earlier.visit_time_unix_sec -= 86_400;
+        // That day, and the day after the other visit.
+        earlier.archived = archived("tab-1", earlier.visit_time_unix_sec + 60);
+        state.history[1].archived = archived("tab-2", state.history[1].visit_time_unix_sec + 86_400);
+        state.history.push(earlier);
+    });
+    let a11y = driver.a11y();
+    let guide = a11y.named(Role::Button, "Secant Guide").unwrap().description().unwrap().to_string();
+    assert!(guide.starts_with("Archived ") && guide.contains(", "), "with its date: {guide}");
+    super::test_frame::take_events();
+    for (arm, wanted) in [
+        (3, r#"{"type":"history_open","url":"https://rust-lang.example/book","archived":"tab-1"}"#),
+        (1, r#"{"type":"history_open","url":"https://rust-lang.example/book"}"#),
+    ] {
+        let [x, y, _, h] = driver.rect_of_key(&format!("history-row-{arm}")).unwrap();
+        driver.mouse(0, x + 60., y + h / 2., 0, 0, 1);
+        driver.mouse(1, x + 60., y + h / 2., 0, 0, 1);
+        let events = super::test_frame::take_events();
+        assert!(events.iter().any(|event| event == wanted), "{events:?}");
+        driver.command(crate::commands::Command::History);
+        driver.host(|state| {
+            history_results(state);
+            state.history.truncate(1);
+        });
+    }
+}
+
+/// The filter asks the archive, keeps the search, and removes tabs by what
+/// they are and not by address: a page of Tangent's own has no visits.
+#[test]
+fn the_archived_filter_searches_opens_and_removes() {
+    use Role::{Button, RadioButton};
+    use Step::*;
+    fn tabs(state: &mut WindowState) {
+        history_results(state);
+        for (i, entry) in state.history.iter_mut().enumerate() {
+            entry.archived = archived(&format!("tab-{i}"), entry.visit_time_unix_sec);
+        }
+        // Archived twice from the same page.
+        state.history[1].url = state.history[0].url.clone();
+    }
+    let script = Script {
+        name: "history_archived",
+        seed: history_seed,
+        scope: super::history::HISTORY_LABEL,
+        steps: vec![
+            Command(crate::commands::Command::History),
+            Host("visits arrive", history_results),
+            Key("r"),
+            Click(At::Named(RadioButton, "Archived")),
+            Host("tabs arrive", tabs),
+            Click(At::Named(Button, "Delete The Rust Book")),
+            Click(At::Named(Button, "Cancel")),
+            Click(At::Named(Button, "Select")),
+            Click(At::Named(Button, "Select all shown")),
+            Click(At::Named(Button, "The Rust Book")),
+            Click(At::Named(Button, "Remove (2)")),
+            Host("another window takes one", |state| { state.history.remove(1); }),
+            Click(At::Named(Button, "Remove")),
+            Click(At::Named(Button, "Daily Digest")),
+        ],
+    };
+    let log = run(&mut SecantDriver::mount_product(history_seed), &script);
+    assert!(!log.iter().any(|line| line.contains("missing target")), "{log:#?}");
+    let events: Vec<_> = log.iter().filter(|line| line.contains("history_") && line.contains("event")).map(|line| line.trim()).collect();
+    assert_eq!(events, [
+        r#"event {"type":"history_query","text":"","generation":1}"#,
+        r#"event {"type":"history_query","text":"r","generation":2}"#,
+        r#"event {"type":"history_query","text":"r","generation":3,"archived":true}"#,
+        r#"event {"type":"history_delete","urls":[],"tabs":["tab-2"],"generation":3}"#,
+        r#"event {"type":"history_open","url":"https://news.example/story","archived":"tab-2"}"#,
+        r#"event {"type":"history_closed"}"#,
+    ], "{log:#?}");
+}
+
+/// What the filter says with nothing to list.
+#[test]
+fn an_empty_archived_filter_says_why() {
+    let says = |change: fn(&mut WindowState)| {
+        let mut driver = SecantDriver::mount_product(history_seed);
+        driver.command(crate::commands::Command::ArchivedHistory);
+        driver.host(change);
+        let projection = driver.frame.history_panel.projection().unwrap();
+        assert_eq!(projection.view, crate::state::HistoryView::Archived);
+        (projection.loading, projection.empty.title, projection.empty.body.unwrap())
+    };
+    assert!(says(|_| {}).0, "it is still being read");
+    assert_eq!(says(|state| state.history_loading = false), (false, "No archived tabs", "Tabs you archive, or don’t use for a while, are listed here."));
+    assert_eq!(says(|state| { state.history_loading = false; state.history_archive_unreadable = true; }).1, "Archived tabs can’t be shown");
+    assert_eq!(says(|state| { state.history_loading = false; state.seal = crate::state::Seal::Refusing; }).2, "Tabs in a private window are never archived.");
 }
 
 #[test]

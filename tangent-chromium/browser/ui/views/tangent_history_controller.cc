@@ -3,15 +3,20 @@
 
 #include "tangent/browser/ui/views/tangent_history_controller.h"
 
+#include <algorithm>
+#include <map>
 #include <optional>
 #include <set>
 #include <utility>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
+#include "base/i18n/string_search.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
+#include "base/uuid.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
@@ -23,7 +28,9 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
+#include "tangent/browser/archive/tab_archiver.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_favicon_controller.h"
 #include "tangent/browser/webkit/tangent_content_engine.h"
@@ -31,10 +38,109 @@
 
 namespace tangent {
 
+namespace {
+
+// The archived tab each row's visit belongs to, or null. That visit is the
+// page's latest one up to when the tab was archived. A row stands for all of a
+// day's visits and has the time of the last, so the day the tab was on the
+// page counts too. `rows` and `tabs` are newest first; where two tabs meet on
+// a row, the later one has it.
+std::vector<const ArchivedTab*> TabsOfRows(
+    base::span<const TangentHistoryPager::Row> rows,
+    const TabArchive::Entries& tabs) {
+  std::vector<const ArchivedTab*> marks(rows.size());
+  std::map<GURL, std::vector<size_t>> rows_of;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    rows_of[rows[i].url].push_back(i);
+  }
+  for (const ArchivedTab& tab : tabs) {
+    for (const ArchivedPage& page : tab.pages) {
+      const auto found = rows_of.find(page.url);
+      if (found == rows_of.end()) {
+        continue;
+      }
+      const base::Time day = page.visited.LocalMidnight();
+      const auto row = std::ranges::find_if(found->second, [&](size_t i) {
+        return rows[i].visit_time <= tab.archived ||
+               rows[i].visit_time.LocalMidnight() == day;
+      });
+      if (row != found->second.end() && !marks[*row]) {
+        marks[*row] = &tab;
+      }
+    }
+  }
+  return marks;
+}
+
+bool Matches(
+    const ArchivedTab& tab,
+    base::i18n::FixedPatternStringSearchIgnoringCaseAndAccents& query) {
+  return std::ranges::any_of(tab.pages, [&](const ArchivedPage& page) {
+    return query.Search(base::UTF8ToUTF16(page.title), nullptr, nullptr) ||
+           query.Search(base::UTF8ToUTF16(page.url.spec()), nullptr, nullptr);
+  });
+}
+
+// A tab's row where only archived tabs are listed; a split's has the names of
+// all its pages.
+GpuiHistoryEntryInfo RowOf(const ArchivedTab& tab) {
+  GpuiHistoryEntryInfo info;
+  info.url = tab.pages.front().url.spec();
+  std::set<std::string> sites;
+  for (const ArchivedPage& page : tab.pages) {
+    if (!info.title.empty()) {
+      info.title += " + ";
+    }
+    info.title += page.title;
+    const std::string site =
+        page.url.SchemeIsHTTPOrHTTPS()
+            ? std::string(page.url.host())
+            : browser_view_internal::TangentDisplayUrl(page.url);
+    if (sites.insert(site).second) {
+      info.host += (info.host.empty() ? "" : ", ") + site;
+    }
+  }
+  info.visit_time_unix_sec = tab.archived.ToTimeT();
+  return info;
+}
+
+void Mark(GpuiHistoryEntryInfo& info, const ArchivedTab& tab) {
+  info.archived_id = tab.id().AsLowercaseString();
+  info.archived_unix_sec = tab.archived.ToTimeT();
+}
+
+}  // namespace
+
 TangentHistoryController::TangentHistoryController(TangentBrowserView* view)
     : view_(view) {}
 
-TangentHistoryController::~TangentHistoryController() = default;
+TangentHistoryController::~TangentHistoryController() {
+  ObserveArchive(nullptr);
+}
+
+void TangentHistoryController::ObserveArchive(TabArchive* archive) {
+  if (archive_ == archive) {
+    return;
+  }
+  if (archive_) {
+    archive_->RemoveObserver(this);
+  }
+  archive_ = archive;
+  if (archive_) {
+    archive_->AddObserver(this);
+  }
+}
+
+void TangentHistoryController::OnTabArchiveChanged() {
+  // A query under way pushes when it is answered.
+  if (archived_only_ || !history_task_tracker_.HasTrackedTasks()) {
+    Push();
+  }
+}
+
+void TangentHistoryController::OnTabArchiveShutdown() {
+  ObserveArchive(nullptr);
+}
 
 base::ListValue TangentHistoryController::NavigationEntries(
     content::WebContents* page,
@@ -77,10 +183,9 @@ base::ListValue TangentHistoryController::NavigationEntries(
   return rows;
 }
 
-void TangentHistoryController::ChooseNavigationEntry(
-    content::WebContents* page,
-    int request,
-    int entry_id) {
+void TangentHistoryController::ChooseNavigationEntry(content::WebContents* page,
+                                                     int request,
+                                                     int entry_id) {
   if (request != nav_request_ || !nav_page_) {
     return;
   }
@@ -117,6 +222,7 @@ void TangentHistoryController::RebindProfile(Profile* profile) {
     return;
   }
   history_task_tracker_.TryCancelAll();
+  ObserveArchive(nullptr);
   profile_key_ = profile_key;
   query_profile_key_.clear();
   history_query_text_.clear();
@@ -124,26 +230,38 @@ void TangentHistoryController::RebindProfile(Profile* profile) {
   if (view_->gpui_handle()) {
     SetHistoryGpuiMac(view_->gpui_handle(), {},
                       base::Time::Now().LocalMidnight().ToTimeT(),
-                      query_generation_, /*has_more=*/false);
+                      query_generation_, /*has_more=*/false,
+                      /*archive_unreadable=*/false);
   }
 }
 
 void TangentHistoryController::HandleHistoryQuery(const std::string& text,
-                                                  uint64_t generation) {
+                                                  uint64_t generation,
+                                                  bool archived) {
   query_generation_ = generation;
   Profile* profile = view_->DisplayedProfile();
   if (!profile) {
     return;
   }
   RebindProfile(profile);
+  ObserveArchive(TabArchive::GetForProfile(profile));
   // Retain the query so a subsequent history_delete can re-run it to reconcile
   // the panel (the reading-list unsave discipline: mutate, then re-push truth).
   const std::u16string query = base::UTF8ToUTF16(text);
   // The same search again is a re-read (a delete): it keeps what was loaded.
   const bool keep_depth =
       query == history_query_text_ && query_profile_key_ == profile_key_;
+  if (!archived || !archived_only_ || !keep_depth) {
+    archived_limit_ = TangentHistoryPager::kPageSize;
+  }
   history_query_text_ = query;
   query_profile_key_ = profile_key_;
+  archived_only_ = archived;
+  if (archived) {
+    history_task_tracker_.TryCancelAll();
+    Push();
+    return;
+  }
   RunQuery(profile, pager_.BeginQuery(keep_depth), generation);
 }
 
@@ -152,6 +270,11 @@ void TangentHistoryController::HandleHistoryLoadMore(uint64_t generation) {
   if (!profile || generation != query_generation_ ||
       profile->GetBaseName().AsUTF8Unsafe() != query_profile_key_ ||
       history_task_tracker_.HasTrackedTasks()) {
+    return;
+  }
+  if (archived_only_) {
+    archived_limit_ += TangentHistoryPager::kPageSize;
+    Push();
     return;
   }
   if (std::optional<history::QueryOptions> next = pager_.NextPage()) {
@@ -165,9 +288,7 @@ void TangentHistoryController::RunQuery(Profile* profile,
   history::HistoryService* history = HistoryServiceFactory::GetForProfile(
       profile, ServiceAccessType::EXPLICIT_ACCESS);
   if (!history) {
-    SetHistoryGpuiMac(view_->gpui_handle(), {},
-                      base::Time::Now().LocalMidnight().ToTimeT(),
-                      generation, /*has_more=*/false);
+    Push();
     return;
   }
   // This browse query is independent of the palette autocomplete stack; cancel
@@ -190,28 +311,90 @@ void TangentHistoryController::OnHistoryQueryComplete(
     return;
   }
   pager_.AcceptPage(results);
+  Push();
+}
+
+std::vector<const ArchivedTab*> TangentHistoryController::MatchingTabs(
+    bool* has_more) const {
+  std::vector<const ArchivedTab*> tabs;
+  *has_more = false;
+  if (!archive_) {
+    return tabs;  // A private window: nothing is ever archived.
+  }
+  base::i18n::FixedPatternStringSearchIgnoringCaseAndAccents query(
+      history_query_text_);
+  for (const ArchivedTab& tab : archive_->entries()) {
+    if (!history_query_text_.empty() && !Matches(tab, query)) {
+      continue;
+    }
+    if (tabs.size() == archived_limit_) {
+      *has_more = true;
+      break;
+    }
+    tabs.push_back(&tab);
+  }
+  return tabs;
+}
+
+void TangentHistoryController::Push() {
+  if (!view_->gpui_handle() ||
+      (archived_only_ && archive_ &&
+       archive_->state() == TabArchive::State::kLoading)) {
+    return;  // OnTabArchiveChanged pushes once the archive is read.
+  }
   std::vector<GpuiHistoryEntryInfo> entries;
-  entries.reserve(pager_.rows().size());
-  for (const TangentHistoryPager::Row& row : pager_.rows()) {
+  bool has_more = pager_.has_more();
+  if (archived_only_) {
+    for (const ArchivedTab* tab : MatchingTabs(&has_more)) {
+      GpuiHistoryEntryInfo info = RowOf(*tab);
+      Mark(info, *tab);
+      entries.push_back(std::move(info));
+    }
+  }
+  const base::span<const TangentHistoryPager::Row> rows =
+      archived_only_ ? base::span<const TangentHistoryPager::Row>()
+                     : base::span(pager_.rows());
+  const std::vector<const ArchivedTab*> marks =
+      archive_ ? TabsOfRows(rows, archive_->entries())
+               : std::vector<const ArchivedTab*>(rows.size());
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const TangentHistoryPager::Row& row = rows[i];
     GpuiHistoryEntryInfo info;
     info.url = row.url.spec();
     info.title = base::UTF16ToUTF8(row.title);
     // GURL::host() returns std::string_view in 150 — construct explicitly.
     info.host = std::string(row.url.host());
     info.visit_time_unix_sec = row.visit_time.ToTimeT();
+    if (marks[i]) {
+      Mark(info, *marks[i]);
+    }
     entries.push_back(std::move(info));
   }
   // Local-time scalars for GPUI's TODAY/YESTERDAY/weekday bucketing (host owns
   // all timezone logic — the greeting_for_hour precedent). Midnight is the
   // unix instant of local midnight today.
-  int64_t local_midnight_unix_sec =
-      base::Time::Now().LocalMidnight().ToTimeT();
-  SetHistoryGpuiMac(view_->gpui_handle(), entries, local_midnight_unix_sec,
-                    generation, pager_.has_more());
+  int64_t local_midnight_unix_sec = base::Time::Now().LocalMidnight().ToTimeT();
+  SetHistoryGpuiMac(
+      view_->gpui_handle(), entries, local_midnight_unix_sec, query_generation_,
+      has_more,
+      archive_ && archive_->state() == TabArchive::State::kUnavailable);
 }
 
-void TangentHistoryController::HandleHistoryOpen(
-    const std::string& url_string) {
+void TangentHistoryController::HandleHistoryOpen(const std::string& url_string,
+                                                 const std::string& archived) {
+  SetNoticeGpuiMac(view_->gpui_handle(), "");
+  // Gone from the archive since the row was drawn, it is an ordinary row.
+  Profile* const profile = view_->DisplayedProfile();
+  TabArchive* const archive =
+      profile ? TabArchive::GetForProfile(profile) : nullptr;
+  const base::Uuid id = base::Uuid::ParseLowercase(archived);
+  if (archive && id.is_valid() && archive->Find(id)) {
+    TabArchiver::GetInstance()->Restore(
+        profile, id, view_->viewport_id(),
+        base::BindOnce(&TangentHistoryController::OnRestored,
+                       weak_factory_.GetWeakPtr()));
+    return;
+  }
   GURL url(url_string);
   if (!url.is_valid()) {
     return;
@@ -223,22 +406,52 @@ void TangentHistoryController::HandleHistoryOpen(
   }
 }
 
-void TangentHistoryController::HandleHistoryDelete(
-    const base::ListValue& urls,
-    uint64_t generation) {
+void TangentHistoryController::OnRestored(bool opened) {
+  if (!opened) {
+    SetNoticeGpuiMac(view_->gpui_handle(),
+                     "Couldn’t open this tab. It’s still in History.");
+  }
+}
+
+void TangentHistoryController::OnTabsRemoved(bool saved) {
+  if (!saved) {
+    SetNoticeGpuiMac(view_->gpui_handle(),
+                     "Couldn’t remove the archived tabs. Try again.");
+  }
+}
+
+void TangentHistoryController::HandleHistoryDelete(const base::ListValue& urls,
+                                                   const base::ListValue& tabs,
+                                                   uint64_t generation) {
   Profile* profile = view_->DisplayedProfile();
-  if (!profile || generation != query_generation_ || urls.empty() ||
-      urls.size() > pager_.rows().size() ||
+  if (!profile || generation != query_generation_ ||
+      (archived_only_ ? tabs : urls).empty() ||
+      !(archived_only_ ? urls : tabs).empty() ||
       profile->GetBaseName().AsUTF8Unsafe() != query_profile_key_) {
     return;
   }
-  // Only accept distinct addresses in the currently displayed results.
-  // Reject a stale selection as a whole before starting any deletion.
+  // Only accept distinct addresses in the currently displayed results, or
+  // tabs that are in the archive. Reject a stale selection as a whole before
+  // starting any deletion.
+  std::vector<GURL> selected;
+  std::vector<base::Uuid> ids;
+  for (const auto& value : tabs) {
+    const std::string* const id = value.GetIfString();
+    const ArchivedTab* const tab =
+        id && archive_ ? archive_->Find(base::Uuid::ParseLowercase(*id))
+                       : nullptr;
+    if (!tab) {
+      return;
+    }
+    ids.push_back(tab->id());
+    for (const ArchivedPage& page : tab->pages) {
+      selected.push_back(page.url);
+    }
+  }
   std::set<std::string> offered;
   for (const auto& row : pager_.rows()) {
     offered.insert(row.url.spec());
   }
-  std::vector<GURL> selected;
   for (const auto& value : urls) {
     const auto* url = value.GetIfString();
     if (!url || !offered.erase(*url)) {
@@ -248,16 +461,28 @@ void TangentHistoryController::HandleHistoryDelete(
   }
   history::HistoryService* history = HistoryServiceFactory::GetForProfile(
       profile, ServiceAccessType::EXPLICIT_ACCESS);
+  if (!ids.empty()) {
+    // History can't take these away: a page of Tangent's own has no visits.
+    // The archive's own news brings the list up to date.
+    SetNoticeGpuiMac(view_->gpui_handle(), "");
+    archive_->Remove(std::move(ids),
+                     base::BindOnce(&TangentHistoryController::OnTabsRemoved,
+                                    weak_factory_.GetWeakPtr()));
+  }
   if (!history) {
     return;
   }
   // One batch and one re-read on the same sequenced history backend.
   history->DeleteURLs(selected);
-  HandleHistoryQuery(base::UTF16ToUTF8(history_query_text_), query_generation_);
+  if (!archived_only_) {
+    HandleHistoryQuery(base::UTF16ToUTF8(history_query_text_),
+                       query_generation_);
+  }
 }
 
-void TangentHistoryController::CancelPendingQuery() {
+void TangentHistoryController::HandleHistoryClosed() {
   history_task_tracker_.TryCancelAll();
+  ObserveArchive(nullptr);
 }
 
 }  // namespace tangent

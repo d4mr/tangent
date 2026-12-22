@@ -47,6 +47,7 @@
 #include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_coordinator.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 
 namespace tangent {
 
@@ -358,6 +359,8 @@ std::optional<TabArchiver::Candidate> TabArchiver::MakeCandidate(
         .title = Shortened(TabRowTitle(contents)),
         .renamed = !TangentTabId::CustomTitle(contents).empty(),
         .visited = visited.is_null() ? contents->GetLastActiveTime() : visited,
+        .popup = contents->GetOriginalWindowOpenDisposition() ==
+                 ui::mojom::WindowOpenDisposition::kNewPopup,
     });
     candidate.panes.push_back(TabTarget{
         space->profile_key, workspace::TabId(id.AsLowercaseString())});
@@ -551,10 +554,18 @@ void TabArchiver::PostCloseSome(std::unique_ptr<Batch> batch) {
 
 void TabArchiver::Restore(Profile* profile,
                           const base::Uuid& id,
-                          const std::string& viewport_id) {
+                          const std::string& viewport_id,
+                          RestoreDone done) {
   TabArchive* const archive = TabArchive::GetForProfile(profile);
   const ArchivedTab* const found = archive ? archive->Find(id) : nullptr;
-  if (!found || restoring_.contains(id)) {
+  if (!found) {
+    return;  // Its row is on its way out.
+  }
+  const auto [waiting, started] = restoring_.try_emplace(id);
+  if (done) {
+    waiting->second.push_back(std::move(done));
+  }
+  if (!started) {
     return;
   }
   const ArchivedTab tab = *found;
@@ -563,9 +574,9 @@ void TabArchiver::Restore(Profile* profile,
                           Workspace().CommittedSpaceId(viewport_id));
   if (space_id.empty()) {
     LOG(WARNING) << "tangent-diag: archived tab has no space to open in";
+    EndRestore(id, /*opened=*/false);
     return;
   }
-  restoring_.insert(id);
   if (tab.pages.size() == 1) {
     OpenPages(profile->GetWeakPtr(), tab, space_id, viewport_id, {});
     return;
@@ -581,6 +592,7 @@ void TabArchiver::OnSpaceShown(base::WeakPtr<Profile> profile,
                                std::string space_id,
                                std::string viewport_id) {
   if (!profile) {
+    FinishRestore(profile, tab, /*restored=*/false);
     return;
   }
   if (viewport_id.empty()) {
@@ -631,6 +643,7 @@ void TabArchiver::OpenPages(base::WeakPtr<Profile> profile,
                             std::string viewport_id,
                             std::vector<TabTarget> opened) {
   if (!profile) {
+    FinishRestore(profile, tab, /*restored=*/false);
     return;
   }
   if (opened.size() == tab.pages.size()) {
@@ -670,7 +683,7 @@ void TabArchiver::FinishRestore(base::WeakPtr<Profile> profile,
       profile ? TabArchive::GetForProfile(profile.get()) : nullptr;
   if (!restored || !archive) {
     LOG(WARNING) << "tangent-diag: archived tab couldn't be opened";
-    restoring_.erase(tab.id());
+    EndRestore(tab.id(), restored);
     return;
   }
   // Until the record is gone, one more press must not open a second tab.
@@ -678,10 +691,20 @@ void TabArchiver::FinishRestore(base::WeakPtr<Profile> profile,
                   base::BindOnce(
                       [](base::WeakPtr<TabArchiver> self, base::Uuid id, bool) {
                         if (self) {
-                          self->restoring_.erase(id);
+                          self->EndRestore(id, /*opened=*/true);
                         }
                       },
                       weak_factory_.GetWeakPtr(), tab.id()));
+}
+
+void TabArchiver::EndRestore(const base::Uuid& id, bool opened) {
+  auto ended = restoring_.extract(id);
+  if (ended.empty()) {
+    return;
+  }
+  for (RestoreDone& done : ended.mapped()) {
+    std::move(done).Run(opened);
+  }
 }
 
 void TabArchiver::OnTabStays(content::WebContents* contents) {

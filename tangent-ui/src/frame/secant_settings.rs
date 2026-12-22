@@ -1108,7 +1108,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
     let archive_row = choice_row(
         plan,
         "Archive Unused Tabs After",
-        "They stay in the Library’s Archive for 30 days. Saved tabs and Favorites stay where they are.",
+        "They stay in History, marked as archived. Saved tabs and Favorites stay where they are.",
         segmented_pills(
             &craft,
             [("12", "12 hours"), ("24", "24 hours"), ("168", "7 days"), ("720", "30 days"), ("0", "Never")],

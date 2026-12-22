@@ -1,5 +1,5 @@
 //! The Library — a [`SidebarState`] surface that replaces the sidebar
-//! with a rail of sections (Media / Downloads / Spaces / Archive) — plus the
+//! with its sections (Media / Downloads / Spaces) — plus the
 //! bottom-left button that opens it and the root-side `open_library`
 //! delegate (opening the library must displace the HISTORY panel, a sibling
 //! entity only the root can reach). Spaces is the root's full-window overview
@@ -14,7 +14,7 @@
 
 use super::*;
 use crate::host_event::{DownloadCommand, HostEvent};
-use crate::state::{ArchiveState, DownloadKind, DownloadRow, DownloadState, DownloadsPanel, LibrarySection};
+use crate::state::{DownloadKind, DownloadRow, DownloadState, DownloadsPanel, LibrarySection};
 use crate::ui_types::{Hsla};
 
 impl BrowserFrame {
@@ -37,7 +37,6 @@ impl SidebarState {
     /// must use the ordinary sidebar width, not Library's animated
     /// projection, and no downloads input may keep the host keyboard grab.
     pub(super) fn force_close_library_for_space_draft(&mut self) {
-        self.leave_archive();
         let was_open = {
             let mut state = self.state.borrow_mut();
             state.library.take().is_some()
@@ -58,7 +57,6 @@ impl SidebarState {
         &mut self,
         section: LibrarySection,
     ) {
-        self.leave_archive();
         {
             let mut s = self.state.borrow_mut();
             // The width ease starts from whatever the panel column measures
@@ -78,19 +76,7 @@ impl SidebarState {
         // frame while the slide runs, so the island reflow tracks it.
         WindowState::report_viewport_geometry(&self.state);
         self.bridge.emit(HostEvent::DownloadsOpened);
-        if section == LibrarySection::Archive {
-            self.bridge.emit(HostEvent::ArchiveQuery { query: String::new() });
-        }
         self.prepare_overview(section);
-    }
-
-    /// The Archive leaves the screen: the host stops keeping it current.
-    fn leave_archive(&self) {
-        let shown = self.state.borrow().library.as_ref()
-            .is_some_and(|lib| lib.is_open() && lib.section == LibrarySection::Archive);
-        if shown {
-            self.bridge.emit(HostEvent::ArchiveClosed);
-        }
     }
 
     fn prepare_overview(&self, section: LibrarySection) {
@@ -101,18 +87,8 @@ impl SidebarState {
         }
     }
 
-    /// Switch the open Library to another section. A keyed switch (⌘1-4,
-    /// a keyboard press on the rail) lands at once; a click slides the
-    /// rail's plate there on the shared spring.
-    pub(super) fn set_library_section(
-        &mut self,
-        section: LibrarySection,
-        keyed: bool,
-    ) {
-        if self.library_section() == Some(section) {
-            return;
-        }
-        self.leave_archive();
+    /// Switch the open Library to another section.
+    pub(super) fn set_library_section(&mut self, section: LibrarySection) {
         let changed = {
             let mut s = self.state.borrow_mut();
             match s.library.as_mut() {
@@ -135,24 +111,17 @@ impl SidebarState {
         }
         self.reset_downloads_search();
         self.prepare_overview(section);
-        // Re-run the unfiltered enumeration on re-entry.
-        self.query_section(section, String::new());
-    }
-
-    fn query_section(&self, section: LibrarySection, query: String) {
-        match section {
-            LibrarySection::Spaces => {}
-            LibrarySection::Archive => self.bridge.emit(HostEvent::ArchiveQuery { query }),
-            LibrarySection::Media | LibrarySection::Downloads => {
-                self.bridge.emit(HostEvent::DownloadsQuery { query });
-            }
+        if section != LibrarySection::Spaces {
+            // Re-run the unfiltered enumeration on re-entry.
+            self.bridge.emit(HostEvent::DownloadsQuery {
+                query: String::new(),
+            });
         }
     }
 
     /// Close the Library: arm the reverse slide (the strip returns); keys go
     /// back to the page. The render drains `library` at slide end.
     pub(super) fn close_downloads_panel(&mut self) {
-        self.leave_archive();
         {
             let mut s = self.state.borrow_mut();
             let width = f32::from(s.effective_sidebar_width());
@@ -180,10 +149,7 @@ impl SidebarState {
         }
         p.input = query.clone();
         p.selection = 0;
-        p.confirm_clear = false;
-        if let Some(section) = self.library_section() {
-            self.query_section(section, query);
-        }
+        self.bridge.emit(HostEvent::DownloadsQuery { query });
     }
 
     /// The section on screen, while the Library is open.
@@ -212,13 +178,6 @@ impl SidebarState {
     /// none is armed) and close.
     pub(super) fn open_armed_download(&mut self) {
         let selection = self.downloads_panel.as_ref().map_or(0, |p| p.selection);
-        if self.library_section() == Some(LibrarySection::Archive) {
-            let id = self.state.borrow().archive.rows.get(selection.max(1) - 1).map(|row| row.id.clone());
-            if let Some(id) = id {
-                self.open_archived(id);
-            }
-            return;
-        }
         let items = self.section_items();
         if let Some(id) = armed_download_id(&items, selection) {
             self.open_download(id);
@@ -230,22 +189,6 @@ impl SidebarState {
         self.close_downloads_panel();
     }
 
-    /// Bring an archived tab back. The host shows it, so the Library closes.
-    fn open_archived(&mut self, id: String) {
-        self.bridge.emit(HostEvent::ArchiveOpen { id });
-        self.close_downloads_panel();
-    }
-
-    /// Clear All, which asks once more, and the two answers.
-    fn clear_archive(&mut self, step: ClearArchive) {
-        if let Some(p) = self.downloads_panel.as_mut() {
-            p.confirm_clear = step == ClearArchive::Ask;
-        }
-        if step == ClearArchive::Yes {
-            self.bridge.emit(HostEvent::ArchiveClear);
-        }
-    }
-
     pub(super) fn set_filter(&mut self, kind: Option<DownloadKind>) {
         if let Some(p) = self.downloads_panel.as_mut() {
             if p.kind != kind {
@@ -255,14 +198,10 @@ impl SidebarState {
         }
     }
 
-    /// One key on the open Library: Escape (the kind menu, else the
-    /// Library), Cmd-1 to 4, the arrows and Cmd-Backspace.
+    /// One key on the open Library: Escape, Cmd-1 to 3, the arrows and
+    /// Cmd-Backspace.
     pub(super) fn downloads_key(&mut self, key: &str, platform: bool) {
         if key == "escape" {
-            if self.downloads_panel.as_ref().is_some_and(|p| p.confirm_clear) {
-                self.clear_archive(ClearArchive::No);
-                return;
-            }
             self.close_downloads_panel();
             return;
         }
@@ -271,7 +210,6 @@ impl SidebarState {
                 "1" => Some(LibrarySection::Media),
                 "2" => Some(LibrarySection::Downloads),
                 "3" => Some(LibrarySection::Spaces),
-                "4" => Some(LibrarySection::Archive),
                 _ => None,
             };
             if let Some(section) = section {
@@ -283,7 +221,7 @@ impl SidebarState {
             return;
         };
         let items = self.section_items();
-        let count = if section == LibrarySection::Archive { self.state.borrow().archive.rows.len() } else { items.len() };
+        let count = items.len();
         let columns = if section == LibrarySection::Media { MEDIA_COLUMNS } else { 1 } as isize;
         let Some(panel) = self.downloads_panel.as_mut() else {
             return;
@@ -297,13 +235,6 @@ impl SidebarState {
             "right" if grid_keys => step_selection(current, 1, count),
             "left" if grid_keys => step_selection(current, -1, count),
             "backspace" if platform && current > 0 => {
-                if section == LibrarySection::Archive {
-                    let id = self.state.borrow().archive.rows.get(current - 1).map(|row| row.id.clone());
-                    if let Some(id) = id {
-                        self.bridge.emit(HostEvent::ArchiveRemove { id });
-                    }
-                    return;
-                }
                 if let Some(row) = items.get(current - 1).filter(|row| row.removable()) {
                     self.bridge.emit(HostEvent::DownloadsRemove { id: row.id });
                 }
@@ -319,11 +250,7 @@ impl SidebarState {
     }
 
     fn show_more_downloads(&mut self) {
-        self.bridge.emit(if self.library_section() == Some(LibrarySection::Archive) {
-            HostEvent::ArchiveShowMore
-        } else {
-            HostEvent::DownloadsShowMore
-        });
+        self.bridge.emit(HostEvent::DownloadsShowMore);
     }
 
 }
@@ -356,25 +283,6 @@ pub(crate) struct LibraryProjection {
     /// What an empty section says: a search with no match, or what the
     /// section is for (title, body, the fanned kinds).
     pub empty: Option<LibraryEmpty>,
-    /// The Archive's line above its rows: how many there are and Clear All,
-    /// or its question. None while searching or with nothing to clear.
-    pub clear: Option<ArchiveHeader>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum ArchiveHeader {
-    /// "12 tabs, kept for 30 days".
-    Count(String),
-    /// "Remove all 12 tabs?"
-    Confirm(String),
-}
-
-/// Clear All asks before it removes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ClearArchive {
-    Ask,
-    Yes,
-    No,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -393,8 +301,6 @@ pub(crate) enum LibraryItem {
         commands: Vec<DownloadCommand>,
         removable: bool,
     },
-    /// An archived tab: id, title, "site · time", icon.
-    Archived { id: String, title: String, subtitle: String, armed: bool, icon: Option<crate::state::Png> },
     /// A Media tile: id, name, kind, armed, thumbnail.
     Tile { id: u32, filename: String, kind: DownloadKind, armed: bool, icon: Option<crate::state::Png> },
 }
@@ -416,7 +322,6 @@ pub(crate) struct LiveDownload {
 pub(crate) enum LibraryEmpty {
     NoMatch(String),
     Nothing { kinds: [DownloadKind; 3], title: &'static str, body: &'static str },
-    Archive { title: &'static str, body: &'static str },
 }
 
 /// A press, edit or key on the Library's panel.
@@ -436,9 +341,6 @@ pub(crate) enum LibraryPress {
     Filter(Option<DownloadKind>),
     Open(u32),
     Remove(u32),
-    OpenArchived(String),
-    RemoveArchived(String),
-    ClearArchive(ClearArchive),
     /// A download control: what the host is asked to do with this download.
     Command(u32, DownloadCommand),
     /// The next page of rows.
@@ -457,17 +359,12 @@ impl SidebarState {
         // A live download is shown once, above the day groups, and the filter
         // counts only what settled.
         let downloads = settled_downloads(&state.downloads_list, &state.active_downloads);
-        let show_more = if lib.section == LibrarySection::Archive {
-            show_more_label(state.archive.rows.len(), state.archive.total)
-        } else {
-            show_more_label(state.downloads_list.len(), state.downloads_total)
-        };
+        let show_more = show_more_label(state.downloads_list.len(), state.downloads_total);
         let now = local_now();
         let mut items = Vec::new();
         let mut filter = None;
         let mut live = Vec::new();
         let mut empty = None;
-        let mut clear = None;
         match lib.section {
             LibrarySection::Downloads => {
                 let mut counts: Vec<(DownloadKind, usize)> = DownloadKind::ALL
@@ -560,56 +457,6 @@ impl SidebarState {
                 }
             }
             LibrarySection::Spaces => {}
-            LibrarySection::Archive => {
-                let archive = &state.archive;
-                let mut last_group = None;
-                for (ix, row) in archive.rows.iter().enumerate() {
-                    let when = LocalTime::of(row.archived_unix_sec);
-                    let group = DayGroup::of(&when, &now);
-                    if last_group != Some(group) {
-                        last_group = Some(group);
-                        items.push(LibraryItem::Header(group.label(&now), ix == 0));
-                    }
-                    let site = if row.panes > 1 { format!("Split of {} tabs", row.panes) } else { row.site.clone() };
-                    let when = when.short_label(&now);
-                    items.push(LibraryItem::Archived {
-                        id: row.id.clone(),
-                        title: row.title.clone(),
-                        subtitle: if site.is_empty() { when } else { format!("{site} · {when}") },
-                        armed: panel.selection == ix + 1,
-                        icon: row.favicon.clone(),
-                    });
-                }
-                if archive.total > 0 && panel.input.is_empty() {
-                    let count = archive.total;
-                    let tabs = if count == 1 { "tab" } else { "tabs" };
-                    clear = Some(if panel.confirm_clear {
-                        ArchiveHeader::Confirm(if count == 1 { "Remove this tab?".into() } else { format!("Remove all {count} tabs?") })
-                    } else {
-                        ArchiveHeader::Count(format!("{count} {tabs}, kept for 30 days"))
-                    });
-                }
-                if items.is_empty() {
-                    empty = match archive.state {
-                        ArchiveState::Loading => None,
-                        ArchiveState::Unavailable => Some(LibraryEmpty::Archive {
-                            title: "The Archive isn’t available",
-                            body: "Tangent can’t read it right now. Unused tabs stay open meanwhile.",
-                        }),
-                        ArchiveState::Ready if !panel.input.is_empty() => {
-                            Some(LibraryEmpty::NoMatch(format!("Nothing matches “{}”", panel.input.trim())))
-                        }
-                        ArchiveState::Ready if state.seal.refuses_durable() => Some(LibraryEmpty::Archive {
-                            title: "No archive here",
-                            body: "Tabs in a private window are never archived.",
-                        }),
-                        ArchiveState::Ready => Some(LibraryEmpty::Archive {
-                            title: "No archived tabs",
-                            body: "Archived tabs stay here for 30 days, ready to open again.",
-                        }),
-                    };
-                }
-            }
         }
         Some(LibraryProjection {
             section: lib.section,
@@ -624,7 +471,6 @@ impl SidebarState {
             items,
             show_more: show_more.filter(|_| lib.section != LibrarySection::Spaces),
             empty,
-            clear,
         })
     }
 
@@ -648,9 +494,6 @@ impl SidebarState {
             LibraryPress::Remove(id) => {
                 self.bridge.emit(HostEvent::DownloadsRemove { id });
             }
-            LibraryPress::OpenArchived(id) => self.open_archived(id),
-            LibraryPress::RemoveArchived(id) => self.bridge.emit(HostEvent::ArchiveRemove { id }),
-            LibraryPress::ClearArchive(step) => self.clear_archive(step),
             LibraryPress::Command(id, command) => self.send_download_command(id, command),
             LibraryPress::ShowMore => self.show_more_downloads(),
             LibraryPress::Key(key, platform) => self.downloads_key(&key, platform),
@@ -866,6 +709,18 @@ pub(super) fn history_labels(visit: i64, midnight: i64) -> (String, String, Stri
     let month = MONTHS[when.month as usize % 12];
     let date = format!("{month} {}, {}", when.month_day, when.year);
     (day.into(), date, when.short_label(&when))
+}
+
+/// When a visit's tab was archived, with the date unless the visit was on that
+/// day.
+pub(super) fn archived_label(archived: i64, visit: i64) -> String {
+    let when = LocalTime::of(archived);
+    let time = when.short_label(&when);
+    if when.day == LocalTime::of(visit).day {
+        return format!("Archived {time}");
+    }
+    let month = MONTHS[when.month as usize % 12].get(..3).unwrap_or("");
+    format!("Archived {month} {}, {time}", when.month_day)
 }
 
 fn local_now() -> LocalTime {

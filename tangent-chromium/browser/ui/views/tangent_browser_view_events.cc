@@ -3,7 +3,6 @@
 
 #include "tangent/browser/profile_directory.h"
 #include "tangent/browser/sync/tangent_account_mac.h"
-#include "tangent/browser/ui/views/tangent_archive_controller.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/update/tangent_updater_mac.h"
@@ -1851,10 +1850,8 @@ void TangentBrowserView::OnEventExtensionSidePanelResized(
 }
 
 void TangentBrowserView::OnEventHistoryClosed(const base::DictValue&) {
-  // Panel closed: cancel any in-flight HistoryService query (the
-  // StopPaletteAutocomplete precedent).
   if (history_controller_) {
-    history_controller_->CancelPendingQuery();
+    history_controller_->HandleHistoryClosed();
   }
 }
 
@@ -1866,7 +1863,8 @@ void TangentBrowserView::OnEventHistoryQuery(const base::DictValue& event) {
     if (event.FindBool("more").value_or(false)) {
       history_controller_->HandleHistoryLoadMore(query);
     } else {
-      history_controller_->HandleHistoryQuery(*text, query);
+      history_controller_->HandleHistoryQuery(
+          *text, query, event.FindBool("archived").value_or(false));
     }
   }
 }
@@ -1874,15 +1872,21 @@ void TangentBrowserView::OnEventHistoryQuery(const base::DictValue& event) {
 void TangentBrowserView::OnEventHistoryOpen(const base::DictValue& event) {
   const std::string* url = event.FindString("url");
   if (url && history_controller_) {
-    history_controller_->HandleHistoryOpen(*url);
+    const std::string* archived = event.FindString("archived");
+    history_controller_->HandleHistoryOpen(*url,
+                                           archived ? *archived : std::string());
   }
 }
 
 void TangentBrowserView::OnEventHistoryDelete(const base::DictValue& event) {
   const auto* urls = event.FindList("urls");
+  const auto* tabs = event.FindList("tabs");
   const auto generation = event.FindInt("generation");
   if (urls && generation && *generation > 0 && history_controller_) {
-    history_controller_->HandleHistoryDelete(*urls, *generation);
+    // The event leaves an empty list of tabs out.
+    const base::ListValue none;
+    history_controller_->HandleHistoryDelete(*urls, tabs ? *tabs : none,
+                                             *generation);
   }
 }
 
@@ -1891,45 +1895,6 @@ void TangentBrowserView::OnEventUpdateNotice(const base::DictValue& event) {
   const auto* action = event.FindString("action");
   if (build && action) {
     updater::ActOnNotice(*build, *action);
-  }
-}
-
-void TangentBrowserView::OnEventArchiveQuery(const base::DictValue& event) {
-  const std::string* query = event.FindString("query");
-  if (query && archive_controller_) {
-    archive_controller_->Show(*query);
-  }
-}
-
-void TangentBrowserView::OnEventArchiveShowMore(const base::DictValue&) {
-  if (archive_controller_) {
-    archive_controller_->ShowMore();
-  }
-}
-
-void TangentBrowserView::OnEventArchiveOpen(const base::DictValue& event) {
-  const std::string* id = event.FindString("id");
-  if (id && archive_controller_) {
-    archive_controller_->Open(*id);
-  }
-}
-
-void TangentBrowserView::OnEventArchiveRemove(const base::DictValue& event) {
-  const std::string* id = event.FindString("id");
-  if (id && archive_controller_) {
-    archive_controller_->Remove(*id);
-  }
-}
-
-void TangentBrowserView::OnEventArchiveClear(const base::DictValue&) {
-  if (archive_controller_) {
-    archive_controller_->Clear();
-  }
-}
-
-void TangentBrowserView::OnEventArchiveClosed(const base::DictValue&) {
-  if (archive_controller_) {
-    archive_controller_->Hide();
   }
 }
 

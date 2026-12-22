@@ -171,6 +171,7 @@ public:
   void OnProfileRestoreAbandoned(const std::string &profile_key);
   bool IsProfileRestoreCompleteForTesting(const std::string &profile_key) const;
   void FailNextReplaceForTesting();
+  void FailNextOpenTabForTesting() { fail_next_open_tab_for_testing_ = true; }
   void FailNextReplaceAndDetachForTesting();
   void FailNextHostTabMoveAfterInsertForTesting();
   // The next rebind's tab carry leaves one tab behind, so the coordinator's
@@ -544,6 +545,7 @@ private:
   // Restored viewport shells' session SpaceIds, keyed by the shell's
   // SessionID, for each shell's lifetime.
   std::map<SessionID::id_type, std::string> restored_viewport_spaces_;
+  bool fail_next_open_tab_for_testing_ = false;
   SEQUENCE_CHECKER(sequence_checker_);
 };
 

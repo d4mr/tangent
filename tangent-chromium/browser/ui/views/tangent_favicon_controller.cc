@@ -35,7 +35,6 @@
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
-#include "tangent/browser/ui/views/tangent_archive_controller.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_image_ingest.h"
 #include "tangent/browser/ui/views/tangent_profile_scoped_key.h"
@@ -719,9 +718,6 @@ void TangentFaviconController::PushFavicons() {
   const base::TimeTicks started = base::TimeTicks::Now();
   view_->tabs_projection().SyncTabs();
   view_->tabs_projection().SyncSavedTabs();
-  if (view_->archive_controller()) {
-    view_->archive_controller()->Push();
-  }
   DropUnusedIcons(started);
 }
 

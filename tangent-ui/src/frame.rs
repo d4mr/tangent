@@ -26,7 +26,7 @@ use std::rc::{Rc, Weak};
 
 use crate::host_event::HostEvent;
 use crate::state::{
-    BROWSER, EventCallback, PageLayoutCallback, PaletteMode, PeekSnapshot, PickerDrag, WindowState,
+    BROWSER, EventCallback, HistoryView, PageLayoutCallback, PaletteMode, PeekSnapshot, PickerDrag, WindowState,
 };
 use crate::theme::{Appearance, SpaceTheme, Theme};
 use crate::ui_types::{Bounds, Pixels, Size, px};
@@ -815,9 +815,11 @@ impl BrowserFrame {
         }
     }
 
-    /// A press on the rebind notice clears it.
+    /// A press on the notice clears the one it showed.
     fn dismiss_rebind_notice(&mut self) {
-        self.rebind_notice = None;
+        if self.rebind_notice.take().is_none() {
+            self.state.borrow_mut().host_notice = None;
+        }
     }
 
     /// The site-menu button: flip the root-owned overlay and mirror the new
@@ -1031,7 +1033,7 @@ impl BrowserFrame {
             reading_list: self.sidebar.reading_list_projection(),
             overview: self.overview_projection(),
             extension_popup: self.extension_popup_projection(),
-            rebind_notice: self.rebind_notice.clone(),
+            rebind_notice: self.rebind_notice.clone().or_else(|| self.state.borrow().host_notice.clone()),
             profile_sheet: self.profile_sheet_projection(),
             icon_picker: self.icon_picker_projection(),
             theme_picker: self.theme_picker.chrome_projection(),
@@ -1400,9 +1402,9 @@ impl BrowserFrame {
                     self.top_bar.copy_url();
                 }
             }
-            WindowCommand::History => self.open_history_panel(),
+            WindowCommand::History => self.open_history_panel(HistoryView::All),
             WindowCommand::Downloads => self.open_library(crate::state::LibrarySection::Downloads),
-            WindowCommand::Archive => self.open_library(crate::state::LibrarySection::Archive),
+            WindowCommand::ArchivedHistory => self.open_history_panel(HistoryView::Archived),
             WindowCommand::ToggleWebKit => {
                 let request = {
                     let state = self.state.borrow();
@@ -1612,7 +1614,7 @@ impl BrowserFrame {
                 self.state.borrow_mut().about_open = true;
             }
             A::OpenLibrary => self.open_library(crate::state::LibrarySection::Downloads),
-            A::OpenHistory => self.open_history_panel(),
+            A::OpenHistory => self.open_history_panel(HistoryView::All),
             A::OpenNewSpaceDraft => self.open_space_draft(),
             A::OpenProfileSheet => {
                 let space_id = self.state.borrow().active_space_id;

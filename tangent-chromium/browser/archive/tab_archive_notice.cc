@@ -27,12 +27,12 @@ std::string Words(base::TimeDelta limit) {
 
 surfaces::InfoBarFacts FactsFor(int tabs, base::TimeDelta limit) {
   surfaces::InfoBarFacts facts;
-  facts.title = tabs == 1 ? "1 unused tab is in the Archive"
+  facts.title = tabs == 1 ? "1 unused tab is in History"
                           : base::StrCat({base::NumberToString(tabs),
-                                          " unused tabs are in the Archive"});
+                                          " unused tabs are in History"});
   facts.message =
       base::StrCat({"Tabs you haven’t used for ", Words(limit), " go there."});
-  facts.ok_label = "Open Archive";
+  facts.ok_label = "Show in History";
   facts.cancel_label = "Change Setting";
   return facts;
 }
@@ -71,7 +71,7 @@ bool TabArchiveNotice::OnSurfaceAction(const surfaces::SurfaceAnswer& answer) {
   int command = 0;
   switch (answer.action) {
     case surfaces::SurfaceAction::kAllow:
-      command = TANGENT_COMMAND_TANGENT_ARCHIVE;
+      command = TANGENT_COMMAND_TANGENT_ARCHIVED_HISTORY;
       break;
     case surfaces::SurfaceAction::kDeny:
       command = TANGENT_COMMAND_TANGENT_ARCHIVE_SETTING;

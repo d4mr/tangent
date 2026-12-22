@@ -20,22 +20,27 @@ step 0: command Downloads
   event {"type":"keyboard_claim_changed","claimed":true,"keyboard_only":true}
   zones cleared
   names + Group "Library"
+  names + Button "Back to tabs"
   names + TabList "Library sections"
+  names + Tab "Downloads" selected
   names + Tab "Media"
   names + Tab "Spaces"
-  names + Tab "Archive"
   names + TextInput "Search"
   names + Button "All" selected
   names + Button "Images"
   names + Button "PDFs"
   names + Button "Archives"
   names + Button "receipt.pdf"
+  names + Button "Actions for receipt.pdf"
   names + Button "Remove receipt.pdf"
   names + Button "photo.png"
+  names + Button "Actions for photo.png"
   names + Button "Remove photo.png"
   names + Button "release.zip"
+  names + Button "Actions for release.zip"
   names + Button "Remove release.zip"
   names + Button "render.jpg"
+  names + Button "Actions for render.jpg"
   names + Button "Remove render.jpg"
   focus TextInput "Search"
 step 1: hover Button "release.zip"
@@ -53,21 +58,26 @@ step 5: key escape
   event {"type":"keyboard_claim_changed","claimed":false}
   zones present
   names - Group "Library"
+  names - Button "Back to tabs"
   names - TabList "Library sections"
+  names - Tab "Downloads" selected
   names - Tab "Media"
   names - Tab "Spaces"
-  names - Tab "Archive"
   names - TextInput "Search"
   names - Button "All" selected
   names - Button "Images"
   names - Button "PDFs"
   names - Button "Archives"
   names - Button "receipt.pdf"
+  names - Button "Actions for receipt.pdf"
   names - Button "Remove receipt.pdf"
   names - Button "photo.png"
+  names - Button "Actions for photo.png"
   names - Button "Remove photo.png"
   names - Button "release.zip"
+  names - Button "Actions for release.zip"
   names - Button "Remove release.zip"
   names - Button "render.jpg"
+  names - Button "Actions for render.jpg"
   names - Button "Remove render.jpg"
   focus Window

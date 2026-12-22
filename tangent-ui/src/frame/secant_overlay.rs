@@ -728,11 +728,12 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     if let (Some(sheet), Some(host)) = (&overlay.profile_sheet, &host) {
         root = root.child(super::secant_profile_sheet::element(cx, sheet, host, overlay.draft.is_some()));
     }
-    if let (Some(rebind), Some(host)) = (&overlay.rebind, &host) {
-        root = root.child(super::secant_rebind_notice::element(cx, rebind, host));
-    }
     if let (Some(history), Some(host)) = (&overlay.history, &host) {
         root = root.child(super::secant_history::element(cx, history, host, overlay.width));
+    }
+    // Over History too, whose presses it can answer.
+    if let (Some(rebind), Some(host)) = (&overlay.rebind, &host) {
+        root = root.child(super::secant_rebind_notice::element(cx, rebind, host));
     }
     if let (Some(about), Some(host)) = (&overlay.about, &host) {
         root = root.child(super::secant_about::element(cx, about, host));

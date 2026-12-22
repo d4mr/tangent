@@ -5,6 +5,7 @@
 #define TANGENT_BROWSER_ARCHIVE_TAB_ARCHIVER_H_
 
 #include <deque>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "base/containers/span.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/power_monitor/power_observer.h"
@@ -83,10 +85,13 @@ class TabArchiver : public base::PowerSuspendObserver {
   bool CanArchive(const workspace::TabTarget& target) const;
 
   // Opens an archived row again, in its own space, or in the space
-  // `viewport_id` shows if that one is gone, and shows it there.
+  // `viewport_id` shows if that one is gone, and shows it there. `done` hears
+  // whether it opened; if not, the row is still there.
+  using RestoreDone = base::OnceCallback<void(bool opened)>;
   void Restore(Profile* profile,
                const base::Uuid& id,
-               const std::string& viewport_id);
+               const std::string& viewport_id,
+               RestoreDone done = {});
 
   // TangentTabId's news about one tab.
   void OnTabShown();
@@ -154,6 +159,9 @@ class TabArchiver : public base::PowerSuspendObserver {
   void FinishRestore(base::WeakPtr<Profile> profile,
                      const ArchivedTab& tab,
                      bool restored);
+  // The one end of every Restore: the row may be opened again, and whoever
+  // asked is told.
+  void EndRestore(const base::Uuid& id, bool opened);
 
   void CountForNotice(TabArchive& archive, int tabs);
   void ShowNotice();
@@ -165,10 +173,10 @@ class TabArchiver : public base::PowerSuspendObserver {
   base::RepeatingTimer check_timer_;
   base::OneShotTimer check_soon_;
   base::OneShotTimer notice_timer_;
-  // Tabs between "recorded" and "closed", and rows being opened: neither may
-  // be started twice.
+  // Tabs between "recorded" and "closed", and rows being opened with everyone
+  // who pressed them: neither may be started twice.
   std::set<base::Uuid> in_flight_;
-  std::set<base::Uuid> restoring_;
+  std::map<base::Uuid, std::vector<RestoreDone>> restoring_;
   base::TimeDelta longest_close_;
   base::WeakPtrFactory<TabArchiver> weak_factory_{this};
 };

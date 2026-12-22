@@ -1049,13 +1049,33 @@ pub struct HistoryEntry {
     pub url: String,
     pub title: String,
     pub host: String,
+    /// When it was visited, or archived for a row of [`HistoryView::Archived`].
     pub visit_time_unix_sec: i64,
+    pub archived: Option<ArchivedMark>,
+}
+
+/// The visit's tab was archived, and a press on the row brings it back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArchivedMark {
+    /// The archive record's id.
+    pub id: String,
+    pub unix_sec: i64,
+}
+
+/// What the History panel lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HistoryView {
+    #[default]
+    All,
+    /// Only tabs that were archived, newest archived first.
+    Archived,
 }
 
 /// The open History browse panel's live state (its own search field).
 #[derive(Clone, Debug)]
 pub struct HistoryPanel {
     pub input: String,
+    pub view: HistoryView,
     /// 0 = nothing armed; 1.. = 1-based row index (↑↓ navigation).
     pub selection: usize,
 }
@@ -1245,7 +1265,6 @@ pub enum LibrarySection {
     Media,
     Downloads,
     Spaces,
-    Archive,
 }
 
 /// The Library panel's minimum width: room for the rail plus a download's whole
@@ -1336,39 +1355,6 @@ pub struct DownloadsPanel {
     pub selection: usize,
     /// The kind filter in force; `None` shows every download.
     pub kind: Option<DownloadKind>,
-    /// Clear All was pressed and asks once more.
-    pub confirm_clear: bool,
-}
-
-/// One row of the Archive: a tab that is gone, or a split of `panes` tabs.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ArchivedTab {
-    pub id: String,
-    pub title: String,
-    pub site: String,
-    pub archived_unix_sec: i64,
-    pub panes: usize,
-    pub favicon: Option<Png>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ArchiveState {
-    #[default]
-    Loading,
-    Ready,
-    /// The records can't be read; nothing is archived meanwhile.
-    Unavailable,
-}
-
-/// The displayed profile's archived tabs as the host last pushed them, for
-/// the open Archive's query.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Archive {
-    /// Newest first.
-    pub rows: Vec<ArchivedTab>,
-    /// Every match, more than `rows` while the host holds further pages.
-    pub total: usize,
-    pub state: ArchiveState,
 }
 
 /// What a download is, for its thumbnail, its colour and the Library's kind
@@ -1791,13 +1777,16 @@ pub struct WindowState {
     /// The host holds older visits for the current History query.
     pub history_has_more: bool,
     pub history_loading: bool,
+    /// The list of archived tabs can't be read; nothing is archived meanwhile.
+    pub history_archive_unreadable: bool,
     /// Downloads library (host pushes newest-first for the current query, one
     /// or more pages of it).
     pub downloads_list: Vec<DownloadRow>,
     /// How many downloads match the Library query; more than
     /// `downloads_list.len()` while the host holds further pages.
     pub downloads_total: usize,
-    pub archive: Archive,
+    /// What the host last couldn't do for this window, until it is pressed.
+    pub host_notice: Option<String>,
     /// Every visible transfer (including paused and held), newest
     /// first, unfiltered. The Library leads with these.
     pub active_downloads: Vec<DownloadRow>,
@@ -2099,9 +2088,10 @@ impl WindowState {
             history_midnight_unix_sec: 0,
             history_has_more: false,
             history_loading: false,
+            history_archive_unreadable: false,
             downloads_list: Vec::new(),
             downloads_total: 0,
-            archive: Archive::default(),
+            host_notice: None,
             active_downloads: Vec::new(),
             recent_downloads: Vec::new(),
             download_arrival: None,

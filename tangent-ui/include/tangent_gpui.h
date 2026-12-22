@@ -273,12 +273,16 @@ typedef struct {
     bool is_read;               /* entry has been marked read */
 } TangentReadingListEntryInfo;
 
-/* A History entry (Rust: HistoryEntryInfo). Layout: size 32, align 8. */
+/* A History entry (Rust: HistoryEntryInfo). Layout: size 48, align 8. */
 typedef struct {
     const char* url;            /* null-terminated UTF-8 */
     const char* title;          /* null-terminated UTF-8 */
     const char* host;           /* null-terminated UTF-8 (display host) */
-    int64_t visit_time_unix_sec;/* visit time (unix seconds) */
+    int64_t visit_time_unix_sec;/* visit time (unix seconds); when only
+                                 * archived tabs are listed, archived_unix_sec */
+    const char* archived_id;    /* the archive record's uuid when the visit's
+                                 * tab was archived; NULL otherwise */
+    int64_t archived_unix_sec;  /* when that was (unix seconds) */
 } TangentHistoryEntryInfo;
 
 /* One download row (Rust: DownloadRowInfo), used by both download pushes:
@@ -302,25 +306,6 @@ typedef struct {
     uint8_t actions;            /* TANGENT_DOWNLOAD_ACTION_* bits: the commands
                                  * the host accepts for this row right now */
 } TangentDownloadRowInfo;
-
-/* One row of the Library's Archive (Rust: ArchivedTabInfo): a tab that was
- * archived and is gone, or a split of `panes` tabs. Strings and icon bytes are
- * only valid during the call — Rust copies. Layout (64-bit): size 56, align
- * 8. */
-typedef struct {
-    const char* id;             /* the record's uuid, null-terminated UTF-8 */
-    const char* title;          /* null-terminated UTF-8 */
-    const char* site;           /* display host, null-terminated UTF-8 */
-    int64_t archived_unix_sec;  /* when it was archived (unix seconds) */
-    const uint8_t* favicon_png; /* NULL while none is known */
-    size_t favicon_png_len;
-    uint8_t panes;              /* 1, or the tabs of a split */
-} TangentArchivedTabInfo;
-
-/* `state` of tangent_gpui_window_set_archive. Append-only. */
-#define TANGENT_ARCHIVE_LOADING 0u
-#define TANGENT_ARCHIVE_READY 1u
-#define TANGENT_ARCHIVE_UNAVAILABLE 2u /* The records can't be read. */
 
 /* TangentDownloadRowInfo::state. The host's DownloadItem state, with a paused
  * in-progress download as its own value. Append-only. */
@@ -894,13 +879,15 @@ void tangent_gpui_window_set_reading_list(
  * seconds); it lets the chrome bucket by day without any timezone logic (host owns
  * local time). has_more = the host holds older visits for this query; a
  * history_query event with `more` loads the next page, answered by a push of
- * the whole loaded window under the same generation. */
+ * the whole loaded window under the same generation. archive_unreadable = the
+ * list of archived tabs can't be read, so none are marked or listed. */
 void tangent_gpui_window_set_history(void* window,
                                      const TangentHistoryEntryInfo* entries,
                                      size_t count,
                                      int64_t midnight_unix_sec,
                                      uint64_t generation,
-                                     bool has_more);
+                                     bool has_more,
+                                     bool archive_unreadable);
 
 /* Replace ONE window's Downloads-library rows (host-pushed, newest-first,
  * already filtered by the current query). `total` is how many downloads
@@ -910,14 +897,9 @@ void tangent_gpui_window_set_downloads(void* window,
                                        size_t count,
                                        size_t total);
 
-/* Replace ONE window's Archive rows (host-pushed, newest first, already
- * filtered by the current query). `total` is how many match; it exceeds
- * `count` when the host holds more pages. */
-void tangent_gpui_window_set_archive(void* window,
-                                     const TangentArchivedTabInfo* rows,
-                                     size_t count,
-                                     size_t total,
-                                     uint8_t state);
+/* One line under the window's top bar about something it couldn't do, until it
+ * is pressed. Null-terminated UTF-8, copied; empty takes it back. */
+void tangent_gpui_window_set_notice(void* window, const char* text);
 
 /* Newest completed downloads, independent of search and paging. A nonzero
  * completed_id identifies a live completion, never a history replay. */
@@ -1329,7 +1311,7 @@ void tangent_gpui_window_clear_ghost(void* window);
 #define TANGENT_COMMAND_TANGENT_SWAP_SPLIT_SIDES 56013   /* Ctrl+Shift+S */
 #define TANGENT_COMMAND_TANGENT_FOCUS_OTHER_PANE 56014   /* Ctrl+Shift+O */
 #define TANGENT_COMMAND_TANGENT_TOGGLE_URL_BAR 56015
-#define TANGENT_COMMAND_TANGENT_ARCHIVE 56016
+#define TANGENT_COMMAND_TANGENT_ARCHIVED_HISTORY 56016
 #define TANGENT_COMMAND_TANGENT_ARCHIVE_SETTING 56017
 #define TANGENT_COMMAND_TANGENT_LAST 56017
 /* TangentCommandBindingInfo.modifiers bits. */
@@ -1700,7 +1682,7 @@ bool tangent_gpui_window_points_at_control(void* window, double x, double y);
   X(window_set_media_position) \
   X(window_set_history) \
   X(window_set_downloads) \
-  X(window_set_archive) \
+  X(window_set_notice) \
   X(window_set_recent_downloads) \
   X(window_set_active_downloads) \
   X(window_set_surfaces) \

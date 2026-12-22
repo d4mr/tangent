@@ -24,10 +24,10 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x6242_b19b_9c4e_53d2;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xd495_0cab_3969_2679;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x5dd3_289b_ff04_f9a1;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x6910_cc21_8ba1_75b5;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xbad0_3e29_c56c_c375;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xb02c_2265_9b4d_dfef;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xbc02_5b09_b0cc_3c12;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x2551_5e69_8b41_f126;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -115,7 +115,6 @@ fn rust_struct_schema(src: &str) -> String {
         "ReadingListEntryInfo",
         "HistoryEntryInfo",
         "DownloadRowInfo",
-        "ArchivedTabInfo",
         "ExtensionActionInfo",
         "InstalledExtensionInfo",
         "SitePermissionInfo",
@@ -716,7 +715,7 @@ macro_rules! assert_layout {
 #[test]
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
-        ArchivedTabInfo, CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, FrameTickResult, HistoryEntryInfo,
+        CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, FrameTickResult, HistoryEntryInfo,
         InstalledExtensionInfo, PaletteSuggestionInfo,
         PageLayoutInfo, PaneLayoutInfo, PeekInfo,
         ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SiteControlsInfo, SitePermissionInfo,
@@ -808,8 +807,11 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentHistoryEntryInfo
     assert_layout!(HistoryEntryInfo {
-        size: 32, align: 8,
-        offsets: { url: 0, title: 8, host: 16, visit_time_unix_sec: 24 }
+        size: 48, align: 8,
+        offsets: {
+            url: 0, title: 8, host: 16, visit_time_unix_sec: 24,
+            archived_id: 32, archived_unix_sec: 40,
+        }
     });
 
     // header: TangentDownloadRowInfo
@@ -819,15 +821,6 @@ fn repr_c_struct_layouts_are_frozen() {
             filename: 0, kind: 8, host: 16, time_unix_sec: 24,
             id: 32, icon_png: 40, icon_png_len: 48, received_bytes: 56,
             total_bytes: 64, state: 72, actions: 73,
-        }
-    });
-
-    // header: TangentArchivedTabInfo
-    assert_layout!(ArchivedTabInfo {
-        size: 56, align: 8,
-        offsets: {
-            id: 0, title: 8, site: 16, archived_unix_sec: 24,
-            favicon_png: 32, favicon_png_len: 40, panes: 48,
         }
     });
 
@@ -942,7 +935,6 @@ fn repr_c_struct_names(src: &str) -> BTreeSet<String> {
 #[test]
 fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
     let frozen: BTreeSet<String> = [
-        "ArchivedTabInfo",
         "CommandBindingInfo",
         "DownloadRowInfo",
         "ExtensionActionInfo",

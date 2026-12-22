@@ -4,6 +4,7 @@
 #include "tangent/browser/archive/tab_archive.h"
 
 #include <algorithm>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -41,12 +42,16 @@ constexpr size_t kMaxPages = 4;
 base::DictValue ToValue(const ArchivedTab& tab) {
   base::ListValue pages;
   for (const ArchivedPage& page : tab.pages) {
-    pages.Append(base::DictValue()
+    auto value = base::DictValue()
                      .Set("tab", page.tab_id.AsLowercaseString())
                      .Set("url", page.url.spec())
                      .Set("title", page.title)
                      .Set("renamed", page.renamed)
-                     .Set("visited", base::TimeToValue(page.visited)));
+                     .Set("visited", base::TimeToValue(page.visited));
+    if (page.popup) {
+      value.Set("popup", true);
+    }
+    pages.Append(std::move(value));
   }
   return base::DictValue()
       .Set("space", tab.space_id)
@@ -87,6 +92,7 @@ std::optional<ArchivedTab> FromValue(const base::Value& value) {
     out.renamed = page->FindBool("renamed").value_or(false);
     out.visited =
         base::ValueToTime(page->Find("visited")).value_or(tab.archived);
+    out.popup = page->FindBool("popup").value_or(false);
     if (!out.tab_id.is_valid() || !TabArchive::CanRecord(out.url)) {
       return std::nullopt;
     }
@@ -228,6 +234,9 @@ void TabArchive::Add(Entries added, Done done) {
                entries.insert(entries.begin(),
                               std::make_move_iterator(added.begin()),
                               std::make_move_iterator(added.end()));
+               // Those from another Mac can be older than what is here.
+               std::ranges::stable_sort(entries, std::ranges::greater(),
+                                        &ArchivedTab::archived);
                if (entries.size() > kMaxEntries) {
                  entries.erase(entries.begin() + kMaxEntries, entries.end());
                }
@@ -418,6 +427,7 @@ TabArchive::Loaded TabArchive::Load(const base::FilePath& file,
     LOG(ERROR) << "tangent-diag: tab archive is damaged; starting empty";
     return loaded;
   }
+  loaded.found = true;
   for (const base::Value& value : *tabs) {
     std::optional<ArchivedTab> tab = FromValue(value);
     if (tab && !IsExpired(*tab, now) &&
@@ -489,6 +499,7 @@ void TabArchive::StartWrite() {
 
 void TabArchive::OnLoaded(Loaded loaded) {
   state_ = loaded.state;
+  found_ = loaded.found;
   saved_ = std::move(loaded.saved);
   for (Observer& observer : observers_) {
     observer.OnTabArchiveChanged();

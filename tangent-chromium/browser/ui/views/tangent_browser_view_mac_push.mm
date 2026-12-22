@@ -916,7 +916,8 @@ void SetHistoryGpuiMac(uintptr_t handle,
                        const std::vector<GpuiHistoryEntryInfo>& entries,
                        int64_t local_midnight_unix_sec,
                        uint64_t generation,
-                       bool has_more) {
+                       bool has_more,
+                       bool archive_unreadable) {
   if (!handle) {
     return;
   }
@@ -929,12 +930,15 @@ void SetHistoryGpuiMac(uintptr_t handle,
     ffi_entry.title = entry.title.c_str();
     ffi_entry.host = entry.host.c_str();
     ffi_entry.visit_time_unix_sec = entry.visit_time_unix_sec;
+    ffi_entry.archived_id =
+        entry.archived_id.empty() ? nullptr : entry.archived_id.c_str();
+    ffi_entry.archived_unix_sec = entry.archived_unix_sec;
     ffi_entries.push_back(ffi_entry);
   }
   g_api.window_set_history(reinterpret_cast<void*>(handle),
                            ffi_entries.empty() ? nullptr : ffi_entries.data(),
                            ffi_entries.size(), local_midnight_unix_sec,
-                           generation, has_more);
+                           generation, has_more, archive_unreadable);
 }
 
 namespace {
@@ -988,31 +992,11 @@ void SetDownloadsListGpuiMac(uintptr_t handle,
                              ffi_rows.size(), total);
 }
 
-void SetArchiveGpuiMac(uintptr_t handle,
-                       const std::vector<GpuiArchivedTabInfo>& rows,
-                       size_t total,
-                       uint8_t state) {
+void SetNoticeGpuiMac(uintptr_t handle, const std::string& text) {
   if (!handle) {
     return;
   }
-  // `rows` outlives the call, and Rust copies during it.
-  std::vector<TangentArchivedTabInfo> ffi_rows;
-  ffi_rows.reserve(rows.size());
-  for (const GpuiArchivedTabInfo& row : rows) {
-    ffi_rows.push_back({
-        .id = row.id.c_str(),
-        .title = row.title.c_str(),
-        .site = row.site.c_str(),
-        .archived_unix_sec = row.archived_unix_sec,
-        .favicon_png =
-            row.favicon_png.empty() ? nullptr : row.favicon_png.data(),
-        .favicon_png_len = row.favicon_png.size(),
-        .panes = row.panes,
-    });
-  }
-  g_api.window_set_archive(reinterpret_cast<void*>(handle),
-                           ffi_rows.empty() ? nullptr : ffi_rows.data(),
-                           ffi_rows.size(), total, state);
+  g_api.window_set_notice(reinterpret_cast<void*>(handle), text.c_str());
 }
 
 void SetRecentDownloadsGpuiMac(uintptr_t handle,

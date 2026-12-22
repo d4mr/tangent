@@ -204,23 +204,6 @@ pub enum HostEvent {
         pane: u32,
         side: crate::devtools_dock::DockSide,
     },
-    // --- Archive ---
-    /// The Archive is on screen with this search text.
-    ArchiveQuery {
-        query: String,
-    },
-    ArchiveShowMore,
-    /// Open an archived tab again; it leaves the Archive.
-    ArchiveOpen {
-        id: String,
-    },
-    ArchiveRemove {
-        id: String,
-    },
-    ArchiveClear,
-    /// The Archive left the screen.
-    ArchiveClosed,
-
     // --- Downloads ---
     DownloadsClosed,
     DownloadsCommand {
@@ -324,12 +307,19 @@ pub enum HostEvent {
 
     // --- History ---
     HistoryClosed,
+    /// Removes every visit to `urls`, and to the pages of the archived `tabs`,
+    /// which go too.
     HistoryDelete {
         urls: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tabs: Vec<String>,
         generation: u64,
     },
+    /// Opens `url`, or brings back the archived tab `archived` names.
     HistoryOpen {
         url: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        archived: Option<String>,
     },
     /// Run the History search. `generation` is echoed on the results push
     /// (`window_set_history`); a push for any other generation
@@ -341,6 +331,9 @@ pub enum HostEvent {
         generation: u64,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         more: bool,
+        /// Only archived tabs, which the archive answers and not history.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        archived: bool,
     },
 
     // --- Navigation ---
@@ -941,12 +934,12 @@ mod tests {
             r#"{"type":"downloads_show_more"}"#
         );
         assert_eq!(
-            HostEvent::HistoryQuery { text: "a".into(), generation: 2, more: false }.to_json().unwrap(),
+            HostEvent::HistoryQuery { text: "a".into(), generation: 2, more: false, archived: false }.to_json().unwrap(),
             r#"{"type":"history_query","text":"a","generation":2}"#,
             "a first page is the event it always was"
         );
         assert_eq!(
-            HostEvent::HistoryQuery { text: "a".into(), generation: 2, more: true }.to_json().unwrap(),
+            HostEvent::HistoryQuery { text: "a".into(), generation: 2, more: true, archived: false }.to_json().unwrap(),
             r#"{"type":"history_query","text":"a","generation":2,"more":true}"#
         );
     }

@@ -1,6 +1,7 @@
-//! The profile rebind notice drawn by Secant: a pill under the top bar that
-//! stays until it is pressed. The message is the GPUI root's; a press clears
-//! it there and, as GPUI's listener does not stop it, is still the page's.
+//! The profile rebind notice, and the host's own (`host_notice`), drawn by
+//! Secant: a pill under the top bar that stays until it is pressed. The
+//! message is the GPUI root's; a press clears it there and, as GPUI's
+//! listener does not stop it, is still the page's.
 
 use std::rc::Rc;
 
@@ -67,7 +68,10 @@ pub(crate) fn element(cx: &mut Cx, model: &RebindModel, host: &Rc<Host>) -> El {
         .fill(paint(model.fill))
         .floating(cx, 3)
         .cursor(Cursor::Pointer)
+        .focusable()
+        .press_keeps_focus()
         .hover(move |s| s.fill(hover.clone()))
+        .pressed(|s| s.fill(Tok::Press))
         .child(icon(&glyph(Glyph::Info)).size(MENU_ROW_TEXT, MENU_ROW_TEXT).ink(Ink::Quiet).decorative())
         .child(text(model.message.clone()).font_size(MENU_ROW_TEXT).truncate().decorative());
     on_down(pill, move |_| dismiss.request(RootRequest::DismissRebindNotice))

@@ -41,11 +41,14 @@ struct ArchivedPage {
   bool renamed = false;
   // When the page was visited: what clearing a time range of history covers.
   base::Time visited;
+  // A page opened it as a pop-up. Sign-ins do that, so its address never
+  // leaves this Mac.
+  bool popup = false;
 
   friend bool operator==(const ArchivedPage&, const ArchivedPage&) = default;
 };
 
-// One row of the Archive: a tab, or a split with its two to four pages.
+// One archived tab, or a split with its two to four pages.
 struct ArchivedTab {
   ArchivedTab();
   ArchivedTab(const ArchivedTab&);
@@ -54,7 +57,7 @@ struct ArchivedTab {
   ArchivedTab& operator=(ArchivedTab&&);
   ~ArchivedTab();
 
-  // The first page names the row.
+  // The first page names the entry.
   const base::Uuid& id() const { return pages.front().tab_id; }
 
   std::string space_id;
@@ -96,7 +99,8 @@ class TabArchive : public KeyedService, public history::HistoryServiceObserver {
     virtual void OnTabArchiveShutdown() {}
   };
 
-  static constexpr base::TimeDelta kKeepFor = base::Days(30);
+  // As long as Chromium keeps a visit (history::HistoryBackend).
+  static constexpr base::TimeDelta kKeepFor = base::Days(90);
   static constexpr size_t kMaxEntries = 2000;
   static constexpr size_t kMaxUrlBytes = 8 * 1024;
 
@@ -117,6 +121,9 @@ class TabArchive : public KeyedService, public history::HistoryServiceObserver {
   base::WeakPtr<TabArchive> AsWeakPtr() { return weak_factory_.GetWeakPtr(); }
   Profile* profile() const { return profile_; }
   State state() const { return state_; }
+  // The list was read from a file. Without one, or with a damaged one, an
+  // empty list doesn't mean that everything in it was removed.
+  bool found() const { return found_; }
   const Entries& entries() const { return saved_->data; }
   const ArchivedTab* Find(const base::Uuid& id) const;
 
@@ -149,6 +156,7 @@ class TabArchive : public KeyedService, public history::HistoryServiceObserver {
   struct Loaded {
     State state;
     scoped_refptr<Saved> saved;
+    bool found = false;
   };
   struct Change {
     Change(Mutation mutation, Done done);
@@ -176,6 +184,7 @@ class TabArchive : public KeyedService, public history::HistoryServiceObserver {
   const base::FilePath file_;
   const scoped_refptr<base::SequencedTaskRunner> file_runner_;
   State state_ = State::kLoading;
+  bool found_ = false;
   scoped_refptr<Saved> saved_;
   std::vector<Change> waiting_;
   bool writing_ = false;

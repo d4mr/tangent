@@ -16,12 +16,6 @@
 
 namespace tangent::events {
 
-inline constexpr std::string_view kArchiveClear = "archive_clear";
-inline constexpr std::string_view kArchiveClosed = "archive_closed";
-inline constexpr std::string_view kArchiveOpen = "archive_open";
-inline constexpr std::string_view kArchiveQuery = "archive_query";
-inline constexpr std::string_view kArchiveRemove = "archive_remove";
-inline constexpr std::string_view kArchiveShowMore = "archive_show_more";
 inline constexpr std::string_view kBrowserCommand = "browser_command";
 inline constexpr std::string_view kBrowserSettingAction = "browser_setting_action";
 inline constexpr std::string_view kChromeFocusReleased = "chrome_focus_released";
@@ -159,13 +153,7 @@ inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remem
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 142> kAll = {
-    kArchiveClear,
-    kArchiveClosed,
-    kArchiveOpen,
-    kArchiveQuery,
-    kArchiveRemove,
-    kArchiveShowMore,
+inline constexpr std::array<std::string_view, 136> kAll = {
     kBrowserCommand,
     kBrowserSettingAction,
     kChromeFocusReleased,

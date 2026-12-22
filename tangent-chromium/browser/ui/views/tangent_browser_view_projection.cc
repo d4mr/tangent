@@ -3,7 +3,6 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
-#include "tangent/browser/ui/views/tangent_archive_controller.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_extensions_controller.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
@@ -168,9 +167,6 @@ void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
   // observation must follow the displayed context explicitly.
   if (downloads_controller_) {
     downloads_controller_->RebindProfile(profile);
-  }
-  if (archive_controller_) {
-    archive_controller_->RebindProfile(profile);
   }
   if (history_controller_) {
     history_controller_->RebindProfile(profile);

@@ -600,7 +600,8 @@ void TangentWorkspaceService::OpenTabInSpace(const std::string &space_id,
                                              const GURL &url,
                                              OpenTabCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!url.is_valid()) {
+  if (!url.is_valid() ||
+      std::exchange(fail_next_open_tab_for_testing_, false)) {
     std::move(callback).Run(std::nullopt);
     return;
   }

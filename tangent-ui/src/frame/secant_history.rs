@@ -8,7 +8,8 @@ use secant::vector::{Icon, Path};
 use secant_kit::chrome::{Glyph, frame_gradient, glyph, loader};
 
 use super::history::{HISTORY_LABEL, HISTORY_SEARCH_PLACEHOLDER, HISTORY_SHOW_MORE, HistoryItem, HistoryPress, HistoryProjection};
-use super::secant_about::{Craft, Weight, button_label, push_button};
+use super::secant_about::{Craft, Weight, button_label, push_button, raised, recessed};
+use crate::state::HistoryView;
 use super::secant_settings::{glass, page_craft, pane_hover, pane_press};
 use super::secant_sidebar::{Host, RootRequest};
 
@@ -96,8 +97,36 @@ fn heading(c: &Craft, h: &HistoryProjection, host: &Rc<Host>, width: f32) -> El 
     header
 }
 
-fn confirm(c: &Craft, host: &Rc<Host>, count: usize) -> El {
-    let label = if count == 1 { "Remove all visits to this page?".into() } else { format!("Remove all visits to these {count} pages?") };
+/// All of history, or only the tabs that were archived.
+fn views(c: &Craft, h: &HistoryProjection, host: &Rc<Host>) -> El {
+    let wash = c.wash;
+    let mut bar = recessed(row().shrink(0.).padding(4.).gap(2.).radius(13.).squircle().align(Align::Center), c)
+        .role(Role::RadioGroup).label("Show");
+    for (view, label) in [(HistoryView::All, "All"), (HistoryView::Archived, "Archived")] {
+        let chosen = view == h.view;
+        let pill = row().key(format!("history-view-{}", label.to_lowercase()))
+            .height(38.).padding_xy(14., 0.).radius(9.5).squircle().align(Align::Center)
+            .role(Role::Radio).label(label).selected(chosen).focusable().press_keeps_focus()
+            .child(text(label).font_size(13.).weight(if chosen { 600. } else { 500. })
+                .ink(if chosen { Ink::Primary } else { Ink::Quiet }).decorative());
+        bar = bar.child(if chosen {
+            raised(pill, c)
+        } else {
+            pill.cursor(Cursor::Pointer).hover(move |s| s.fill(wash.rest))
+                .press_scale(0.97).pressed(move |s| s.fill(wash.hover))
+                .on_press(send(host, HistoryPress::View(view)))
+        });
+    }
+    bar
+}
+
+fn confirm(c: &Craft, h: &HistoryProjection, host: &Rc<Host>, count: usize) -> El {
+    let label = match (h.view, count) {
+        (HistoryView::All, 1) => "Remove all visits to this page?".into(),
+        (HistoryView::All, _) => format!("Remove all visits to these {count} pages?"),
+        (HistoryView::Archived, 1) => "Remove this tab and all visits to its pages?".into(),
+        (HistoryView::Archived, _) => format!("Remove these {count} tabs and all visits to their pages?"),
+    };
     row().key("history-confirm").fill_width().min_height(46.).padding_xy(8., 6.).gap(8.)
         .radius(13.).fill(c.plate).align(Align::Center)
         .child(text(label).font_size(13.).weight(550.).ink(Ink::Primary).grow().min_width(0.).wrap())
@@ -142,13 +171,16 @@ fn trash() -> Icon {
 }
 
 fn visit_row(c: &Craft, h: &HistoryProjection, host: &Rc<Host>, item: &HistoryItem, compact: bool) -> El {
-    let HistoryItem::Row { arm, title, url, host: domain, icon: png, time, checked, armed } = item else { unreachable!() };
+    let HistoryItem::Row { arm, title, target, host: domain, icon: png, time, archived, checked, armed } = item else { unreachable!() };
     let hover = pane_hover(c);
     let mut line = row().key(format!("history-row-{arm}")).fill_width().height(53.)
         .padding_xy(9., 0.).gap(10.).align(Align::Center).radius(10.).squircle()
         .cursor(Cursor::Pointer).role(Role::Button).label(title.clone())
         .selected(if h.selecting { *checked } else { *armed })
-        .press_keeps_focus().on_press(send(host, HistoryPress::Open(url.clone())));
+        .focusable().press_keeps_focus().on_press(send(host, HistoryPress::Open(target.clone())));
+    if let Some(archived) = archived {
+        line = line.description(archived.clone());
+    }
     if h.selecting {
         let mut box_mark = row().size(16., 16.).radius(5.).hairline(c.wash.rim)
             .align(Align::Center).justify(Justify::Center);
@@ -163,8 +195,15 @@ fn visit_row(c: &Craft, h: &HistoryProjection, host: &Rc<Host>, item: &HistoryIt
     let label = domain.strip_prefix("www.").unwrap_or(domain);
     let mut labels = column().grow().min_width(0.).gap(2.)
         .child(highlighted(title, &h.input, 13.5, Ink::Primary, 510.));
-    if !label.is_empty() {
-        labels = labels.child(highlighted(label, &h.input, 12., Ink::Quiet, 400.));
+    let site = (!label.is_empty()).then(|| highlighted(label, &h.input, 12., Ink::Quiet, 400.));
+    if let Some(archived) = archived {
+        // The site gives way first: when the tab went is what the mark is for.
+        labels = labels.child(row().fill_width().min_width(0.).gap(6.).align(Align::Center)
+            .children(site.map(|site| site.min_width(0.)))
+            .child(row().shrink(0.).height(17.).padding_xy(6., 0.).radius(5.).align(Align::Center).fill(c.wash.rest)
+                .child(text(archived.clone()).font_size(11.).weight(500.).ink(Ink::Quiet)).decorative()));
+    } else {
+        labels = labels.children(site);
     }
     line = line.child(labels).child(text(time.clone()).font_size(12.).ink(Ink::Quiet));
     if !h.selecting {
@@ -174,7 +213,7 @@ fn visit_row(c: &Craft, h: &HistoryProjection, host: &Rc<Host>, item: &HistoryIt
             .role(Role::Button).label(format!("Delete {title}")).focusable().press_keeps_focus()
             .local_states().hover(move |s| s.fill(wash))
             .press_scale(0.94).pressed(move |s| s.fill(press))
-            .on_press(send(host, HistoryPress::Delete(url.clone())))
+            .on_press(send(host, HistoryPress::Delete(target.key.clone())))
             .child(icon(&trash()).size(15., 15.).ink(Ink::Quiet)));
     }
     let press = pane_press(c);
@@ -190,15 +229,21 @@ pub(crate) fn element(cx: &mut Cx, h: &HistoryProjection, host: &Rc<Host>, windo
     let mut header = column().width(width).gap(18.)
         .child(heading(&c, h, host, width));
     header = header.child(match h.confirm {
-        Some(count) => confirm(&c, host, count),
-        None => search(cx, &c, h, host, !compact),
+        Some(count) => confirm(&c, h, host, count),
+        None if compact => column().fill_width().gap(10.).align(Align::Start)
+            .child(search(cx, &c, h, host, false)).child(views(&c, h, host)),
+        None => row().fill_width().gap(10.).align(Align::Center)
+            .child(search(cx, &c, h, host, true).grow().min_width(0.)).child(views(&c, h, host)),
     });
     if h.selecting && h.confirm.is_none() {
         let all = h.items.iter().all(|item| !matches!(item, HistoryItem::Row { checked: false, .. }));
         let toggle = if all { "Deselect all" } else { "Select all shown" };
         header = header.child(row().fill_width().align(Align::Center).gap(12.)
             .child(button(&c, host, toggle, HistoryPress::ToggleAll, Weight::Quiet))
-            .child(text("Selections include all visits to each address.").grow().wrap().font_size(12.).ink(Ink::Quiet)));
+            .child(text(match h.view {
+                HistoryView::All => "Selections include all visits to each address.",
+                HistoryView::Archived => "Removing a tab also removes all visits to its pages.",
+            }).grow().wrap().font_size(12.).ink(Ink::Quiet)));
     }
     let mut list = column().key(format!("history-list-{}", h.generation)).fill_width().grow().min_height(0.)
         .padding_xy(0., 20.).align(Align::Center).gap(22.).scroll();
@@ -224,10 +269,11 @@ pub(crate) fn element(cx: &mut Cx, h: &HistoryProjection, host: &Rc<Host>, windo
     if h.loading {
         list = list.child(row().padding_xy(0., 20.).child(loader(19.)));
     } else if h.items.is_empty() {
-        let label = if h.input.is_empty() { "No browsing history" } else { "No matching history" };
         list = list.child(column().align(Align::Center).gap(13.).padding_xy(0., 54.)
             .child(icon(&glyph(Glyph::History)).size(34., 34.).ink(Ink::Quiet))
-            .child(text(label).font_size(17.).weight(550.).ink(Ink::Primary)));
+            .child(text(h.empty.title).font_size(17.).weight(550.).ink(Ink::Primary))
+            .children(h.empty.body.map(|body| text(body).font_size(13.).ink(Ink::Quiet)
+                .wrap().text_align(TextAlign::Center).max_width(300.))));
     } else if h.has_more {
         list = list.child(button(&c, host, HISTORY_SHOW_MORE, HistoryPress::ShowMore, Weight::Quiet));
     }

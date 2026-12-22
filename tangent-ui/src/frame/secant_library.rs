@@ -19,7 +19,7 @@ use secant::prelude::*;
 use secant_kit::chrome::{Glaze, Glyph, glaze, glyph, phosphor};
 
 use super::anim::{FADE_MS, eased_out_cubic};
-use super::library::{self as lib, ArchiveHeader, ClearArchive, LibraryEmpty, LibraryItem, LibraryPress, LibraryProjection, LiveDownload};
+use super::library::{self as lib, LibraryEmpty, LibraryItem, LibraryPress, LibraryProjection, LiveDownload};
 use super::secant_host::{frame_fill, paint};
 use super::secant_sidebar::{Host, RootRequest};
 use crate::host_event::DownloadCommand;
@@ -142,15 +142,14 @@ pub(crate) fn slide(cx: &mut Cx, model: &LibraryModel, strip: El, host: &Rc<Host
 
 /// The panel: the section rail, the section, and Back to tabs below.
 pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
-    let l = &model.lib;
-    // The Archive came after the "before" design and has only the one look.
-    if super::secant_feedback::is_after() || l.section == LibrarySection::Archive {
+    if super::secant_feedback::is_after() {
         return element_after(cx, model, host);
     }
+    let l = &model.lib;
     let content = match l.section {
         LibrarySection::Downloads => downloads(cx, model, host),
         LibrarySection::Media => media(cx, model, host),
-        LibrarySection::Spaces | LibrarySection::Archive => el().grow(),
+        LibrarySection::Spaces => el().grow(),
     };
     let back = on_down(
         column()
@@ -197,7 +196,6 @@ fn rail(model: &LibraryModel, host: &Rc<Host>) -> El {
         (LibrarySection::Media, "Media", Glyph::Camera),
         (LibrarySection::Downloads, "Downloads", Glyph::Download),
         (LibrarySection::Spaces, "Spaces", Glyph::Split),
-        (LibrarySection::Archive, "Archive", Glyph::File),
     ];
     let hover = paint(model.hover);
     let mut tabs = column().fill_width().gap(RAIL_GAP).padding_xy(RAIL_INSET, 0.0).role(Role::TabList).label(lib::LIBRARY_SECTIONS_LABEL);
@@ -246,7 +244,7 @@ fn search(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, trailing: Option<E
         let name = chord.rsplit('-').next().unwrap_or(chord).to_string();
         move |_: &mut Act| host.request(RootRequest::Library(LibraryPress::Key(name.clone(), platform)))
     };
-    let armed = l.items.iter().any(|item| matches!(item, LibraryItem::Row { armed: true, .. } | LibraryItem::Tile { armed: true, .. } | LibraryItem::Archived { armed: true, .. }));
+    let armed = l.items.iter().any(|item| matches!(item, LibraryItem::Row { armed: true, .. } | LibraryItem::Tile { armed: true, .. }));
     let mut words = field(query)
         .key(FIELD)
         .grow()
@@ -349,7 +347,7 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
             LibraryItem::Row { id, filename, subtitle, kind, armed, icon, commands, removable } => {
                 list.child(download_row(model, host, *id, filename, subtitle, *kind, *armed, icon.as_ref(), commands, *removable))
             }
-            LibraryItem::Tile { .. } | LibraryItem::Archived { .. } => list,
+            LibraryItem::Tile { .. } => list,
         };
     }
     if let Some(label) = &l.show_more {
@@ -600,7 +598,6 @@ fn empty_state(model: &LibraryModel, empty: &LibraryEmpty) -> El {
             .justify(Justify::Center)
             .padding_sides([model.md, 0.0, model.md, 40.0])
             .child(text(words.clone()).font_size(model.row_text).ink(Ink::Faint).truncate()),
-        LibraryEmpty::Archive { .. } => el(), // Only the current design draws it.
         LibraryEmpty::Nothing { kinds, title, body } => {
             const PLATE: f32 = 50.0;
             const PAD: f32 = 3.0;
@@ -760,12 +757,7 @@ fn empty_state(cx: &mut Cx, model: &LibraryModel, empty: &LibraryEmpty, g: Glaze
             .justify(Justify::Center)
             .padding_sides([model.md, 0.0, model.md, 40.0])
             .child(text(words.clone()).font_size(model.row_text).ink(Ink::Faint).truncate()),
-        LibraryEmpty::Nothing { .. } | LibraryEmpty::Archive { .. } => {
-            let (glyphs, title, body) = match empty {
-                LibraryEmpty::Nothing { kinds, title, body } => (kinds.map(kind_phosphor), title, body),
-                LibraryEmpty::Archive { title, body } => (["browser", "browser", "archive"], title, body),
-                LibraryEmpty::NoMatch(_) => unreachable!(),
-            };
+        LibraryEmpty::Nothing { kinds, title, body } => {
             const PLATE: f32 = 50.0;
             let hue = cx.theme().seed().h_deg;
             const FAN: &str = "library-file-fan";
@@ -774,7 +766,7 @@ fn empty_state(cx: &mut Cx, model: &LibraryModel, empty: &LibraryEmpty, g: Glaze
             let mut fan = stack().key(FAN).size(132.0, 96.0)
                 .on_hover(move |act, inside| hover.set(act, inside));
             let slots = [(-26.0, 12.0, -7.0, false), (26.0, 12.0, 7.0, false), (0.0, 2.0, 0.0, true)];
-            for (name, (dx, dy, angle, front)) in glyphs.into_iter().zip(slots) {
+            for (kind, (dx, dy, angle, front)) in kinds.iter().zip(slots) {
                 let bg = match (dark, front) {
                     (true, true) => Paint::Raw(Oklch::new(0.22, 0.008, hue), 0.96),
                     (true, false) => Paint::Raw(Oklch::new(0.17, 0.006, hue), 0.92),
@@ -792,7 +784,7 @@ fn empty_state(cx: &mut Cx, model: &LibraryModel, empty: &LibraryEmpty, g: Glaze
                     .align(Align::Center)
                     .justify(Justify::Center)
                     .child(ico(
-                        name,
+                        kind_phosphor(*kind),
                         Glyph::File,
                         PLATE * 0.48,
                         if front { Ink::Quiet } else { Ink::Faint },
@@ -909,7 +901,6 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
         (LibrarySection::Downloads, "Downloads"),
         (LibrarySection::Media, "Media"),
         (LibrarySection::Spaces, "Spaces"),
-        (LibrarySection::Archive, "Archive"),
     ];
     let mut seg = row()
         .grow()
@@ -935,9 +926,8 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
                 .animate(Spring::new(0.22, 0.04))
                 .decorative()
         });
-        // Four words of different lengths share the narrowest panel.
         let tab = library_choice(cx, label, 12.0, plate)
-            .grow_by(label.len() as f32 + 4.0)
+            .grow()
             .fill_height()
             .radius(12.0)
             .role(Role::Tab)
@@ -956,7 +946,6 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
     let body = match l.section {
         LibrarySection::Downloads => downloads(cx, model, host, g, dark),
         LibrarySection::Media => media(cx, model, host, g, dark),
-        LibrarySection::Archive => after_archive(cx, model, host, g, dark),
         LibrarySection::Spaces => el().grow(),
     };
 
@@ -982,7 +971,7 @@ fn search(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze) -> El {
         let name = chord.rsplit('-').next().unwrap_or(chord).to_string();
         move |_: &mut Act| host.request(RootRequest::Library(LibraryPress::Key(name.clone(), platform)))
     };
-    let armed = l.items.iter().any(|item| matches!(item, LibraryItem::Row { armed: true, .. } | LibraryItem::Tile { armed: true, .. } | LibraryItem::Archived { armed: true, .. }));
+    let armed = l.items.iter().any(|item| matches!(item, LibraryItem::Row { armed: true, .. } | LibraryItem::Tile { armed: true, .. }));
     let mut words = field(query)
         .key(FIELD)
         .grow()
@@ -1097,14 +1086,32 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
                 if rows.is_empty() {
                     return list;
                 }
-                let mut card = after_card(g, dark);
+                let mut card = column()
+                    .fill_width()
+                    .radius(13.0)
+                    .squircle()
+                    .fill(if dark { g.tile } else { g.tile_selected })
+                    .hairline(rim(dark, 0.85))
+                    .shadow(Shadow::drop(1.5, 6.0).paint(g.contact))
+                    .clip();
                 for (ri, r) in rows.into_iter().enumerate() {
                     if ri > 0 {
-                        card = card.child(after_card_rule(g));
+                        card = card.child(
+                            row()
+                                .fill_width()
+                                .height(1.0)
+                                .padding_sides([52.0, 0.0, 10.0, 0.0])
+                                .child(el().grow().height(1.0).fill(g.rule))
+                                .decorative(),
+                        );
                     }
                     card = card.child(r);
                 }
-                list.child(after_day(hdr.as_deref(), card))
+                let mut sec = column().fill_width().gap(5.0);
+                if let Some(label) = hdr {
+                    sec = sec.child(text(label).font_size(11.0).weight(600.0).ink(Ink::Quiet).padding_sides([4.0, 0.0, 0.0, 0.0]));
+                }
+                list.child(sec.child(card))
             };
 
             for item in &l.items {
@@ -1117,7 +1124,7 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
                     LibraryItem::Row { id, filename, subtitle, kind, armed, icon, commands, removable } => {
                         current_rows.push(after_download_row(model, host, g, dark, *id, filename, subtitle, *kind, *armed, icon.as_ref(), commands, *removable));
                     }
-                    LibraryItem::Tile { .. } | LibraryItem::Archived { .. } => {}
+                    LibraryItem::Tile { .. } => {}
                 }
             }
             let rows = std::mem::take(&mut current_rows);
@@ -1137,36 +1144,6 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
         .child(search_el)
         .children(chips_el)
         .child(body)
-}
-
-/// The card a day's rows sit in, the line between two rows, and the day
-/// above its card.
-fn after_card(g: Glaze, dark: bool) -> El {
-    column()
-        .fill_width()
-        .radius(13.0)
-        .squircle()
-        .fill(if dark { g.tile } else { g.tile_selected })
-        .hairline(after_rim(dark, 0.85))
-        .shadow(Shadow::drop(1.5, 6.0).paint(g.contact))
-        .clip()
-}
-
-fn after_card_rule(g: Glaze) -> El {
-    row()
-        .fill_width()
-        .height(1.0)
-        .padding_sides([52.0, 0.0, 10.0, 0.0])
-        .child(el().grow().height(1.0).fill(g.rule))
-        .decorative()
-}
-
-fn after_day(label: Option<&str>, card: El) -> El {
-    let mut day = column().fill_width().gap(5.0);
-    if let Some(label) = label {
-        day = day.child(text(label.to_string()).font_size(11.0).weight(600.0).ink(Ink::Quiet).padding_sides([4.0, 0.0, 0.0, 0.0]));
-    }
-    day.child(card)
 }
 
 fn live_card(cx: &Cx, model: &LibraryModel, host: &Rc<Host>, dl: &LiveDownload, g: Glaze, dark: bool) -> El {
@@ -1325,128 +1302,6 @@ fn download_row(
     }
     // Secondary clicks belong to the whole row, including its overlaid controls.
     over.on_context_menu(download_context(host, id))
-}
-
-/// The Archive: the search, how many tabs there are with Clear All, and the
-/// tabs by the day they were archived.
-fn after_archive(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark: bool) -> El {
-    let l = &model.lib;
-    let search_el = search(cx, model, host, g);
-    let clear = l.clear.as_ref().map(|header| archive_header(host, header, g));
-    let body = match &l.empty {
-        Some(empty) => empty_state(cx, model, empty, g, dark),
-        None => {
-            let mut list = column().key("library-list").fill_width().grow().scroll().gap(10.0).padding_sides([0.0, 2.0, 0.0, 10.0]);
-            let mut items = l.items.iter().peekable();
-            while let Some(item) = items.next() {
-                let LibraryItem::Header(label, _) = item else { continue };
-                let mut card = after_card(g, dark);
-                let mut first = true;
-                while let Some(LibraryItem::Archived { id, title, subtitle, armed, icon }) =
-                    items.next_if(|item| matches!(item, LibraryItem::Archived { .. }))
-                {
-                    if !std::mem::take(&mut first) {
-                        card = card.child(after_card_rule(g));
-                    }
-                    card = card.child(archived_row(host, g, id, title, subtitle, *armed, icon.as_ref()));
-                }
-                list = list.child(after_day(Some(label), card));
-            }
-            if let Some(label) = &l.show_more {
-                list = list.child(show_more(model, host, label));
-            }
-            list
-        }
-    };
-    column().fill_width().grow().gap(9.0).child(search_el).children(clear).child(body)
-}
-
-fn archive_header(host: &Rc<Host>, header: &ArchiveHeader, g: Glaze) -> El {
-    const CLEAR: &str = "library-archive-clear";
-    let button = |label: &'static str, name: &'static str, ink: Ink, step: ClearArchive| {
-        on_down(
-            row()
-                .height(24.0)
-                .min_width(72.0)
-                .padding_xy(9.0, 0.0)
-                .radius(12.0)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .cursor(Cursor::Pointer)
-                .role(Role::Button)
-                .label(name)
-                .focusable()
-                .press_keeps_focus()
-                .fill(g.tile)
-                .hover(move |s| s.fill(g.tile_hover))
-                .pressed(move |s| s.fill(g.tile_press))
-                .child(text(label).font_size(11.5).weight(500.0).ink(ink).decorative()),
-            ask(host, LibraryPress::ClearArchive(step)),
-        )
-    };
-    let line = |words: &str, ink: Ink| text(words.to_string()).font_size(11.5).ink(ink).truncate();
-    let bar = row().fill_width().height(24.0).gap(6.0).align(Align::Center).padding_sides([4.0, 0.0, 0.0, 0.0]);
-    match header {
-        ArchiveHeader::Count(words) => bar
-            .child(row().grow().child(line(words, Ink::Quiet)))
-            .child(button("Clear All", "Clear All", Ink::Quiet, ClearArchive::Ask).key(CLEAR)),
-        ArchiveHeader::Confirm(words) => bar
-            .child(row().grow().child(line(words, Ink::Primary).weight(500.0)))
-            .child(button("Remove", "Remove all archived tabs", Ink::Primary, ClearArchive::Yes))
-            // Where Clear All was, and with the focus it had: neither a
-            // double-click nor a second Return on that removes anything.
-            .child(button("Cancel", "Cancel", Ink::Quiet, ClearArchive::No).key(CLEAR)),
-    }
-}
-
-/// One archived tab. A press brings it back and closes the Library.
-fn archived_row(host: &Rc<Host>, g: Glaze, id: &str, title: &str, subtitle: &str, armed: bool, png: Option<&crate::state::Png>) -> El {
-    let group = format!("library-archived-{id}");
-    let hv = g.row_hover;
-    let icon_el = match png.and_then(super::secant_favicons::bitmap) {
-        Some(bitmap) => image(&bitmap).size(20.0, 20.0).fit(Fit::Contain).radius(4.0).decorative(),
-        None => icon(&glyph(Glyph::Globe)).size(18.0, 18.0).ink(Ink::Quiet).decorative(),
-    };
-    let mut line = row()
-        .fill_width()
-        .height(50.0)
-        .padding_xy(10.0, 0.0)
-        .gap(10.0)
-        .align(Align::Center)
-        .cursor(Cursor::Pointer)
-        .role(Role::Button)
-        .label(title.to_string())
-        .focusable()
-        .press_keeps_focus()
-        .pressed(|s| s.fill(Tok::Press))
-        .child(column().size(32.0, 32.0).align(Align::Center).justify(Justify::Center).child(icon_el))
-        .child(
-            column()
-                .grow()
-                .gap(1.5)
-                .child(text(title.to_string()).font_size(12.5).weight(500.0).ink(Ink::Primary).truncate())
-                .child(text(subtitle.to_string()).font_size(11.0).ink(Ink::Faint).truncate()),
-        )
-        .child(el().size(24.0, 24.0));
-    line = if armed { line.fill(g.row_selected) } else { line.hover(move |s| s.fill(hv.clone())) };
-    let line = on_down(line, ask(host, LibraryPress::OpenArchived(id.to_string())));
-    let remove = row()
-        .size(22.0, 22.0)
-        .radius(11.0)
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .cursor(Cursor::Pointer)
-        .role(Role::Button)
-        .label(format!("Remove {title}"))
-        .pressed(|s| s.fill(Tok::Press))
-        .child(icon(&glyph(Glyph::Close)).size(18.0, 18.0).ink(Ink::Quiet).decorative())
-        .opacity(if armed { 1.0 } else { 0.0 })
-        .group_hover(&group, move |s| s.opacity(1.0).fill(g.tile_hover))
-        .focused(|s| s.opacity(1.0))
-        .focusable()
-        .press_keeps_focus();
-    let remove = on_down(remove, ask(host, LibraryPress::RemoveArchived(id.to_string())));
-    stack().key(group.clone()).fill_width().height(50.0).group(&group).child(line).child(remove.right(10.0).top(14.0))
 }
 
 fn media(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark: bool) -> El {
@@ -1784,270 +1639,6 @@ mod tests {
         ui.input(Input::PointerLeave);
         ui.frame_at(382., 300., 0.21);
         assert_eq!(label(&ui), rest);
-    }
-
-    /// What VoiceOver calls the element with the keyboard focus.
-    fn focused_label(ui: &Ui) -> Option<String> {
-        let tree = ui.tree_json();
-        tree["nodes"].as_array()?.iter().find(|node| node["focused"] == true)?["label"].as_str().map(str::to_string)
-    }
-
-    /// The open Archive, drawn from the frame's own state after every press,
-    /// as the window draws it.
-    struct ArchivePanel {
-        frame: BrowserFrame,
-        state: Rc<std::cell::RefCell<crate::state::WindowState>>,
-        host: Rc<Host>,
-        model: Rc<std::cell::RefCell<LibraryModel>>,
-        ui: Ui,
-        width: f32,
-        now: f64,
-    }
-
-    impl ArchivePanel {
-        fn new(appearance: Appearance, width: f32, seed: impl FnOnce(&mut crate::state::WindowState)) -> Self {
-            let (mut frame, state) = test_frame::mount(|state| {
-                state.sidebar_width = width.into();
-                seed(state);
-            });
-            frame.open_library(LibrarySection::Archive);
-            let model = Rc::new(std::cell::RefCell::new(Self::capture(&frame, appearance, width)));
-            let host = Host::new(state.clone(), HostBridge::for_window(state.clone()));
-            let (shown, panel) = (model.clone(), host.clone());
-            let mut ui = Ui::new(PALETTES[0].spec(appearance), move |cx| {
-                let _ = cx.read::<u32>();
-                let lightness = if cx.theme().dark { 0.13 } else { 0.94 };
-                element(cx, &shown.borrow(), &panel).fill(Paint::Raw(Oklch::new(lightness, 0.035, 290.), 1.0))
-            });
-            ui.provide(0u32);
-            let mut panel = Self { frame, state, host, model, ui, width, now: 0.0 };
-            panel.draw();
-            panel
-        }
-
-        fn capture(frame: &BrowserFrame, appearance: Appearance, width: f32) -> LibraryModel {
-            let appearance = match appearance {
-                Appearance::Dark => crate::theme::Appearance::Dark,
-                Appearance::Light => crate::theme::Appearance::Light,
-            };
-            let theme = Theme::resolve(&crate::theme::SpaceTheme { appearance, ..crate::theme::SpaceTheme::default_dark() });
-            LibraryModel::capture(frame.sidebar.library_projection().unwrap(), &theme, width, width, 560.)
-        }
-
-        /// Send what was asked for through the frame, then draw it settled.
-        fn draw(&mut self) {
-            self.now += 1.0 / 60.0;
-            self.ui.frame_at(self.width, 560., self.now);
-            for request in self.host.take_requests() {
-                match request {
-                    RootRequest::Library(press) => self.frame.sidebar.library_from_chrome(press),
-                    other => panic!("{other:?}"),
-                }
-            }
-            let appearance = if self.ui.theme().dark { Appearance::Dark } else { Appearance::Light };
-            *self.model.borrow_mut() = Self::capture(&self.frame, appearance, self.width);
-            self.ui.update::<u32>(|drawn| *drawn += 1);
-            for _ in 0..30 {
-                self.now += 1.0 / 60.0;
-                self.ui.frame_at(self.width, 560., self.now);
-            }
-        }
-
-        fn click(&mut self, label: &str) -> Vec<String> {
-            let (x, y) = self.ui.find_label(label).unwrap_or_else(|| panic!("no {label:?}"));
-            self.ui.input(Input::PointerMove { x, y });
-            self.ui.input(Input::PointerDown { x, y });
-            self.ui.input(Input::PointerUp { x, y });
-            self.draw();
-            test_frame::take_events()
-        }
-
-        fn key(&mut self, key: secant::Key) -> Vec<String> {
-            self.ui.input(Input::KeyDown { key, modifiers: Modifiers::NONE, repeat: false });
-            self.ui.input(Input::KeyUp { key, modifiers: Modifiers::NONE });
-            self.draw();
-            test_frame::take_events()
-        }
-
-        /// Tab until `label` holds focus.
-        fn tab_to(&mut self, label: &str) {
-            for _ in 0..60 {
-                self.key(secant::Key::Tab);
-                if focused_label(&self.ui).as_deref() == Some(label) {
-                    return;
-                }
-            }
-            panic!("Tab never reaches {label:?}");
-        }
-    }
-
-    fn archived(n: i64, title: &str, site: &str) -> crate::state::ArchivedTab {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
-        crate::state::ArchivedTab {
-            id: format!("row-{n}"),
-            title: title.into(),
-            site: site.into(),
-            archived_unix_sec: now - n * 86_400,
-            panes: if n == 1 { 2 } else { 1 },
-            favicon: None,
-        }
-    }
-
-    fn three_archived(state: &mut crate::state::WindowState) {
-        state.archive = crate::state::Archive {
-            rows: vec![
-                archived(0, "How tides work", "example.com"),
-                archived(1, "Compare two maps", "maps.example"),
-                archived(9, "A title so long that no sidebar has the room to show all of it", "a-very-long-site-name.example"),
-            ],
-            total: 3,
-            state: crate::state::ArchiveState::Ready,
-        };
-    }
-
-    #[test]
-    fn opening_and_leaving_the_archive_tells_the_host() {
-        let (mut frame, _) = test_frame::mount(three_archived);
-        frame.open_library(LibrarySection::Archive);
-        let events = test_frame::take_events();
-        assert!(events.contains(&r#"{"type":"archive_query","query":""}"#.into()), "{events:?}");
-        frame.sidebar.set_library_section(LibrarySection::Media, false);
-        assert_eq!(test_frame::take_events(), [r#"{"type":"archive_closed"}"#, r#"{"type":"downloads_query","query":""}"#]);
-        frame.sidebar.downloads_key("4", true);
-        assert_eq!(test_frame::take_events(), [r#"{"type":"archive_query","query":""}"#]);
-        frame.sidebar.close_downloads_panel();
-        assert_eq!(test_frame::take_events(), [r#"{"type":"archive_closed"}"#, r#"{"type":"downloads_closed"}"#]);
-    }
-
-    #[test]
-    fn an_archived_tab_opens_and_leaves_by_pointer() {
-        let mut panel = ArchivePanel::new(Appearance::Dark, 340., three_archived);
-        test_frame::take_events();
-        assert_eq!(panel.click("Remove How tides work"), [r#"{"type":"archive_remove","id":"row-0"}"#]);
-        assert_eq!(
-            panel.click("Compare two maps"),
-            [r#"{"type":"archive_open","id":"row-1"}"#, r#"{"type":"archive_closed"}"#, r#"{"type":"downloads_closed"}"#]
-        );
-    }
-
-    #[test]
-    fn an_archived_tab_opens_and_leaves_by_keyboard() {
-        let mut panel = ArchivePanel::new(Appearance::Dark, 340., three_archived);
-        test_frame::take_events();
-        panel.tab_to("Remove Compare two maps");
-        assert_eq!(panel.key(secant::Key::Enter), [r#"{"type":"archive_remove","id":"row-1"}"#]);
-        panel.tab_to("How tides work");
-        assert_eq!(panel.key(secant::Key::Char(' '))[0], r#"{"type":"archive_open","id":"row-0"}"#);
-
-        // To another section, and out of the Library, with nothing in it.
-        let mut panel = ArchivePanel::new(Appearance::Dark, 340., |_| {});
-        let section = |panel: &ArchivePanel| panel.state.borrow().library.as_ref().unwrap().section;
-        panel.tab_to("Media");
-        panel.key(secant::Key::Enter);
-        assert_eq!(section(&panel), LibrarySection::Media);
-        let mut panel = ArchivePanel::new(Appearance::Dark, 340., |_| {});
-        panel.tab_to("Back to tabs");
-        panel.key(secant::Key::Enter);
-        assert!(!panel.state.borrow().library.as_ref().is_some_and(|library| library.is_open()));
-
-        // The search field's own keys: arrows arm a row, Command-Delete
-        // removes it and Return opens it.
-        let mut panel = ArchivePanel::new(Appearance::Dark, 340., three_archived);
-        let sidebar = &mut panel.frame.sidebar;
-        sidebar.downloads_key("down", false);
-        sidebar.downloads_key("down", false);
-        test_frame::take_events();
-        sidebar.downloads_key("backspace", true);
-        assert_eq!(test_frame::take_events(), [r#"{"type":"archive_remove","id":"row-1"}"#]);
-        sidebar.open_armed_download();
-        assert_eq!(test_frame::take_events()[0], r#"{"type":"archive_open","id":"row-1"}"#);
-    }
-
-    #[test]
-    fn clear_all_asks_first() {
-        let mut panel = ArchivePanel::new(Appearance::Dark, 340., three_archived);
-        test_frame::take_events();
-        let clear = panel.ui.find_label("Clear All").unwrap();
-        assert!(panel.click("Clear All").is_empty());
-        // Both end at the right edge, so with one middle they are one place.
-        assert_eq!(panel.ui.find_label("Cancel").unwrap(), clear, "a double-click's second click lands on Cancel");
-        assert!(panel.click("Cancel").is_empty());
-        panel.click("Clear All");
-        panel.frame.sidebar.downloads_key("escape", false);
-        panel.draw();
-        assert!(panel.ui.find_label("Cancel").is_none(), "Escape takes the question back");
-        assert!(panel.state.borrow().library.as_ref().unwrap().is_open(), "and leaves the Library open");
-        panel.tab_to("Clear All");
-        assert!(panel.key(secant::Key::Enter).is_empty());
-        assert!(panel.ui.find_label("Cancel").is_some());
-        assert!(panel.key(secant::Key::Enter).is_empty(), "a second Return takes the question back");
-        assert!(panel.ui.find_label("Cancel").is_none());
-        panel.key(secant::Key::Enter);
-        panel.tab_to("Remove all archived tabs");
-        assert_eq!(panel.key(secant::Key::Enter), [r#"{"type":"archive_clear"}"#]);
-        assert!(panel.ui.find_label("Cancel").is_none());
-        // While searching it would be unclear what "all" means.
-        panel.frame.sidebar.downloads_search_changed("maps".into());
-        panel.draw();
-        assert!(panel.ui.find_label("Clear All").is_none());
-    }
-
-    #[test]
-    fn the_archive_offers_the_rows_it_does_not_hold() {
-        let mut panel = ArchivePanel::new(Appearance::Dark, 340., |state| {
-            three_archived(state);
-            state.archive.total = 103;
-        });
-        test_frame::take_events();
-        assert_eq!(panel.click("Show more · 100 not shown"), [r#"{"type":"archive_show_more"}"#]);
-    }
-
-    #[test]
-    fn an_empty_archive_says_why() {
-        use crate::state::ArchiveState;
-        let title = |seed: &dyn Fn(&mut crate::state::WindowState)| {
-            let (mut frame, _) = test_frame::mount(|state| seed(state));
-            frame.open_library(LibrarySection::Archive);
-            let lib = frame.sidebar.library_projection().unwrap();
-            assert!(lib.clear.is_none() && lib.items.is_empty());
-            match lib.empty {
-                Some(LibraryEmpty::Archive { title, .. }) => Some(title),
-                None => None,
-                other => panic!("{other:?}"),
-            }
-        };
-        assert_eq!(title(&|_| {}), None, "not read yet");
-        assert_eq!(title(&|state| state.archive.state = ArchiveState::Ready), Some("No archived tabs"));
-        assert_eq!(title(&|state| state.archive.state = ArchiveState::Unavailable), Some("The Archive isn’t available"));
-        assert_eq!(
-            title(&|state| {
-                state.archive.state = ArchiveState::Ready;
-                state.seal = crate::state::Seal::Refusing;
-            }),
-            Some("No archive here")
-        );
-    }
-
-    #[test]
-    #[ignore = "writes PNGs; run on demand"]
-    fn archive_pngs() {
-        use crate::frame::secant_about::tests::snapshot;
-        let mut gpu = secant::gpu::Headless::new().unwrap();
-        for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
-            let mut panel = ArchivePanel::new(appearance, 340., |state| {
-                three_archived(state);
-                state.archive.total = 103;
-            });
-            let (x, y) = panel.ui.find_label("How tides work").unwrap();
-            panel.ui.input(Input::PointerMove { x, y });
-            panel.draw();
-            snapshot(&mut gpu, &panel.ui, (340., 560.), &format!("archive-{name}"));
-            panel.click("Clear All");
-            panel.tab_to("Cancel");
-            snapshot(&mut gpu, &panel.ui, (340., 560.), &format!("archive-clear-{name}"));
-            let panel = ArchivePanel::new(appearance, 340., |state| state.archive.state = crate::state::ArchiveState::Ready);
-            snapshot(&mut gpu, &panel.ui, (340., 560.), &format!("archive-empty-{name}"));
-        }
     }
 
     #[test]

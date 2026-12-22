@@ -689,11 +689,19 @@ struct GpuiPaletteSuggestion {
   uint8_t kind = 0;
 };
 
+// One row in the History browse panel (searchable, time-grouped history —
+// distinct from the palette autocomplete above). C++-owned strings; marshalled
+// to the FFIHistoryEntry POD in SetHistoryGpuiMac. `host` is pre-split so GPUI
+// never parses URLs in a hot list; `visit_time_unix_sec` is the most recent
+// visit within its (url, day) bucket (base::Time::ToTimeT()). `archived_id` is
+// the archive record of the visit's tab, if it has one.
 struct GpuiHistoryEntryInfo {
   std::string url;
   std::string title;
   std::string host;
   int64_t visit_time_unix_sec = 0;  // seconds since the Unix epoch
+  std::string archived_id;
+  int64_t archived_unix_sec = 0;
 };
 
 // A download row's state (TANGENT_DOWNLOAD_STATE_*): the DownloadItem state,
@@ -1055,12 +1063,14 @@ void SetPaletteSuggestionsGpuiMac(
 // SetReadingListGpuiMac but carries a trailing scalar.
 // `generation` echoes the history_query answered (see
 // SetPaletteSuggestionsGpuiMac). `has_more` is whether the pager holds an
-// older page for this query.
+// older page for this query, and `archive_unreadable` whether the list of
+// archived tabs can't be read.
 void SetHistoryGpuiMac(uintptr_t handle,
                        const std::vector<GpuiHistoryEntryInfo>& entries,
                        int64_t local_midnight_unix_sec,
                        uint64_t generation,
-                       bool has_more);
+                       bool has_more,
+                       bool archive_unreadable);
 // Push the Downloads library panel's row set (newest-first, already filtered by
 // the panel's search text, as many pages as the panel asked for). `total` is
 // how many downloads match the query. The panel buckets relative to now from
@@ -1068,22 +1078,9 @@ void SetHistoryGpuiMac(uintptr_t handle,
 void SetDownloadsListGpuiMac(uintptr_t handle,
                              const std::vector<GpuiDownloadRowInfo>& rows,
                              size_t total);
-// One row of the Library's Archive (TangentArchivedTabInfo).
-struct GpuiArchivedTabInfo {
-  std::string id;
-  std::string title;
-  std::string site;
-  int64_t archived_unix_sec = 0;
-  std::vector<uint8_t> favicon_png;
-  uint8_t panes = 1;
-};
-// Push the open Archive's rows: newest first, filtered by the panel's search
-// text, as many pages as it asked for. `total` is how many match; `state` is
-// TANGENT_ARCHIVE_*.
-void SetArchiveGpuiMac(uintptr_t handle,
-                       const std::vector<GpuiArchivedTabInfo>& rows,
-                       size_t total,
-                       uint8_t state);
+// One line under the window's top bar, until it is pressed. Empty takes it
+// back.
+void SetNoticeGpuiMac(uintptr_t handle, const std::string& text);
 // The tray is unfiltered and stays current while the Library is closed.
 void SetRecentDownloadsGpuiMac(uintptr_t handle,
                                const std::vector<GpuiDownloadRowInfo>& rows,
