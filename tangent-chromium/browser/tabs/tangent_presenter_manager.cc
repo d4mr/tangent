@@ -25,6 +25,7 @@
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_browser_for_interface.h"
+#include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
 namespace tangent {
@@ -352,6 +353,12 @@ namespace {
 // spare instead of falling back to the on-click build.
 constexpr base::TimeDelta kSpareArmDelay = base::Milliseconds(700);
 
+// Building a spare holds the UI thread for 15 to 45 ms, two to five frames of
+// whatever moves. It waits this many times for the windows to rest, about ten
+// seconds, then goes ahead: a page that loads for minutes must not cost the
+// next Peek its spare.
+constexpr int kMostSpareArmWaits = 14;
+
 // A retired host's physical close costs ~16 ms of UI thread (BrowserView
 // teardown) and retirement happens at the close melt's END — synchronous
 // close dropped the first frames of the recede-back that follows. Past it,
@@ -520,7 +527,7 @@ void TangentPresenterManager::ScheduleSparePeekHost(Profile* profile) {
           FROM_HERE,
           base::BindOnce(&TangentPresenterManager::ArmSparePeekHostIfStillWanted,
                          base::Unretained(this), profile_key,
-                         profile->GetWeakPtr()),
+                         profile->GetWeakPtr(), /*waits=*/0),
           kSpareArmDelay);
 }
 
@@ -532,7 +539,8 @@ void TangentPresenterManager::DeferSparePeekArm(const std::string& profile_key) 
 
 void TangentPresenterManager::ArmSparePeekHostIfStillWanted(
     const std::string& profile_key,
-    base::WeakPtr<Profile> profile) {
+    base::WeakPtr<Profile> profile,
+    int waits) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   spare_arms_pending_.erase(profile_key);
   if (!profile) {
@@ -551,6 +559,9 @@ void TangentPresenterManager::ArmSparePeekHostIfStillWanted(
     wait = not_before->second - now;
   } else if (AnyPeekOpening()) {
     wait = kSpareArmDelay;
+  } else if (waits < kMostSpareArmWaits && TangentFrameClock::AnyRunning()) {
+    wait = kSpareArmDelay;
+    ++waits;
   }
   if (!wait.is_zero()) {
     spare_arms_pending_.insert(profile_key);
@@ -559,7 +570,7 @@ void TangentPresenterManager::ArmSparePeekHostIfStillWanted(
             FROM_HERE,
             base::BindOnce(
                 &TangentPresenterManager::ArmSparePeekHostIfStillWanted,
-                base::Unretained(this), profile_key, profile),
+                base::Unretained(this), profile_key, profile, waits),
             wait);
     return;
   }

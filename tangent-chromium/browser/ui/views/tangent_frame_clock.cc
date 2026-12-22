@@ -19,6 +19,9 @@ namespace {
 
 constexpr base::TimeDelta kFallbackInterval = base::Hertz(120);
 
+// Clocks that hold a vsync source. UI thread.
+int g_running_clocks = 0;
+
 }  // namespace
 
 struct TangentFrameClock::WakeRelay {
@@ -47,6 +50,11 @@ void TangentFrameClock::OnFrameWake(void* context) {
       base::BindOnce(&TangentFrameClock::RequestFrame, relay->clock));
 }
 
+// static
+bool TangentFrameClock::AnyRunning() {
+  return g_running_clocks > 0;
+}
+
 void TangentFrameClock::Start() {
   Apply(policy_.Start(base::TimeTicks::Now()));
 }
@@ -68,6 +76,10 @@ void TangentFrameClock::PresentInitialFrame() {
 }
 
 void TangentFrameClock::Apply(const FrameClockPolicy::Effects& effects) {
+  if (counted_running_ != effects.wants_vsync) {
+    counted_running_ = effects.wants_vsync;
+    g_running_clocks += counted_running_ ? 1 : -1;
+  }
   if (effects.wants_vsync) {
     if (!vsync_callback_ && !frame_timer_.IsRunning()) {
       BindVSyncSource();

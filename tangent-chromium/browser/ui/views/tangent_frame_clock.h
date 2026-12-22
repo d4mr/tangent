@@ -50,6 +50,9 @@ class TangentFrameClock {
 
   // Something needs a frame. UI thread.
   void RequestFrame();
+  // Whether any window draws now or did a moment ago. Long work that can wait
+  // (a spare browser) waits for this to end.
+  static bool AnyRunning();
   // The window went on or off screen.
   void SetVisible(bool visible);
   // Runs the first frame immediately on initial Show() if active and no frame
@@ -91,6 +94,8 @@ class TangentFrameClock {
   // window's (a window dragged to another monitor must follow ITS vsync).
   uint32_t ticks_since_display_check_ = 0;
   uint64_t ticks_run_ = 0;
+  // Counted in AnyRunning.
+  bool counted_running_ = false;
   std::unique_ptr<WakeRelay> wake_relay_;
   base::WeakPtrFactory<TangentFrameClock> weak_factory_{this};
 };

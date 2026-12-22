@@ -3,10 +3,44 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "base/task/sequenced_task_runner.h"
+#include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "ui/gfx/geometry/point_conversions.h"
 
 namespace tangent::presentation_test {
+
+// Building the spare holds the UI thread for several frames, so it waits for
+// the windows to rest: before, it was built 0.7 s after a Peek whatever moved.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SparePeekHostWaitsWhileAWindowMoves) {
+  Profile* profile = browser()->GetProfile();
+  TangentPresenterManager* manager = TangentPresenterManager::GetInstance();
+  if (manager->SparePeekHostFor(profile)) {
+    manager->DropSparePeekHost(ProfileRuntimeKey(profile));
+  }
+  ASSERT_EQ(manager->SparePeekHostFor(profile), nullptr);
+
+  TangentFrameClock clock(
+      base::BindRepeating([] { return display::kInvalidDisplayId; }),
+      base::BindRepeating([] {
+        return TangentFrameClock::TickResult{.wants_next_vsync = true};
+      }));
+  clock.Start();
+  clock.RequestFrame();
+  ASSERT_TRUE(TangentFrameClock::AnyRunning());
+  manager->ScheduleSparePeekHost(profile);
+  base::RunLoop moving;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, moving.QuitClosure(), base::Seconds(2));
+  moving.Run();
+  EXPECT_EQ(manager->SparePeekHostFor(profile), nullptr)
+      << "built while a window was drawing";
+
+  clock.Stop();
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return manager->SparePeekHostFor(profile) != nullptr; }));
+}
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SparePeekHostIsAdoptedExactlyOnceThenBuiltFresh) {

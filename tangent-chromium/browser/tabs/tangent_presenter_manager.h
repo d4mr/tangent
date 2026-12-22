@@ -237,8 +237,10 @@ class TangentPresenterManager {
                           BrowserWindowInterface* closed_browser);
   void OnSparePeekHostDidClose(const std::string& profile_key,
                                BrowserWindowInterface* closed_browser);
+  // `waits`: how often this arm already waited for the windows to rest.
   void ArmSparePeekHostIfStillWanted(const std::string& profile_key,
-                                     base::WeakPtr<Profile> profile);
+                                     base::WeakPtr<Profile> profile,
+                                     int waits);
   void ClosePendingPeekHost(int32_t session_id);
   // Creates one unbound (spare) or bound kPeek Browser with its one blank
   // tab. Returns the Browser and the tab's id, or nothing (and nothing
