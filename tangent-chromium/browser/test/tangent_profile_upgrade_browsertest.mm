@@ -700,7 +700,7 @@ class TangentProfileFoldersTest : public TangentWorkspacePresentationTest {
     Download(profile, tag + "-one.txt");
     Download(profile, tag + "-zwei ü.txt");
 
-    ASSERT_TRUE(base::test::RunUntil([&] {
+    EXPECT_TRUE(base::test::RunUntil([&] {
       return Data(profile).address_data_manager().GetProfiles().size() == 1 &&
              Data(profile).payments_data_manager().GetLocalCreditCards().size() == 1 &&
              Data(profile).payments_data_manager().GetLocalIbans().size() == 1;
@@ -719,7 +719,7 @@ class TangentProfileFoldersTest : public TangentWorkspacePresentationTest {
         url, TRAFFIC_ANNOTATION_FOR_TESTS);
     params->set_file_path(files.Append(name));
     manager->DownloadUrl(std::move(params));
-    ASSERT_TRUE(base::test::RunUntil([&] {
+    EXPECT_TRUE(base::test::RunUntil([&] {
       content::DownloadManager::DownloadVector all;
       manager->GetAllDownloads(&all);
       return std::ranges::any_of(all, [&](download::DownloadItem* item) {
@@ -740,23 +740,23 @@ class TangentProfileFoldersTest : public TangentWorkspacePresentationTest {
     base::test::TestFuture<Status> added;
     service_->CreateDetachedSpace(id, profile, name, icon,
                                   added.GetCallback());
-    ASSERT_EQ(added.Get(), Status::kOk);
+    EXPECT_EQ(added.Get(), Status::kOk);
     base::test::TestFuture<Status> themed;
     service_->SetSpaceTheme(id, std::move(colors), 0.125, appearance, 0.375,
                             themed.GetCallback());
-    ASSERT_EQ(themed.Get(), Status::kOk);
+    EXPECT_EQ(themed.Get(), Status::kOk);
   }
 
   void EnsureHost(const std::string& space) {
     base::test::TestFuture<Status> ready;
     service_->EnsureSpaceHost(space, ready.GetCallback());
-    ASSERT_EQ(ready.Get(), Status::kOk) << space;
+    EXPECT_EQ(ready.Get(), Status::kOk) << space;
   }
 
   void ShowSpace(TangentBrowserView* view, const std::string& space) {
     base::test::TestFuture<SelectionOutcome> shown;
     service_->SelectSpace(view->viewport_id(), space, shown.GetCallback());
-    ASSERT_EQ(shown.Get(), SelectionOutcome::kCommitted) << space;
+    EXPECT_EQ(shown.Get(), SelectionOutcome::kCommitted) << space;
   }
 
   // A tab that went through `pages`, and back again `back` times.
@@ -796,7 +796,7 @@ class TangentProfileFoldersTest : public TangentWorkspacePresentationTest {
     const auto split = split_tabs::SplitTabId::GenerateNew();
     model->RestoreSplit(split, at,
                         split_tabs::SplitTabVisualData(layout, ratio));
-    ASSERT_TRUE(model->ContainsSplit(split));
+    EXPECT_TRUE(model->ContainsSplit(split));
   }
 
   // The favorite moves to the tabs of its profile.
@@ -810,7 +810,7 @@ class TangentProfileFoldersTest : public TangentWorkspacePresentationTest {
         workspace::SavedTarget{ProfileKey(profile), SpaceId(space),
                                workspace::SavedId(row.AsLowercaseString())},
         tab, true, done.GetCallback());
-    ASSERT_EQ(done.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+    EXPECT_EQ(done.Get(), workspace::FavoriteMutationOutcome::kCommitted);
   }
 
   void FillSpace(Profile* profile, const std::string& space) {
@@ -1367,7 +1367,7 @@ IN_PROC_BROWSER_TEST_F(TangentProfileFoldersTest, DISABLED_Write) {
   ASSERT_NO_FATAL_FAILURE(MakeSpace(kAlpha, profile_key_, "Álpha 東京 \"1\"",
                                     "🧭", {"#012345", "#abcdef", "#aa09ff"}, 1));
   ASSERT_NO_FATAL_FAILURE(MakeSpace(kBeta, profile_key_, "Beta",
-                                    "phosphor:planet", {"#ff8800"}, 2));
+                                    "phosphor:planet", {"#ff8800"}, 1));
   ASSERT_NO_FATAL_FAILURE(
       MakeSpace(kGamma, kWork, "Gamma\\ / line", "📚", {"#113322"}, 0));
   ASSERT_NO_FATAL_FAILURE(
