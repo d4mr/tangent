@@ -35,6 +35,7 @@ source_set("browser_tests") {
     "tangent_chrome_accessibility_browsertest.mm",
     "tangent_update_card_browsertest.mm",
     "tangent_discard_identity_browsertest.mm",
+    "tangent_download_tray_browsertest.mm",
     "tangent_downloads_browsertest.mm",
     "tangent_frame_clock_browsertest.mm",
     "tangent_print_browsertest.cc",
