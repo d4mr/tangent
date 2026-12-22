@@ -16,6 +16,8 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include <stdlib.h>
+
 #include <cmath>
 #include <map>
 
@@ -130,7 +132,6 @@ class TangentFrameRateTest : public TangentWorkspacePresentationTest {
  protected:
   void SetUpOnMainThread() override {
     TangentWorkspacePresentationTest::SetUpOnMainThread();
-    host_resolver()->AddRule("*", "127.0.0.1");
     embedded_test_server()->RegisterRequestHandler(
         base::BindRepeating(&TangentFrameRateTest::Serve));
     ASSERT_TRUE(embedded_test_server()->Start());
@@ -198,7 +199,9 @@ class TangentFrameRateTest : public TangentWorkspacePresentationTest {
     return response;
   }
 
-  GURL Page(int n, std::string_view host = "notes.test") {
+  // Two sites that need no name server.
+  static constexpr char kNotes[] = "127.0.0.1", kElsewhere[] = "localhost";
+  GURL Page(int n, std::string_view host = kNotes) {
     return embedded_test_server()->GetURL(host,
                                           "/page/" + base::NumberToString(n));
   }
@@ -245,7 +248,7 @@ class TangentFrameRateTest : public TangentWorkspacePresentationTest {
       std::vector<TangentSavedTabBridge::FolderTab> items;
       for (int i = 0; i < 8; ++i) {
         items.push_back(TangentSavedTabBridge::NewFolderTab{
-            Page((f * 8 + i) % kLive, "notes.test"),
+            Page((f * 8 + i) % kLive),
             base::UTF8ToUTF16(base::StringPrintf("Saved %d-%d", f, i)),
             base::Uuid::GenerateRandomV4()});
       }
@@ -355,6 +358,17 @@ class TangentFrameRateTest : public TangentWorkspacePresentationTest {
     Frames(60);
     Send(NSEventTypeLeftMouseUp, at);
   }
+  // The same, straight to the chrome view: over a card that floats above the
+  // page, whose place the window server would have to know.
+  void DragCard(NSPoint from, int ms, base::FunctionRef<NSPoint(double)> path) {
+    auto* host = gpui_bridge_internal::HostViewFor(view_->gpui_handle());
+    Move(from);
+    [host mouseDown:Mouse(NSEventTypeLeftMouseDown, from)];
+    Motion(ms, [&](double t) {
+      [host mouseDragged:Mouse(NSEventTypeLeftMouseDragged, path(t))];
+    });
+    [host mouseUp:Mouse(NSEventTypeLeftMouseUp, path(1))];
+  }
   // Presses at `from`, follows `path` for `ms` and lets go where it ends.
   void Drag(NSPoint from, int ms, base::FunctionRef<NSPoint(double)> path) {
     Move(from);
@@ -407,8 +421,10 @@ class TangentFrameRateTest : public TangentWorkspacePresentationTest {
                                     name.c_str(), page_, Now());
     work();
     Frames(after);
-    LOG(INFO) << base::StringPrintf("FrameSpan end=%s t=%.6f", name.c_str(),
-                                    Now());
+    double load = 0;
+    getloadavg(&load, 1);
+    LOG(INFO) << base::StringPrintf("FrameSpan end=%s t=%.6f load=%.1f",
+                                    name.c_str(), Now(), load);
   }
   // Nothing moves in the chrome, so nothing should be drawn.
   void Rest(const std::string& name) {
@@ -581,7 +597,7 @@ void TangentFrameRateTest::Tabs() {
     content::WebContents* anchor = Shown();
     const std::string go = content::JsReplace(
         "const a = document.querySelector('#out'); a.href = $1; a.click();",
-        Page(90, "peek.test"));
+        Page(90, kElsewhere));
     Span("peek.open", 900, [&] { std::ignore = content::ExecJs(anchor, go); });
     EXPECT_TRUE(view_->transplant_controller()->peek_presenter()->is_attached());
     Rest("peek");
@@ -645,7 +661,7 @@ void TangentFrameRateTest::Surfaces() {
   if (auto colour = Aim("colour", @"Colour 1")) {
     auto dial = Aim("dial", @"Colour");
     Span("theme.drag", 400, [&] {
-      Drag(*colour, 1600, [&](double t) {
+      DragCard(*colour, 1600, [&](double t) {
         const double turn = t * 2 * M_PI;
         return NSMakePoint(dial->x + 80 * std::cos(turn),
                            dial->y + 80 * std::sin(turn));
@@ -702,7 +718,7 @@ void TangentFrameRateTest::Pages() {
   content::WebContents* other = service_->Resolve(TabTarget(tabs_[2])).contents;
   std::ignore = content::ExecJs(
       other, content::JsReplace("location = $1",
-                                embedded_test_server()->GetURL("notes.test",
+                                embedded_test_server()->GetURL(kNotes,
                                                                "/slow/2")),
       content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES);
   Frames(700);
@@ -714,6 +730,9 @@ void TangentFrameRateTest::Pages() {
 
 void TangentFrameRateTest::Window() {
   const NSRect full = window_.frame;
+  // Chromium's own "press Esc" notice.
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting hint(
+      "SubtleNotificationView");
   Span("window.resize", 500, [&] {
     Motion(1600, [&](double t) {
       NSRect to = full;

@@ -360,7 +360,7 @@ impl HostLayer {
             )
         }?;
         let trace_frames = trace::on();
-        surface.measure_gpu(trace_frames);
+        surface.measure_gpu(trace::gpu());
         Ok(Self {
             name,
             trace_frames,

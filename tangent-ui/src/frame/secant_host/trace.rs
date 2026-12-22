@@ -36,6 +36,12 @@ thread_local! {
     static FRAME: RefCell<Frame> = RefCell::default();
 }
 
+/// Time the GPU too. TANGENT_TRACE_PRESENT=cpu leaves that out, to show what
+/// the measurement itself costs.
+pub(super) fn gpu() -> bool {
+    on() && std::env::var("TANGENT_TRACE_PRESENT").as_deref() != Ok("cpu")
+}
+
 pub(in crate::frame) fn on() -> bool {
     ON.with(|on| *on)
 }
