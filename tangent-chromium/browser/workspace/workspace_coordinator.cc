@@ -2406,7 +2406,14 @@ void WorkspaceCoordinator::ReduceSetFocusedViewport(ViewportId viewport_id,
     // becomes its host model's active tab, so Chromium behaviors keyed on
     // activation track the window the user is in. The backend no-ops when it is
     // already active.
-    ActivateDisplayedTabIfFocused(viewport_id);
+    //
+    // A sealed viewport is the only one its host ever has, so its strip never
+    // strayed to another window. A difference is a tab Chromium just put in
+    // front (Open Link in Incognito Window activates the window right after),
+    // whose posted refresh would otherwise find it undone.
+    if (!state_.FindViewport(viewport_id)->sealed_ephemeral) {
+      ActivateDisplayedTabIfFocused(viewport_id);
+    }
   }
   PublishIfChanged();
   if (callback) {

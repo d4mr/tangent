@@ -3338,6 +3338,38 @@ TEST_F(WorkspaceCoordinatorTest, FocusChangeActivatesDisplayedTab) {
   ExpectValid();
 }
 
+// Chromium puts a tab in front of an Incognito window's own strip and
+// activates the window before the refresh it caused has run.
+TEST_F(WorkspaceCoordinatorTest, FocusKeepsTheTabJustOpenedInASealedViewport) {
+  std::optional<Status> status;
+  const auto record = [&] {
+    status.reset();
+    return base::BindOnce(
+        [](std::optional<Status> *out, Status value) { *out = value; },
+        &status);
+  };
+  coordinator.RegisterViewport(Viewport(1), record(),
+                               /*sealed_ephemeral=*/true);
+  ASSERT_EQ(status, Status::kOk);
+  presentation.host_tabs[HostHandle(1)] = {Tab(1)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  coordinator.OpenEphemeralViewport(Viewport(1), Space(1), Profile(1),
+                                    HostHandle(1), Tab(1), record());
+  ASSERT_EQ(status, Status::kOk);
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
+  presentation.host_active[HostHandle(1)] = Tab(2);
+  coordinator.SetFocusedViewport(Viewport(1));
+  EXPECT_EQ(presentation.host_active[HostHandle(1)], Tab(2));
+  coordinator.RefreshPresentation(Viewport(1));
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(2));
+  EXPECT_EQ(presentation.host_active[HostHandle(1)], Tab(2));
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest,
        FocusActivationMovesAndExpectedDeactivationClearsProjection) {
   AddViewport(Viewport(1));
