@@ -3,6 +3,7 @@
 
 Usage: scripts/idle-cost.py SNAPSHOT [--seconds 120] [--settle 20] [--json FILE]
                             [--log FILE] [--each]
+       scripts/idle-cost.py --app "/Applications/Some Browser.app" [--app ...] [...]
        scripts/idle-cost.py --compare BEFORE.json AFTER.json
 
 Starts TangentIdleCostTest of a build snapshot in a data folder of its own:
@@ -13,6 +14,14 @@ CPU time, instructions, wake-ups, bytes written and memory from the kernel's
 own counters at the start and the end of each case (proc_pid_rusage, which
 needs no rights for processes of your own), and counts the frames that the
 chrome drew from its trace.
+
+--app measures an installed browser, ours or another one that Chromium is in,
+with the same 40 pages as tabs of one window: in front and covered. Name
+several and they run one after the other. Each gets a data folder of its own;
+no profile that exists is opened and nothing is asked of the Keychain. The
+window opens on the REAL main display, behind the active app. The run stops
+if a window wasn't visible, or not as large as the first browser's. Compare
+browsers this way and not with a snapshot, which isn't built for speed.
 
 CPU time and wake-ups depend on what else the Mac does. Instructions hardly
 do, so compare those between two runs. Set TANGENT_TEST_DISPLAY=offscreen to
@@ -28,6 +37,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -60,6 +70,7 @@ CASES = [f"{tabs}-{window}" for tabs in ("awake", "asleep") for window in ("fron
 
 class Pages(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    asked = set()
 
     def log_message(self, *args):
         pass
@@ -70,6 +81,7 @@ class Pages(BaseHTTPRequestHandler):
         number = re.fullmatch(r"/(\d+)", self.path)
         if number:
             n = int(number[1])
+            self.asked.add(n)
             body = (f"<!doctype html><meta charset=utf-8><title>Page {n}</title><link rel=icon href=/icon/{n}>"
                     f"<body style='font:16px/1.5 system-ui;max-width:760px;margin:40px auto'>"
                     f"{SCRIPTS[KINDS.get(n, 'text')]}{TEXT}")
@@ -213,12 +225,134 @@ def compare(before, after):
             print(f"{name + ' ' + kind:38}{cells}{x['footprint'] / 2**20:8.0f} >{y['footprint'] / 2**20:5.0f}{frames}")
 
 
-def measure(args):
+def serve():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Pages)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}"
+
+
+# An opaque window over the main display.
+COVER = """
+import AppKit
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let window = NSWindow(contentRect: NSScreen.screens[0].frame, styleMask: .borderless, backing: .buffered, defer: false)
+window.isOpaque = true
+window.backgroundColor = .gray
+window.level = .statusBar
+window.orderFrontRegardless()
+app.run()
+"""
+
+# Prints the size of this process's largest window, the share of it that nothing covers, and whether the display is on.
+SEEN = """
+import CoreGraphics
+let pid = Int(CommandLine.arguments[1])!
+let screen = CGDisplayBounds(CGMainDisplayID())
+let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as! [[String: Any]]
+let windows = list.filter { ($0["kCGWindowAlpha"] as! Double) > 0 }.map { w in
+  (pid: w["kCGWindowOwnerPID"] as! Int, at: CGRect(dictionaryRepresentation: w["kCGWindowBounds"] as! CFDictionary)!) }
+if let mine = windows.indices.filter({ windows[$0].pid == pid }).max(by: {
+  windows[$0].at.width * windows[$0].at.height < windows[$1].at.width * windows[$1].at.height }) {
+  let at = windows[mine].at, above = windows[..<mine].filter { $0.pid != pid }.map { $0.at }
+  var seen = 0, all = 0
+  for x in stride(from: at.minX + 4, to: at.maxX, by: 8) { for y in stride(from: at.minY + 4, to: at.maxY, by: 8) {
+    let point = CGPoint(x: x, y: y)
+    all += 1
+    if screen.contains(point) && !above.contains(where: { $0.contains(point) }) { seen += 1 }
+  } }
+  print(at.width, at.height, Double(seen) / Double(all), CGDisplayIsAsleep(CGMainDisplayID()) == 0 ? 1 : 0)
+}
+"""
+
+
+def seen(pid):
+    out = subprocess.check_output(["/usr/bin/xcrun", "swift", "-e", SEEN, str(pid)], text=True).split()
+    return [float(v) for v in out] if out else [0, 0, 0, 1]
+
+
+def measure_app(args, app, pages, cases):
+    app = Path(app).resolve(strict=True)
+    cover = None
+    Pages.asked.clear()
+    with tempfile.TemporaryDirectory(prefix="tangent-idle-", ignore_cleanup_errors=True) as folder:
+        data = f"--user-data-dir={folder}/data"
+        subprocess.run(["/usr/bin/open", "-g", "-n", "-a", app, "--args", data, "--no-first-run",
+                        "--no-default-browser-check", "--use-mock-keychain",
+                        "--window-position=100,80", "--window-size=1400,900", *args.arguments,
+                        *(f"{pages}/{n}" for n in range(40))], check=True)
+
+        def browser():
+            for line in subprocess.check_output(["/bin/ps", "-axo", "pid=,command="], text=True).splitlines():
+                if data in line and "--type=" not in line and "/open " not in line and "handler" not in line:
+                    return int(line.split()[0])
+            return None
+
+        try:
+            for _ in range(60):
+                time.sleep(0.5)
+                if pid := browser():
+                    break
+            else:
+                sys.exit(f"{app.name} didn't start")
+            for _ in range(60):
+                if len(Pages.asked) == 40:
+                    break
+                time.sleep(1)
+            else:
+                sys.exit(f"{app.name} loaded only {len(Pages.asked)} of 40 pages")
+            time.sleep(30)
+            for window in ("front", "covered"):
+                if window == "covered":
+                    cover = subprocess.Popen(["/usr/bin/xcrun", "swift", "-e", COVER])
+                    time.sleep(10)
+                name = f"{app.stem} {window}"
+                sights = [seen(pid)]
+                time.sleep(args.settle)
+                before = snapshot(pid)
+                time.sleep(args.seconds)
+                after = snapshot(pid)
+                sights.append(seen(pid))
+                print(f"\n{name}: window {sights[1][0]:.0f} x {sights[1][1]:.0f}, "
+                      f"{' then '.join(f'{100 * s[2]:.0f}%' for s in sights)} of it seen", flush=True)
+                for width, height, share, on in sights:
+                    if not on or (share < 0.9 if window == "front" else share > 0):
+                        sys.exit(f"{name}: not comparable, the window was {100 * share:.0f}% visible, display on: {on:.0f}")
+                    if args.size and args.size != (width, height):
+                        sys.exit(f"{name}: not comparable, the window isn't {args.size[0]:.0f} x {args.size[1]:.0f}")
+                    args.size = width, height
+                cases[name] = {**difference(before, after), "asleep": 0, "visible": int(window == "front"),
+                               "hidden": 0, "frames": 0, "ticks": 0}
+                show({name: cases[name]}, args.each)
+        finally:
+            if cover:
+                cover.kill()
+            if pid := browser():
+                os.kill(pid, signal.SIGTERM)
+                for _ in range(40):
+                    if browser() is None:
+                        break
+                    time.sleep(0.25)
+
+
+def measure_apps(args):
+    pages, cases, args.size = serve(), {}, None
+    # A display that goes to sleep shows nothing.
+    awake = subprocess.Popen(["/usr/bin/caffeinate", "-d", "-u"])
+    try:
+        for app in args.app:
+            measure_app(args, app, pages, cases)
+    finally:
+        awake.kill()
+        if args.json:
+            Path(args.json).write_text(json.dumps(cases, indent=1))
+
+
+def measure(args):
+    pages = serve()
     total = 6 * (args.seconds + args.settle) + 300
-    env = dict(os.environ, TANGENT_IDLE_SERVER=f"http://127.0.0.1:{server.server_port}",
+    env = dict(os.environ, TANGENT_IDLE_SERVER=pages,
                TANGENT_IDLE_SECONDS=str(args.seconds), TANGENT_IDLE_SETTLE=str(args.settle),
                TANGENT_IDLE_SLEEPERS=str(SLEEPERS), TANGENT_TRACE_PRESENT="1")
     cases, before, current = {}, None, None
@@ -264,6 +398,7 @@ def measure(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("snapshot", nargs="?")
+    parser.add_argument("--app", action="append", help="an installed browser instead of a snapshot; may be repeated")
     parser.add_argument("--seconds", type=int, default=120)
     parser.add_argument("--settle", type=int, default=20)
     parser.add_argument("--json")
@@ -274,6 +409,8 @@ def main():
     args, args.arguments = parser.parse_known_args()
     if args.compare:
         compare(*args.compare)
+    elif args.app:
+        measure_apps(args)
     elif args.snapshot:
         measure(args)
     else:
