@@ -433,8 +433,11 @@ describe("with a dashboard", () => {
         assert.equal(headers.get("cache-control"), "no-store");
         const nonce = /script-src 'nonce-([\w-]+)'/.exec(headers.get("content-security-policy")!)![1]!;
         assert.match(headers.get("content-security-policy")!, /default-src 'none'.*frame-ancestors 'none'/);
-        assert.ok(text.includes(`<script nonce="${nonce}">`) && text.includes(`<style nonce="${nonce}">`) && !text.includes("NONCE"));
-        assert.ok(!/https?:|innerHTML|\sstyle=/.test(text));
+        assert.ok(text.includes(`<script nonce="${nonce}">`) && text.includes(`<style nonce="${nonce}">`) && !text.includes("%NONCE%"));
+        // React's own script names addresses that it never loads, and the policy above blocks them anyway.
+        const [, script] = /<script[^>]*>([^]*?)<\/script>/.exec(text)!;
+        assert.ok(script!.length > 10_000);
+        assert.ok(!/https?:|url\(|@import|\ssrc=|\shref="(?!data:)|\sstyle=/.test(text.replace(script!, "")));
       }
       assert.notEqual((await ask("/")).headers.get("content-security-policy"), (await ask("/")).headers.get("content-security-policy"));
       assert.equal((await ask("/nothing")).status, 404);

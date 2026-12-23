@@ -1,13 +1,13 @@
 // The dashboard for whoever runs the server. It's a Worker of its own, so that the server that apps talk to has none of this. It reads the rows that the
-// accounts write about themselves (summary.ts), and asks an account directly for more.
+// accounts write about themselves (summaries.ts), and asks an account directly for more.
 import type { AccountObject } from "../account-object.ts";
 import { MIB } from "../db.ts";
 import { readBody, respond } from "../http.ts";
 import { report } from "../report.ts";
-import { COLUMNS, listSummaries, type Query } from "../summary.ts";
+import { COLUMNS, listSummaries, type Query } from "../summaries.ts";
 import { Refusal, badRequest, bytes, whole, type Reply } from "../wire.ts";
 import { closed, type AccessEnv, type Check } from "./access.ts";
-import page from "./page.html?raw";
+import page from "virtual:admin-page";
 
 export interface AdminEnv extends AccessEnv {
   ADMIN_DB: D1Database;
@@ -29,7 +29,7 @@ const policy = (nonce: string) =>
 
 function html(): Response {
   const nonce = crypto.randomUUID();
-  return new Response(page.replaceAll("NONCE", nonce), {
+  return new Response(page.replaceAll("%NONCE%", nonce), {
     headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": policy(nonce) },
   });
 }

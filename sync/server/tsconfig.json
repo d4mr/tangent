@@ -14,5 +14,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["email", "src", "test", "secret.ts", "cloudflare.config.ts", "vite.config.ts"]
+  "include": ["email", "admin/build.ts", "src", "test", "secret.ts", "cloudflare.config.ts", "vite.config.ts"]
 }

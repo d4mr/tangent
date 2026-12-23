@@ -6,7 +6,8 @@ import type { Letter } from "./mail.ts";
 import { SyncObject, type Env } from "./object.ts";
 import { report } from "./report.ts";
 import type { Upload } from "./store.ts";
-import { removeSummary, saveSummary, type Stats, type Summary } from "./summary.ts";
+import { removeSummary, saveSummary } from "./summaries.ts";
+import type { Stats, Summary } from "./summary.ts";
 import { Refusal, answer, wrongProof, type Credential, type Reply } from "./wire.ts";
 import { MIB, MINUTE } from "./db.ts";
 

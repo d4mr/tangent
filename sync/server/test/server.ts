@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import { build, type Plugin } from "esbuild";
+import { PAGE, page } from "../admin/build.ts";
 import { Log, LogLevel, Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { Secrets } from "../src/secrets.ts";
 import type { Stopped } from "../src/versions.ts";
@@ -31,17 +31,17 @@ class Collector extends Log {
   }
 }
 
-/** Files whose text is imported with `?raw`, which Vite does by itself. */
-const raw: Plugin = {
-  name: "raw",
+/** The page of the dashboard, which vite.config.ts adds for `cf`. */
+const pages: Plugin = {
+  name: "pages",
   setup({ onResolve, onLoad }) {
-    onResolve({ filter: /\?raw$/ }, ({ path, resolveDir }) => ({ path: resolve(resolveDir, path.slice(0, -4)), namespace: "raw" }));
-    onLoad({ filter: /./, namespace: "raw" }, async ({ path }) => ({ contents: await readFile(path, "utf8"), loader: "text" }));
+    onResolve({ filter: new RegExp(`^${PAGE}$`) }, ({ path }) => ({ path, namespace: "pages" }));
+    onLoad({ filter: /./, namespace: "pages" }, async () => ({ contents: await page(), loader: "text" }));
   },
 };
 const bundle = async (entry: string) => (await build({
   entryPoints: [entry], bundle: true, write: false, format: "esm", target: "es2022", platform: "neutral",
-  mainFields: ["module", "main"], conditions: ["workerd", "worker"], external: ["cloudflare:*", "node:*"], plugins: [raw],
+  mainFields: ["module", "main"], conditions: ["workerd", "worker"], external: ["cloudflare:*", "node:*"], plugins: [pages],
 })).outputFiles[0]!.text;
 
 /** The dashboard, which is the Worker "admin", behind a made-up Cloudflare Access. `certs` is what that answers with, or null if it can't be reached. */
