@@ -502,11 +502,11 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, AWebKitPageColoursItsCard) {
     ASSERT_NO_FATAL_FAILURE(
         Show(https.GetURL("127.0.0.1", path).spec(), false));
     const base::Uuid id = *TangentTabId::Get(page_);
-    ASSERT_TRUE(webkit::TangentContentEngine::RequestWebKit(page_));
+    ASSERT_TRUE(TangentContentEngine::RequestWebKit(page_));
     page_ = nullptr;
     ASSERT_TRUE(base::test::RunUntil([&] {
       content::WebContents* live = TangentTabId::FindLive(profile_key_, id);
-      return live && webkit::TangentContentEngine::IsCarrier(live);
+      return live && TangentContentEngine::IsCarrier(live);
     }));
     Frames(2000);
     PointAtFolder();
