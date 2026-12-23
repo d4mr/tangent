@@ -737,8 +737,30 @@ pub(super) fn thumb(kind: DownloadKind, png: Option<&crate::state::Png>, size: f
     }
 }
 
-fn after_glass_circle(g: Glaze, dark: bool, size: f32, symbol: El, label: String) -> El {
-    let hv = g.tile_hover;
+/// What marks a row or a control on one of the panel's cards, a step each. A
+/// light card is nearly white, and the frame's glaze, which lifts by adding
+/// white, would not show on it: there the surface's own wash deepens it.
+#[derive(Clone, Copy)]
+struct OnCard {
+    hover: Paint,
+    selected: Paint,
+    press: Paint,
+    control_hover: Paint,
+}
+
+impl OnCard {
+    fn of(theme: &secant::theme::Theme, g: Glaze) -> Self {
+        let wash = secant_kit::wash(theme);
+        if theme.dark {
+            Self { hover: g.row_hover, selected: g.row_selected, press: wash.press, control_hover: g.tile_hover }
+        } else {
+            Self { hover: wash.rest, selected: wash.hover, press: wash.press, control_hover: wash.hover }
+        }
+    }
+}
+
+/// A round button on the frame, or with `over` for its hover and press.
+fn glass_circle(g: Glaze, dark: bool, size: f32, symbol: El, label: String, [hover, press]: [Paint; 2]) -> El {
     column()
         .size(size, size)
         .radius(size * 0.5)
@@ -751,8 +773,8 @@ fn after_glass_circle(g: Glaze, dark: bool, size: f32, symbol: El, label: String
         .role(Role::Button)
         .label(label)
         .press_scale(0.94)
-        .pressed(move |s| s.fill(g.tile_press))
-        .hover(move |s| s.fill(hv.clone()))
+        .pressed(move |s| s.fill(press))
+        .hover(move |s| s.fill(hover))
         .child(symbol)
 }
 
@@ -795,6 +817,7 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
             g, dark, 28.0,
             icon(&glyph(Glyph::Back)).size(16.0, 16.0).ink(Ink::Quiet).decorative(),
             lib::LIBRARY_BACK_LABEL.to_string(),
+            [g.tile_hover, g.tile_press],
         )
         .focusable()
         .press_keeps_focus(),
@@ -1054,6 +1077,7 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
 }
 
 fn live_card(cx: &Cx, model: &LibraryModel, host: &Rc<Host>, dl: &LiveDownload, g: Glaze, dark: bool) -> El {
+    let on_card = OnCard::of(cx.theme(), g);
     let frac = dl.fraction.unwrap_or(0.24).clamp(0.05, 1.0);
     let accent = if dl.paused { paint(model.muted) } else { Paint::Ink(Ink::Accent) };
     let mut fill_bar = el().grow_by(frac).fill_height().radius(2.25).fill(accent);
@@ -1084,7 +1108,8 @@ fn live_card(cx: &Cx, model: &LibraryModel, host: &Rc<Host>, dl: &LiveDownload, 
         } else {
             ico(name, fb, 12.0, Ink::Quiet)
         };
-        let btn = after_glass_circle(g, dark, 24.0, symbol, format!("{} {}", lib::download_verb(command), dl.filename))
+        let over = if dark { [g.tile_hover, g.tile_press] } else { [on_card.control_hover, on_card.press] };
+        let btn = glass_circle(g, dark, 24.0, symbol, format!("{} {}", lib::download_verb(command), dl.filename), over)
             .focusable()
             .press_keeps_focus()
             .on_press_down(ask(host, LibraryPress::Command(dl.id, command)));
@@ -1151,7 +1176,7 @@ fn download_row(
     removable: bool,
 ) -> El {
     let group = format!("library-row-{id}");
-    let hv = g.row_hover;
+    let on_card = OnCard::of(cx.theme(), g);
     let controls_room = if commands.is_empty() { 0.0 } else { commands.len() as f32 * 24.0 + (commands.len() - 1) as f32 * 4.0 };
     let remove_room = if removable { HOVER_BUTTONS } else { 0.0 };
     let between = if controls_room > 0.0 && removable { 4.0 } else { 0.0 };
@@ -1180,7 +1205,7 @@ fn download_row(
         .cursor(Cursor::Pointer)
         .role(Role::Button)
         .label(filename.to_string())
-        .pressed(|s| s.fill(Tok::Press))
+        .pressed(move |s| s.fill(on_card.press))
         .child(thumb(kind, png, 32.0, dark))
         .child(words);
     if !gives_way {
@@ -1188,9 +1213,10 @@ fn download_row(
     }
 
     line = if armed {
-        line.fill(g.row_selected)
+        line.fill(on_card.selected)
     } else {
-        line.hover(move |s| s.fill(hv.clone()))
+        // Also while the pointer is on one of its buttons.
+        line.group_hover(&group, move |s| s.fill(on_card.hover))
     };
     let line = on_down(line, ask(host, LibraryPress::Open(id)));
 
@@ -1198,6 +1224,8 @@ fn download_row(
     if !commands.is_empty() {
         over = over.child(download_controls(model, host, id, filename, commands).right(10.0 + remove_room + between).top((50.0 - CONTROL) / 2.0));
     }
+    // Around the button, because a group's hover replaces the element's own.
+    let shown = |button: El| row().opacity(if keys { 1.0 } else { 0.0 }).group_hover(&group, |s| s.opacity(1.0)).child(button);
     if removable {
         // Keep a visible route to the same native menu as secondary click.
         let menu = host.clone();
@@ -1209,15 +1237,13 @@ fn download_row(
             .cursor(Cursor::Pointer)
             .role(Role::Button)
             .label(format!("Actions for {filename}"))
-            .hover(move |s| s.fill(g.tile_hover))
-            .pressed(|s| s.fill(Tok::Press))
+            .hover(move |s| s.fill(on_card.control_hover))
+            .pressed(move |s| s.fill(on_card.press))
             .child(icon(&glyph(Glyph::More)).size(16.0, 16.0).ink(Ink::Quiet).decorative())
-            .opacity(if keys { 1.0 } else { 0.0 })
             .focusable()
-            .group_hover(&group, |s| s.opacity(1.0))
             .press_keeps_focus()
             .on_press(move |_| menu.emit(crate::host_event::HostEvent::DownloadsContextRequested { id }));
-        over = over.child(more.right(36.0).top(14.0));
+        over = over.child(shown(more).right(36.0).top(14.0));
         let control = row()
             .size(22.0, 22.0)
             .radius(11.0)
@@ -1226,12 +1252,10 @@ fn download_row(
             .cursor(Cursor::Pointer)
             .role(Role::Button)
             .label(format!("Remove {filename}"))
-            .hover(move |s| s.fill(g.tile_hover))
-            .pressed(|s| s.fill(Tok::Press))
+            .hover(move |s| s.fill(on_card.control_hover))
+            .pressed(move |s| s.fill(on_card.press))
             .child(icon(&glyph(Glyph::Close)).size(18.0, 18.0).ink(Ink::Quiet).decorative())
-            .opacity(if keys { 1.0 } else { 0.0 })
             .focusable()
-            .group_hover(&group, |s| s.opacity(1.0))
             .press_keeps_focus()
             .on_press_down(ask(host, LibraryPress::Remove(id)))
             .on_press({
@@ -1242,7 +1266,7 @@ fn download_row(
                     }
                 }
             });
-        over = over.child(control.right(10.0).top(14.0));
+        over = over.child(shown(control).right(10.0).top(14.0));
     }
     // Secondary clicks belong to the whole row, including its overlaid controls.
     over.on_context_menu(download_context(host, id))
@@ -1253,11 +1277,12 @@ fn media(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark: boo
     let search_el = search(cx, model, host, g);
     let content_w = (l.panel_width - 28.0).max(160.0);
     let tile_w = ((content_w - MEDIA_GAP) / 2.0).floor();
+    let on_light = (!dark).then(|| OnCard::of(cx.theme(), g));
 
     let body = match &l.empty {
         Some(empty) => empty_state(cx, model, empty, g, dark),
-        None => media_grid(cx, model, host, after_tile_height(tile_w), 2.0, |id, filename, kind, armed, bitmap| {
-            after_media_tile(model, host, g, dark, id, filename, kind, armed, bitmap, tile_w)
+        None => media_grid(cx, model, host, tile_height(tile_w), 2.0, |id, filename, kind, armed, bitmap| {
+            media_tile(model, host, g, dark, on_light, id, filename, kind, armed, bitmap, tile_w)
         }),
     };
 
@@ -1287,6 +1312,7 @@ fn media_tile(
     host: &Rc<Host>,
     g: Glaze,
     dark: bool,
+    on_light: Option<OnCard>,
     id: u32,
     filename: &str,
     kind: DownloadKind,
@@ -1305,7 +1331,6 @@ fn media_tile(
             .child(kind_badge(kind, 38.0, dark)),
     };
 
-    let hv = g.tile_hover;
     let mut card = column()
         .size(width, tile_height(width))
         .padding(TILE_PAD)
@@ -1316,11 +1341,17 @@ fn media_tile(
         .hairline(rim(dark, 0.90))
         .shadow(Shadow::drop(1.5, 6.0).paint(g.contact))
         .cursor(Cursor::Pointer)
-        .hover(move |s| s.fill(hv.clone()))
         .role(Role::Button)
         .label(filename.to_string())
-        .press_scale(0.97)
-        .pressed(move |s| s.fill(g.tile_press))
+        .press_scale(0.97);
+    // A light tile keeps its card and is washed under its picture.
+    card = match on_light {
+        None => card.hover(move |s| s.fill(g.tile_hover)).pressed(move |s| s.fill(g.tile_press)),
+        Some(on) => card.child(
+            el().inset(0.0).radius(13.0).squircle().decorative().hover(move |s| s.fill(on.hover)).pressed(move |s| s.fill(on.press)),
+        ),
+    };
+    card = card
         .child(
             stack()
                 .fill_width()
@@ -1698,6 +1729,85 @@ mod tests {
             }
         }
         panic!("Tab never reached Remove");
+    }
+
+    /// The pointer, a press and the selection each show on the panel's cards,
+    /// and none looks like another, in the drawn pixels.
+    #[test]
+    fn hover_press_and_selection_show_on_a_card() {
+        const SIZE: (f32, f32) = (382., 460.);
+        #[derive(Clone, Copy, PartialEq)]
+        enum State { Rest, Hover, Press }
+        let mut gpu = secant::gpu::Headless::new().expect("a GPU");
+        // What is drawn beside the middle of the control `label`.
+        let mut color = |light: bool, section: LibrarySection, label: &str, beside: [f32; 2], state: State, armed: bool| {
+            let row = |id, filename: &str, state| DownloadRow {
+                id, filename: filename.into(), kind: "JPEG".into(), host: "example.com".into(),
+                time_unix_sec: 0, icon_png: None, received_bytes: 4096, total_bytes: Some(8192),
+                state, actions: crate::state::DownloadActions { pause: true, cancel: true, ..Default::default() },
+            };
+            let (mut frame, window) = test_frame::mount(|window| {
+                window.sidebar_width = SIZE.0.into();
+                window.downloads_list.push(DownloadRow { actions: Default::default(), ..row(7, "a.jpg", DownloadState::Complete) });
+                if section == LibrarySection::Downloads {
+                    window.active_downloads.push(row(9, "live.jpg", DownloadState::InProgress));
+                }
+            });
+            frame.open_library(section);
+            let mut model = LibraryModel::capture(frame.sidebar.library_projection().unwrap(), &Theme::default_dark(), SIZE.0, SIZE.0, SIZE.1);
+            for item in &mut model.lib.items {
+                if let LibraryItem::Row { armed: chosen, .. } = item {
+                    *chosen = armed;
+                }
+            }
+            let host = Host::new(window.clone(), HostBridge::for_window(window));
+            let look = if light { Appearance::Light } else { Appearance::Dark };
+            let mut ui = Ui::new(PALETTES[0].spec(look), move |cx| element(cx, &model, &host).fill(Tok::Surface));
+            ui.set_reduced_motion(true);
+            ui.frame_at(SIZE.0, SIZE.1, 0.);
+            let (x, y) = ui.find_label(label).unwrap_or_else(|| panic!("no {label}"));
+            if state != State::Rest {
+                ui.input(Input::PointerMove { x, y });
+            }
+            if state == State::Press {
+                ui.input(Input::PointerDown { x, y });
+            }
+            for step in 1..=60 {
+                ui.frame_at(SIZE.0, SIZE.1, step as f64 * 0.016);
+            }
+            let image = gpu.render(ui.scene(), SIZE.0, SIZE.1, 2.0).unwrap();
+            image.pixel(((x + beside[0]) * 2.0) as u32, ((y + beside[1]) * 2.0) as u32)
+        };
+        let apart = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+        for light in [true, false] {
+            let check = |what: &str, looks: Vec<[u8; 4]>, least: u8| {
+                println!("light {light}, {what}: {looks:?}");
+                for (i, a) in looks.iter().enumerate() {
+                    for b in &looks[i + 1..] {
+                        assert!(apart(*a, *b) >= least, "light {light}, {what}: {looks:?}");
+                    }
+                }
+            };
+            let states = [State::Rest, State::Hover, State::Press];
+            // At the row's left end, before its picture.
+            let row = [-172., 0.];
+            let mut looks: Vec<_> = states.iter().map(|state| color(light, LibrarySection::Downloads, "a.jpg", row, *state, false)).collect();
+            looks.push(color(light, LibrarySection::Downloads, "a.jpg", row, State::Rest, true));
+            check("row", looks, 5);
+            // The row stays lit under its buttons, and they stand out from it.
+            let lit = color(light, LibrarySection::Downloads, "a.jpg", row, State::Hover, false);
+            for button in ["Remove a.jpg", "Actions for a.jpg"] {
+                let mut on = |state| color(light, LibrarySection::Downloads, button, [-8., 0.], state, false);
+                check(button, vec![lit, on(State::Hover), on(State::Press)], 5);
+            }
+            assert_eq!(color(light, LibrarySection::Downloads, "Remove a.jpg", [0., 20.], State::Hover, false), lit);
+            for (what, section, label, beside) in [
+                ("tile", LibrarySection::Media, "a.jpg", [0., 78.]),
+                ("live download's button", LibrarySection::Downloads, "Pause live.jpg", [-8.5, 0.]),
+            ] {
+                check(what, states.iter().map(|state| color(light, section, label, beside, *state, false)).collect(), 3);
+            }
+        }
     }
 
     /// Media with 200 pictures asks for those in view, once, and for others
