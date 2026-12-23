@@ -30,6 +30,7 @@
 #include "components/performance_manager/public/user_tuning/prefs.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/variations/variations_switches.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/download_request_utils.h"
@@ -68,6 +69,12 @@ performance_manager::policies::MemorySaverModePolicy& Policy() {
 
 class TangentTabSleepDefaultTest : public TangentWorkspacePresentationTest {
  protected:
+  // The app is built without Chromium's testing config, a test build is not.
+  // One of its experiments keeps a sleeping tab's WebContents.
+  void SetUpCommandLine(base::CommandLine* line) override {
+    TangentWorkspacePresentationTest::SetUpCommandLine(line);
+    line->AppendSwitch(variations::switches::kDisableFieldTrialTestingConfig);
+  }
   static PrefService& local_state() {
     return *g_browser_process->local_state();
   }
@@ -394,18 +401,21 @@ IN_PROC_BROWSER_TEST_F(TangentTabSleepTest, WhatIsInUseStaysAwake) {
                      content::MediaStreamUI::StateChangeCallback());
 
   const std::string calling = Open("calling");
+  // Two ends in one page. Each description waits for its candidates.
   ASSERT_TRUE(content::ExecJs(Page(calling), R"((async () => {
     window.ends = [new RTCPeerConnection(), new RTCPeerConnection()];
     const [a, b] = ends;
-    a.onicecandidate = e => b.addIceCandidate(e.candidate);
-    b.onicecandidate = e => a.addIceCandidate(e.candidate);
+    const describe = async end => {
+      await end.setLocalDescription();
+      while (end.iceGatheringState != 'complete')
+        await new Promise(done => end.onicegatheringstatechange = done);
+      return end.localDescription;
+    };
     const channel = a.createDataChannel('call');
-    await a.setLocalDescription();
-    await b.setRemoteDescription(a.localDescription);
-    await b.setLocalDescription();
-    await a.setRemoteDescription(b.localDescription);
-    if (channel.readyState != 'open')
-      await new Promise(done => channel.onopen = done);
+    const open = new Promise(done => channel.onopen = done);
+    await b.setRemoteDescription(await describe(a));
+    await a.setRemoteDescription(await describe(b));
+    await open;
   })())"));
 
   // The slow server holds the last part of the file back.

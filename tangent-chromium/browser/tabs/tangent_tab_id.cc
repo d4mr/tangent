@@ -16,6 +16,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
+#include "chrome/browser/ui/tabs/tab_muted_utils.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "tangent/browser/archive/tab_archiver.h"
 #include "tangent/browser/tangent_profile_domain.h"
@@ -190,8 +191,15 @@ void TangentTabId::AboutToBeDiscarded(content::WebContents* new_contents) {
   }
   Migrate(web_contents(), new_contents);
   // Chromium copies the page's history and leaves its mute behind, so a muted
-  // tab would come back with sound.
-  new_contents->SetAudioMuted(web_contents()->IsAudioMuted());
+  // tab would come back with sound. It also has to know that a person or an
+  // extension did it: every load lifts a mute without a reason.
+  if (web_contents()->IsAudioMuted()) {
+    const auto* const how = LastMuteMetadata::FromWebContents(web_contents());
+    const bool known = how && how->reason != TabMutedReason::kNone;
+    SetTabAudioMuted(new_contents, true,
+                     known ? how->reason : TabMutedReason::kAudioIndicator,
+                     known ? how->extension_id : std::string());
+  }
 }
 
 // static
