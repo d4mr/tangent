@@ -18,10 +18,8 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/tab_contents/form_interaction_tab_helper.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "components/download/public/common/download_item.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
@@ -30,21 +28,17 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
-#include "content/public/browser/devtools_agent_host.h"
-#include "content/public/browser/download_item_utils.h"
-#include "content/public/browser/download_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/archive/tab_archive_notice.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
-#include "tangent/browser/surfaces/tangent_tab_capture.h"
 #include "tangent/browser/tabs/display_context.h"
+#include "tangent/browser/tabs/tab_in_use.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
-#include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_coordinator.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
@@ -75,46 +69,6 @@ TangentWorkspaceService& Workspace() {
 bool IsQuitting() {
   return browser_shutdown::IsTryingToQuit() ||
          browser_shutdown::HasShutdownStarted();
-}
-
-base::flat_set<content::WebContents*> DownloadingPages(Profile* profile) {
-  content::DownloadManager::DownloadVector downloads;
-  profile->GetDownloadManager()->GetAllDownloads(&downloads);
-  std::vector<content::WebContents*> pages;
-  for (const download::DownloadItem* item : downloads) {
-    if (item->GetState() == download::DownloadItem::IN_PROGRESS) {
-      pages.push_back(content::DownloadItemUtils::GetOriginalWebContents(item));
-    }
-  }
-  return base::flat_set<content::WebContents*>(std::move(pages));
-}
-
-// Whether a tab that wasn't in front is still doing something for the person,
-// or closing it could lose something they entered.
-bool IsInUse(content::WebContents* contents) {
-  if (contents->IsBeingDestroyed() ||
-      Workspace().IsTabDisplayedInAnyViewport(contents) ||
-      TangentContentEngine::IsAudible(contents) ||
-      contents->IsCurrentlyAudible() || surfaces::TabCaptureFlags(contents) ||
-      contents->HasPictureInPictureVideo() ||
-      contents->HasPictureInPictureDocument() ||
-      contents->NeedToFireBeforeUnload() ||
-      content::DevToolsAgentHost::IsDebuggerAttached(contents)) {
-    return true;
-  }
-  tabs::TabInterface* const tab =
-      tabs::TabInterface::MaybeGetFromContents(contents);
-  const FormInteractionTabHelper* const forms =
-      tab ? FormInteractionTabHelper::From(tab) : nullptr;
-  if (forms && forms->had_form_interaction()) {
-    return true;
-  }
-  const base::Uuid* const id = TangentTabId::Get(contents);
-  return id &&
-         Workspace().state().FindPeek(workspace::ProfileScopedAnchor{
-             workspace::ProfileKey(ProfileRuntimeKey(
-                 Profile::FromBrowserContext(contents->GetBrowserContext()))),
-             workspace::TabId(id->AsLowercaseString())});
 }
 
 // The tab at `index` with its split's other panes, in order.
@@ -306,7 +260,7 @@ void TabArchiver::CheckProfile(TabArchive& archive,
         }
       }
       if (!std::ranges::all_of(panes, [&](content::WebContents* pane) {
-            return IsDue(pane, now, limit) && !IsInUse(pane);
+            return IsDue(pane, now, limit) && !IsTabInUse(pane);
           })) {
         continue;
       }
@@ -511,7 +465,7 @@ void TabArchiver::CloseSome(std::unique_ptr<Batch> batch) {
                        base::Uuid::ParseLowercase(tab.space_id->value()),
                        candidate.record.pages[index].tab_id) &&
                    IsDue(tab.contents, clock_->Now(), *limit) &&
-                   !IsInUse(tab.contents);
+                   !IsTabInUse(tab.contents);
           })));
     bool closed = false;
     if (still_goes) {

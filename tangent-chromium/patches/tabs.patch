@@ -1,16 +1,26 @@
 diff --git a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc b/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
-index 2210d1a..453f9bc 100644
+index 2210d1a..cce45fc 100644
 --- a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
 +++ b/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
-@@ -6,6 +6,7 @@
+@@ -6,6 +6,8 @@
  
  #include "base/metrics/histogram_functions.h"
  #include "base/strings/strcat.h"
++#include "tangent/browser/tabs/tab_sleep.h"
 +#include "tangent/browser/workspace/tangent_discard_protection.h"
  #include "chrome/browser/glic/public/glic_keyed_service.h"
  #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
  #include "chrome/browser/glic/public/service/glic_instance_coordinator.h"
-@@ -274,7 +275,11 @@ DiscardEligibilityPolicy::CanDiscardWithCustomRecentVisibilityWindow(
+@@ -194,6 +196,8 @@ CanDiscardResult DiscardEligibilityPolicy::CanDiscard(
+   }
+ #endif
+ 
++  minimum_time_in_background =
++      tangent::TimeBeforeSleep(minimum_time_in_background);
+   return CanDiscardWithCustomRecentVisibilityWindow(page_node, discard_reason,
+                                                     minimum_time_in_background,
+                                                     cannot_discard_reasons);
+@@ -274,7 +278,11 @@ DiscardEligibilityPolicy::CanDiscardWithCustomRecentVisibilityWindow(
    };
  
    auto [is_visible, visibility_change_time] = page_node->GetVisibilityState();
@@ -23,7 +33,21 @@ index 2210d1a..453f9bc 100644
      add_reason_and_update_result(CannotDiscardReason::kVisible,
                                   CanDiscardResult::kProtected);
    } else if ((base::TimeTicks::Now() - visibility_change_time) <
-@@ -406,7 +411,9 @@ DiscardEligibilityPolicy::CanDiscardWithCustomRecentVisibilityWindow(
+@@ -367,6 +375,13 @@ DiscardEligibilityPolicy::CanDiscardWithCustomRecentVisibilityWindow(
+                                  CanDiscardResult::kProtected);
+   }
+ 
++  if (is_proactive_or_suggested &&
++      (page_node->UsesWebRTC() ||
++       tangent::StaysAwake(page_node->GetWebContents().get()))) {
++    add_reason_and_update_result(CannotDiscardReason::kOptedOut,
++                                 CanDiscardResult::kProtected);
++  }
++
+   // The live state data won't be available if none of these events ever
+   // happened on the page.
+   if (live_state_data) {
+@@ -406,7 +421,9 @@ DiscardEligibilityPolicy::CanDiscardWithCustomRecentVisibilityWindow(
      // Don't discard the active tab in any window, even if the window is not
      // visible. Otherwise the user would see a blank page when the window
      // becomes visible again, as the tab isn't reloaded until they click on it.
@@ -34,6 +58,27 @@ index 2210d1a..453f9bc 100644
        add_reason_and_update_result(CannotDiscardReason::kActiveTab,
                                     CanDiscardResult::kProtected);
      }
+diff --git a/chrome/browser/performance_manager/policies/memory_saver_mode_policy.cc b/chrome/browser/performance_manager/policies/memory_saver_mode_policy.cc
+index c3f6507..c5dd592 100644
+--- a/chrome/browser/performance_manager/policies/memory_saver_mode_policy.cc
++++ b/chrome/browser/performance_manager/policies/memory_saver_mode_policy.cc
+@@ -12,6 +12,7 @@
+ #include "components/performance_manager/public/user_tuning/prefs.h"
+ #include "components/performance_manager/public/user_tuning/tab_revisit_tracker.h"
+ #include "content/public/browser/browser_memory_coordinator.h"
++#include "tangent/browser/tabs/tab_sleep.h"
+ 
+ namespace performance_manager::policies {
+ 
+@@ -227,7 +228,7 @@ base::TimeDelta MemorySaverModePolicy::GetTimeBeforeDiscardForCurrentMode()
+     case MemorySaverModeAggressiveness::kMedium:
+       return base::Hours(4);
+     case MemorySaverModeAggressiveness::kAggressive:
+-      return base::Hours(2);
++      return tangent::TimeBeforeSleep(base::Hours(2));
+   }
+   NOTREACHED();
+ }
 diff --git a/chrome/browser/ui/browser.cc b/chrome/browser/ui/browser.cc
 index 64257bf..eb29a87 100644
 --- a/chrome/browser/ui/browser.cc

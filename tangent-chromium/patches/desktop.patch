@@ -96,10 +96,10 @@ index aad0337..f1c82aa 100644
  
  #if BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
 diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
-index 9a3e612..3468133 100644
+index 9a3e612..3503a66 100644
 --- a/chrome/browser/prefs/browser_prefs.cc
 +++ b/chrome/browser/prefs/browser_prefs.cc
-@@ -3,6 +3,15 @@
+@@ -3,6 +3,16 @@
  // found in the LICENSE file.
  
  #include "chrome/browser/prefs/browser_prefs.h"
@@ -107,6 +107,7 @@ index 9a3e612..3468133 100644
 +#include "tangent/browser/extensions/bundled_extensions.h"
 +#include "tangent/browser/privacy/tangent_privacy_prefs.h"
 +#include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
++#include "tangent/browser/tabs/tab_sleep.h"
 +#include "tangent/browser/sync/preference_recorder.h"
 +#include "tangent/browser/sync/profile_recorder.h"
 +#include "tangent/browser/webkit/tangent_content_engine_core.h"
@@ -115,7 +116,7 @@ index 9a3e612..3468133 100644
  
  #include <array>
  #include <optional>
-@@ -1825,6 +1834,12 @@ std::string GetCountry() {
+@@ -1825,6 +1835,12 @@ std::string GetCountry() {
  }
  
  void RegisterLocalState(PrefRegistrySimple* registry) {
@@ -128,7 +129,15 @@ index 9a3e612..3468133 100644
    // Call outs to individual subsystems that register Local State (browser-wide)
    // prefs en masse. See RegisterProfilePrefs for per-profile prefs. Please
    // keep this list alphabetized.
-@@ -2151,6 +2166,11 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+@@ -1938,6 +1954,7 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+   headless::RegisterPrefs(registry);
+   media_router::RegisterLocalStatePrefs(registry);
+   performance_manager::user_tuning::prefs::RegisterLocalStatePrefs(registry);
++  tangent::SetSleepDefaults(*registry);
+   PerformanceInterventionMetricsReporter::RegisterLocalStatePrefs(registry);
+   RegisterBrowserPrefs(registry);
+   speech::SodaInstaller::RegisterLocalStatePrefs(registry);
+@@ -2151,6 +2168,11 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
  void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
                            const std::string& locale) {
    TRACE_EVENT0("browser", "chrome::RegisterProfilePrefs");

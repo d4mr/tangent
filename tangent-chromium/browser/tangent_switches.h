@@ -23,6 +23,11 @@ extern const char kTangentDylib[];
 // an unreplaced surface fails.
 extern const char kTangentStrictSurfaces[];
 
+// A tab out of sight sleeps after this many seconds instead of two hours. For
+// tests and scripts/idle-cost.py, which can't wait that long; it can't make a
+// tab sleep later.
+extern const char kTangentSleepAfter[];
+
 }  // namespace switches
 }  // namespace tangent
 

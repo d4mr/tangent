@@ -73,6 +73,7 @@ source_set("browser_tests") {
     "tangent_surfaces_browsertest.mm",
     "tangent_sync_devices_browsertest.mm",
     "tangent_tab_archive_browsertest.mm",
+    "tangent_tab_sleep_browsertest.mm",
     "tangent_ublock_browsertest.mm",
     "tangent_workspace_presentation_browsertest.mm",
     "workspace_presentation_test.h",

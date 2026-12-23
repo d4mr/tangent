@@ -189,6 +189,9 @@ void TangentTabId::AboutToBeDiscarded(content::WebContents* new_contents) {
     return;
   }
   Migrate(web_contents(), new_contents);
+  // Chromium copies the page's history and leaves its mute behind, so a muted
+  // tab would come back with sound.
+  new_contents->SetAudioMuted(web_contents()->IsAudioMuted());
 }
 
 // static
