@@ -124,12 +124,12 @@ class TangentLibraryMediaTest : public TangentWorkspacePresentationTest {
   }
 
   void Open(const std::vector<std::string>& names) {
-    const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
-    auto* host = AddBoundSpace(space);
+    space_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    auto* host = AddBoundSpace(space_);
     ASSERT_TRUE(host);
     const auto tab =
         AddTab(host, true, GURL("data:text/html,<title>Front</title>"));
-    SelectSpace(space);
+    SelectSpace(space_);
     SelectTab(tab);
     window_ = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
     window_.level = NSFloatingWindowLevel;
@@ -216,6 +216,7 @@ class TangentLibraryMediaTest : public TangentWorkspacePresentationTest {
   }
 
   std::unique_ptr<DownloadTestFileActivityObserver> chooser_;
+  std::string space_;
   NSWindow* __strong window_ = nil;
 };
 
@@ -251,7 +252,8 @@ IN_PROC_BROWSER_TEST_F(TangentLibraryMediaTest, ACircleStaysRound) {
   EXPECT_GT(pressed.height, pressed.width * 2);
 }
 
-// Pictures of the Library with the files of a folder, to look at.
+// Pictures of the Library with the files of a folder, in a dark and a light
+// Space, to look at.
 IN_PROC_BROWSER_TEST_F(TangentLibraryMediaTest, MANUAL_Samples) {
   const char* folder = getenv("TANGENT_MEDIA_SAMPLES");
   if (!folder || !Prefix()) {
@@ -271,10 +273,18 @@ IN_PROC_BROWSER_TEST_F(TangentLibraryMediaTest, MANUAL_Samples) {
   Open(names);
   Frames(1500);
   control_test::ChromeControl control(view_, Prefix());
-  control.Save(@"downloads");
-  Press(@"Media");
-  Frames(1500);
-  control.Save(@"media");
+  for (int appearance : {0, 1}) {
+    base::test::TestFuture<workspace::Status> changed;
+    service_->SetSpaceTheme(space_, {"#b2bef5"}, 0, appearance, 0,
+                            changed.GetCallback());
+    ASSERT_EQ(changed.Get(), workspace::Status::kOk);
+    NSString* look = appearance ? @"light" : @"dark";
+    Press(@"Downloads");
+    control.Save([look stringByAppendingString:@"-downloads"]);
+    Press(@"Media");
+    Frames(1500);
+    control.Save([look stringByAppendingString:@"-media"]);
+  }
 }
 
 }  // namespace
