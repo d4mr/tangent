@@ -7,6 +7,7 @@
 #include "tangent/browser/test/chrome_control_test.h"
 #include "chrome/browser/ui/browser_command_controller.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "components/browsing_data/core/pref_names.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
 #include "ui/shell_dialogs/select_file_dialog.h"
@@ -1895,6 +1896,123 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
   PressMenuItem(view_, IDC_TASK_MANAGER_MAIN_MENU);
   EXPECT_TRUE(base::test::RunUntil([&] { return task_manager() != nil; }));
   [task_manager() close];
+  ExpectSystemInvariants();
+}
+
+// The dialog's page sits in a hidden space host, whose BrowserView is never a
+// visible element. Stock Chromium insists on that element when the dialog is
+// cancelled and after history is deleted, and would stop the whole browser.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       DeleteBrowsingDataClosesWithoutTakingTheBrowser) {
+  constexpr char kHelpers[] = R"(
+    window.find = selector => {
+      const walk = root => {
+        const found = root.querySelector(selector);
+        if (found) return found;
+        for (const element of root.querySelectorAll('*')) {
+          const inner = element.shadowRoot && walk(element.shadowRoot);
+          if (inner) return inner;
+        }
+        return null;
+      };
+      return walk(document);
+    };
+    window.dialogOpen = () => !!find('#deleteBrowsingDataDialog')?.open;
+    window.sent = [];
+    if (!window.realSend) {
+      window.realSend = chrome.send;
+      chrome.send = (...all) => {
+        sent.push(all[0]);
+        realSend.apply(chrome, all);
+      };
+    }
+  )";
+  ASSERT_TRUE(embedded_test_server()->Start());
+  Profile *profile = browser()->GetProfile();
+  profile->GetPrefs()->SetBoolean(browsing_data::prefs::kDeleteBrowsingHistory,
+                                  true);
+
+  // Another window, with a page that history remembers.
+  const std::string other_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *other_host = AddBoundSpace(other_space);
+  ASSERT_TRUE(other_host);
+  const GURL visited = embedded_test_server()->GetURL("/title1.html");
+  AddTab(other_host, /*foreground=*/true, visited);
+  content::WebContents *other_page =
+      other_host->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(content::WaitForLoadStop(other_page));
+  TangentBrowserView *other = AddViewport();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(other->viewport_id(), other_space,
+                        selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(other->viewport_id()) == other_page;
+  }));
+  const auto remembered = [&] {
+    ui_test_utils::HistoryEnumerator history(profile);
+    return std::ranges::contains(history.urls(), visited);
+  };
+  ASSERT_TRUE(base::test::RunUntil(remembered));
+
+  enum class Way { kEscape, kCancel, kDelete };
+  for (Way way : {Way::kEscape, Way::kCancel, Way::kDelete}) {
+    SCOPED_TRACE(static_cast<int>(way));
+    Browser *host = ShowEmptySpace(profile);
+    ASSERT_TRUE(host);
+    PressMenuItem(view_, IDC_CLEAR_BROWSING_DATA);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      content::WebContents *page = host->tab_strip_model()->GetActiveWebContents();
+      return page && service_->DisplayedContents(view_->viewport_id()) == page;
+    }));
+    content::WebContents *page = host->tab_strip_model()->GetActiveWebContents();
+    ASSERT_TRUE(content::WaitForLoadStop(page));
+    ASSERT_TRUE(content::ExecJs(page, kHelpers));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return content::EvalJs(page, "dialogOpen()").ExtractBool();
+    }));
+    const size_t windows = GetAllBrowserWindowInterfaces().size();
+
+    if (way == Way::kEscape) {
+      content::SimulateKeyPress(page, ui::DomKey::ESCAPE, ui::DomCode::ESCAPE,
+                                ui::VKEY_ESCAPE, false, false, false, false);
+    } else {
+      const std::string button =
+          way == Way::kCancel ? "#cancelButton" : "#deleteButton";
+      ASSERT_TRUE(base::test::RunUntil([&] {
+        return content::EvalJs(page, "!find('" + button + "').disabled")
+            .ExtractBool();
+      }));
+      // The dialog slides in; press where the button comes to rest.
+      ASSERT_TRUE(content::ExecJs(
+          page, "Promise.all(document.getAnimations().map(a => a.finished))"));
+      const auto center = [&](const char *axis) {
+        return content::EvalJs(page, "{const r = find('" + button +
+                                         "').getBoundingClientRect(); " + axis +
+                                         ";}")
+            .ExtractInt();
+      };
+      content::SimulateMouseClickAt(
+          page, 0, blink::WebMouseEvent::Button::kLeft,
+          gfx::Point(center("Math.round(r.x + r.width / 2)"),
+                     center("Math.round(r.y + r.height / 2)")));
+    }
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return !content::EvalJs(page, "dialogOpen()").ExtractBool();
+    }));
+    // The page told the browser.
+    EXPECT_TRUE(content::EvalJs(page, way == Way::kDelete
+                                          ? "sent.includes('clearBrowsingData')"
+                                          : "sent.includes("
+                                            "'recordClearBrowsingDataCancelled')")
+                    .ExtractBool());
+    EXPECT_EQ(remembered(), way != Way::kDelete);
+    EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), windows);
+    EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()), page);
+    EXPECT_EQ(service_->DisplayedContents(other->viewport_id()), other_page);
+    EXPECT_FALSE(other_page->IsCrashed());
+  }
   ExpectSystemInvariants();
 }
 

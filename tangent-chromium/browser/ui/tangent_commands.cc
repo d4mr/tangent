@@ -269,6 +269,7 @@ bool ShouldExecuteWithoutSelectedTab(int command_id) {
     case IDC_NEW_INCOGNITO_WINDOW:
     case IDC_NEW_ISOLATED_WINDOW:
     case IDC_OPEN_FILE:
+    case IDC_CLEAR_BROWSING_DATA:
     case IDC_MANAGE_EXTENSIONS:
     case IDC_HELP_PAGE_VIA_MENU:
     case IDC_TASK_MANAGER:

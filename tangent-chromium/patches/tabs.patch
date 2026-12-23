@@ -574,3 +574,21 @@ diff --git a/chrome/browser/ui/views/tabs/tab/tab_accessibility.cc b/chrome/brow
    }
  
    if (const std::optional<tab_groups::TabGroupId> group = tab->GetGroup()) {
+diff --git a/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc b/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
+index 3bb0056..ed6ff7b 100644
+--- a/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
++++ b/chrome/browser/ui/webui/settings/settings_clear_browsing_data_handler.cc
+@@ -88,7 +88,12 @@ void NotifyBrowserViewCustomEvent(tabs::TabInterface* tab,
+   ui::TrackedElement* const browser_element =
+       ui::ElementTracker::GetElementTracker()->GetUniqueElement(
+           kBrowserViewElementId, context);
+-  CHECK(browser_element);
++  // Tangent: the page's Browser is a hidden space host. It holds the tab but
++  // isn't the window the person sees, and its BrowserView never becomes a
++  // visible element. Only Chromium's own tips and surveys listen for this.
++  if (!browser_element) {
++    return;
++  }
+   ui::ElementTracker::GetFrameworkDelegate()->NotifyCustomEvent(browser_element,
+                                                                 event_type);
+ }
