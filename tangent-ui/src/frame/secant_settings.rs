@@ -421,9 +421,18 @@ const ARCHIVE_ROW: &str = "settings-archive";
 pub(super) fn page_craft(theme: &Theme) -> Craft {
     let craft = Craft::of(theme);
     if theme.dark {
-        Craft { card: Paint::white(0.06), card_rim: Paint::white(0.09), ..craft }
+        Craft {
+            raises: true,
+            card: Paint::white(0.06),
+            card_rim: Paint::white(0.09),
+            plate: Paint::white(0.115),
+            plate_hover: Paint::white(0.15),
+            plate_press: Paint::white(0.09),
+            ..craft
+        }
     } else {
         Craft {
+            raises: true,
             card: Paint::white(0.50),
             // Far enough apart to see on a card that is nearly white itself.
             plate: Paint::white(0.68),

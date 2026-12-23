@@ -661,6 +661,7 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
             let label = "Enter sign-in code";
             // Unlike a sheet, the button can sit over arbitrary page colors.
             let mut craft = Craft::of(cx.theme());
+            craft.raises = true;
             if craft.dark {
                 craft.plate = Paint::rgb8(42, 43, 55);
                 craft.plate_hover = Paint::rgb8(66, 68, 86);

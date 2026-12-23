@@ -1077,8 +1077,8 @@ fn auth_card(cx: &mut Cx, wire: &Wire, id: SurfaceId, auth: &HttpAuth) -> El {
         );
     }
     if let Some(saved) = &auth.saved {
-        // The saved credential is the one-press answer: a plate raised off
-        // the card, above the fields for any other.
+        // The saved credential is the one-press answer: it stands out in the
+        // theme's tint, above the fields for any other.
         let words = format!("Sign in as {}", saved.username);
         let who = Span::new("Sign in as ".len()..words.len()).ink(Ink::Primary).weight(600.0);
         let (over, down) = (craft.plate_hover, craft.plate_press);
