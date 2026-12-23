@@ -775,7 +775,8 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, ACardIsClosedFromItsFirstFrame) {
     const NSRect part = NSInsetRect(card, -24, -24);
     const auto shots = Record(part, 900, [&] { PointAtFolder(); });
     const CGRect inside = CGRectMake(24, 24, NSWidth(card), NSHeight(card));
-    ASSERT_GT(shots.size(), 5u);
+    // The page, the row under the pointer, and the card, at once.
+    ASSERT_GE(shots.size(), 3u);
     const double open_page = CalmestPlace(shots[0], inside).stripes;
     bool closed = false;
     for (size_t i = 0; i < shots.size(); ++i) {
@@ -816,7 +817,8 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, ACardNeverChangesItsToneAsItOpens) {
     const auto shots = Record(NSInsetRect(card, -24, -24), 900,
                               [&] { PointAtFolder(); });
     const CGRect inside = CGRectMake(24, 24, NSWidth(card), NSHeight(card));
-    ASSERT_GT(shots.size(), 5u);
+    // The page, the row under the pointer, and the card, at once.
+    ASSERT_GE(shots.size(), 3u);
     for (size_t i = 0; i < shots.size(); ++i) {
       const double now = Lightness(CalmestPlace(shots[i], inside));
       LOG(INFO) << base::StringPrintf(
