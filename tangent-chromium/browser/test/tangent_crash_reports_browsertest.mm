@@ -25,6 +25,8 @@
 #include "tangent/browser/crash/made_up_crash.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
+#include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
+#import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
 #include "tangent/crash/upload_url.h"
 #include "third_party/crashpad/crashpad/client/crash_report_database.h"
 #include "third_party/crashpad/crashpad/client/settings.h"
@@ -104,7 +106,7 @@ class TangentCrashReportsTestBase : public TangentWorkspacePresentationTest {
     ASSERT_EQ(crash_reporter::GetCrashpadDatabasePath(), database_);
     receiver_.StartAcceptingConnections();
     TangentWorkspacePresentationTest::SetUpOnMainThread();
-    ASSERT_NO_FATAL_FAILURE(ShowPage(view_));
+    ASSERT_NO_FATAL_FAILURE(ShowPage(view_, space_));
     window_ = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
     // Take the first click while the test application is inactive.
     level_ = window_.level;
@@ -210,7 +212,8 @@ class TangentCrashReportsTestBase : public TangentWorkspacePresentationTest {
 
   NSWindow* OpenSecondWindow() {
     TangentBrowserView* other = AddViewport();
-    ShowPage(other);
+    std::string space;
+    ShowPage(other, space);
     NSWindow* second =
         other->GetWidget()->GetNativeWindow().GetNativeNSWindow();
     EXPECT_TRUE(
@@ -222,8 +225,8 @@ class TangentCrashReportsTestBase : public TangentWorkspacePresentationTest {
   }
 
   // A space of its own with one page, in this window.
-  void ShowPage(TangentBrowserView* view) {
-    const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  void ShowPage(TangentBrowserView* view, std::string& space) {
+    space = base::Uuid::GenerateRandomV4().AsLowercaseString();
     Browser* host = AddBoundSpace(space);
     ASSERT_TRUE(host);
     const auto tab =
@@ -235,6 +238,14 @@ class TangentCrashReportsTestBase : public TangentWorkspacePresentationTest {
     service_->SelectTab(view->viewport_id(), TabTarget(tab),
                         selected.GetCallback());
     ASSERT_EQ(selected.Get(), workspace::TabSelectionOutcome::kSelected);
+  }
+
+  void UseLightTheme() {
+    base::test::TestFuture<workspace::Status> changed;
+    service_->SetSpaceTheme(space_, {"#b2bef5"}, 0, 1, 0,
+                            changed.GetCallback());
+    EXPECT_EQ(changed.Get(), workspace::Status::kOk);
+    Frames(800);
   }
 
   net::EmbeddedTestServer receiver_;
@@ -268,6 +279,7 @@ class TangentCrashReportsTestBase : public TangentWorkspacePresentationTest {
     return response;
   }
 
+  std::string space_;
   NSWindowLevel level_ = NSNormalWindowLevel;
   base::Lock lock_;
   std::vector<std::string> bodies_ GUARDED_BY(lock_);
@@ -442,7 +454,7 @@ IN_PROC_BROWSER_TEST_F(TangentCrashCardFailureTest, SaysSoAndTriesAgain) {
   EXPECT_TRUE(Report("tangent"));
 
   restore.RunAndReset();
-  Frames(400);
+  UseLightTheme();
   ASSERT_NO_FATAL_FAILURE(ClickAnswer(kNotNow, @"again"));
   EXPECT_TRUE(base::test::RunUntil([&] { return !CardShown(window_); }));
   EXPECT_FALSE(Report("tangent"));
@@ -460,27 +472,44 @@ class TangentCrashSettingsTest : public TangentCrashReportsTestBase {
     Frames(400);
   }
 
-  // Goes down the page by Tab until macOS sees `label`: it is only told about
-  // rows in view. Says whether the switch came by on the way.
-  void TabDownTo(NSString* label, bool& switch_seen) {
-    if (!window_.isKeyWindow) {
-      [window_ makeKeyWindow];
-      Frames(100);
-    }
-    view_->GetFocusManager()->SetKeyboardAccessible(true);
-    if (view_->GetFocusManager()->GetFocusedView() != view_->chrome_pane()) {
-      ASSERT_TRUE(
-          chrome::ExecuteCommand(view_->browser(), IDC_FOCUS_NEXT_PANE));
-      Frames(100);
-    }
-    for (int i = 0; i < 80 && !Find(window_, label); ++i) {
-      Controls().Key(ui::VKEY_TAB);
-      Frames(100);
+  // Scrolls down the page until `label` is well in view: macOS is only told
+  // about rows that are. Says whether the switch came by on the way.
+  void ScrollDownTo(NSString* label, bool& switch_seen) {
+    auto* host = gpui_bridge_internal::HostViewFor(view_->gpui_handle());
+    const NSRect frame = window_.frame;
+    // Over the page, not over the list of sections.
+    const NSPoint at = [window_
+        convertPointFromScreen:NSMakePoint(NSMaxX(frame) - NSWidth(frame) / 4,
+                                           NSMidY(frame))];
+    const CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
+    for (int i = 0; i < 150; ++i) {
       switch_seen |= Find(window_, kSwitch) != nil;
+      id row = Find(window_, label);
+      if (row && NSMinY([row accessibilityFrame]) > NSMinY(frame) + 60) {
+        Frames(400);
+        return;
+      }
+      CGEventRef wheel = CGEventCreateScrollWheelEvent(
+          nullptr, kCGScrollEventUnitPixel, 1, -30);
+      CGEventSetLocation(wheel, CGPointMake(at.x, top - at.y));
+      [host scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+      CFRelease(wheel);
+      Frames(60);
     }
-    ASSERT_TRUE(Find(window_, label));
-    switch_seen |= Find(window_, kSwitch) != nil;
-    Frames(400);
+    FAIL() << "The row never came into view";
+  }
+
+  // The tab list and every section come before the row, so it takes several
+  // rounds, and the page moves with the focus.
+  void TabToSwitch() {
+    bool seen = false;
+    for (int i = 0; i < 6; ++i) {
+      ASSERT_NO_FATAL_FAILURE(ScrollDownTo(kSwitch, seen));
+      if (Controls().TabTo(kSwitch, @"switch")) {
+        return;
+      }
+    }
+    FAIL() << "Tab never reached the switch";
   }
 };
 
@@ -489,12 +518,10 @@ IN_PROC_BROWSER_TEST_F(TangentCrashSettingsTest, TheSwitchIsTheSetting) {
   EXPECT_FALSE(CardShown(window_));
   ASSERT_NO_FATAL_FAILURE(WaitForTheHandler());
   ASSERT_NO_FATAL_FAILURE(OpenPrivacy());
-  bool seen = false;
-  ASSERT_NO_FATAL_FAILURE(TabDownTo(kSwitch, seen));
 
-  // Once by keyboard and once by pointer.
+  // Once by keyboard and once by pointer, in light.
   EXPECT_FALSE(Uploads());
-  ASSERT_TRUE(Controls().TabTo(kSwitch, @"switch"));
+  ASSERT_NO_FATAL_FAILURE(TabToSwitch());
   Controls().Key(ui::VKEY_SPACE);
   EXPECT_TRUE(
       base::test::RunUntil([] { return crash::CurrentNotice().always_send; }));
@@ -507,6 +534,7 @@ IN_PROC_BROWSER_TEST_F(TangentCrashSettingsTest, TheSwitchIsTheSetting) {
     base::ScopedAllowBlockingForTesting allow;
     Add("waiting", MadeUpCrash::kPage);
   }
+  UseLightTheme();
   ASSERT_NO_FATAL_FAILURE(Controls().Click({.label = kSwitch, .shot = @"off"}));
   EXPECT_TRUE(
       base::test::RunUntil([] { return !crash::CurrentNotice().always_send; }));
@@ -541,7 +569,7 @@ IN_PROC_BROWSER_TEST_F(TangentCrashWithoutReceiverTest, TheFeatureIsOff) {
   ASSERT_NO_FATAL_FAILURE(OpenPrivacy());
   // Past where the switch would be.
   bool seen = false;
-  ASSERT_NO_FATAL_FAILURE(TabDownTo(@"Clear Browsing Data", seen));
+  ASSERT_NO_FATAL_FAILURE(ScrollDownTo(@"Clear Browsing Data", seen));
   EXPECT_FALSE(seen);
   EXPECT_TRUE(Controls().Save(@"without"));
 
