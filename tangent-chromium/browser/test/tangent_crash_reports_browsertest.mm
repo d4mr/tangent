@@ -122,10 +122,7 @@ class TangentCrashReportsTestBase : public TangentWorkspacePresentationTest {
   }
 
   void TearDownOnMainThread() override {
-    if (view_->GetFocusManager()->GetFocusedView() == view_->chrome_pane()) {
-      EXPECT_TRUE(
-          chrome::ExecuteCommand(view_->browser(), IDC_FOCUS_NEXT_PANE));
-    }
+    GiveThePageTheKeyboard();
     window_.level = level_;
     TangentWorkspacePresentationTest::TearDownOnMainThread();
   }
@@ -238,6 +235,13 @@ class TangentCrashReportsTestBase : public TangentWorkspacePresentationTest {
     service_->SelectTab(view->viewport_id(), TabTarget(tab),
                         selected.GetCallback());
     ASSERT_EQ(selected.Get(), workspace::TabSelectionOutcome::kSelected);
+  }
+
+  void GiveThePageTheKeyboard() {
+    if (view_->GetFocusManager()->GetFocusedView() == view_->chrome_pane()) {
+      EXPECT_TRUE(
+          chrome::ExecuteCommand(view_->browser(), IDC_FOCUS_NEXT_PANE));
+    }
   }
 
   void UseLightTheme() {
@@ -534,7 +538,12 @@ IN_PROC_BROWSER_TEST_F(TangentCrashSettingsTest, TheSwitchIsTheSetting) {
     base::ScopedAllowBlockingForTesting allow;
     Add("waiting", MadeUpCrash::kPage);
   }
+  // The focus ring lies outside the switch and dims with it under the pointer,
+  // which the click's check would take for a spill.
+  GiveThePageTheKeyboard();
   UseLightTheme();
+  ASSERT_TRUE(Find(window_, kSwitch));
+  ASSERT_FALSE([Find(window_, kSwitch) isAccessibilityFocused]);
   ASSERT_NO_FATAL_FAILURE(Controls().Click({.label = kSwitch, .shot = @"off"}));
   EXPECT_TRUE(
       base::test::RunUntil([] { return !crash::CurrentNotice().always_send; }));
