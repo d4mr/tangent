@@ -49,8 +49,8 @@ pub(crate) const BACKDROP: &str = "tangent-settings-backdrop";
 /// overlay claims its rect.
 pub(crate) const PANEL: &str = "tangent-settings-panel";
 
-/// Prefix for inline text inputs inside Settings → Profiles so the overlay
-/// claims keyboard focus while typing a new or renamed profile name.
+/// Prefix of every text field's key in Settings: by it the overlay knows to
+/// ask Chromium for the keyboard, which the page behind Settings holds.
 pub(crate) const PROFILE_FIELD_PREFIX: &str = "settings-profile-field-";
 const NEW_PROFILE_FIELD_KEY: &str = "settings-profile-field-new";
 const RENAME_PROFILE_FIELD_KEY: &str = "settings-profile-field-rename";
@@ -3356,6 +3356,11 @@ fn surface_card(craft: &Craft, icon: &str, title: &str, detail: &str, on_press: 
 
 const DNS_SERVERS: &str = "dns_over_https_templates";
 
+/// The key of the text field in the [`proxy_url_row`] keyed `key_prefix`.
+fn address_field_key(key_prefix: &str) -> String {
+    format!("{PROFILE_FIELD_PREFIX}{}", key_prefix.trim_start_matches("settings-"))
+}
+
 fn proxy_url_row(
     cx: &Cx,
     craft: &Craft,
@@ -3398,7 +3403,7 @@ fn proxy_url_row(
         .border_place(BorderPlace::Inside)
         .child(
             field(draft)
-                .key(format!("{key_prefix}-field"))
+                .key(address_field_key(key_prefix))
                 .grow()
                 .font_size(12.5)
                 .focus_ring(false)
@@ -4700,6 +4705,37 @@ mod tests {
         assert!(squeezed.is_empty(), "{}", squeezed.join("\n"));
     }
 
+    /// Chromium hands the keyboard over only to a field whose key says it is
+    /// one of Settings'.
+    #[test]
+    fn every_field_in_settings_takes_the_keyboard() {
+        let mut full = model();
+        full.browser_settings.dns_over_https_mode = "secure".into();
+        full.browser_settings.dns_over_https_templates = "https://dns.quad9.net/dns-query".into();
+        let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), full);
+        let mut found = Vec::new();
+        for section in SECTIONS {
+            open(&mut ui, section);
+            for opener in ["Add Search Engine", "New Profile"] {
+                if labelled(&ui, opener) {
+                    press(&mut ui, opener);
+                    ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 30);
+                }
+            }
+            let tree = ui.tree_json();
+            for node in tree["nodes"].as_array().unwrap() {
+                if node["role"].as_str().is_some_and(|role| role.to_lowercase().contains("field") || role.to_lowercase().contains("input")) {
+                    let key = node["path"].as_str().unwrap().rsplit('/').next().unwrap();
+                    assert!(key.starts_with(PROFILE_FIELD_PREFIX), "{section:?}: {key}");
+                    found.push(key.to_string());
+                }
+            }
+        }
+        // Three of a new search engine, a new profile, a WebKit site, three of
+        // the ad blocker, the DNS server and the two proxies.
+        assert_eq!(found.len(), 11, "{found:?}");
+    }
+
     #[test]
     fn the_page_says_how_a_list_update_ended() {
         const NOW: i64 = 1_766_480_000;
@@ -5226,7 +5262,7 @@ mod tests {
         let [x, _, width, _] = rect("settings-toggle-https_only_mode");
         let mut above = 0.0;
         for row in ["settings-doh-template", "settings-proxy-components", "settings-proxy-extensions"] {
-            let [field, ..] = rect(&format!("{row}-field"));
+            let [field, ..] = rect(&address_field_key(row));
             let [save, top, wide, tall] = rect(&format!("{row}-save"));
             // The field's own padding is ten points.
             assert_eq!(field - 10.0, left, "{row}");
@@ -5323,7 +5359,7 @@ mod tests {
         open(&mut ui, SettingsSection::Privacy);
         press_key_in_view(&mut ui, "settings-doh-mode-secure");
         assert!(ui.rect_of_key("settings-doh-refused").is_none(), "not before it is typed here");
-        press_key_in_view(&mut ui, "settings-doh-template-field");
+        press_key_in_view(&mut ui, &address_field_key("settings-doh-template"));
         ui.input(Input::Commit { text: "dns.example".into() });
         ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 2);
         press_key_in_view(&mut ui, "settings-doh-template-save");

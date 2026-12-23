@@ -2609,6 +2609,93 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
   EXPECT_TRUE(shows(@"Off"));
 }
 
+// The three address fields of Privacy, with a page that had the keyboard
+// before Settings opened. The letters are key presses on the window, so they
+// go where a person's go.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       PrivacyAddressesTakeLettersAfterAPageHadTheKeyboard) {
+  using control_test::Find;
+  PrefService *local = g_browser_process->local_state();
+  Browser *host = ShowEmptySpace(browser()->GetProfile());
+  ASSERT_TRUE(host);
+  SelectTab(AddTab(host, true));
+  content::WebContents *page = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_TRUE(page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  NSWindow *window = WindowOf(view_);
+  page->Focus();
+  ASSERT_EQ(window.firstResponder,
+            page->GetContentNativeView().GetNativeNSView());
+
+  ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Find(window, @"Settings sections") != nil; }));
+  control_test::Frames(700);
+  control_test::ChromeControl controls = SettingsControls(view_);
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = @"Privacy", .shot = @"fields-privacy"}));
+  control_test::Frames(400);
+  ASSERT_NO_FATAL_FAILURE(ScrollSettingsTo(view_, @"Custom"));
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = @"Custom", .shot = @"fields-custom"}));
+
+  const auto press = [&](unsigned short code, unichar character) {
+    NSString *characters = [NSString stringWithCharacters:&character length:1];
+    for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+      [window sendEvent:[NSEvent keyEventWithType:type
+                                         location:NSZeroPoint
+                                    modifierFlags:0
+                                        timestamp:NSProcessInfo.processInfo
+                                                      .systemUptime
+                                     windowNumber:window.windowNumber
+                                          context:nil
+                                       characters:characters
+                      charactersIgnoringModifiers:characters
+                                        isARepeat:NO
+                                          keyCode:code]];
+    }
+    control_test::Frames(20);
+  };
+  // Clicks the field, types `address` and presses Return.
+  const auto fill = [&](NSString *field, NSString *address) {
+    ASSERT_NO_FATAL_FAILURE(ScrollSettingsTo(view_, field));
+    const NSRect frame =
+        [Find(Find(window, @"Tangent Settings"), field) accessibilityFrame];
+    const NSPoint middle = NSMakePoint(NSMidX(frame), NSMidY(frame));
+    controls.Drag(middle, middle, 1, [](int) {});
+    for (NSUInteger i = 0; i < address.length; ++i) {
+      press(0xFF, [address characterAtIndex:i]);
+    }
+    controls.Save([field stringByAppendingString:@"-typed"]);
+    press(kVK_Return, '\r');
+  };
+  const auto stored = [&](const char *pref, const std::string &value) {
+    return base::test::RunUntil([&] { return local->GetString(pref) == value; });
+  };
+
+  // An address that is none is refused, and one more try is typed after it.
+  ASSERT_NO_FATAL_FAILURE(fill(@"Custom DoH Provider URL", @"https:"));
+  EXPECT_EQ(local->GetString(prefs::kDnsOverHttpsTemplates), "");
+  EXPECT_NE(local->GetString(prefs::kDnsOverHttpsMode), "secure");
+  ASSERT_NO_FATAL_FAILURE(
+      fill(@"Custom DoH Provider URL", @"//dns.test/dns-query"));
+  EXPECT_TRUE(
+      stored(prefs::kDnsOverHttpsTemplates, "https://dns.test/dns-query"))
+      << local->GetString(prefs::kDnsOverHttpsTemplates);
+  EXPECT_EQ(local->GetString(prefs::kDnsOverHttpsMode), "secure");
+
+  ASSERT_NO_FATAL_FAILURE(
+      fill(@"Component Updater Mirror URL", @"https://parts.test/json"));
+  EXPECT_TRUE(stored(privacy::kComponentUpdaterProxyUrlPref,
+                     "https://parts.test/json"))
+      << local->GetString(privacy::kComponentUpdaterProxyUrlPref);
+  ASSERT_NO_FATAL_FAILURE(
+      fill(@"Extension Update Proxy URL", @"https://more.test/crx"));
+  EXPECT_TRUE(
+      stored(privacy::kExtensionUpdateProxyUrlPref, "https://more.test/crx"))
+      << local->GetString(privacy::kExtensionUpdateProxyUrlPref);
+}
+
 // A mouse wheel and a trackpad over a list Secant scrolls, as AppKit sends
 // them. The list's place is read from the rows macOS is told about.
 class TangentWheelTest : public TangentEmptySpaceCommandTest {
