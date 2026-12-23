@@ -16,6 +16,8 @@ let mailBroken: string | null = null;
 let crashIn = 0;
 let failing = false;
 let bucketBroken = false;
+/** For the database of the dashboard: whether it fails, and how many milliseconds a write takes to begin. */
+let index = { broken: false, slow: 0 };
 let closed: boolean | null = null;
 let stopped: Stopped[] | null = null;
 const mailbox: Letter[] = [];
@@ -48,6 +50,18 @@ const bucket = (real: R2Bucket) => new Proxy(real, {
   },
 });
 
+const slowly = <T>(work: () => Promise<T>) => new Promise((done) => setTimeout(done, index.slow)).then(work);
+/** Only what the accounts use. */
+const database = (real: D1Database) => ({
+  prepare: (query: string) => ({
+    bind(...values: unknown[]) {
+      if (index.broken) throw new Error("no database today");
+      const statement = real.prepare(query).bind(...values);
+      return { first: () => slowly(() => statement.first()), run: () => slowly(() => statement.run()) };
+    },
+  }),
+}) as unknown as D1Database;
+
 export class AddressObject extends Address {
   override now = now;
   override mailer = mailer;
@@ -73,7 +87,7 @@ export class AccountObject extends Account {
   #instance = crypto.randomUUID();
 
   constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, { ...env, BACKUPS: bucket(env.BACKUPS) });
+    super(ctx, { ...env, BACKUPS: bucket(env.BACKUPS), ...(env.ADMIN_DB && { ADMIN_DB: database(env.ADMIN_DB) }) });
   }
 
   /** `crashIn = 2` restarts the object instead of its second transaction from now. */
@@ -175,6 +189,7 @@ async function hook(name: string, input: any, env: Env & { RESTORE: Workflow<Ord
     case "lose": return account().lose().catch(() => null);
     case "lose-address": return address().lose();
     case "break-bucket": return (bucketBroken = input.broken);
+    case "index": return (index = input);
     case "close": return (closed = input.closed);
     case "ask-restore": return account().restore(input.run, input.account, input.moment);
     case "start-restore": return (await env.RESTORE.create({ params: input.params })).id;

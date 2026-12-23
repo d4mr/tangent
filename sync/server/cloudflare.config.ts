@@ -1,5 +1,6 @@
 import { bindings, defineConfig, exports } from "cf/config";
 import * as entrypoint from "./src/worker.ts" with { type: "cf-worker" };
+import { admin } from "./src/admin/config.ts";
 import { mailbox } from "./test/mailbox/config.ts";
 import type { Stopped } from "./src/versions.ts";
 
@@ -13,6 +14,8 @@ interface Server {
   secretCheck: string;
   /** The bucket for its backups. Nothing else belongs in it. */
   bucket: string;
+  /** The dashboard, which is a Worker of its own, and the D1 database that it reads. */
+  admin: { name: string; domain: string; database: string };
   /** Any number that no other Worker of the Cloudflare account uses. */
   limitNumber: string;
   /** For emergencies. README.md says how. */
@@ -29,6 +32,7 @@ const SERVERS: Record<string, Server> = {
     from: "sync@sync-stg.tangent.place",
     secretCheck: "7uPVLqXZKAZ45pln",
     bucket: "tangent-sync-backups-staging",
+    admin: { name: "tangent-sync-admin-staging", domain: "admin-stg.tangent.place", database: "tangent-sync-admin-staging" },
     limitNumber: "31702",
     stopped: [],
     closed: false,
@@ -39,6 +43,7 @@ const SERVERS: Record<string, Server> = {
     from: "sync@sync.tangent.place",
     secretCheck: "w_clWWArYOmz0SLS",
     bucket: "tangent-sync-backups-production",
+    admin: { name: "tangent-sync-admin-production", domain: "admin.tangent.place", database: "tangent-sync-admin-production" },
     limitNumber: "31703",
     stopped: [],
     closed: false,
@@ -50,12 +55,16 @@ const SERVERS: Record<string, Server> = {
  * after a minute.
  */
 const TESTING = "-testing";
+/** The dashboards, by what `--mode` calls them. */
+const ADMINS: Record<string, Server> = { admin: SERVERS.production!, "admin-staging": SERVERS.staging! };
+const STORE_LIMIT_MB = 500;
 
 export default defineConfig(({ mode = "" }) => {
   if (mode === "mailbox") return mailbox;
+  if (Object.hasOwn(ADMINS, mode)) return admin(ADMINS[mode]!, STORE_LIMIT_MB);
   const testing = mode === `staging${TESTING}`;
   const server = SERVERS[testing ? mode.slice(0, -TESTING.length) : mode];
-  if (!server) throw new Error(`Say which server, with --mode and one of: ${Object.keys(SERVERS).join(", ")}, staging${TESTING}, mailbox`);
+  if (!server) throw new Error(`Say which server, with --mode and one of: ${Object.keys(SERVERS).join(", ")}, staging${TESTING}, mailbox, ${Object.keys(ADMINS).join(", ")}`);
   return {
     worker: {
       name: server.name,
@@ -75,6 +84,7 @@ export default defineConfig(({ mode = "" }) => {
         ACCOUNTS: bindings.durableObject({ worker: server.name, exportName: "AccountObject" }),
         ADDRESSES: bindings.durableObject({ worker: server.name, exportName: "AddressObject" }),
         BACKUPS: bindings.r2({ name: server.bucket }),
+        ADMIN_DB: bindings.d1({ name: server.admin.database }),
         EMAIL: testing
           ? bindings.worker({ worker: mailbox.worker.name, exportName: "Outbox" })
           : bindings.sendEmail({ allowedSenderAddresses: [server.from] }),
@@ -83,7 +93,7 @@ export default defineConfig(({ mode = "" }) => {
         SECRET_CHECK: bindings.text(server.secretCheck),
         EMAIL_FROM: bindings.text(server.from),
         STOPPED_VERSIONS: bindings.json<Stopped[]>(server.stopped),
-        STORE_LIMIT_MB: bindings.json(500),
+        STORE_LIMIT_MB: bindings.json(STORE_LIMIT_MB),
         BACKUP_AFTER_MINUTES: bindings.json(testing ? 1 : 24 * 60),
         CLOSED: bindings.json(server.closed),
         EVEN_ANSWER_MS: bindings.json(700),

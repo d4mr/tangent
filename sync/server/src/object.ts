@@ -14,6 +14,8 @@ export interface Env {
   ADDRESSES: DurableObjectNamespace<AddressObject>;
   /** Where backups go. Nobody else can read it. */
   BACKUPS: R2Bucket;
+  /** Where each account keeps a row about itself for the dashboard. A server can do without. */
+  ADMIN_DB?: D1Database;
   EMAIL: SendEmail;
   NETWORK_LIMIT: RateLimit;
   SERVER_SECRET: string;

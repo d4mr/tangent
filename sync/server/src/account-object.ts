@@ -6,6 +6,7 @@ import type { Letter } from "./mail.ts";
 import { SyncObject, type Env } from "./object.ts";
 import { report } from "./report.ts";
 import type { Upload } from "./store.ts";
+import { removeSummary, saveSummary, type Stats, type Summary } from "./summary.ts";
 import { Refusal, answer, wrongProof, type Credential, type Reply } from "./wire.ts";
 import { MIB, MINUTE } from "./db.ts";
 
@@ -19,6 +20,8 @@ type Named<Calls extends keyof AccountRules> = { [Call in Calls]: [call: Call, i
 const SIGNED_OUT = 4001;
 const STORE_CHANGED = 4002;
 const RETRY = 5 * MINUTE;
+/** How often a device that only uploads and downloads brings the account's row for the operator up to date. */
+const INDEX_EVERY = 15 * MINUTE;
 
 interface Socket { device: string; store: string }
 
@@ -34,6 +37,13 @@ export class AccountObject extends SyncObject {
     claim: async (email, account) => await this.#address(email).reclaim(account),
   });
   #sending: Promise<void> = Promise.resolve();
+  /** Writes of the account's row, one after the other. It never rejects. */
+  #indexing: Promise<unknown> = Promise.resolve();
+  /** Whether a write hasn't begun yet. It'll read the account when it does, so there's no need for another. */
+  #indexWaits = false;
+  /** When the last write was asked for, and when a device last made a call. Both only since this object was loaded. */
+  #indexedAt = 0;
+  #usedAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -41,12 +51,15 @@ export class AccountObject extends SyncObject {
   }
 
   read(...named: Named<Reads>): Reply {
-    return this.#run(() => this.#call(named));
+    const reply = this.#run(() => this.#call(named));
+    if (reply.status === 200 && named[0] !== "salts") this.#used();
+    return reply;
   }
 
   async change(...named: Named<Changes>): Promise<Reply> {
     const { letter, ...reply } = this.#run(() => this.#call(named));
     await this.#catchUp(reply.status === 200 && (named[0] === "signOut" || named[0] === "signIn"));
+    if (reply.status === 200) this.#used(true);
     return letter ? this.afterSending(letter, reply) : reply;
   }
 
@@ -78,6 +91,7 @@ export class AccountObject extends SyncObject {
     if (stored) {
       const { upload, current } = stored;
       await this.wakeBy(Math.min(this.#rules.stores.dueFor(upload), current ? this.#backups.dueFor(upload) : Infinity));
+      this.#used();
     }
     return reply;
   }
@@ -93,6 +107,7 @@ export class AccountObject extends SyncObject {
       if (claim !== "claimed") return claim;
       const reply = this.#run(() => this.#rules.create(input, this.now()));
       await this.#catchUp();
+      this.#used(true);
       return reply;
     });
   }
@@ -106,6 +121,7 @@ export class AccountObject extends SyncObject {
       if (claim !== "claimed") return claim;
       const reply = this.#run(() => this.#rules.changeEmail(input, this.now()));
       await this.#catchUp();
+      if (reply.status === 200) this.#used(true);
       return reply;
     });
   }
@@ -128,6 +144,7 @@ export class AccountObject extends SyncObject {
     for (const older of this.ctx.getWebSockets(who.id)) older.close(1000, "replaced");
     this.ctx.acceptWebSocket(server, [who.id]);
     server.serializeAttachment({ device: who.id, store: reply.body.store as string } satisfies Socket);
+    this.#used();
     return new Response(null, { status: 101, webSocket: client, headers: { "sec-websocket-protocol": "tangent-sync-1" } });
   }
 
@@ -142,6 +159,34 @@ export class AccountObject extends SyncObject {
     const backedUp = await this.#backUp();
     await this.#catchUp();
     if (!backedUp) await this.setAlarm(this.now() + RETRY);
+    // Whatever wasn't in the row yet, once this is the last alarm for now. Every upload is followed by one, for its backup.
+    else if (this.#due() > this.now()) this.#index();
+  }
+
+  /**
+   * For the operator's dashboard, which is another Worker. It isn't reachable over HTTP. Also brings the account's row up to date, or removes the one of
+   * `account` if there's no such account any more.
+   */
+  async stats(account: string): Promise<Stats | null> {
+    const stats = this.transaction(() => this.#rules.stats(this.now()));
+    const own = stats && { ...stats, lastActiveAt: Math.max(stats.lastActiveAt, this.#usedAt) };
+    const db = this.env.ADMIN_DB;
+    if (!db) return own;
+    try {
+      const row = await this.#inTurn(() => this.#saveRow(db));
+      if (!row) await this.#inTurn(() => removeSummary(db, account));
+      return own && { ...own, ...row };
+    } catch (error) {
+      report("indexing", error);
+      return own;
+    }
+  }
+
+  /** Writes the account's row now, and throws if that fails. Returns false if there's no account here. */
+  async syncIndex(): Promise<boolean> {
+    const db = this.env.ADMIN_DB;
+    if (!db) throw new Error("This server has no ADMIN_DB");
+    return (await this.#inTurn(() => this.#saveRow(db))) !== null;
   }
 
   /** For operators, through the workflow in restore.ts. It isn't reachable over HTTP. See `Backups.restore`. */
@@ -191,10 +236,47 @@ export class AccountObject extends SyncObject {
       else if (store !== live.store) socket.close(STORE_CHANGED, "store_changed");
       else if (devicesChanged && socket.readyState === WebSocket.OPEN) socket.send("devices");
     }
-    const due = Math.min(this.#rules.due(this.now()) ?? Infinity, this.#backups.due(this.now()) ?? Infinity);
+    const due = this.#due();
     if (due < Infinity) await this.wakeBy(due);
     this.#sending = this.#sending.then(() => this.#sendLetters());
     this.ctx.waitUntil(this.#sending);
+  }
+
+  #due(): number {
+    return Math.min(this.#rules.due(this.now()) ?? Infinity, this.#backups.due(this.now()) ?? Infinity);
+  }
+
+  /** A device made a call that worked. `changed` is for calls that can change what's in the row besides its uploads. */
+  #used(changed = false): void {
+    this.#usedAt = this.now();
+    if (changed || this.#usedAt - this.#indexedAt >= INDEX_EVERY) this.#index();
+  }
+
+  /** Has the account's row written. Nobody waits for it, and if it fails, the next write makes up for it. */
+  #index(): void {
+    const db = this.env.ADMIN_DB;
+    if (!db) return;
+    this.#indexedAt = this.now();
+    if (this.#indexWaits) return;
+    this.#indexWaits = true;
+    this.ctx.waitUntil(this.#inTurn(() => {
+      this.#indexWaits = false;
+      return this.#saveRow(db);
+    }).catch((error: unknown) => report("indexing", error)));
+  }
+
+  /** Two writes at once could arrive the wrong way round, and then the older one would stay. */
+  #inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const done = this.#indexing.then(work);
+    this.#indexing = done.catch(() => {});
+    return done;
+  }
+
+  async #saveRow(db: D1Database): Promise<Summary | null> {
+    const now = this.now();
+    const summary = this.transaction(() => this.#rules.summary(now));
+    if (!summary) return null;
+    return { ...summary, ...(await saveSummary(db, { ...summary, lastActiveAt: Math.max(summary.lastActiveAt, this.#usedAt) }, now)) };
   }
 
   #push(sender: Credential, store: string, upload: Upload): void {
@@ -219,13 +301,17 @@ export class AccountObject extends SyncObject {
   }
 
   /** Erases everything once its time has come, backups too. The account itself goes last, so that this can be repeated if it fails. */
-  #erase(): Promise<boolean> {
+  async #erase(): Promise<boolean> {
+    // A write that has begun would bring the row back. From now on none does, because the account counts as gone. This can't wait in the block below,
+    // which holds up the answer to anything that began before it.
+    if (this.#rules.erasable(this.now())) await this.#indexing;
     return this.#alone(async () => {
       const account = this.#rules.erasable(this.now());
       if (!account) return false;
       try {
         await this.#backups.erase(account.id);
         await this.#address(account.email).release(account.id);
+        if (this.env.ADMIN_DB) await removeSummary(this.env.ADMIN_DB, account.id);
       } catch (error) {
         report("erasing an account", error);
         await this.setAlarm(this.now() + RETRY);

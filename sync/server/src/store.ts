@@ -1,7 +1,8 @@
 // The uploads of an account: sections 7.3, 7.4 and 9.2. It knows nothing about passwords or devices.
-import { DAY, MIB, WEEK, type Db } from "./db.ts";
+import { DAY, HOUR, MIB, WEEK, type Db } from "./db.ts";
 import { badRequest, behind, full, slowDown, storeChanged, type SyncRecord } from "./wire.ts";
 import { randomId } from "./secrets.ts";
+import type { Hour } from "./summary.ts";
 
 export interface Upload { n: number; at: number; records: SyncRecord[] }
 
@@ -66,12 +67,13 @@ const SIZES = { answer: MIB, row: MIB, step: 8 * MIB };
 
 export class Stores {
   #db: Db;
-  #limit: number;
+  /** How much a store can hold. */
+  readonly limit: number;
   #sizes: typeof SIZES;
 
   constructor(db: Db, limit: number, sizes = SIZES) {
     this.#db = db;
-    this.#limit = limit;
+    this.limit = limit;
     this.#sizes = sizes;
   }
 
@@ -104,7 +106,7 @@ export class Stores {
     // Times never go back, so that "up to that moment" and "up to that number" are the same.
     const upload = { n: last.n + 1, at: Math.max(now, last.at), records };
     const body = JSON.stringify([upload]);
-    if (last.total + body.length > this.#limit) throw full("The account has reached its limit.");
+    if (last.total + body.length > this.limit) throw full("The account has reached its limit.");
     this.#insert(store, [upload], body, last.total + body.length);
     return upload;
   }
@@ -115,6 +117,21 @@ export class Stores {
     const rows = this.#rows(store, after, last, this.#sizes.answer);
     const end = rows.at(-1)?.n ?? last;
     return { last, more: end < last, uploads: this.#read(store, after, end).filter(({ n }) => n > after) };
+  }
+
+  /** What came in each of the last 24 hours, by the clock and oldest first. `bytes` counts each upload as the row that it was stored in. */
+  hours(store: Store, now: number): Hour[] {
+    const [base, first] = [store.slot * SPAN, now - (now % HOUR) - 23 * HOUR];
+    // Times never go back, so everything after the last older row is newer. A row can have several uploads, if it's from a backup.
+    const rows = this.#db.all<Hour>(
+      `SELECT (one.value ->> 'at') / ${HOUR} * ${HOUR} AS hour, count(*) AS uploads, sum(length(one.value) + 2) AS bytes,
+          sum(json_array_length(one.value, '$.records')) AS records
+        FROM upload, json_each(upload.body) AS one
+        WHERE upload.id > coalesce((SELECT id FROM upload WHERE id > ? AND id < ? AND at < ? ORDER BY id DESC LIMIT 1), ?) AND upload.id < ?
+        GROUP BY hour`,
+      base, base + SPAN, first, base, base + SPAN);
+    const found = new Map(rows.map((row) => [row.hour, row]));
+    return Array.from({ length: 24 }, (_, i) => first + i * HOUR).map((hour) => ({ hour, uploads: 0, bytes: 0, records: 0, ...found.get(hour) }));
   }
 
   // Replacing the store (section 7.4)

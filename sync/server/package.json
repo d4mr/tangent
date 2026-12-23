@@ -7,6 +7,7 @@
     "typecheck": "tsc",
     "local": "node test/local.ts",
     "secret": "node secret.ts",
+    "backfill": "node backfill.ts",
     "email": "node email/build.mjs",
     "pretest": "node email/build.mjs --check"
   },

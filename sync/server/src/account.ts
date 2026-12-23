@@ -5,6 +5,7 @@ import { NONE, countOne, newCode, useCode, waitFor, type Codes, type Count, type
 import * as mail from "./mail.ts";
 import { randomToken, same, sha256, type Secrets } from "./secrets.ts";
 import { Stores, TABLES, type Upload } from "./store.ts";
+import type { Stats, Summary } from "./summary.ts";
 import {
   badRequest, codeNeeded, full, mustWait, signedOut, slowDown, storeChanged, wrongProof,
   type Credential, type NewDevice, type NewPassword, type NewRecovery, type OldKey, type Proofs, type SyncRecord,
@@ -56,6 +57,8 @@ type Request = { until: number; device: string } & ({ what: "recovery-key"; reco
 
 interface Facts {
   id: string;
+  /** When it was made. The first accounts didn't note that. */
+  created?: number;
   email: string;
   /** The number of the master key. */
   key: number;
@@ -115,7 +118,7 @@ export class AccountRules {
   ): object {
     const { account: id, device } = input;
     this.#make({
-      ...NOBODY, id, email: input.email, key: 1, keyProof: this.#hash(id, "key", input.keyProof),
+      ...NOBODY, id, created: now, email: input.email, key: 1, keyProof: this.#hash(id, "key", input.keyProof),
       password: this.#sealed(id, "password", input.password), previous: null,
       recovery: this.#sealed(id, "recovery", input.recovery), oldKeys: [],
       devices: [firstSeen({ ...device, token: sha256(device.token) }, now)], resetWait: 0, eraseAt: null,
@@ -376,6 +379,29 @@ export class AccountRules {
   /** Makes a lost account again from its record, with an empty store. Only after the address was claimed for it. */
   revive(record: string, now: number): void {
     this.#make({ ...(JSON.parse(record) as Kept), ...NOBODY }, now);
+  }
+
+  /** What the operator can know of the account. Without a note of when it was made, that's the earliest time that's left. */
+  summary(now: number): Summary | null {
+    const a = this.#load(now);
+    if (!a) return null;
+    const store = this.stores.current();
+    const last = this.stores.last(store);
+    const signedIn = a.devices.map(({ first }) => first);
+    const createdAt = a.created ?? Math.min(store.made, ...signedIn);
+    return {
+      accountId: a.id, email: a.email, createdAt, deviceCount: a.devices.filter(({ out }) => out === null).length, storeBytes: last.total,
+      uploadCount: last.n, lastUploadAt: last.n > 0 ? last.at : null, lastActiveAt: Math.max(createdAt, last.at, ...signedIn),
+    };
+  }
+
+  /** The same with more detail, for one account at a time. */
+  stats(now: number): Stats | null {
+    const summary = this.summary(now);
+    return summary && {
+      ...summary, storeLimitBytes: this.stores.limit, devices: this.#read().devices.map(({ name, first, out }) => ({ name, first, out })),
+      hours: this.stores.hours(this.stores.current(), now),
+    };
   }
 
   /** What open sockets depend on. */
