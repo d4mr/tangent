@@ -2668,9 +2668,21 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_UpgradeReturn) {
     EXPECT_EQ(VisitCount(home_, GURL(page)), 1u) << page;
   Meet("nothing changed");
 
-  const auto home = Kinds(home_, "Home", kSchool);
-  const auto work = Kinds(ProfileWithId(kWork), "Work", kOffice);
+  auto home = Kinds(home_, "Home", kSchool);
+  auto work = Kinds(ProfileWithId(kWork), "Work", kOffice);
   const std::string next = home.front().get() == "one" ? "two" : "one";
+  if (next == "one") {
+    // These only add to what is there, so they can't go back to "one".
+    for (auto* kinds : {&home, &work}) {
+      std::erase_if(*kinds, [](const Kind& kind) {
+        return kind.name.ends_with(" order of bookmarks") ||
+               kind.name.ends_with(" Split View of four") ||
+               kind.name.ends_with(" history") ||
+               kind.name.ends_with(" contact suggestion") ||
+               kind.name.ends_with(" dictionary word");
+      });
+    }
+  }
   Meet("next is " + next);
   if (a())
     Put(home, next);
