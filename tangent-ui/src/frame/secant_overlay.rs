@@ -816,6 +816,13 @@ pub(crate) fn modifiers(bits: u32) -> Modifiers {
     Modifiers { ctrl: bits & 1 != 0, alt: bits & 2 != 0, shift: bits & 4 != 0, cmd: bits & 8 != 0 }
 }
 
+/// How far one tick of a mouse wheel moves a page, points: as far as a web
+/// page (Chromium's `kScrollbarPixelsPerCocoaTick`).
+const WHEEL_TICK: f32 = 40.0;
+/// How far Secant moves by one line, the unit of a wheel without precise
+/// deltas. `a_wheel_tick_moves_as_far_as_on_a_web_page` holds the two together.
+const SECANT_LINE: f32 = 32.0;
+
 /// One host mouse event (`window_handle_mouse`'s arguments)
 /// as Secant input; `None` for a kind the host does not send.
 #[allow(clippy::too_many_arguments)]
@@ -836,6 +843,11 @@ pub(crate) fn mouse_input(kind: u32, x: f64, y: f64, button: u32, bits: u32, cli
         5 => scroll(ScrollPhase::Began),
         6 => scroll(ScrollPhase::Ended),
         7 => scroll(ScrollPhase::Momentum),
+        8 => {
+            let lines = |ticks: f64| ticks as f32 * (WHEEL_TICK / SECANT_LINE);
+            Input::Scroll { x, y, dx: lines(dx), dy: lines(dy), precise: false, phase: ScrollPhase::Wheel }
+        }
+        9 => scroll(ScrollPhase::Wheel),
         4 => Input::PointerLeave,
         _ => return None,
     })
@@ -1724,7 +1736,7 @@ impl OverlayRoot {
             return true;
         }
         let onboarding = self.ui.rect_of_key(super::secant_onboarding::STAGE).is_some();
-        if let Input::Scroll { x, y, dx, dy, phase, .. } = input {
+        if let Input::Scroll { x, y, dx, dy, phase, precise } = input {
             // Modal surfaces own the wheel. An open picker blocks scrolling
             // behind it. The sidebar also feeds every delta to the swipe
             // machine, which holds the column still during a space swipe.
@@ -1739,6 +1751,9 @@ impl OverlayRoot {
                     ScrollPhase::Ended => crate::ui_types::TouchPhase::Ended,
                     _ => crate::ui_types::TouchPhase::Moved,
                 };
+                // The swipe machine counts points.
+                let unit = if precise { 1.0 } else { SECANT_LINE };
+                let (dx, dy) = (dx * unit, dy * unit);
                 host.request(secant_sidebar::RootRequest::SwipeScroll { dx, dy, phase, momentum });
             }
             // Apply deltas now, paint once at vsync. Propagation is separate:
@@ -2557,7 +2572,11 @@ mod tests {
             Some(Input::Scroll { x: 1.0, y: 2.0, dx: 3.0, dy: -5.0, precise: true, phase: ScrollPhase::Momentum })
         );
         assert_eq!(mouse_input(4, 0.0, 0.0, 0, 0, 0, 0.0, 0.0), Some(Input::PointerLeave));
-        assert_eq!(mouse_input(9, 0.0, 0.0, 0, 0, 0, 0.0, 0.0), None);
+        assert_eq!(
+            mouse_input(9, 1.0, 2.0, 0, 0, 0, 3.0, -5.0),
+            Some(Input::Scroll { x: 1.0, y: 2.0, dx: 3.0, dy: -5.0, precise: true, phase: ScrollPhase::Wheel })
+        );
+        assert_eq!(mouse_input(10, 0.0, 0.0, 0, 0, 0, 0.0, 0.0), None);
         assert_eq!(key("pagedown"), Some(Key::PageDown));
         assert_eq!(key("space"), Some(Key::Char(' ')));
         assert_eq!(key("k"), Some(Key::Char('k')));
@@ -2723,6 +2742,85 @@ mod tests {
             root.layout(OverlayPaint::default(), 400.0, 300.0, 1.01);
             assert_eq!(root.read_ui().rect_of_key("row").unwrap()[1], y - 16.0);
         }
+    }
+
+    /// A host scroll event: its kind, where across, and its deltas.
+    type HostScroll = (u32, f64, f64, f64);
+
+    /// Two lists side by side, 300 points high with 900 points in them, over
+    /// a strip that goes sideways; `key-end` marks each one's far end.
+    fn wheel_lists() -> impl FnMut(&[HostScroll]) -> [f32; 3] {
+        let mut root = OverlayRoot::with_tree(|| {
+            let list = |key: &str| {
+                column().key(key).width(200.0).height(300.0).scroll()
+                    .child(el().key("top").height(900.0).fill_width().shrink(0.0))
+            };
+            column()
+                .fill_width()
+                .fill_height()
+                .child(row().child(list("left")).child(list("right")))
+                .child(row().key("strip").width(400.0).height(40.0).scroll().child(el().key("start").width(1000.0).height(40.0).shrink(0.0)))
+        });
+        let mut now = 1.0;
+        root.layout(OverlayPaint::default(), 400.0, 400.0, now);
+        move |events| {
+            for &(kind, x, dx, dy) in events {
+                // Below the lists is the strip.
+                let y = if dx != 0.0 { 320.0 } else { 100.0 };
+                root.handle_mouse(kind, x, y, u32::MAX, 0, 0, dx, dy);
+            }
+            // Long enough for a glide or a bounce to end.
+            for _ in 0..180 {
+                now += 1.0 / 60.0;
+                root.layout(OverlayPaint::default(), 400.0, 400.0, now);
+            }
+            let ui = root.read_ui();
+            [
+                ui.rect_of_key_in("left", "top").unwrap()[1],
+                ui.rect_of_key_in("right", "top").unwrap()[1],
+                ui.rect_of_key_in("strip", "start").unwrap()[0],
+            ]
+        }
+    }
+
+    #[test]
+    fn a_wheel_tick_moves_as_far_as_on_a_web_page() {
+        let mut scroll = wheel_lists();
+        assert_eq!(scroll(&[(8, 100.0, 0.0, -0.1)]), [-4.0, 0.0, 0.0]);
+        assert_eq!(scroll(&[(8, 100.0, 0.0, -1.0)]), [-44.0, 0.0, 0.0]);
+        assert_eq!(scroll(&[(8, 100.0, 0.0, -3.0)]), [-164.0, 0.0, 0.0]);
+        assert_eq!(scroll(&[(8, 100.0, 0.0, -10.0)]), [-564.0, 0.0, 0.0]);
+        assert_eq!(scroll(&[(9, 100.0, 0.0, 64.0)]), [-500.0, 0.0, 0.0], "a mouse that reports points");
+        assert_eq!(scroll(&[(8, 100.0, -3.0, 0.0)]), [-500.0, 0.0, -120.0], "sideways");
+    }
+
+    /// A wheel has no finger to lift: it stops at an end, and the next turn
+    /// goes to what is under the pointer then.
+    #[test]
+    fn a_mouse_wheel_stops_at_both_ends_and_holds_nothing() {
+        for kind in [8, 9] {
+            let turn = |x: f64, dx: f64, dy: f64| [(kind, x, dx * 40.0, dy * 40.0); 20];
+            let mut scroll = wheel_lists();
+            assert_eq!(scroll(&turn(100.0, 0.0, -1.0)), [-600.0, 0.0, 0.0]);
+            assert_eq!(scroll(&turn(300.0, 0.0, -1.0)), [-600.0, -600.0, 0.0], "the list under the pointer");
+            assert_eq!(scroll(&turn(100.0, 0.0, 1.0)), [0.0, -600.0, 0.0]);
+            assert_eq!(scroll(&turn(100.0, -1.0, 0.0)), [0.0, -600.0, -600.0]);
+            assert_eq!(scroll(&turn(100.0, 1.0, 0.0)), [0.0, -600.0, 0.0]);
+        }
+    }
+
+    /// Fingers pull past an end, are held there, and the list comes back when
+    /// they lift; what the system throws after them bounces once.
+    #[test]
+    fn a_trackpad_still_pulls_past_an_end_and_bounces_back() {
+        let mut scroll = wheel_lists();
+        let held = scroll(&[(5, 100.0, 0.0, 0.0), (3, 100.0, 0.0, 60.0), (3, 100.0, 0.0, 60.0)]);
+        assert!(held[0] > 40.0 && held[0] < 120.0, "resisted while held: {held:?}");
+        assert_eq!(scroll(&[(6, 100.0, 0.0, 0.0)]), [0.0; 3]);
+        assert_eq!(scroll(&[(5, 100.0, 0.0, 0.0), (3, 100.0, 0.0, -50.0), (6, 100.0, 0.0, 0.0), (7, 100.0, 0.0, -30.0), (6, 100.0, 0.0, 0.0)]), [-80.0, 0.0, 0.0]);
+        assert_eq!(scroll(&[(7, 100.0, 0.0, -900.0), (6, 100.0, 0.0, 0.0)]), [-600.0, 0.0, 0.0]);
+        // A wheel turned between two gestures doesn't leave one open.
+        assert_eq!(scroll(&[(8, 100.0, 0.0, 1.0)]), [-560.0, 0.0, 0.0]);
     }
 
     fn page_facts(frame: usize, surface: usize, x: f32) -> PageFacts {

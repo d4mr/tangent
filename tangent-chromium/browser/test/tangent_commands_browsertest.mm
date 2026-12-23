@@ -2609,6 +2609,300 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
   EXPECT_TRUE(shows(@"Off"));
 }
 
+// A mouse wheel and a trackpad over a list Secant scrolls, as AppKit sends
+// them. The list's place is read from the rows macOS is told about.
+class TangentWheelTest : public TangentEmptySpaceCommandTest {
+protected:
+  // The top edges, downwards from the window's top, of what `node` shows
+  // well inside the window and `wanted` accepts, by name.
+  using Rows = std::map<std::string, double>;
+  void Collect(id node, base::FunctionRef<bool(NSString *, NSRect)> wanted,
+               Rows &rows, std::set<std::string> &twice, int depth = 0) {
+    if (depth > 64 ||
+        ![node respondsToSelector:@selector(accessibilityChildren)] ||
+        ![node respondsToSelector:@selector(accessibilityLabel)]) {
+      return;
+    }
+    NSString *name = [node accessibilityLabel];
+    if (!name.length) {
+      name = [node accessibilityTitle];
+    }
+    const NSRect window = WindowOf(view_).frame;
+    const NSRect frame = [node accessibilityFrame];
+    if (name.length && NSHeight(frame) > 0 && NSHeight(frame) < 120 &&
+        NSMaxY(frame) < NSMaxY(window) - 60 &&
+        NSMinY(frame) > NSMinY(window) + 60 && wanted(name, frame)) {
+      const std::string key = base::SysNSStringToUTF8(name);
+      if (!rows.emplace(key, NSMaxY(window) - NSMaxY(frame)).second) {
+        twice.insert(key);
+      }
+    }
+    for (id child in [node accessibilityChildren]) {
+      Collect(child, wanted, rows, twice, depth + 1);
+    }
+  }
+
+  // How far the list is scrolled from where it was first asked, in points.
+  // Rows keep their distances, so each one seen places the ones beside it.
+  double Offset() {
+    Rows rows;
+    std::set<std::string> twice;
+    Collect(
+        WindowOf(view_),
+        [&](NSString *name, NSRect frame) { return wanted_.Run(name, frame); },
+        rows, twice);
+    for (const std::string &name : twice) {
+      rows.erase(name);
+    }
+    std::vector<double> offsets;
+    for (const auto &[name, top] : rows) {
+      if (const auto known = places_.find(name); known != places_.end()) {
+        offsets.push_back(known->second - top);
+      }
+    }
+    if (offsets.empty()) {
+      EXPECT_TRUE(places_.empty()) << "no row was seen before";
+      offsets.push_back(0);
+    }
+    std::ranges::nth_element(offsets, offsets.begin() + offsets.size() / 2);
+    const double offset = offsets[offsets.size() / 2];
+    for (const auto &[name, top] : rows) {
+      places_.emplace(name, top + offset);
+    }
+    return offset;
+  }
+
+  double Settled() {
+    double last = Offset();
+    for (int i = 0; i < 40; ++i) {
+      control_test::Frames(120);
+      const double now = Offset();
+      if (std::abs(now - last) < 0.01) {
+        return now;
+      }
+      last = now;
+    }
+    ADD_FAILURE() << "it never comes to rest";
+    return last;
+  }
+
+  // Hands `event` to the view AppKit would, at `at_` in the window.
+  NSEvent *Send(CGEventRef event) {
+    NSWindow *window = WindowOf(view_);
+    NSView *host = (NSView *)gpui_bridge_internal::HostViewFor(
+        view_->gpui_handle());
+    NSView *hit = [window.contentView
+        hitTest:[window.contentView.superview convertPoint:at_ fromView:nil]];
+    EXPECT_TRUE(hit);
+    // An event made here has no window. The host view takes its place for one
+    // in the window, views for one from the top of the screen.
+    CGEventSetLocation(
+        event,
+        CGPointMake(at_.x, [hit isDescendantOf:host]
+                               ? NSMaxY(NSScreen.screens.firstObject.frame) -
+                                     at_.y
+                               : NSHeight(window.contentView.frame) - at_.y));
+    NSEvent *native = [NSEvent eventWithCGEvent:event];
+    CFRelease(event);
+    [hit scrollWheel:native];
+    return native;
+  }
+
+  // Turns the wheel by `ticks`, up if positive, and returns how far a web
+  // page would go: 40 points for a tick.
+  double Turn(double ticks) {
+    CGEventRef wheel =
+        CGEventCreateScrollWheelEvent(nullptr, kCGScrollEventUnitLine, 1,
+                                      static_cast<int32_t>(std::round(ticks)));
+    CGEventSetDoubleValueField(wheel, kCGScrollWheelEventFixedPtDeltaAxis1,
+                               ticks);
+    NSEvent *event = Send(wheel);
+    EXPECT_FALSE(event.hasPreciseScrollingDeltas);
+    EXPECT_EQ(event.phase, NSEventPhaseNone);
+    EXPECT_NEAR(event.deltaY, ticks, 0.01);
+    return -40 * event.deltaY;
+  }
+
+  // Two fingers at `phase`, or the run-out after them at `momentum`, moving
+  // the content by `points`, down if positive.
+  double Fingers(int phase, int momentum, int points) {
+    CGEventRef move = CGEventCreateScrollWheelEvent(
+        nullptr, kCGScrollEventUnitPixel, 1, points);
+    CGEventSetIntegerValueField(move, kCGScrollWheelEventScrollPhase, phase);
+    CGEventSetIntegerValueField(move, kCGScrollWheelEventMomentumPhase,
+                                momentum);
+    NSEvent *event = Send(move);
+    EXPECT_TRUE(event.hasPreciseScrollingDeltas);
+    EXPECT_NE(event.phase | event.momentumPhase, NSEventPhaseNone);
+    control_test::Frames(20);
+    return -event.scrollingDeltaY;
+  }
+
+  // The furthest the list strays from `from` in the next while.
+  double Strays(double from) {
+    double furthest = 0;
+    for (int i = 0; i < 12; ++i) {
+      furthest = std::max(furthest, std::abs(Offset() - from));
+      control_test::Frames(25);
+    }
+    return furthest;
+  }
+
+  // The whole list over which the pointer rests at `at`.
+  void CheckList(NSPoint at,
+                 base::RepeatingCallback<bool(NSString *, NSRect)> rows) {
+    at_ = at;
+    wanted_ = std::move(rows);
+    places_.clear();
+    Settled();
+    ASSERT_GT(places_.size(), 2u);
+    double top = 0;
+    for (int i = 0; i < 20; ++i) {
+      const double before = Settled();
+      Turn(10);
+      top = Settled();
+      if (top == before) {
+        break;
+      }
+    }
+
+    // As far as on a web page, wheel after wheel, and back.
+    double expected = top;
+    for (double ticks : {-0.1, -1.0, -3.0, -1.0, 1.0, 3.0, 1.0, 0.1}) {
+      SCOPED_TRACE(ticks);
+      expected += Turn(ticks);
+      EXPECT_NEAR(Settled(), expected, 1);
+    }
+    // A fast turn.
+    Turn(-10);
+    const double fast = Settled();
+    EXPECT_GT(fast, top + 100);
+    EXPECT_LE(fast, top + 401);
+
+    // It stops at the top and holds nothing back there.
+    for (int i = 0; i < 3; ++i) {
+      Turn(10);
+    }
+    EXPECT_NEAR(Settled(), top, 0.6);
+    Turn(10);
+    EXPECT_LT(Strays(top), 0.6);
+    double moved = Turn(-1);
+    EXPECT_NEAR(Settled(), top + moved, 1);
+
+    // The same at the bottom.
+    double bottom = Settled();
+    for (int i = 0; i < 40; ++i) {
+      Turn(-10);
+      const double now = Settled();
+      if (now == bottom) {
+        break;
+      }
+      bottom = now;
+    }
+    EXPECT_GT(bottom, top + 100);
+    Turn(-10);
+    EXPECT_LT(Strays(bottom), 0.6);
+    moved = Turn(1);
+    EXPECT_NEAR(Settled(), bottom + moved, 1);
+
+    // Fingers move it point by point, pull it past its end while they are
+    // down, and it comes back when they lift.
+    for (int i = 0; i < 40 && Settled() > top + 0.6; ++i) {
+      Turn(10);
+    }
+    Fingers(kCGScrollPhaseBegan, 0, 0);
+    for (int i = 0; i < 6; ++i) {
+      Fingers(kCGScrollPhaseChanged, 0, 20);
+    }
+    EXPECT_LT(Offset(), top - 5);
+    Fingers(kCGScrollPhaseEnded, 0, 0);
+    EXPECT_NEAR(Settled(), top, 0.6);
+
+    Fingers(kCGScrollPhaseBegan, 0, 0);
+    double way = top;
+    for (int i = 0; i < 4; ++i) {
+      way += Fingers(kCGScrollPhaseChanged, 0, -15);
+      EXPECT_NEAR(Offset(), way, 1) << i;
+    }
+    Fingers(kCGScrollPhaseEnded, 0, 0);
+    way += Fingers(0, kCGMomentumScrollPhaseBegin, -10);
+    way += Fingers(0, kCGMomentumScrollPhaseContinue, -5);
+    Fingers(0, kCGMomentumScrollPhaseEnd, 0);
+    EXPECT_NEAR(Settled(), way, 1);
+    // And the wheel works straight after them.
+    way += Turn(1);
+    EXPECT_NEAR(Settled(), way, 1);
+  }
+
+  NSPoint at_ = NSZeroPoint;
+  base::RepeatingCallback<bool(NSString *, NSRect)> wanted_;
+  Rows places_;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentWheelTest, SettingsScrollLikeAWebPage) {
+  using control_test::Find;
+  ASSERT_TRUE(ShowEmptySpace(browser()->GetProfile()));
+  ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+  NSWindow *window = WindowOf(view_);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Find(window, @"Settings sections") != nil; }));
+  control_test::Frames(700);
+  control_test::ChromeControl controls = SettingsControls(view_);
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = @"Privacy", .shot = @"wheel-privacy"}));
+  control_test::Frames(400);
+  const double beside =
+      NSMaxX([Find(window, @"Settings sections") accessibilityFrame]);
+  ASSERT_NO_FATAL_FAILURE(CheckList(
+      NSMakePoint(NSWidth(window.frame) * 0.75, NSHeight(window.frame) / 2),
+      base::BindRepeating(
+          [](double left, NSString *name, NSRect frame) {
+            return NSMinX(frame) >= left;
+          },
+          beside)));
+}
+
+// The sidebar's events come through Chromium's views, not straight from
+// AppKit.
+IN_PROC_BROWSER_TEST_F(TangentWheelTest, TheSidebarScrollsLikeAWebPage) {
+  Browser *host = ShowEmptySpace(browser()->GetProfile());
+  ASSERT_TRUE(host);
+  std::string first;
+  for (int i = 0; i < 40; ++i) {
+    const std::string tab =
+        AddTab(host, i == 0,
+               GURL(base::StringPrintf("data:text/html,<title>Row %02d</title>",
+                                       i)));
+    if (!i) {
+      first = tab;
+    }
+  }
+  SelectTab(first);
+  NSWindow *window = WindowOf(view_);
+  control_test::Find(window, @"Address");
+  control_test::Frames(1500);
+  // Over the middle of a row, wherever the sidebar is.
+  Rows rows;
+  std::set<std::string> twice;
+  NSRect row = NSZeroRect;
+  Collect(window,
+          [&](NSString *name, NSRect frame) {
+            if (![name containsString:@"Row "]) {
+              return false;
+            }
+            row = frame;
+            return true;
+          },
+          rows, twice);
+  ASSERT_FALSE(NSIsEmptyRect(row));
+  const NSPoint at = [window
+      convertPointFromScreen:NSMakePoint(NSMidX(row), NSMidY(window.frame))];
+  ASSERT_NO_FATAL_FAILURE(
+      CheckList(at, base::BindRepeating([](NSString *name, NSRect frame) {
+                  return bool([name containsString:@"Row "]);
+                })));
+}
+
 // What an older Tangent left behind is put right as the browser starts.
 IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
                        PRE_StoredSecureDnsWithoutAServerIsAutomatic) {

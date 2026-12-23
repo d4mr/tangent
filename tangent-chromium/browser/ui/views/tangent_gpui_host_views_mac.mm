@@ -623,7 +623,7 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
 }
 - (void)scrollWheel:(NSEvent*)event {
   // Phase-aware: the intercept path (palette/transient UI open) carries the
-  // same 3/5/6/7 scroll-kind encoding as the views-tree OnScrollEvent path,
+  // same scroll-kind encoding as the views-tree OnScrollEvent path,
   // so GPUI sees one gesture grammar regardless of which transport fired.
   tangent::HostViewForwardMouse(self, event,
                                 tangent::GpuiScrollKindFromNSEvent(event),

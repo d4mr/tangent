@@ -806,8 +806,8 @@ void tangent_gpui_window_set_active(void* window, bool active);
 /* Light/dark appearance changed. */
 void tangent_gpui_window_set_appearance(void* window, bool dark);
 
-/* Mouse kinds. Scroll transport: SCROLL (3) is a plain wheel update — mouse
- * wheel ticks, and fingers-down trackpad updates. Kinds 5/6/7 carry the
+/* Mouse kinds. Scroll transport: SCROLL (3) is a fingers-down trackpad
+ * update. Kinds 5/6/7 carry the
  * trackpad gesture phase (NSEvent phase/momentumPhase, which the host's
  * views-tree wheel fallback would otherwise drop) so the chrome can tell
  * fingers-down scrolling from system momentum: a trackpad gesture forwards
@@ -815,7 +815,13 @@ void tangent_gpui_window_set_appearance(void* window, bool dark);
  * — the trailing ENDED closes the momentum stream when one ran; begins and
  * ends carry zero deltas. Kinds 5/6/7 dispatch the same scroll-wheel
  * event as 3, with touch_phase Started/Ended/Moved respectively (7 also
- * flags the dispatch as momentum for phase-aware listeners). */
+ * flags the dispatch as momentum for phase-aware listeners).
+ *
+ * Kinds 8/9 are a mouse wheel, which has no gesture: each event stands alone
+ * and nothing ends it. Sent as a 3 it would be a finger that never lifts.
+ * WHEEL_TICKS' deltas count AppKit's wheel ticks (NSEvent deltaX/deltaY, 0.1
+ * for one slow notch), WHEEL_POINTS' are points (a mouse that reports precise
+ * deltas without phases). */
 typedef enum {
     TANGENT_MOUSE_DOWN = 0,
     TANGENT_MOUSE_UP = 1,
@@ -825,6 +831,8 @@ typedef enum {
     TANGENT_MOUSE_SCROLL_BEGAN = 5,    /* scroll gesture began (fingers down) */
     TANGENT_MOUSE_SCROLL_ENDED = 6,    /* gesture ended/cancelled (fingers up) */
     TANGENT_MOUSE_SCROLL_MOMENTUM = 7, /* system-generated fling tick */
+    TANGENT_MOUSE_WHEEL_TICKS = 8,     /* mouse wheel, deltas in ticks */
+    TANGENT_MOUSE_WHEEL_POINTS = 9,    /* mouse wheel, deltas in points */
 } TangentMouseEventKind;
 
 /* Modifier bitmask: 1=control, 2=alt/option, 4=shift, 8=command, 16=fn. */

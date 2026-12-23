@@ -949,6 +949,27 @@ TangentGpuiHostView* gpui_bridge_internal::HostViewFor(uintptr_t handle) {
       [NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
 }
 
+// A mouse wheel reports no phase of any kind. Its unit is AppKit's tick, as
+// web pages read it (ui::GetMouseWheelOffset), unless the mouse reports points.
+static std::optional<GpuiWheel> WheelFromNSEvent(NSEvent* event) {
+  if (event.type != NSEventTypeScrollWheel ||
+      (event.phase | event.momentumPhase) != NSEventPhaseNone) {
+    return std::nullopt;
+  }
+  if (event.hasPreciseScrollingDeltas) {
+    return GpuiWheel{kGpuiScrollKindWheelPoints,
+                     static_cast<float>(event.scrollingDeltaX),
+                     static_cast<float>(event.scrollingDeltaY)};
+  }
+  return GpuiWheel{kGpuiScrollKindWheelTicks, static_cast<float>(event.deltaX),
+                   static_cast<float>(event.deltaY)};
+}
+
+std::optional<GpuiWheel> GpuiWheelFromEvent(const ui::Event& event) {
+  return event.HasNativeEvent() ? WheelFromNSEvent(event.native_event().Get())
+                                : std::nullopt;
+}
+
 void HostViewForwardMouse(TangentGpuiHostView* view,
                           NSEvent* event,
                           uint32_t kind,
@@ -973,6 +994,9 @@ void HostViewForwardMouse(TangentGpuiHostView* view,
              kind == kGpuiScrollKindEnded || kind == kGpuiScrollKindMomentum) {
     delta_x = [event scrollingDeltaX];
     delta_y = [event scrollingDeltaY];
+  } else if (const std::optional<GpuiWheel> wheel = WheelFromNSEvent(event)) {
+    delta_x = wheel->dx;
+    delta_y = wheel->dy;
   }
   g_api.window_handle_mouse(handle, kind, x, y, button,
                             GpuiModifiersFromNSFlags([event modifierFlags]),
@@ -1022,14 +1046,17 @@ NSEvent* NotifyOverlayOutsideMouseDown(NSEvent* event) {
 }
 
 // FFI scroll kind for a raw AppKit scroll event, from its NSEvent
-// phase/momentumPhase — the same 3/5/6/7 encoding
+// phase/momentumPhase — the same encoding
 // TangentBrowserView::OnScrollEvent derives from ui::ScrollEvent, so both
 // scroll transports produce one gesture grammar. Momentum wins over phase
 // (AppKit never combines them): momentum Began/Changed are fling ticks,
 // momentum Ended/Cancelled closes the momentum stream (a second ENDED after
 // the fingers-lift one — begins/ends carry zero deltas so it is inert for
-// phase-blind listeners). Phaseless events are plain mouse-wheel ticks.
+// phase-blind listeners). Phaseless events are a mouse wheel's.
 uint32_t GpuiScrollKindFromNSEvent(NSEvent* event) {
+  if (const std::optional<GpuiWheel> wheel = WheelFromNSEvent(event)) {
+    return wheel->kind;
+  }
   const NSEventPhase momentum = [event momentumPhase];
   if (momentum & (NSEventPhaseBegan | NSEventPhaseChanged)) {
     return kGpuiScrollKindMomentum;
@@ -1044,7 +1071,7 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event) {
   if (phase & (NSEventPhaseEnded | NSEventPhaseCancelled)) {
     return kGpuiScrollKindEnded;
   }
-  // NSEventPhaseChanged updates and phaseless mouse-wheel ticks.
+  // NSEventPhaseChanged updates.
   return kGpuiScrollKindUpdate;
 }
 
@@ -2143,10 +2170,13 @@ bool ForwardMouseEventGpuiMac(uintptr_t handle, const ui::MouseEvent& event) {
       kind = TANGENT_MOUSE_MOVE;
       break;
     case ui::EventType::kMousewheel: {
-      kind = TANGENT_MOUSE_SCROLL;
-      const ui::MouseWheelEvent& wheel = *event.AsMouseWheelEvent();
-      delta_x = wheel.x_offset();
-      delta_y = wheel.y_offset();
+      const ui::MouseWheelEvent& offsets = *event.AsMouseWheelEvent();
+      const GpuiWheel wheel = GpuiWheelFromEvent(event).value_or(GpuiWheel{
+          TANGENT_MOUSE_SCROLL, static_cast<float>(offsets.x_offset()),
+          static_cast<float>(offsets.y_offset())});
+      kind = wheel.kind;
+      delta_x = wheel.dx;
+      delta_y = wheel.dy;
       break;
     }
     case ui::EventType::kMouseExited:

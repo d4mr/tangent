@@ -33,6 +33,7 @@ class RectF;
 }  // namespace gfx
 
 namespace ui {
+class Event;
 class KeyEvent;
 class MouseEvent;
 }  // namespace ui
@@ -170,12 +171,28 @@ bool ForwardKeyEventGpuiMac(uintptr_t handle, const ui::KeyEvent& event);
 // (tangent_gpui_window_handle_mouse; see tangent-ui/include/tangent_gpui.h,
 // TangentMouseEventKind). A fingers-down trackpad gesture forwards as
 // BEGAN, UPDATE*, ENDED [, MOMENTUM*, ENDED] — the trailing ENDED closes the
-// momentum stream when one ran; plain mouse-wheel ticks are standalone
-// UPDATEs.
+// momentum stream when one ran. A mouse wheel has no gesture and forwards as
+// standalone WHEEL_TICKS or WHEEL_POINTS.
 inline constexpr uint32_t kGpuiScrollKindUpdate = TANGENT_MOUSE_SCROLL;
 inline constexpr uint32_t kGpuiScrollKindBegan = TANGENT_MOUSE_SCROLL_BEGAN;
 inline constexpr uint32_t kGpuiScrollKindEnded = TANGENT_MOUSE_SCROLL_ENDED;
 inline constexpr uint32_t kGpuiScrollKindMomentum = TANGENT_MOUSE_SCROLL_MOMENTUM;
+inline constexpr uint32_t kGpuiScrollKindWheelTicks = TANGENT_MOUSE_WHEEL_TICKS;
+inline constexpr uint32_t kGpuiScrollKindWheelPoints =
+    TANGENT_MOUSE_WHEEL_POINTS;
+
+// One turn of a mouse wheel as the FFI takes it: its kind, and its deltas in
+// that kind's unit.
+struct GpuiWheel {
+  uint32_t kind;
+  float dx;
+  float dy;
+};
+
+// The wheel turn `event` came from, or nothing for a trackpad gesture and for
+// an event without an NSEvent. ui::ScrollEvent and ui::MouseWheelEvent keep
+// neither the unit nor that a wheel has no phase, so this asks the NSEvent.
+std::optional<GpuiWheel> GpuiWheelFromEvent(const ui::Event& event);
 
 // Forward a scroll with its gesture phase encoded as one of the
 // kGpuiScrollKind* values above (TangentBrowserView::OnScrollEvent derives

@@ -792,6 +792,7 @@ namespace {
 //   END              gesture OR momentum-stream end (zero offsets) — but
 //                    ALSO a phaseless standalone mouse-wheel tick, which
 //                    carries its scroll delta; the offsets disambiguate.
+//                    A real one never gets here (GpuiWheelFromEvent).
 // The kNone arm below decodes that folding; the scroll_event_phase() arms
 // cover any future path that populates the real phase.
 uint32_t GpuiScrollKindForEvent(const ui::ScrollEvent& event) {
@@ -815,7 +816,7 @@ uint32_t GpuiScrollKindForEvent(const ui::ScrollEvent& event) {
     case ui::EventMomentumPhase::END:
     case ui::EventMomentumPhase::BLOCKED:
       return (event.x_offset() != 0.f || event.y_offset() != 0.f)
-                 ? kGpuiScrollKindUpdate
+                 ? kGpuiScrollKindWheelPoints
                  : kGpuiScrollKindEnded;
     case ui::EventMomentumPhase::NONE:
     case ui::EventMomentumPhase::INERTIAL_UPDATE:  // handled above
@@ -839,10 +840,12 @@ void TangentBrowserView::OnScrollEvent(ui::ScrollEvent* event) {
       (gpui_mouse_captured_ || ghost_active_ || sidebar_resizing_ ||
        gpui_transient_ui_open_ || gpui_captures_page_pointer_ ||
        !gpui_content_bounds_.Contains(event->location()))) {
+    const GpuiWheel scroll = GpuiWheelFromEvent(*event).value_or(
+        GpuiWheel{GpuiScrollKindForEvent(*event), event->x_offset(),
+                  event->y_offset()});
     const bool consumed = ForwardScrollEventGpuiMac(
-        gpui_handle_, GpuiScrollKindForEvent(*event), event->location().x(),
-        event->location().y(), event->x_offset(), event->y_offset(),
-        event->flags());
+        gpui_handle_, scroll.kind, event->location().x(),
+        event->location().y(), scroll.dx, scroll.dy, event->flags());
     if (consumed) {
       // Stop Widget::OnScrollEvent's unhandled-kScroll → MouseWheelEvent
       // fallback from re-delivering this scroll as a phaseless kind-3.
