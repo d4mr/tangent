@@ -171,7 +171,8 @@ fn shell(cx: &Cx, target: Trigger) -> El {
 }
 
 fn item(cx: &Cx, name: &str, subtitle: &str, mark: El) -> El {
-    let g = glaze(cx);
+    // On the glass, not on the frame, whose light rows lift towards white.
+    let wash = secant_kit::wash(cx.theme());
     row()
         .fill_width()
         .height(RESULT_HEIGHT)
@@ -182,8 +183,8 @@ fn item(cx: &Cx, name: &str, subtitle: &str, mark: El) -> El {
         .native_cursor(Cursor::Pointer)
         .role(Role::Button)
         .label(name.to_owned())
-        .hover(move |s| s.fill(g.row_hover))
-        .pressed(|s| s.fill(Tok::Press))
+        .hover(move |s| s.fill(wash.rest))
+        .pressed(move |s| s.fill(wash.press))
         .child(mark)
         .child(
             column()
@@ -406,7 +407,7 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     let mut refresh = 60;
-    let g = glaze(cx);
+    let wash = secant_kit::wash(cx.theme());
     // The last file to arrive sits closest to the tray. Each row rises a
     // little farther than the one beneath it, then settles at its own slot.
     let visible_rows = (height / FILE_ROW).ceil() as usize;
@@ -442,8 +443,8 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
             .label(dl.filename.clone())
             .focusable()
             .radius(10.0)
-            .hover(move |s| s.fill(g.row_hover))
-            .pressed(|s| s.fill(Tok::Press))
+            .hover(move |s| s.fill(wash.rest))
+            .pressed(move |s| s.fill(wash.press))
             .on_press(move |act| {
                 dismiss(act);
                 if complete {
@@ -585,7 +586,7 @@ fn folder(
                     });
                 let mut result = item(cx, title, &site, favicon).key(format!("folder-result-{i}"));
                 if i == index {
-                    result = result.fill(glaze(cx).row_selected);
+                    result = result.fill(secant_kit::wash(cx.theme()).selected);
                 }
                 column().child(result.on_press(move |act| activate(act, &host, &key, &target)))
             },
