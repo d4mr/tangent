@@ -2347,9 +2347,13 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return host->tab_strip_model()->count() == 1; }))
       << "The window's chrome no longer answers";
-  check(view_, true);
+  EXPECT_TRUE(base::test::RunUntil([&] { return Lit(view_, IDC_CLOSE_TAB); }));
   EXPECT_FALSE(Lit(view_, IDC_NEW_SPLIT_TAB));
-  AddTab(host, /*foreground=*/true);
+  // Chromium knows that Settings is no page to save.
+  EXPECT_FALSE(Lit(view_, IDC_SAVE_PAGE));
+  const GURL web_page("data:text/html,<title>A page</title>");
+  AddTab(host, /*foreground=*/true, web_page);
+  check(view_, true);
   EXPECT_TRUE(
       base::test::RunUntil([&] { return Lit(view_, IDC_NEW_SPLIT_TAB); }));
   EXPECT_TRUE(Lit(view_, IDC_CYCLE_TO_NEXT_TAB));
@@ -2366,7 +2370,8 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
   TangentBrowserView *incognito = OpenedBy([&] { PressIncognitoKey(view_); });
   ASSERT_TRUE(incognito);
   check(incognito, false);
-  AddTab(BrowserForInterface(incognito->browser()), /*foreground=*/true);
+  AddTab(BrowserForInterface(incognito->browser()), /*foreground=*/true,
+         web_page);
   check(incognito, true);
   ExpectSystemInvariants();
 }
@@ -2417,9 +2422,11 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return Find(window, @"Settings sections") != nil; }));
   Frames(700);
+  // The sidebar's own space strip is called Spaces too.
   control_test::ChromeControl controls(
       incognito,
-      NSProcessInfo.processInfo.environment[@"TANGENT_COMMAND_CAPTURE"]);
+      NSProcessInfo.processInfo.environment[@"TANGENT_COMMAND_CAPTURE"],
+      @"Tangent Settings");
 
   ASSERT_NO_FATAL_FAILURE(
       controls.Click({.label = @"Spaces", .shot = @"incognito-spaces"}));

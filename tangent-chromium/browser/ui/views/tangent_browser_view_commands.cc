@@ -18,6 +18,7 @@
 #include "services/network/public/cpp/resource_request_body.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_media_controller.h"
+#include "tangent/browser/ui/views/tangent_saved_data_controller.h"
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
 
@@ -547,6 +548,20 @@ GURL TangentBrowserView::ResolveTypedInput(const std::string& input) {
 
 void TangentBrowserView::OpenGpuiUrl(const std::string& target,
                                      const GURL& url) {
+  // Saved passwords, addresses and cards are the regular profile's: an
+  // Incognito window has no page for them. Chromium sends its own such pages
+  // to a regular window, but knows them by their chrome:// address.
+  Profile* const displayed = DisplayedProfile();
+  if (displayed && displayed->IsOffTheRecord() &&
+      SavedDataPage::Find(url.spec())) {
+    NavigateParams params(displayed->GetOriginalProfile(), url,
+                          ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+    params.window_action = NavigateParams::WindowAction::kShowWindow;
+    Navigate(&params);
+    return;
+  }
+
   const std::string space_id = ActiveSpaceIdString();
   const std::optional<workspace::SpaceRecord> space =
       TangentWorkspaceService::GetInstance()->FindSpace(space_id);

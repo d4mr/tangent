@@ -128,7 +128,7 @@ void TangentSavedDataController::Publish(std::string_view status) {
 
 void TangentSavedDataController::Navigate(std::string_view category) {
   Profile* profile = view_->DisplayedProfile();
-  // From Incognito these pages open in a regular window of the same profile.
+  // From Incognito OpenGpuiUrl takes these pages to a regular window.
   if (!profile || !profile->GetOriginalProfile()->IsRegularProfile())
     return;
   for (const auto& route : kSavedDataPages) {
