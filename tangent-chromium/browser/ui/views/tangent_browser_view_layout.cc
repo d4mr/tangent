@@ -389,6 +389,7 @@ void TangentBrowserViewLayout::PlacePanes() {
     ApplyPageClip();
   }
   ReportPages();
+  placed_placement_ = placements_.newest();
   AwaitPages();
   // The panes' NSView frames and Core Animation island clip just moved (a
   // sidebar resize, divider drag step, split ratio, or shown pane): commit
@@ -460,15 +461,14 @@ void TangentBrowserViewLayout::SyncPageCards() {
 }
 
 void TangentBrowserViewLayout::AwaitPages() {
-  const uint64_t newest = placements_.newest();
-  if (placements_.settled() || awaited_placement_ == newest) {
+  if (placements_.settled() || awaited_placement_ == placed_placement_) {
     return;
   }
-  awaited_placement_ = newest;
+  awaited_placement_ = placed_placement_;
   views::Widget* widget = browser_view_->GetWidget();
   ui::Compositor* compositor = widget ? widget->GetCompositor() : nullptr;
   if (!compositor) {
-    OnPagesPresented(newest);
+    OnPagesPresented(placed_placement_);
     return;
   }
   compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
@@ -478,7 +478,7 @@ void TangentBrowserViewLayout::AwaitPages() {
           self->OnPagesPresented(number);
         }
       },
-      weak_factory_.GetWeakPtr(), newest));
+      weak_factory_.GetWeakPtr(), placed_placement_));
   compositor->ScheduleDraw();
   pages_overdue_.Start(FROM_HERE, base::Seconds(1), this,
                        &TangentBrowserViewLayout::OnPagesOverdue);
@@ -486,12 +486,13 @@ void TangentBrowserViewLayout::AwaitPages() {
 
 void TangentBrowserViewLayout::OnPagesPresented(uint64_t number) {
   placements_.Presented(number);
-  if (placements_.settled()) {
+  shown_placement_ = std::max(shown_placement_, number);
+  if (placed_pages_shown()) {
     pages_overdue_.Stop();
   }
   SyncPageCards();
-  if (placements_.settled()) {
-    browser_view_->OnPagesSettled();
+  if (placed_pages_shown()) {
+    browser_view_->OnPlacedPagesShown();
   }
 }
 

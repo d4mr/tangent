@@ -945,7 +945,7 @@ void TangentBrowserView::OnEventSidebarResizeStarted(const base::DictValue&) {
 
 void TangentBrowserView::MaybeScheduleLiveSidebarResize() {
   if (!sidebar_resizing_ || sidebar_resize_live_timer_.IsRunning() ||
-      !tangent_layout_ || !tangent_layout_->pages_settled() ||
+      !tangent_layout_ || !tangent_layout_->placed_pages_shown() ||
       gpui_content_bounds_.IsEmpty() ||
       sidebar_resize_placed_x_ == gpui_content_bounds_.x()) {
     return;
@@ -975,7 +975,7 @@ void TangentBrowserView::RunLiveSidebarResizeStep() {
   tangent_layout_->PlacePanes();
 }
 
-void TangentBrowserView::OnPagesSettled() {
+void TangentBrowserView::OnPlacedPagesShown() {
   MaybeScheduleLiveSidebarResize();
 }
 

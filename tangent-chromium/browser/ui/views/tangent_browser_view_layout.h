@@ -89,6 +89,11 @@ class TangentBrowserViewLayout : public views::LayoutManager {
 
   // Whether the screen shows every page where the divider says it is.
   bool pages_settled() const { return placements_.settled(); }
+  // Whether the screen shows the pages where PlacePanes last put them. A newer
+  // place that is only reported, as in a sidebar drag, doesn't count.
+  bool placed_pages_shown() const {
+    return shown_placement_ >= awaited_placement_;
+  }
   // Tests: the pages stay where they are while everything drawn here moves on,
   // as a heavy page does for some frames. Releasing them places them.
   void HoldPagesForTesting(bool hold);
@@ -126,14 +131,16 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   // ReportPages takes a new placement, SyncPageCards shows what is known.
   void ReportPages();
   void SyncPageCards();
-  // Asks the compositor when the newest placement is on screen.
+  // Asks the compositor when the last placed placement is on screen.
   void AwaitPages();
   void OnPagesPresented(uint64_t number);
   void OnPagesOverdue();
   PagePlacements placements_;
   // The newest placement's cards.
   std::vector<GpuiPageCard> page_cards_;
+  uint64_t placed_placement_ = 0;
   uint64_t awaited_placement_ = 0;
+  uint64_t shown_placement_ = 0;
   base::OneShotTimer pages_overdue_;
   bool hold_pages_for_testing_ = false;
 

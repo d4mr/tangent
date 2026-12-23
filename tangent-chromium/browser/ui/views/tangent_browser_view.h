@@ -413,7 +413,7 @@ class TangentBrowserView : public BrowserView,
   void NoteCoreAnimationMutated() { core_animation_mutated_ = true; }
   bool is_sidebar_resizing() const { return sidebar_resizing_; }
   // The screen shows the pages where the layout last put them.
-  void OnPagesSettled();
+  void OnPlacedPagesShown();
   void ClearGhostMode();
   // Post-commit presentation focus gateway (called by PresentationBackend):
   // gives focus to the presented page unless chrome owns the keyboard or the
@@ -1100,7 +1100,7 @@ class TangentBrowserView : public BrowserView,
   // sidebar_resize_started/_ended), mouse events are forwarded to GPUI even
   // inside the content bounds so the drag keeps tracking over web content.
   // The island's clip follows every tick. The page is laid out for the newest
-  // width when the screen shows its last one (the layout's pages_settled(),
+  // width when the screen shows its last one (the layout's placed_pages_shown(),
   // the only word on that), at most every 16 ms, so a heavy page falls behind
   // without holding up the clock. The drag's end runs one full layout.
   void MaybeScheduleLiveSidebarResize();
