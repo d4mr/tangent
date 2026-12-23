@@ -496,7 +496,7 @@ fn group(title: Option<&str>, body: El, note: Option<&str>) -> El {
     column()
         .fill_width()
         .gap(8.0)
-        .children(title.map(|title| text(title).font_size(11.5).weight(600.0).ink(Ink::Quiet)))
+        .children(title.map(|title| text(title).font_size(11.5).weight(600.0).ink(Ink::Quiet).wrap()))
         .child(body)
         .children(note.map(|note| text(note).font_size(11.5).line_height(1.35).ink(Ink::Faint).wrap()))
 }
@@ -523,7 +523,7 @@ fn row_text(title: &str, detail: &str) -> El {
         .basis(TEXT_LEAST)
         .min_width(0.0)
         .gap(2.0)
-        .child(text(title).font_size(13.0).weight(500.0).ink(Ink::Primary))
+        .child(text(title).font_size(13.0).weight(500.0).ink(Ink::Primary).wrap())
         .child(text(detail).font_size(11.5).line_height(1.35).ink(Ink::Faint).wrap())
 }
 
@@ -989,10 +989,16 @@ fn pills<const N: usize>(craft: &Craft, options: [(&'static str, &'static str); 
     bar
 }
 
+/// Under this much room the cards that choose a layout go one below the other.
+const CARDS_BESIDE_FROM: f32 = 260.0;
+
 fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
     let craft = page_craft(cx.theme());
-    // A layout card's own padding is 9 a side.
-    let preview_width = (plan.measure - GRID_GAP) / 2.0 - 18.0;
+    // Two cards side by side, while each has room for its name. A layout
+    // card's own padding is 9 a side.
+    let beside = plan.measure >= CARDS_BESIDE_FROM;
+    let preview_width = if beside { (plan.measure - GRID_GAP) / 2.0 } else { plan.measure } - 18.0;
+    let pair_of_cards = || if beside { row() } else { column() }.fill_width().gap(GRID_GAP);
     let layout = |title: &str, caption: &str, floating: bool| {
         let chosen = model.sidebar_autohide == floating;
         let (collapsed, change_mode) = (model.sidebar_collapsed, !chosen);
@@ -1026,9 +1032,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         .key(name)
         .group(name)
     };
-    let layouts = row()
-        .fill_width()
-        .gap(GRID_GAP)
+    let layouts = pair_of_cards()
         .role(Role::RadioGroup)
         .label("Sidebar layout")
         .child(layout("Pinned", "Tabs stay beside the page", false))
@@ -1064,9 +1068,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         .key(name)
         .group(name)
     };
-    let url_bar_modes = row()
-        .fill_width()
-        .gap(GRID_GAP)
+    let url_bar_modes = pair_of_cards()
         .role(Role::RadioGroup)
         .label("URL bar placement")
         .child(url_bar_card("Top Bar", "Address bar sits above the page", false))
@@ -1272,7 +1274,7 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         .grow()
         .min_width(0.0)
         .gap(2.0)
-        .child(text(format!("Default: {active_engine_name}")).font_size(13.5).weight(600.0).ink(Ink::Primary))
+        .child(text(format!("Default: {active_engine_name}")).font_size(13.5).weight(600.0).ink(Ink::Primary).wrap())
         .child(text(format!("Applies to “{}” profile's address bar, Landing and Command Bar.", model.active_profile_name)).font_size(12.0).ink(Ink::Faint).truncate());
 
     let add_btn = push_button(
@@ -1291,7 +1293,7 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         act.focus_key(NEW_ENGINE_NAME_KEY);
     });
 
-    let header_bar = row().fill_width().gap(12.0).align(Align::Center).child(summary).child(add_btn);
+    let header_bar = row().fill_width().wrap().gap(12.0).align(Align::Center).child(summary.basis(TEXT_LEAST)).child(add_btn);
     let mut col = column().fill_width().gap(GROUP_GAP).child(header_bar);
 
     if is_adding {
@@ -1467,6 +1469,9 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
 // --- Spaces ---------------------------------------------------------------
 
 const SPACE_CARD_HEIGHT: f32 = 76.0;
+/// The least width a space's name and facts are set in before the mark at the
+/// card's end goes under them.
+const SPACE_FACTS_LEAST: f32 = 90.0;
 
 /// The mark of the space this window is showing: the theme's accent, said
 /// in a word.
@@ -1521,20 +1526,24 @@ fn space_card(cx: &Cx, craft: &Craft, space: &SettingsSpace, host: &Rc<Host>) ->
     let profile = profile_pill(&space.profile_name, craft.dark);
     let facts = column()
         .grow()
+        .basis(SPACE_FACTS_LEAST)
         .min_width(0.0)
         .gap(6.0)
         .child(text(space.name.clone()).font_size(14.0).weight(600.0).ink(Ink::Primary).truncate())
         .child(
             row()
+                .fill_width()
+                .min_width(0.0)
                 .gap(8.0)
                 .align(Align::Center)
                 .child(profile)
-                .child(text(counted(space.tab_count, "tab", "tabs")).font_size(11.5).ink(Ink::Faint)),
+                .child(text(counted(space.tab_count, "tab", "tabs")).font_size(11.5).ink(Ink::Faint).truncate()),
         );
     let shell = row()
         .key(format!("settings-space-{}", space.id))
-        .height(SPACE_CARD_HEIGHT)
-        .padding_sides([13.0, 0.0, 14.0, 0.0])
+        .min_height(SPACE_CARD_HEIGHT)
+        .wrap()
+        .padding_sides([13.0, 13.0, 14.0, 13.0])
         .gap(13.0)
         .align(Align::Center)
         .radius(14.0)
@@ -1581,7 +1590,7 @@ fn spaces_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> 
         .child(text(counted(model.spaces.len(), "Space", "Spaces")).font_size(13.5).weight(600.0).ink(Ink::Primary))
         .child(text(format!("This window is showing “{}”.", model.active_space_name)).font_size(12.0).ink(Ink::Faint).truncate());
     // An Incognito window has its one space, whose look is fixed.
-    let buttons = row().gap(8.0).align(Align::Center);
+    let buttons = row().wrap().gap(8.0).align(Align::Center);
     let buttons = if model.private { buttons } else { buttons.child(customize).child(new_space) };
     // Beside the count while there is room; under it on a narrow page.
     let actions = if plan.measure >= 500.0 {
@@ -1938,6 +1947,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                 };
                 let info = column()
                     .grow()
+                    .basis(TEXT_LEAST)
                     .min_width(0.0)
                     .gap(4.0)
                     .child(
@@ -1947,7 +1957,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                             .child(text(profile.name.clone()).font_size(14.0).weight(600.0).ink(Ink::Primary).truncate())
                             .child(badges),
                     )
-                    .child(text(space_note).font_size(12.0).ink(Ink::Faint));
+                    .child(text(space_note).font_size(12.0).ink(Ink::Faint).wrap());
 
                 let rename_key = profile.key.clone();
                 let rename_seed = profile.name.clone();
@@ -1979,6 +1989,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
 
                 row()
                     .fill_width()
+                    .wrap()
                     .gap(12.0)
                     .align(Align::Center)
                     .child(profile_badge_avatar(&profile.name, c.dark))
@@ -2204,13 +2215,13 @@ fn shortcut_group(craft: &Craft, title: &str, shortcuts: impl IntoIterator<Item 
     let list = shortcuts.into_iter().flatten().map(|(label, chord)| {
         row()
             .fill_width()
-            .height(38.0)
-            .padding_xy(14.0, 0.0)
+            .min_height(38.0)
+            .padding_xy(14.0, 4.0)
             .gap(12.0)
             .align(Align::Center)
             .role(Role::Group)
             .label(format!("{label}, {}", chord.caps.concat()))
-            .child(text(label).font_size(13.0).ink(Ink::Primary).grow())
+            .child(text(label).font_size(13.0).ink(Ink::Primary).wrap().grow().basis(0.0).min_width(0.0))
             .child(keycaps(craft, &chord.caps))
     });
     group(Some(title), rows(craft, 14.0, list), None).key(format!("settings-keys-{}", title.to_lowercase().replace([' ', '&'], "")))
@@ -2286,7 +2297,8 @@ fn fact_row(label: &str, value: El) -> El {
         .padding_xy(14.0, 9.0)
         .gap(12.0)
         .align(Align::Center)
-        .child(text(label).font_size(12.5).ink(Ink::Faint).grow())
+        .wrap()
+        .child(text(label).font_size(12.5).ink(Ink::Faint).grow().shrink(0.0))
         .child(value)
 }
 
@@ -3043,9 +3055,9 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                     let cur = expanded_group.get(act);
                     expanded_group.set(act, if cur == toggle_group { String::new() } else { toggle_group.clone() });
                 })
-                .child(ico(ph::LIST_CHECKS, 15.0, Ink::Quiet))
-                .child(text(filter_group_label(&group_key)).font_size(13.0).weight(600.0).ink(Ink::Primary).grow())
-                .child(text(format!("{enabled_in_group} / {} active", group_items.len())).font_size(11.5).ink(Ink::Faint))
+                .children((plan.measure >= CARDS_BESIDE_FROM).then(|| ico(ph::LIST_CHECKS, 15.0, Ink::Quiet)))
+                .child(text(filter_group_label(&group_key)).font_size(13.0).weight(600.0).ink(Ink::Primary).wrap().grow().basis(0.0).min_width(0.0))
+                .child(text(format!("{enabled_in_group} / {} active", group_items.len())).font_size(11.5).ink(Ink::Faint).shrink(0.0))
                 .child(text(if is_open { "▾" } else { "▸" }).font_size(12.0).ink(Ink::Faint));
             list_rows.push(group_header);
 
@@ -4713,6 +4725,52 @@ mod tests {
             }
         }
         assert!(squeezed.is_empty(), "{}", squeezed.join("\n"));
+    }
+
+    /// A title stays in its column: never over its switch or into the count
+    /// beside it.
+    #[test]
+    fn no_text_leaves_its_place_in_any_window() {
+        let mut full = model();
+        full.browser_settings.adblock.filter_lists = ["ads", "privacy", "malware", "multipurpose", "social"]
+            .map(|group| crate::state::AdblockFilterList { key: group.into(), title: group.into(), group: group.into(), ..Default::default() })
+            .into();
+        full.browser_settings.dns_over_https_mode = "secure".into();
+        full.browser_settings.dns_over_https_templates = "https://dns.quad9.net/dns-query".into();
+        let mut wrong = Vec::new();
+        for (window, sidebar) in [(LEAST, SIDEBAR), (LEAST, 300.0), (SMALL, SIDEBAR), (TWO_UP, 200.0), (WINDOW, SIDEBAR)] {
+            let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), SettingsModel { island: island(window, sidebar), ..full.clone() }, window);
+            for section in SECTIONS {
+                ui.provide(section);
+                ui.settle(window.0, window.1, 1.0 / 60.0, 90);
+                let tree = ui.tree_json();
+                let nodes = tree["nodes"].as_array().unwrap();
+                let place = |node: &serde_json::Value| std::array::from_fn::<f64, 4, _>(|i| node["rect"][i].as_f64().unwrap());
+                let boxes: std::collections::HashMap<_, _> = nodes.iter().map(|node| (node["path"].as_str().unwrap(), place(node))).collect();
+                let [page_x, _, page, _] = rect(&ui, PANEL).map(f64::from);
+                let mut before: Option<(&serde_json::Value, [f64; 4])> = None;
+                for node in nodes.iter().filter(|node| node["text"].is_string()) {
+                    let [x, y, width, height] = place(node);
+                    let parent = node["path"].as_str().unwrap().rsplit_once('/').unwrap().0;
+                    let [left, _, room, _] = boxes[parent];
+                    if node["spills"] == true || x < left - 1.0 || x + width > left + room + 1.0 {
+                        wrong.push(format!("{window:?} beside {sidebar}, {section:?}: {} leaves its column", node["text"]));
+                    }
+                    if x < page_x || x + width > page_x + page - 10.0 {
+                        wrong.push(format!("{window:?} beside {sidebar}, {section:?}: {} leaves the page", node["text"]));
+                    }
+                    if let Some((other, [ox, oy, owidth, oheight])) = before
+                        && x < ox + owidth - 1.0 && ox < x + width - 1.0 && y < oy + oheight - 1.0 && oy < y + height - 1.0
+                    {
+                        wrong.push(format!("{window:?} beside {sidebar}, {section:?}: {} runs into {}", other["text"], node["text"]));
+                    }
+                    before = Some((node, [x, y, width, height]));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// A low window scrolls to its last sections.
     #[test]
     fn every_section_can_be_reached_in_a_low_window() {
@@ -5650,6 +5708,9 @@ mod tests {
         }
         if let Some((name, spec)) = picked.first() {
             shoot(name, *spec, SettingsModel { island: island(SMALL, SIDEBAR), ..model() }, SMALL, "-small");
+            for sidebar in [SIDEBAR, 300.0] {
+                shoot(name, *spec, SettingsModel { island: island(LEAST, sidebar), ..model() }, LEAST, &format!("-least{sidebar}"));
+            }
             shoot(name, *spec, SettingsModel { island: island(WINDOW, 8.0), sidebar_collapsed: true, ..model() }, WINDOW, "-wide");
             shoot(name, *spec, split(false), WINDOW, "-split");
             let on_webkit = SettingsModel { page_engine: PageEngine::WebKit, about: AboutModel { webkit_active: true, ..model().about }, ..split(true) };
