@@ -196,6 +196,47 @@ TEST(UBlockBridgeTest, SaysHowAListUpdateEnded) {
             kUpdated);
 }
 
+// uBO said the update had ended while a list was still loading. What it
+// answers from then on, second by second.
+TEST(UBlockBridgeTest, WaitsForAListThatIsLate) {
+  const base::Time started = base::Time::FromMillisecondsSinceUnixEpoch(5000);
+  UBlockSnapshot snapshot;
+  snapshot.filter_lists.resize(2);
+  UBlockFilterList& fetched = snapshot.filter_lists[0];
+  fetched.key = "easylist";
+  fetched.enabled = true;
+  fetched.written = started + base::Seconds(1);
+  UBlockFilterList& late = snapshot.filter_lists[1];
+  late.key = "urlhaus-1";
+  late.enabled = late.obsolete = true;
+  const auto outcome = [&](int seconds, bool offline = false) {
+    return SettledOutcomeOfListUpdate(snapshot, started,
+                                      {"easylist", "urlhaus-1"}, offline,
+                                      base::Seconds(seconds));
+  };
+  using enum UBlockUpdateOutcome;
+
+  // It never arrives.
+  EXPECT_EQ(outcome(0), std::nullopt);
+  EXPECT_EQ(outcome(4), std::nullopt);
+  EXPECT_EQ(outcome(5), kFailed);
+  // With no network there is nothing to wait for.
+  EXPECT_EQ(outcome(0, /*offline=*/true), kFailed);
+
+  // An error from before this update isn't its answer; one from it is.
+  late.download_failed = started - base::Seconds(1);
+  EXPECT_EQ(outcome(0), std::nullopt);
+  late.download_failed = started + base::Seconds(1);
+  EXPECT_EQ(outcome(0), kFailed);
+  late.download_failed = base::Time();
+
+  // It arrives a second later.
+  EXPECT_EQ(outcome(0), std::nullopt);
+  late.obsolete = false;
+  late.written = started + base::Seconds(3);
+  EXPECT_EQ(outcome(1), kUpdated);
+}
+
 TEST(UBlockBridgeTest, OnlyListsInUseAreDue) {
   UBlockSnapshot snapshot;
   snapshot.filter_lists.resize(3);

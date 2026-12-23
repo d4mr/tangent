@@ -7,6 +7,7 @@
 #include "chrome/browser/browser_process.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "base/auto_reset.h"
+#include "base/test/scoped_run_loop_timeout.h"
 #include "chrome/browser/extensions/component_loader.h"
 #include "extensions/browser/background_script_executor.h"
 #include "tangent/browser/extensions/bundled_extensions.h"
@@ -3089,8 +3090,10 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
   control_test::Frames(400);
   ASSERT_TRUE(
       base::test::RunUntil([&] { return Find(window, button) != nil; }));
-  const NSRect at_rest = [Find(window, button) accessibilityFrame];
+  NSRect at_rest = [Find(window, button) accessibilityFrame];
   const auto says = [&](NSString *line) {
+    // A list that never arrives is waited for.
+    base::test::ScopedRunLoopTimeout timeout(FROM_HERE, base::Seconds(30));
     return base::test::RunUntil([&] { return Says(window, line); });
   };
   // The pointer still rests on the button after a press, and Click checks
@@ -3115,10 +3118,20 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
                              "', '! Title: T\\n||ads.example^\\n');"}));
     }
   }
+  const int filters = bridge->snapshot().net_filter_count;
+  ASSERT_GT(filters, 1000);
   ASSERT_TRUE(controls.TabTo(button, @"lists-current"));
   controls.Key(ui::VKEY_SPACE);
   EXPECT_TRUE(says(@"Already up to date"));
   EXPECT_TRUE(pressable());
+
+  // The old number stays until uBlock has built the new filters. The lists
+  // above have one each, so the sentence gets shorter and the button moves.
+  EXPECT_EQ(bridge->snapshot().net_filter_count, filters);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return bridge->snapshot().net_filter_count < 100; }));
+  control_test::Frames(400);
+  at_rest = [Find(window, button) accessibilityFrame];
 
   // One is due, and its download takes a while. The button waits with it.
   InUBlock(R"(
@@ -3134,7 +3147,11 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
   EXPECT_TRUE(NSEqualRects([Find(window, button) accessibilityFrame], at_rest));
   control_test::Frames(3500);
   EXPECT_TRUE(Says(window, @"Updating filter lists…"));
-  InUBlock("self.letGo();");
+  // uBlock can say it has ended with a list still on its way.
+  InUBlock("self.isUpdating = io.isUpdating; io.isUpdating = () => false;");
+  control_test::Frames(2000);
+  EXPECT_TRUE(Says(window, @"Updating filter lists…"));
+  InUBlock("self.letGo(); io.isUpdating = self.isUpdating;");
   EXPECT_TRUE(says(@"Filter lists updated"));
   EXPECT_TRUE(pressable());
 

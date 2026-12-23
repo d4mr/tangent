@@ -161,6 +161,15 @@ UBlockUpdateOutcome OutcomeOfListUpdate(const UBlockSnapshot& snapshot,
                                         base::Time started,
                                         const std::set<std::string>& due,
                                         bool offline);
+// The same once it can be told, or nothing while a list may still be on its
+// way: uBO can call an update ended (`since_end` ago) with one still loading,
+// which then is due with no error and arrives a second later.
+std::optional<UBlockUpdateOutcome> SettledOutcomeOfListUpdate(
+    const UBlockSnapshot& snapshot,
+    base::Time started,
+    const std::set<std::string>& due,
+    bool offline,
+    base::TimeDelta since_end);
 base::DictValue SerializeUBlockSnapshot(const UBlockSnapshot& snapshot);
 std::vector<std::string> BuildUpdatedFilterListSelection(
     const std::vector<UBlockFilterList>& lists,
@@ -292,6 +301,8 @@ class UBlockBridge : public KeyedService,
   std::optional<base::Time> update_started_;
   // The lists that waited for a download as it began; unknown until uBO says.
   std::optional<std::set<std::string>> update_due_;
+  // When uBO first said that the update has ended.
+  std::optional<base::TimeTicks> update_ended_;
   // uBO has answered the request to update, so it is at it by now.
   bool update_acknowledged_ = false;
   base::OneShotTimer retry_timer_;

@@ -54,7 +54,10 @@ constexpr base::TimeDelta kUpdatePollInterval = base::Seconds(1);
 // uBO ends an update by itself: each download stops after 30 seconds without
 // progress. This is for one that never does.
 constexpr base::TimeDelta kUpdateLimit = base::Minutes(10);
-// uBO builds its filters from the new lists after the update has ended.
+// How long a list may still arrive after uBO has called the update ended.
+constexpr base::TimeDelta kLateListLimit = base::Seconds(5);
+// uBO builds its filters from the new lists after the update has ended. It
+// drops the old ones first, and its counts start from 0 again.
 constexpr base::TimeDelta kRecountDelay = base::Seconds(5);
 
 bool ParseBoolString(std::string_view value) {
@@ -413,6 +416,28 @@ UBlockUpdateOutcome OutcomeOfListUpdate(const UBlockSnapshot& snapshot,
     return UBlockUpdateOutcome::kUpdated;
   }
   return offline ? UBlockUpdateOutcome::kFailed : UBlockUpdateOutcome::kCurrent;
+}
+
+std::optional<UBlockUpdateOutcome> SettledOutcomeOfListUpdate(
+    const UBlockSnapshot& snapshot,
+    base::Time started,
+    const std::set<std::string>& due,
+    bool offline,
+    base::TimeDelta since_end) {
+  const UBlockUpdateOutcome outcome =
+      OutcomeOfListUpdate(snapshot, started, due, offline);
+  if (outcome != UBlockUpdateOutcome::kFailed || offline ||
+      since_end >= kLateListLimit) {
+    return outcome;
+  }
+  // An error uBO recorded is final. Without one the list is only late.
+  for (const UBlockFilterList& list : snapshot.filter_lists) {
+    if (list.enabled && !list.download_failed.is_null() &&
+        list.download_failed >= started) {
+      return outcome;
+    }
+  }
+  return std::nullopt;
 }
 
 base::DictValue SerializeUBlockSnapshot(const UBlockSnapshot& s) {
@@ -891,6 +916,7 @@ base::TimeDelta& UBlockBridge::UpdateAnswerLimitForTesting() {
 void UBlockBridge::BeginListUpdate() {
   update_started_ = base::Time::Now();
   update_due_.reset();
+  update_ended_.reset();
   update_acknowledged_ = false;
   snapshot_.is_updating = true;
   snapshot_.update_outcome = UBlockUpdateOutcome::kNone;
@@ -947,9 +973,17 @@ void UBlockBridge::OnLists(bool poll, const base::Value& response) {
   if (!response.is_dict()) {
     return;
   }
+  const int net_filters = snapshot_.net_filter_count;
+  const int cosmetic_filters = snapshot_.cosmetic_filter_count;
   // The parser takes uBO's own word for whether it is updating. While an
   // update is followed only a poll's answer decides that.
   ParseUBlockLists(response.GetDict(), &snapshot_);
+  // Until the recount, uBO may be half through building its filters.
+  if (net_filters > 0 &&
+      (update_started_ || update_poll_timer_.IsRunning())) {
+    snapshot_.net_filter_count = net_filters;
+    snapshot_.cosmetic_filter_count = cosmetic_filters;
+  }
   const bool ubo_updating = snapshot_.is_updating;
   state_ = ConnectionState::kConnected;
   snapshot_.ready = true;
@@ -957,13 +991,24 @@ void UBlockBridge::OnLists(bool poll, const base::Value& response) {
 
   if (update_started_ && poll && update_acknowledged_) {
     update_answer_timer_.Stop();
+    std::optional<UBlockUpdateOutcome> outcome;
     if (ubo_updating) {
-      ScheduleUpdatePoll();
+      update_ended_.reset();
     } else {
-      FinishListUpdate(
-          OutcomeOfListUpdate(snapshot_, *update_started_,
-                              update_due_.value_or(std::set<std::string>()),
-                              net::NetworkChangeNotifier::IsOffline()));
+      const base::TimeTicks now = base::TimeTicks::Now();
+      if (!update_ended_) {
+        update_ended_ = now;
+      }
+      outcome = SettledOutcomeOfListUpdate(
+          snapshot_, *update_started_,
+          update_due_.value_or(std::set<std::string>()),
+          net::NetworkChangeNotifier::IsOffline(), now - *update_ended_);
+    }
+    if (outcome) {
+      FinishListUpdate(*outcome);
+    } else {
+      snapshot_.is_updating = true;
+      ScheduleUpdatePoll();
     }
   } else if (update_started_) {
     snapshot_.is_updating = true;
