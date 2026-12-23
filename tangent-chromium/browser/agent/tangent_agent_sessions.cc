@@ -237,7 +237,6 @@ class TangentAgentSessions::Client : public content::DevToolsAgentHostClient {
   // Uploads are checked by the endpoint against the client's directory;
   // nothing an agent sends may write the user's files.
   bool MayWriteLocalFiles() override { return false; }
-  std::string GetTypeForMetrics() override { return "TangentAgent"; }
 
  private:
   const raw_ptr<TangentAgentSessions> owner_;
@@ -319,7 +318,6 @@ class TangentAgentSessions::Hold : public content::DevToolsAgentHostClient {
   }
   bool IsTrusted() override { return false; }
   bool MayWriteLocalFiles() override { return false; }
-  std::string GetTypeForMetrics() override { return "TangentAgentHold"; }
 
  private:
   // The focused frame's text selection, else its caret, in the DIPs of the
