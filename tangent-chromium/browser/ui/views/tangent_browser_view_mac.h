@@ -794,6 +794,19 @@ inline constexpr uint32_t kGpuiSurfaceItemChipMessage = TANGENT_SURFACE_ITEM_CHI
 inline constexpr uint32_t kGpuiSurfaceItemChipEntry = TANGENT_SURFACE_ITEM_CHIP_ENTRY;
 inline constexpr uint32_t kGpuiSurfaceItemChipManage = TANGENT_SURFACE_ITEM_CHIP_MANAGE;
 inline constexpr uint32_t kGpuiSurfaceItemChipDone = TANGENT_SURFACE_ITEM_CHIP_DONE;
+inline constexpr uint32_t kGpuiSurfaceItemSignInAccount = TANGENT_SURFACE_ITEM_SIGN_IN_ACCOUNT;
+inline constexpr uint32_t kGpuiSurfaceItemSignInAddress = TANGENT_SURFACE_ITEM_SIGN_IN_ADDRESS;
+inline constexpr uint32_t kGpuiSurfaceItemSignInAt = TANGENT_SURFACE_ITEM_SIGN_IN_AT;
+inline constexpr uint32_t kGpuiSurfaceItemSignInShares = TANGENT_SURFACE_ITEM_SIGN_IN_SHARES;
+inline constexpr uint32_t kGpuiSurfaceItemSignInPrivacy = TANGENT_SURFACE_ITEM_SIGN_IN_PRIVACY;
+inline constexpr uint32_t kGpuiSurfaceItemSignInTerms = TANGENT_SURFACE_ITEM_SIGN_IN_TERMS;
+inline constexpr uint32_t kGpuiSurfaceItemSignInContinue = TANGENT_SURFACE_ITEM_SIGN_IN_CONTINUE;
+inline constexpr uint32_t kGpuiSurfaceItemSignInOther = TANGENT_SURFACE_ITEM_SIGN_IN_OTHER;
+inline constexpr uint32_t kGpuiSurfaceItemSignInLogin = TANGENT_SURFACE_ITEM_SIGN_IN_LOGIN;
+inline constexpr uint32_t kGpuiSurfaceItemSignInDetails = TANGENT_SURFACE_ITEM_SIGN_IN_DETAILS;
+inline constexpr uint32_t kGpuiSurfaceItemSignInProvider = TANGENT_SURFACE_ITEM_SIGN_IN_PROVIDER;
+inline constexpr uint32_t kGpuiSurfaceItemLastUsed = TANGENT_SURFACE_ITEM_FLAG_LAST_USED;
+inline constexpr uint32_t kGpuiSurfaceSignInContextShift = TANGENT_SURFACE_SIGN_IN_CONTEXT_SHIFT;
 // GpuiSurfaceItem::flags (TANGENT_SURFACE_ITEM_FLAG_* / _SIGNAL_SHIFT).
 inline constexpr uint32_t kGpuiSurfaceItemConnected = TANGENT_SURFACE_ITEM_FLAG_CONNECTED;
 inline constexpr uint32_t kGpuiSurfaceItemPaired = TANGENT_SURFACE_ITEM_FLAG_PAIRED;
@@ -829,6 +842,7 @@ struct GpuiSurfaceItem {
   uint32_t flags = 0;
   uint64_t key = 0;  // 0 = not choosable
   std::string text;
+  std::vector<uint8_t> png = {};
 };
 struct GpuiSurfaceInfo {
   GpuiSurfaceInfo();

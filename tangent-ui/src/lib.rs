@@ -913,6 +913,8 @@ pub struct SurfaceItemInfo {
     pub flags: u32,
     pub key: u64,
     pub text: *const c_char,
+    pub png: *const u8,
+    pub png_len: usize,
 }
 
 /// One command-table binding for the host. Matches
@@ -1033,6 +1035,30 @@ const SURFACE_ITEM_CHIP_MESSAGE: u32 = 23;
 const SURFACE_ITEM_CHIP_ENTRY: u32 = 24;
 const SURFACE_ITEM_CHIP_MANAGE: u32 = 25;
 const SURFACE_ITEM_CHIP_DONE: u32 = 26;
+/// `TANGENT_SURFACE_ITEM_SIGN_IN_*`.
+const SURFACE_ITEM_SIGN_IN_ACCOUNT: u32 = 27;
+const SURFACE_ITEM_SIGN_IN_ADDRESS: u32 = 28;
+const SURFACE_ITEM_SIGN_IN_AT: u32 = 29;
+const SURFACE_ITEM_SIGN_IN_SHARES: u32 = 30;
+const SURFACE_ITEM_SIGN_IN_PRIVACY: u32 = 31;
+const SURFACE_ITEM_SIGN_IN_TERMS: u32 = 32;
+const SURFACE_ITEM_SIGN_IN_CONTINUE: u32 = 33;
+const SURFACE_ITEM_SIGN_IN_OTHER: u32 = 34;
+const SURFACE_ITEM_SIGN_IN_LOGIN: u32 = 35;
+const SURFACE_ITEM_SIGN_IN_DETAILS: u32 = 36;
+const SURFACE_ITEM_SIGN_IN_PROVIDER: u32 = 37;
+/// `TANGENT_SURFACE_ITEM_FLAG_LAST_USED`.
+const SURFACE_ITEM_FLAG_LAST_USED: u32 = 1 << 0;
+/// `TANGENT_SURFACE_SIGN_IN_*`: a sign-in card's flags.
+const SURFACE_SIGN_IN_CHOOSE: u32 = 0;
+const SURFACE_SIGN_IN_CONFIRM: u32 = 1;
+const SURFACE_SIGN_IN_VERIFYING: u32 = 2;
+const SURFACE_SIGN_IN_CONNECTING: u32 = 3;
+const SURFACE_SIGN_IN_SIGNED_OUT: u32 = 4;
+const SURFACE_SIGN_IN_FAILED: u32 = 5;
+const SURFACE_SIGN_IN_STATE_MASK: u32 = 0xF;
+const SURFACE_SIGN_IN_CONTEXT_SHIFT: u32 = 4;
+const SURFACE_SIGN_IN_CONTEXT_MASK: u32 = 0x3;
 /// `TANGENT_SURFACE_ITEM_FLAG_CONNECTED`.
 const SURFACE_ITEM_FLAG_CONNECTED: u32 = 1 << 0;
 /// `TANGENT_SURFACE_ITEM_FLAG_PAIRED`.
@@ -1076,6 +1102,7 @@ struct SurfaceItem {
     flags: u32,
     key: u64,
     text: String,
+    png: Option<crate::state::Png>,
 }
 
 /// The row's items. A non-zero count with a null array is malformed: `None`,
@@ -1100,9 +1127,96 @@ unsafe fn surface_items(info: &SurfaceInfo) -> Option<Vec<SurfaceItem>> {
                 flags: item.flags,
                 key: item.key,
                 text: unsafe { c_str_to_string(item.text) },
+                png: unsafe { copy_png(item.png, item.png_len) },
             })
             .collect(),
     )
+}
+
+/// A sign-in row's facts, or `None` when malformed: an unknown state, item or
+/// field, an answer without a key or with another's, or an account's address
+/// without its account.
+///
+/// # Safety
+/// As [`surface_from_ffi`].
+unsafe fn sign_in_from_ffi(info: &SurfaceInfo) -> Option<surfaces::SignIn> {
+    use surfaces::{SharedField, SignIn, SignInAccount, SignInReason, SignInState};
+    if info.flags >> (SURFACE_SIGN_IN_CONTEXT_SHIFT + 2) != 0 {
+        return None;
+    }
+    let mut sheet = SignIn {
+        state: match info.flags & SURFACE_SIGN_IN_STATE_MASK {
+            SURFACE_SIGN_IN_CHOOSE => SignInState::Choose,
+            SURFACE_SIGN_IN_CONFIRM => SignInState::Confirm,
+            SURFACE_SIGN_IN_VERIFYING => SignInState::Verifying,
+            SURFACE_SIGN_IN_CONNECTING => SignInState::Connecting,
+            SURFACE_SIGN_IN_SIGNED_OUT => SignInState::SignedOut,
+            SURFACE_SIGN_IN_FAILED => SignInState::Failed,
+            _ => return None,
+        },
+        reason: match info.flags >> SURFACE_SIGN_IN_CONTEXT_SHIFT & SURFACE_SIGN_IN_CONTEXT_MASK {
+            0 => SignInReason::SignIn,
+            1 => SignInReason::SignUp,
+            2 => SignInReason::Use,
+            _ => SignInReason::Continue,
+        },
+        site: unsafe { c_str_to_string(info.origin) },
+        embedder: unsafe { c_str_to_string(info.secondary_origin) },
+        site_icon: unsafe { copy_png(info.icon_png, info.icon_png_len) },
+        provider: String::new(),
+        provider_icon: None,
+        accounts: Vec::new(),
+        shares: Vec::new(),
+        privacy: None,
+        terms: None,
+        proceed: None,
+        first_name: String::new(),
+        logins: Vec::new(),
+        others: Vec::new(),
+        details: None,
+    };
+    for item in unsafe { surface_items(info) }? {
+        let answer = (item.key != 0).then_some(item.key);
+        match item.kind {
+            SURFACE_ITEM_SIGN_IN_ACCOUNT => sheet.accounts.push(SignInAccount {
+                key: item.key,
+                name: item.text,
+                address: String::new(),
+                provider: String::new(),
+                last_used: item.flags & SURFACE_ITEM_FLAG_LAST_USED != 0,
+                picture: item.png,
+            }),
+            SURFACE_ITEM_SIGN_IN_ADDRESS => sheet.accounts.last_mut()?.address = item.text,
+            SURFACE_ITEM_SIGN_IN_AT => sheet.accounts.last_mut()?.provider = item.text,
+            SURFACE_ITEM_SIGN_IN_SHARES => sheet.shares.push(match item.flags {
+                0 => SharedField::Name,
+                1 => SharedField::Email,
+                2 => SharedField::Username,
+                3 => SharedField::Phone,
+                4 => SharedField::Picture,
+                _ => return None,
+            }),
+            SURFACE_ITEM_SIGN_IN_PRIVACY => sheet.privacy = Some(answer?),
+            SURFACE_ITEM_SIGN_IN_TERMS => sheet.terms = Some(answer?),
+            SURFACE_ITEM_SIGN_IN_CONTINUE => {
+                sheet.proceed = Some(answer?);
+                sheet.first_name = item.text;
+            }
+            SURFACE_ITEM_SIGN_IN_OTHER => sheet.others.push((answer?, item.text)),
+            SURFACE_ITEM_SIGN_IN_LOGIN => sheet.logins.push((answer?, item.text)),
+            SURFACE_ITEM_SIGN_IN_DETAILS => sheet.details = Some(answer?),
+            SURFACE_ITEM_SIGN_IN_PROVIDER => {
+                sheet.provider = item.text;
+                sheet.provider_icon = item.png;
+            }
+            _ => return None,
+        }
+    }
+    let mut keys = sheet.keys();
+    let count = keys.len();
+    keys.sort_unstable();
+    keys.dedup();
+    (keys.len() == count && !sheet.site.is_empty()).then_some(sheet)
 }
 
 /// A device-chooser row's facts, or `None` when malformed (an unknown item,
@@ -1489,18 +1603,7 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
             })
         }
         SURFACE_KIND_FEDCM => {
-            let mut actions = Vec::new();
-            for item in unsafe { surface_items(info) }? {
-                if item.kind != 0 || item.key != actions.len() as u64 + 1 || item.text.is_empty() {
-                    return None;
-                }
-                actions.push(item.text);
-            }
-            SurfaceFacts::FedCm {
-                title: unsafe { c_str_to_string(info.title) },
-                message: unsafe { c_str_to_string(info.origin) },
-                actions,
-            }
+            SurfaceFacts::FedCm(unsafe { sign_in_from_ffi(info) }?)
         }
         SURFACE_KIND_DEVICE_CHOOSER => {
             SurfaceFacts::DeviceChooser(unsafe { device_chooser_from_ffi(info) }?)
@@ -4265,8 +4368,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0xbad0_3e29_c56c_c375,
-    0xb02c_2265_9b4d_dfef,
+    0x759e_3b7c_5a6d_2c2d,
+    0xf882_4a0a_244d_39af,
     0xec1c_c7e8_f32f_0af9,
     0x4d3d_93a3_6269_5d2f,
 ];
@@ -4282,6 +4385,8 @@ mod surface_ingress_tests {
             flags: 0,
             key: 0,
             text: text.as_ptr(),
+            png: std::ptr::null(),
+            png_len: 0,
         }
     }
 
@@ -4291,6 +4396,8 @@ mod surface_ingress_tests {
             flags,
             key,
             text: text.as_ptr(),
+            png: std::ptr::null(),
+            png_len: 0,
         }
     }
 
@@ -4317,24 +4424,35 @@ mod surface_ingress_tests {
     }
 
     #[test]
-    fn fedcm_sheet_keys_are_dense_and_local() {
-        let mut items = [item(0, c"Continue"), item(0, c"Privacy policy")];
-        items[0].key = 1;
-        items[1].key = 2;
-        let parse = |items: &[SurfaceItemInfo]| {
-            let mut info = row(items, items.len(), 0);
+    fn a_sign_in_row_parses_whole_or_not_at_all() {
+        let keyed = |kind, key, text: &std::ffi::CStr| SurfaceItemInfo { key, ..item(kind, text) };
+        let mut items = [
+            item(SURFACE_ITEM_SIGN_IN_PROVIDER, c"google.com"),
+            keyed(SURFACE_ITEM_SIGN_IN_ACCOUNT, 1, c"Ada"),
+            item(SURFACE_ITEM_SIGN_IN_ADDRESS, c"ada@example.com"),
+            keyed(SURFACE_ITEM_SIGN_IN_ACCOUNT, 2, c"Grace"),
+            keyed(SURFACE_ITEM_SIGN_IN_OTHER, 3, c"google.com"),
+        ];
+        items[1].flags = SURFACE_ITEM_FLAG_LAST_USED;
+        let parse = |items: &[SurfaceItemInfo], flags| {
+            let mut info = row(items, items.len(), flags);
             info.kind = SURFACE_KIND_FEDCM;
-            unsafe { surface_from_ffi(&info) }.map(|s| s.facts)
+            match unsafe { surface_from_ffi(&info) }.map(|s| s.facts) {
+                Some(SurfaceFacts::FedCm(sheet)) => Some(sheet),
+                _ => None,
+            }
         };
-        assert!(
-            matches!(parse(&items), Some(SurfaceFacts::FedCm { actions, .. })
-            if actions == ["Continue", "Privacy policy"])
-        );
-        items[1].key = 1;
-        assert!(parse(&items).is_none());
-        assert!(
-            matches!(parse(&[]), Some(SurfaceFacts::FedCm { actions, .. }) if actions.is_empty())
-        );
+        let sheet = parse(&items, 3 << SURFACE_SIGN_IN_CONTEXT_SHIFT).unwrap();
+        assert_eq!(sheet.keys(), [1, 2, 3]);
+        assert_eq!(sheet.reason, crate::surfaces::SignInReason::Continue);
+        assert_eq!((sheet.accounts[0].address.as_str(), sheet.accounts[0].last_used), ("ada@example.com", true));
+        assert_eq!((sheet.accounts[1].address.as_str(), sheet.accounts[1].last_used), ("", false));
+        assert!(parse(&items, 6).is_none(), "an unknown state");
+        assert!(parse(&items[2..], 0).is_none(), "an address without its account");
+        items[4].key = 2;
+        assert!(parse(&items, 0).is_none(), "one key for two answers");
+        items[4].key = 0;
+        assert!(parse(&items, 0).is_none(), "an answer without a key");
     }
 
     fn chooser_row(items: &[SurfaceItemInfo], flags: u32) -> SurfaceInfo {
@@ -4390,7 +4508,7 @@ mod surface_ingress_tests {
     }
 
     fn saved(key: u64, text: &std::ffi::CStr) -> SurfaceItemInfo {
-        SurfaceItemInfo { kind: SURFACE_ITEM_AUTH_SAVED_CREDENTIAL, flags: 0, key, text: text.as_ptr() }
+        SurfaceItemInfo { kind: SURFACE_ITEM_AUTH_SAVED_CREDENTIAL, flags: 0, key, text: text.as_ptr(), png: std::ptr::null(), png_len: 0 }
     }
 
     #[test]
@@ -4436,7 +4554,7 @@ mod surface_ingress_tests {
     }
 
     fn download_action(key: u64, flags: u32, text: &std::ffi::CStr) -> SurfaceItemInfo {
-        SurfaceItemInfo { kind: SURFACE_ITEM_DOWNLOAD_ACTION, flags, key, text: text.as_ptr() }
+        SurfaceItemInfo { kind: SURFACE_ITEM_DOWNLOAD_ACTION, flags, key, text: text.as_ptr(), png: std::ptr::null(), png_len: 0 }
     }
 
     #[test]
@@ -4488,7 +4606,7 @@ mod surface_ingress_tests {
     }
 
     fn password_action(key: u64, flags: u32, text: &std::ffi::CStr) -> SurfaceItemInfo {
-        SurfaceItemInfo { kind: SURFACE_ITEM_PASSWORD_ACTION, flags, key, text: text.as_ptr() }
+        SurfaceItemInfo { kind: SURFACE_ITEM_PASSWORD_ACTION, flags, key, text: text.as_ptr(), png: std::ptr::null(), png_len: 0 }
     }
 
     #[test]
@@ -4798,7 +4916,7 @@ mod surface_ingress_tests {
     }
 
     fn keyed(kind: u32, key: u64, text: &std::ffi::CStr) -> SurfaceItemInfo {
-        SurfaceItemInfo { kind, flags: 0, key, text: text.as_ptr() }
+        SurfaceItemInfo { kind, flags: 0, key, text: text.as_ptr(), png: std::ptr::null(), png_len: 0 }
     }
 
     fn find_row(items: &[SurfaceItemInfo], flags: u32) -> SurfaceInfo {
@@ -5372,7 +5490,9 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 kind,
                 flags,
                 key,
-                text
+                text,
+                png,
+                png_len
             });
             abi_struct!(SurfaceInfo {
                 id,

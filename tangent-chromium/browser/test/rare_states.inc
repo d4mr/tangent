@@ -140,10 +140,27 @@ STATE("SurfaceFacts.SadTab", CrashReload, Crash, &TangentRareStateTest::Reload)
 JOURNEY(CrashHelp)
 STATE("SurfaceFacts.SadTab", CrashHelp, Crash, &TangentRareStateTest::Help)
 
+JOURNEY(SignIn)
+STATE("SignInState.Choose", SignInChoose, SeveralAccounts, &TangentRareStateTest::PickNewAccount)
+STATE("SignInState.Confirm", SignInConfirm, Continue, &TangentRareStateTest::ReadPrivacy, &TangentRareStateTest::ReadTerms, &TangentRareStateTest::BackToAccounts, &TangentRareStateTest::PickNewAccount, &TangentRareStateTest::AgreeToSignIn)
+STATE("SignInState.Verifying", SignInVerifying, Continue, &TangentRareStateTest::CloseSignIn)
+
+JOURNEY(SignInKnown)
+STATE("SurfaceFacts.FedCm", SignInKnown, KnownAccount, &TangentRareStateTest::UseAnotherAccount, &TangentRareStateTest::AgreeToSignIn)
+STATE("SurfaceFacts.FedCm", SignInNarrow, NarrowSignIn, &TangentRareStateTest::CloseSignIn)
+
+JOURNEY(SignInAway)
+STATE("SignInState.Connecting", SignInConnecting, Connecting, &TangentRareStateTest::CloseSignIn)
+STATE("SignInState.SignedOut", SignInSignedOut, SignedOutOfProvider, &TangentRareStateTest::SignInAtProvider, &TangentRareStateTest::CloseSignIn)
+
+JOURNEY(SignInFailed)
+STATE("SignInState.Failed", SignInFailed, FailSignIn, &TangentRareStateTest::FailureDetails)
+STATE("SignInState.Failed", SignInFailedClose, FailSignIn, &TangentRareStateTest::AcceptFailure)
+
 // Existing gaps in other producers. These are NOT counted as tests.
 // Move each variant into an executable STATE as its live setup joins.
 // This is the pre-registry backlog only. Do not add to it.
-// Pending SurfaceFacts: ContentChip DeviceChooser DownloadWarning FedCm Find HttpAuth PasswordSave
+// Pending SurfaceFacts: ContentChip DeviceChooser DownloadWarning Find HttpAuth PasswordSave
 // Pending PermissionKind: Ar AutoPictureInPicture Camera CameraPanTiltZoom CapturedSurfaceControl Clipboard FileSystemAccess HandTracking IdentityProvider IdleDetection JavaScript KeyboardLock LocalFonts LocalNetwork Microphone MultipleDownloads Notifications Other PointerLock Popups ProtocolHandler Sensors Sound StorageAccess Vr WebAppInstallation WindowManagement
 // Pending AlertPhase: Form Notice SaveFailed Saved
 // Pending OnboardingBeat: Arrival CheckingStorage Completed Home Import OpeningStorage Search Storage Tone WaitingForStorage

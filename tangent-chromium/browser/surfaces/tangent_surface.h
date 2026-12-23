@@ -375,12 +375,66 @@ struct ContentChipFacts {
   std::string done_label;
 };
 
+// Signing in to a site with an account elsewhere (FedCM). Keys are one-based
+// and scoped to this sheet's fresh SurfaceId, 0 = not offered. Account ids and
+// navigation targets never cross the UI boundary.
 struct FedCmFacts {
-  std::string title;
-  std::string message;
-  // One-based keys scoped to this sheet's fresh SurfaceId. Account ids and
-  // navigation targets never cross the UI boundary.
-  std::vector<std::string> actions;
+  FedCmFacts();
+  FedCmFacts(const FedCmFacts&);
+  FedCmFacts& operator=(const FedCmFacts&);
+  ~FedCmFacts();
+
+  // Values are TANGENT_SURFACE_SIGN_IN_*.
+  enum class State {
+    kChoose = 0,
+    kConfirm = 1,
+    kVerifying = 2,
+    kConnecting = 3,
+    kSignedOut = 4,
+    kFailed = 5,
+  };
+  struct Account {
+    Account();
+    Account(const Account&);
+    Account& operator=(const Account&);
+    ~Account();
+
+    uint64_t key = 0;
+    std::string name;
+    std::string address;
+    // Set only when the accounts are of several providers.
+    std::string provider;
+    bool last_used = false;
+    std::vector<uint8_t> picture_png;
+  };
+  struct Other {
+    uint64_t key = 0;
+    std::string provider;
+  };
+
+  State state = State::kConnecting;
+  // blink::mojom::RpContext: 0 sign in, 1 sign up, 2 use, 3 continue.
+  uint32_t context = 0;
+  // Who asks, as Chromium formats it for display. `embedder` is the page's
+  // site when a frame of another site asks, "" otherwise.
+  std::string site;
+  std::string embedder;
+  // The icon the provider keeps for the site. The tab's own icon goes first
+  // when the page itself asks.
+  std::vector<uint8_t> site_icon_png;
+  // "" when the accounts are of several providers.
+  std::string provider;
+  std::vector<uint8_t> provider_icon_png;
+  std::vector<Account> accounts;
+  // What the site gets, as IdentityRequestDialogDisclosureField values.
+  std::vector<uint32_t> shares;
+  uint64_t privacy_key = 0;
+  uint64_t terms_key = 0;
+  uint64_t continue_key = 0;
+  std::string first_name;
+  std::vector<Other> others;
+  std::vector<Other> logins;
+  uint64_t details_key = 0;
 };
 
 using SurfaceFacts = std::variant<PermissionPromptFacts,

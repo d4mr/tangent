@@ -426,15 +426,132 @@ pub struct AddressSave {
     pub previous: Vec<String>,
 }
 
+/// `TANGENT_SURFACE_SIGN_IN_*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInState {
+    /// The accounts are choosable.
+    Choose,
+    /// One account, to agree to.
+    Confirm,
+    Verifying,
+    /// No account is known yet.
+    Connecting,
+    /// Signed out of the provider.
+    SignedOut,
+    Failed,
+}
+
+/// Why the site asks, in its own words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignInReason {
+    SignIn,
+    SignUp,
+    Use,
+    Continue,
+}
+
+/// One thing the site gets from an account that's new to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedField {
+    Name,
+    Email,
+    Username,
+    Phone,
+    Picture,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignInAccount {
+    /// 0 when it's shown, not offered.
+    pub key: u64,
+    pub name: String,
+    pub address: String,
+    /// Set only among accounts of several providers.
+    pub provider: String,
+    pub last_used: bool,
+    pub picture: Option<crate::state::Png>,
+}
+
+/// Signing in to a site with an account elsewhere (FedCM). Keys are this
+/// sheet's own, answered with [`SurfaceAction::Choose`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignIn {
+    pub state: SignInState,
+    pub reason: SignInReason,
+    pub site: String,
+    /// The page's site when a frame of another site asks, else empty.
+    pub embedder: String,
+    pub site_icon: Option<crate::state::Png>,
+    /// The provider's domain, empty for several.
+    pub provider: String,
+    pub provider_icon: Option<crate::state::Png>,
+    pub accounts: Vec<SignInAccount>,
+    pub shares: Vec<SharedField>,
+    pub privacy: Option<u64>,
+    pub terms: Option<u64>,
+    /// Goes on with the account, or closes a failure.
+    pub proceed: Option<u64>,
+    pub first_name: String,
+    pub logins: Vec<(u64, String)>,
+    /// Another account of a provider; no name for the way back to the list.
+    pub others: Vec<(u64, String)>,
+    pub details: Option<u64>,
+}
+
+impl SignIn {
+    /// The surface gallery's sample.
+    pub fn sample() -> SignIn {
+        let account = |key, name: &str, address: &str, last_used| SignInAccount {
+            key,
+            name: name.into(),
+            address: address.into(),
+            provider: String::new(),
+            last_used,
+            picture: None,
+        };
+        SignIn {
+            state: SignInState::Choose,
+            reason: SignInReason::SignIn,
+            site: "example.com".into(),
+            embedder: String::new(),
+            site_icon: None,
+            provider: "google.com".into(),
+            provider_icon: None,
+            accounts: vec![
+                account(1, "Ada Lovelace", "ada.lovelace@example.com", true),
+                account(2, "Ada at Work", "ada@analytical.example", false),
+            ],
+            shares: Vec::new(),
+            privacy: None,
+            terms: None,
+            proceed: None,
+            first_name: String::new(),
+            logins: Vec::new(),
+            others: vec![(3, "google.com".into())],
+            details: None,
+        }
+    }
+
+    /// Its answers in the order the card shows them.
+    pub fn keys(&self) -> Vec<u64> {
+        let accounts = self.accounts.iter().map(|account| account.key).filter(|key| *key != 0);
+        let named = |list: &[(u64, String)]| list.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+        accounts
+            .chain(self.privacy)
+            .chain(self.terms)
+            .chain(self.proceed)
+            .chain(named(&self.logins))
+            .chain(named(&self.others))
+            .chain(self.details)
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceFacts {
     Permission(PermissionPrompt),
     ExtensionInstall(ExtensionInstall),
-    FedCm {
-        title: String,
-        message: String,
-        actions: Vec<String>,
-    },
+    FedCm(SignIn),
     DeviceChooser(DeviceChooser),
     HttpAuth(HttpAuth),
     DownloadWarning(DownloadWarning),

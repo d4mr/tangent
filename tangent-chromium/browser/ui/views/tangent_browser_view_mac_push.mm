@@ -1055,7 +1055,9 @@ void SetSurfacesGpuiMac(uintptr_t handle,
       items[i].push_back({.kind = item.kind,
                           .flags = item.flags,
                           .key = item.key,
-                          .text = item.text.c_str()});
+                          .text = item.text.c_str(),
+                          .png = item.png.empty() ? nullptr : item.png.data(),
+                          .png_len = item.png.size()});
     }
     TangentSurfaceInfo row = {};
     row.id = surface.id;

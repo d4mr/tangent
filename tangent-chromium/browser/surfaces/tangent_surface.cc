@@ -18,6 +18,15 @@ SurfaceAnswer::SurfaceAnswer(const SurfaceAnswer&) = default;
 SurfaceAnswer& SurfaceAnswer::operator=(const SurfaceAnswer&) = default;
 SurfaceAnswer::~SurfaceAnswer() = default;
 
+FedCmFacts::FedCmFacts() = default;
+FedCmFacts::FedCmFacts(const FedCmFacts&) = default;
+FedCmFacts& FedCmFacts::operator=(const FedCmFacts&) = default;
+FedCmFacts::~FedCmFacts() = default;
+FedCmFacts::Account::Account() = default;
+FedCmFacts::Account::Account(const Account&) = default;
+FedCmFacts::Account& FedCmFacts::Account::operator=(const Account&) = default;
+FedCmFacts::Account::~Account() = default;
+
 bool RendersOverPeek(const SurfaceFacts& facts) {
   if (const auto* bar = std::get_if<InfoBarFacts>(&facts)) {
     return bar->allow_in_peek;

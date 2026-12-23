@@ -23,6 +23,7 @@ FAMILIES = {
     "SurfaceFacts": "surfaces.rs",
     "InstallPhase": "surfaces.rs",
     "PermissionKind": "surfaces.rs",
+    "SignInState": "surfaces.rs",
     "AlertPhase": "extension_refusals.rs",
     "OnboardingBeat": "onboarding/mod.rs",
     "ImportRunState": "onboarding/mod.rs",

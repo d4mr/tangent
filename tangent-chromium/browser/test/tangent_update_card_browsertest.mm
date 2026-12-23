@@ -15,6 +15,7 @@
 #include "chrome/browser/extensions/extension_install_prompt_show_params.h"
 #include "chrome/browser/extensions/install_tracker_factory.h"
 #include "chrome/browser/ui/extensions/extension_post_install_dialog.h"
+#include "chrome/browser/ui/webid/identity_dialog_controller.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/permissions/permission_request_manager.h"
@@ -22,6 +23,7 @@
 #include "components/permissions/test/mock_permission_request.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/webid/identity_request_dialog_controller.h"
 #include "extensions/browser/active_install_data.h"
 #include "extensions/browser/install_prompt_data.h"
 #include "extensions/browser/install_tracker.h"
@@ -42,6 +44,7 @@
 #include "tangent/browser/ui/views/tangent_keyboard_panes.h"
 #include "tangent/browser/update/tangent_updater_mac.h"
 #include "tangent_gpui.h"
+#include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
 #include "ui/base/hit_test.h"
 #include "ui/base/test/scoped_fake_full_keyboard_access.h"
 #include "ui/views/focus/focus_manager.h"
@@ -263,6 +266,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     }
     if (keychain_)
       keychain_->Release();
+    sign_in_.reset();
     updater::SetUpdaterForTesting(Nil, nil, nil);
     sparkle = nil;
     if (!persist_) {
@@ -1076,6 +1080,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
 #include "tangent/browser/test/fairplay_controls.inc"
 
 #include "tangent/browser/test/address_controls.inc"
+
+#include "tangent/browser/test/sign_in_controls.inc"
 
   void Ask(permissions::RequestType type) {
     ASSERT_NO_FATAL_FAILURE(TestPage());

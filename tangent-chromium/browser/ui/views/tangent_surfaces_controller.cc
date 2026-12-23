@@ -15,6 +15,7 @@
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
 #if BUILDFLAG(IS_MAC)
@@ -100,12 +101,44 @@ void Project(const surfaces::ExtensionInstallFacts& facts,
 
 void Project(const surfaces::FedCmFacts& facts, GpuiSurfaceInfo& row) {
   row.kind = GpuiSurfaceKind::kFedCm;
-  row.title = facts.title;
-  row.origin = facts.message;
-  uint64_t key = 0;
-  for (const auto& label : facts.actions) {
-    row.items.push_back({.kind = 0, .key = ++key, .text = label});
+  row.flags = static_cast<uint32_t>(facts.state) |
+              (facts.context << kGpuiSurfaceSignInContextShift);
+  row.origin = facts.site;
+  row.secondary_origin = facts.embedder;
+  row.icon_png = facts.site_icon_png;
+  row.items.push_back({.kind = kGpuiSurfaceItemSignInProvider,
+                       .text = facts.provider,
+                       .png = facts.provider_icon_png});
+  for (const auto& account : facts.accounts) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemSignInAccount,
+         .flags = account.last_used ? kGpuiSurfaceItemLastUsed : 0u,
+         .key = account.key,
+         .text = account.name,
+         .png = account.picture_png});
+    AddTextIfAny(row, kGpuiSurfaceItemSignInAddress, account.address);
+    AddTextIfAny(row, kGpuiSurfaceItemSignInAt, account.provider);
   }
+  for (uint32_t field : facts.shares) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemSignInShares, .flags = field});
+  }
+  const auto answer = [&row](uint32_t kind, uint64_t key,
+                             const std::string& text = {}) {
+    if (key) {
+      row.items.push_back({.kind = kind, .key = key, .text = text});
+    }
+  };
+  answer(kGpuiSurfaceItemSignInPrivacy, facts.privacy_key);
+  answer(kGpuiSurfaceItemSignInTerms, facts.terms_key);
+  answer(kGpuiSurfaceItemSignInContinue, facts.continue_key, facts.first_name);
+  for (const auto& login : facts.logins) {
+    answer(kGpuiSurfaceItemSignInLogin, login.key, login.provider);
+  }
+  for (const auto& other : facts.others) {
+    answer(kGpuiSurfaceItemSignInOther, other.key, other.provider);
+  }
+  answer(kGpuiSurfaceItemSignInDetails, facts.details_key);
 }
 
 void Project(const surfaces::DeviceChooserFacts& facts, GpuiSurfaceInfo& row) {
@@ -358,6 +391,18 @@ void TangentSurfacesController::Refresh() {
       std::visit([&row](const auto& facts) { Project(facts, row); },
                  surface.facts);
       if (row.kind == GpuiSurfaceKind::kFedCm) {
+        // The page's own icon, as its tab shows it. Not for a frame of
+        // another site, whose name the card carries.
+        if (row.secondary_origin.empty()) {
+          const auto space = TangentWorkspaceService::GetInstance()->FindSpace(
+              view_->ActiveSpaceIdString());
+          auto icon = browser_view_internal::LiveFaviconPng(
+              view_->favicon_controller(), projected.contents,
+              !space || space->theme_appearance == 0);
+          if (!icon.empty()) {
+            row.icon_png = std::move(icon);
+          }
+        }
         // Never re-enter the controller during registration or an FFI push.
         // Both the presenter and the sheet can change before this runs.
         base::SequencedTaskRunner::GetCurrentDefault()->PostTask(

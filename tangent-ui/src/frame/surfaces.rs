@@ -481,10 +481,7 @@ fn key_stops(surface: &Surface, ui: &SurfacesUi) -> Vec<KeyStop> {
         SurfaceFacts::ExtensionInstall(prompt) => {
             prompt.actions().into_iter().map(answer).chain([dismiss]).collect()
         }
-        SurfaceFacts::FedCm { actions, .. } => (1..=actions.len() as u64)
-            .map(choose)
-            .chain([dismiss])
-            .collect(),
+        SurfaceFacts::FedCm(sign_in) => sign_in.keys().into_iter().map(choose).chain([dismiss]).collect(),
         SurfaceFacts::DeviceChooser(chooser) => {
             let mut stops = Vec::new();
             match &chooser.adapter {
@@ -970,28 +967,18 @@ mod tests {
     }
 
     #[test]
-    fn fedcm_verification_drops_picker_actions() {
+    fn the_keyboard_walks_a_sign_in_sheet_as_it_is_drawn() {
+        use crate::surfaces::{SignInAccount, SignInState};
         let ui = SurfacesUi::default();
-        let sheet = |actions| Surface {
-            id: SurfaceId(7),
-            pane: Pane::Leading,
-            facts: SurfaceFacts::FedCm {
-                title: "Sign in".into(),
-                message: String::new(),
-                actions,
-            },
-        };
-        assert_eq!(
-            key_stops(&sheet(vec!["Ada".into()]), &ui),
-            [
-                KeyStop::Answer(SurfaceAction::Choose, vec![1]),
-                stop(SurfaceAction::Dismiss)
-            ]
-        );
-        assert_eq!(
-            key_stops(&sheet(vec![]), &ui),
-            [stop(SurfaceAction::Dismiss)]
-        );
+        let sheet = |facts| Surface { id: SurfaceId(7), pane: Pane::Leading, facts: SurfaceFacts::FedCm(facts) };
+        let mut facts = crate::surfaces::SignIn::sample();
+        let keys = |facts: &crate::surfaces::SignIn| -> Vec<KeyStop> { key_stops(&sheet(facts.clone()), &ui) };
+        let choose = |key| KeyStop::Answer(SurfaceAction::Choose, vec![key]);
+        assert_eq!(keys(&facts), [choose(1), choose(2), choose(3), stop(SurfaceAction::Dismiss)]);
+        facts.state = SignInState::Verifying;
+        facts.accounts = facts.accounts.into_iter().take(1).map(|a| SignInAccount { key: 0, ..a }).collect();
+        facts.others.clear();
+        assert_eq!(keys(&facts), [stop(SurfaceAction::Dismiss)], "nothing to choose while it signs in");
     }
 
     fn stop(action: SurfaceAction) -> KeyStop {

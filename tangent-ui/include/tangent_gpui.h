@@ -407,8 +407,18 @@ typedef struct {
 #define TANGENT_SURFACE_KIND_SAD_TAB 9u
 #define TANGENT_SURFACE_KIND_CONTENT_CHIP 10u
 
-/* FedCM uses title, origin (message) and keyed action labels (kind 0). */
 #define TANGENT_SURFACE_KIND_FEDCM 11u
+/* A sign-in card's `flags`: its state in bits 0..3, and why the site asks in
+ * bits 4..5 (0 sign in, 1 sign up, 2 use, 3 continue). */
+#define TANGENT_SURFACE_SIGN_IN_CHOOSE 0u     /* the accounts are choosable */
+#define TANGENT_SURFACE_SIGN_IN_CONFIRM 1u    /* one account, to agree to */
+#define TANGENT_SURFACE_SIGN_IN_VERIFYING 2u  /* one account, nothing to do */
+#define TANGENT_SURFACE_SIGN_IN_CONNECTING 3u /* no account known yet */
+#define TANGENT_SURFACE_SIGN_IN_SIGNED_OUT 4u /* of the provider */
+#define TANGENT_SURFACE_SIGN_IN_FAILED 5u
+#define TANGENT_SURFACE_SIGN_IN_STATE_MASK 0xFu
+#define TANGENT_SURFACE_SIGN_IN_CONTEXT_SHIFT 4u
+#define TANGENT_SURFACE_SIGN_IN_CONTEXT_MASK 0x3u
 #define TANGENT_SURFACE_KIND_ADDRESS_SAVE 12u
 #define TANGENT_SURFACE_FLAG_ADDRESS_UPDATE 1u
 #define TANGENT_SURFACE_FLAG_ADDRESS_ACCOUNT 2u
@@ -465,6 +475,28 @@ typedef struct {
                                               * ("choose" opens it) */
 #define TANGENT_SURFACE_ITEM_CHIP_MANAGE 25u  /* "open_settings" label */
 #define TANGENT_SURFACE_ITEM_CHIP_DONE 26u    /* "done" label */
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_FEDCM. */
+#define TANGENT_SURFACE_ITEM_SIGN_IN_ACCOUNT 27u  /* text = its name; key = 0
+                                                   * unless choosable; png =
+                                                   * its picture */
+#define TANGENT_SURFACE_ITEM_SIGN_IN_ADDRESS 28u  /* of the account before */
+#define TANGENT_SURFACE_ITEM_SIGN_IN_AT 29u       /* the provider of the account
+                                                   * before, among several */
+#define TANGENT_SURFACE_ITEM_SIGN_IN_SHARES 30u   /* flags = one field the site
+                                                   * gets: 0 name, 1 email,
+                                                   * 2 username, 3 phone,
+                                                   * 4 picture */
+#define TANGENT_SURFACE_ITEM_SIGN_IN_PRIVACY 31u  /* key opens the policy */
+#define TANGENT_SURFACE_ITEM_SIGN_IN_TERMS 32u    /* key opens the terms */
+#define TANGENT_SURFACE_ITEM_SIGN_IN_CONTINUE 33u /* text = the first name */
+#define TANGENT_SURFACE_ITEM_SIGN_IN_OTHER 34u    /* another account; text = the
+                                                   * provider, "" for the list */
+#define TANGENT_SURFACE_ITEM_SIGN_IN_LOGIN 35u    /* text = the provider */
+#define TANGENT_SURFACE_ITEM_SIGN_IN_DETAILS 36u
+#define TANGENT_SURFACE_ITEM_SIGN_IN_PROVIDER 37u /* text = the provider ("" for
+                                                   * several); png = its icon */
+/* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_SIGN_IN_ACCOUNT. */
+#define TANGENT_SURFACE_ITEM_FLAG_LAST_USED (1u << 0)
 /* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_CHOOSER_OPTION. */
 #define TANGENT_SURFACE_ITEM_FLAG_CONNECTED (1u << 0)
 #define TANGENT_SURFACE_ITEM_FLAG_PAIRED (1u << 1)
@@ -517,13 +549,15 @@ typedef struct {
                                                    * matches means none */
 
 /* One per-kind entry of a surface row (Rust: SurfaceItemInfo).
- * Layout (64-bit): size 24, align 8. Fields are append-only. */
+ * Layout (64-bit): size 40, align 8. Fields are append-only. */
 typedef struct {
     uint32_t kind;     /* per-kind TANGENT_SURFACE_ITEM_* (or PermissionKind) */
     uint32_t flags;    /* per-item TANGENT_SURFACE_ITEM_FLAG_* bits */
     uint64_t key;      /* stable per-item key echoed back in surface_action
                         * choices; 0 when the item cannot be chosen */
     const char* text;  /* never null */
+    const uint8_t* png; /* the item's picture; NULL when it has none */
+    size_t png_len;
 } TangentSurfaceItem;
 
 /* One live surface on a tab this window displays (Rust: SurfaceInfo). ONE row

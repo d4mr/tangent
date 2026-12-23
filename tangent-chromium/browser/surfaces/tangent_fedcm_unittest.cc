@@ -9,6 +9,9 @@
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/image/image_unittest_util.h"
 
 namespace tangent::surfaces {
 namespace {
@@ -47,6 +50,11 @@ class TangentFedCmTest : public ChromeRenderViewHostTestHarness,
         std::vector<std::string>(), std::vector<std::string>());
     account->identity_provider = provider_;
     return account;
+  }
+  FedCmFacts Facts() {
+    auto live = TangentTabSurfaces::SurfacesOf(web_contents());
+    EXPECT_EQ(live.size(), 1u);
+    return live.empty() ? FedCmFacts() : std::get<FedCmFacts>(live[0].facts);
   }
   SurfaceId Present() {
     auto live = TangentTabSurfaces::SurfacesOf(web_contents());
@@ -114,9 +122,17 @@ TEST_F(TangentFedCmTest, HiddenPickerAndDisclosureRevokeOldAnswers) {
   EXPECT_TRUE(Choose(picker, 2));
   EXPECT_TRUE(selected_.empty());
   EXPECT_FALSE(Choose(picker, 1));
+  // The way back to the list, and to the account again.
   auto disclosure = Present();
+  EXPECT_EQ(Facts().shares, std::vector<uint32_t>{1});
+  ASSERT_EQ(Facts().others.size(), 1u);
+  EXPECT_TRUE(Choose(disclosure, Facts().others[0].key));
+  picker = Present();
+  ASSERT_EQ(Facts().accounts.size(), 2u);
+  EXPECT_TRUE(Choose(picker, Facts().accounts[1].key));
+  disclosure = Present();
   EXPECT_EQ(displayed_, 1);
-  EXPECT_TRUE(Choose(disclosure, 1));
+  EXPECT_TRUE(Choose(disclosure, Facts().continue_key));
   EXPECT_EQ(selected_, "second");
   EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(web_contents()).empty());
 }
@@ -130,10 +146,11 @@ TEST_F(TangentFedCmTest, MismatchVerificationAndError) {
                                          Account::SignInMode::kAuto, kMode));
   EXPECT_FALSE(Choose(Present(), 1));
   EXPECT_EQ(displayed_, 1);
+  EXPECT_EQ(Facts().accounts.front().key, 0u);
   ASSERT_TRUE(view_->ShowErrorDialog(
       rp_, "idp.test", kContext, kMode, meta_,
       TokenError{"invalid_request", GURL("https://idp.test/error")}));
-  EXPECT_TRUE(Choose(Present(), 1));
+  EXPECT_TRUE(Choose(Present(), Facts().details_key));
   EXPECT_EQ(details_, 1);
   EXPECT_EQ(dismissed_, 1);
   EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(web_contents()).empty());
@@ -155,6 +172,49 @@ TEST_F(TangentFedCmTest, FilteredAccountAndEarlyInputAreRejected) {
                                            SurfaceAction::kDismiss));
   EXPECT_EQ(dismissed_, 1);
   EXPECT_TRUE(selected_.empty());
+}
+
+TEST_F(TangentFedCmTest, AccountsCarryPicturesAndTheLastUsedGoesFirst) {
+  auto plain = MakeAccount("plain");
+  auto last = MakeAccount("last");
+  last->last_used_timestamp = base::Time::Now();
+  last->decoded_picture = gfx::test::CreateImage(200, 120);
+  ASSERT_TRUE(view_->Show(rp_, {provider_}, {plain, last}, kMode, {}));
+  auto facts = Facts();
+  ASSERT_EQ(facts.accounts.size(), 2u);
+  EXPECT_EQ(facts.accounts[0].name, "last");
+  EXPECT_TRUE(facts.accounts[0].last_used);
+  EXPECT_FALSE(facts.accounts[1].last_used);
+  EXPECT_TRUE(facts.accounts[1].picture_png.empty());
+  const SkBitmap picture =
+      gfx::PNGCodec::Decode(facts.accounts[0].picture_png);
+  EXPECT_EQ(picture.width(), 96);
+  EXPECT_EQ(picture.height(), 96);
+}
+
+TEST_F(TangentFedCmTest, OneAccountIsAgreedToInOneStep) {
+  auto account = MakeAccount("ada");
+  account->given_name = "Ada";
+  ASSERT_TRUE(view_->Show(rp_, {provider_}, {account},
+                          blink::mojom::RpMode::kActive, {}));
+  auto sheet = Present();
+  auto facts = Facts();
+  EXPECT_EQ(facts.state, FedCmFacts::State::kConfirm);
+  EXPECT_EQ(facts.first_name, "Ada");
+  EXPECT_TRUE(facts.shares.empty());
+  ASSERT_EQ(facts.others.size(), 1u);
+  EXPECT_EQ(displayed_, 1);
+  EXPECT_TRUE(Choose(sheet, facts.others[0].key));
+  EXPECT_EQ(logins_, 1);
+  EXPECT_TRUE(Choose(sheet, facts.continue_key));
+  EXPECT_EQ(selected_, "ada");
+}
+
+TEST_F(TangentFedCmTest, AFrameOfAnotherSiteNamesBoth) {
+  content::RelyingPartyData framed{u"page.test", u"frame.test"};
+  ASSERT_TRUE(view_->Show(framed, {provider_}, {MakeAccount("ada")}, kMode, {}));
+  EXPECT_EQ(Facts().site, "frame.test");
+  EXPECT_EQ(Facts().embedder, "page.test");
 }
 
 TEST_F(TangentFedCmTest, NavigationEndsLoadingExactlyOnce) {

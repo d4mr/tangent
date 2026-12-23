@@ -167,6 +167,8 @@ fn answer(wire: &Wire, id: SurfaceId, action: SurfaceAction, choices: Vec<u64>) 
     ask(wire, RootRequest::AnswerSurface { id, action, choices })
 }
 
+mod sign_in;
+
 // --- Marks ----------------------------------------------------------------
 
 /// What a card is about: the line mark its header wears.
@@ -1281,45 +1283,7 @@ fn card_element(cx: &mut Cx, wire: &Wire, surface: &Surface, facts: &PromptFacts
         SurfaceFacts::Permission(prompt) if prompt.quiet && !facts.expanded(id) => quiet_permission(cx, wire, id, prompt),
         SurfaceFacts::Permission(prompt) => permission_card(cx, wire, id, prompt),
         SurfaceFacts::ExtensionInstall(prompt) => extension_card(cx, wire, id, prompt),
-        SurfaceFacts::FedCm {
-            title: heading,
-            message,
-            actions,
-        } => {
-            let craft = Craft::of(cx.theme());
-            let rows = actions.iter().enumerate().map(|(index, label)| {
-                text(label.clone())
-                    .font_size(13.0)
-                    .line_height(1.35)
-                    .ink(Ink::Accent)
-                    .wrap()
-                    .role(Role::Button)
-                    .cursor(Cursor::Pointer)
-                    .on_press(answer(
-                        wire,
-                        id,
-                        SurfaceAction::Choose,
-                        vec![index as u64 + 1],
-                    ))
-            });
-            let content = column()
-                .key(format!("fedcm-{}", id.0))
-                .fill_width()
-                .padding(12.0)
-                .gap(12.0)
-                .max_height(240.0)
-                .scroll()
-                .child(body(message.clone()))
-                .children(rows);
-            shell(cx, id, heading)
-                .child(header(
-                    medallion(&craft, Sign::Key, Tone::Plain),
-                    title(heading.clone()),
-                    None,
-                    Some(dismiss(&craft, wire, id)),
-                ))
-                .child(well(&craft).child(content))
-        }
+        SurfaceFacts::FedCm(facts) => sign_in::sign_in_card(cx, wire, id, facts),
         SurfaceFacts::DeviceChooser(chooser) => chooser_card(cx, wire, id, chooser, facts),
         SurfaceFacts::DownloadWarning(warning) => download_card(cx, wire, id, warning),
         SurfaceFacts::InfoBar(infobar) => infobar_card(cx, wire, id, infobar),
@@ -1475,7 +1439,7 @@ impl GalleryPage {
             Sample::Card(surface) => match &surface.facts {
                 SurfaceFacts::Permission(_) => Self::Permissions,
                 SurfaceFacts::AddressSave(_) | SurfaceFacts::PasswordSave(_) | SurfaceFacts::HttpAuth(_) => Self::Passwords,
-                SurfaceFacts::FedCm { .. } => Self::Passwords,
+                SurfaceFacts::FedCm(_) => Self::Passwords,
                 SurfaceFacts::DeviceChooser(_) => Self::Choosers,
                 SurfaceFacts::DownloadWarning(_) | SurfaceFacts::ExtensionInstall(_) => Self::Downloads,
                 SurfaceFacts::Find(_) | SurfaceFacts::ContentChip(_) | SurfaceFacts::InfoBar(_) | SurfaceFacts::SadTab(_) => Self::PageBars,
@@ -1706,6 +1670,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 actions: vec![sample_button(1, "Save", true), sample_button(2, "Never", false)],
             }),
         ),
+        card("Sign In", SurfaceFacts::FedCm(crate::surfaces::SignIn::sample())),
         card(
             "Extension Install · Installing",
             SurfaceFacts::ExtensionInstall(ExtensionInstall {
@@ -1889,7 +1854,7 @@ fn sample_height(sample: &Sample, facts: &PromptFacts) -> f32 {
             SurfaceFacts::Permission(prompt) => 150.0 + 34.0 * prompt.requests.len() as f32,
             SurfaceFacts::ExtensionInstall(prompt) if prompt.phase != crate::surfaces::InstallPhase::Prompt => 110.0,
             SurfaceFacts::ExtensionInstall(prompt) => 150.0 + 40.0 * prompt.permissions.len() as f32,
-            SurfaceFacts::FedCm { .. } => 320.0,
+            SurfaceFacts::FedCm(facts) => 90.0 + 52.0 * facts.accounts.len() as f32,
             SurfaceFacts::DeviceChooser(chooser) => 170.0 + 34.0 * chooser.options.len().min(6) as f32,
             SurfaceFacts::HttpAuth(auth) => 180.0 + if auth.saved.is_some() { 48.0 } else { 0.0 } + if auth.not_private { 40.0 } else { 0.0 },
             SurfaceFacts::DownloadWarning(_) => 170.0,
@@ -2384,46 +2349,6 @@ mod tests {
         assert!(host.take_requests().is_empty());
         press(&mut ui, (400.0, 600.0), "Keep");
         assert_eq!(host.take_requests(), [RootRequest::AnswerSurface { id, action: SurfaceAction::Choose, choices: vec![2] }]);
-    }
-
-    #[test]
-    fn fedcm_picker_dispatches_only_the_released_row() {
-        let host = host();
-        let view_host = host.clone();
-        let (_, _, facts) = sample_gallery_cards();
-        let id = SurfaceId(123);
-        let card = Surface {
-            id,
-            pane: Pane::Leading,
-            facts: SurfaceFacts::FedCm {
-                title: "Sign in to example.test".into(),
-                message: "Choose an account".into(),
-                actions: vec!["Ada".into(), "Grace".into()],
-            },
-        };
-        let model = PromptsModel {
-            columns: vec![((20.0, 20.0, GALLERY_CARD), vec![card])],
-            facts,
-            leading_first: true,
-        };
-        let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| {
-            element(cx, &model, &view_host)
-        });
-        ui.frame_at(400.0, 400.0, 10.0);
-        assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
-        let (x, y) = ui.find_label("Ada").unwrap();
-        ui.input(Input::PointerDown { x, y });
-        ui.input(Input::PointerUp { x: 1.0, y: 1.0 });
-        assert!(host.take_requests().is_empty());
-        press(&mut ui, (400.0, 400.0), "Grace");
-        assert_eq!(
-            host.take_requests(),
-            [RootRequest::AnswerSurface {
-                id,
-                action: SurfaceAction::Choose,
-                choices: vec![2]
-            }]
-        );
     }
 
     #[test]
