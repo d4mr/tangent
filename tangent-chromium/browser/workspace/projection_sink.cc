@@ -212,6 +212,9 @@ void ProjectionSink::Publish(const WorkspaceSnapshot &snapshot) {
         view->SyncRemoteActiveOverlay();
         view->UpdateSpaceEmptyState();
         view->tabs_projection().SyncTabs();
+        // The Peek belongs to the displayed tab: in the same push, so no
+        // frame shows its card over the page switched to.
+        view->tabs_projection().SyncPeeks();
         // Action badges and contextual side panels follow the displayed tab
         // even when the committed space and profile remain unchanged.
         view->RebindExtensionActionsToDisplayedProfile();
@@ -358,6 +361,7 @@ void ProjectionSink::ProjectCommittedChange(const ViewportRecord &viewport) {
   view->SyncSpaceWindowStateToGpui();
   view->tabs_projection().SyncTabs();
   view->tabs_projection().SyncSavedTabs();
+  view->tabs_projection().SyncPeeks();
   view->RebindExtensionActionsToDisplayedProfile();
   view->NoteDisplayedPresentationProjected();
 

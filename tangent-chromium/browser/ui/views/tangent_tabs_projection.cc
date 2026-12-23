@@ -595,13 +595,10 @@ void TangentTabsProjection::SyncSavedTabs() {
                 peek->phase == workspace::PeekPhase::kOpening ||
                 (peek_contents && peek_contents->ShouldShowLoadingUI());
             if (peek_contents) {
-              content::NavigationEntry* entry =
-                  peek_contents->GetController().GetLastCommittedEntry();
-              if (entry && entry->GetFavicon().valid) {
-                info.peek_favicon_png = FaviconPngForAppearance(
-                    entry->GetFavicon().image,
-                    /*dark_background=*/space.theme_appearance == 0);
-              }
+              info.peek_favicon_png =
+                  LiveFaviconPng(view_->favicon_controller_.get(),
+                                 peek_contents,
+                                 /*dark_background=*/space.theme_appearance == 0);
             }
           }
         }
