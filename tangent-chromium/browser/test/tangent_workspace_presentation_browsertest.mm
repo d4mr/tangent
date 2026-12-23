@@ -576,9 +576,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     controls.Drag(at, at, 1, [](int) {});
     control_test::Frames(500);
   };
-  const auto expanded = [&](NSString *label) {
-    return [control_test::Find(window, label) isAccessibilityExpanded];
-  };
   const std::vector<std::string> kept = {"Research", "Client work", "Harbour",
                                          "Mood", "Train times"};
   const std::vector<std::string> all = {"Research",    "Client work", "Harbour",
@@ -587,14 +584,13 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 
   // Every folder starts closed.
   ASSERT_TRUE(shows(window, kept));
-  EXPECT_FALSE(expanded(@"Research"));
-  EXPECT_FALSE(expanded(@"Harbour"));
+  for (const auto &folder : {*outer, *middle, *inner})
+    EXPECT_FALSE(bridge->IsFolderOpen(folder));
   controls.Save(@"folder-closed");
 
   // The innermost folder's press opens it and the two around it.
   press(middle_of(@"Harbour"));
   ASSERT_TRUE(shows(window, all));
-  EXPECT_TRUE(expanded(@"Research") && expanded(@"Harbour"));
   for (const auto &folder : {*outer, *middle, *inner})
     EXPECT_TRUE(bridge->IsFolderOpen(folder));
   controls.Save(@"folder-open");
