@@ -336,9 +336,7 @@ fn extension_card(
             enabled: next_enabled,
         });
     })
-    .key(format!("ext-toggle-{id}"))
-    .hover(|s| s.opacity(0.88))
-    .focusable();
+    .key(format!("ext-toggle-{id}"));
     if !ext.can_disable {
         toggle = toggle.disabled(true).cursor(Cursor::Default).opacity(0.5);
     }
@@ -923,9 +921,7 @@ pub(crate) fn element(
     let dev_switch = switch(&craft, model.developer_mode, "Developer mode", move |_| {
         send(&dev_host, ExtensionActionRequest::SetDeveloperMode(next_dev));
     })
-    .key("extensions-dev-mode-switch")
-    .hover(|s| s.opacity(0.88))
-    .focusable();
+    .key("extensions-dev-mode-switch");
 
     let dev_pill = glass(
         row()

@@ -589,6 +589,9 @@ pub(super) fn switch(craft: &Craft, on: bool, label: &str, on_toggle: impl Fn(&m
         .animate_look(motion::SNAPPY)
         .cursor(Cursor::Pointer)
         .role(Role::Switch)
+        .focusable()
+        .press_keeps_focus()
+        .hover(|s| s.opacity(0.88))
         .press_scale(0.95)
         .pressed(|s| s.opacity(0.8))
         .label(label)
@@ -5095,6 +5098,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Tab gets down to the crash switch and brings it into view.
+    #[test]
+    fn tab_reaches_the_crash_switch() {
+        const SWITCH: &str = "settings-toggle-send_crash_reports";
+        let mut model = model();
+        model.browser_settings.crash_reports = Some(CrashReports::default());
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model);
+        open(&mut ui, SettingsSection::Privacy);
+        assert!(rect(&ui, SWITCH)[1] > WINDOW.1, "it starts below the fold");
+        for _ in 0..200 {
+            ui.input(Input::KeyDown { key: secant::Key::Tab, modifiers: secant::Modifiers::NONE, repeat: false });
+            ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 4);
+            if ui.focused_key() == Some(SWITCH) {
+                break;
+            }
+        }
+        assert_eq!(ui.focused_key(), Some(SWITCH));
+        ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 90);
+        let [_, y, _, height] = rect(&ui, SWITCH);
+        assert!(y >= 0.0 && y + height <= WINDOW.1, "it is in view");
+        ui.input(Input::KeyDown { key: secant::Key::Enter, modifiers: secant::Modifiers::NONE, repeat: false });
+        ui.input(Input::KeyUp { key: secant::Key::Enter, modifiers: secant::Modifiers::NONE });
+        ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 4);
+        assert_eq!(host.take_requests(), [RootRequest::BrowserSettingAction { key: "send_crash_reports".into(), value: "true".into() }]);
     }
 
     /// The Privacy page at its crash switch, light and dark, to PNG.
