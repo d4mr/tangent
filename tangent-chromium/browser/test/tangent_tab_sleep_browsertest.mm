@@ -401,21 +401,16 @@ IN_PROC_BROWSER_TEST_F(TangentTabSleepTest, WhatIsInUseStaysAwake) {
                      content::MediaStreamUI::StateChangeCallback());
 
   const std::string calling = Open("calling");
-  // Two ends in one page. Each description waits for its candidates.
+  // A connection counts from its start to its close. This one never finds its
+  // other end, because a test has no network address to offer.
   ASSERT_TRUE(content::ExecJs(Page(calling), R"((async () => {
     window.ends = [new RTCPeerConnection(), new RTCPeerConnection()];
     const [a, b] = ends;
-    const describe = async end => {
-      await end.setLocalDescription();
-      while (end.iceGatheringState != 'complete')
-        await new Promise(done => end.onicegatheringstatechange = done);
-      return end.localDescription;
-    };
-    const channel = a.createDataChannel('call');
-    const open = new Promise(done => channel.onopen = done);
-    await b.setRemoteDescription(await describe(a));
-    await a.setRemoteDescription(await describe(b));
-    await open;
+    a.createDataChannel('call');
+    await a.setLocalDescription();
+    await b.setRemoteDescription(a.localDescription);
+    await b.setLocalDescription();
+    await a.setRemoteDescription(b.localDescription);
   })())"));
 
   // The slow server holds the last part of the file back.
