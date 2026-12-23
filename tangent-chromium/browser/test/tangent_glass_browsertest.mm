@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <memory>
@@ -32,7 +33,6 @@
 #include "components/permissions/test/mock_permission_request.h"
 #include "components/variations/variations_switches.h"
 #include "content/public/browser/browser_child_process_host_iterator.h"
-#include "content/public/browser/child_process_data.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/common/process_type.h"
@@ -138,7 +138,7 @@ Calm CalmestPlace(const Picture& picture, CGRect card) {
         continue;
       }
       std::vector<double> columns(wide);
-      double sum[3] = {};
+      std::array<double, 3> sum{};
       for (int x = 0; x < wide; ++x) {
         for (int y = 0; y < tall; ++y) {
           for (int c = 0; c < 3; ++c) {
@@ -594,7 +594,7 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Cost) {
   pid_t gpu = 0;
   for (content::BrowserChildProcessHostIterator it(content::PROCESS_TYPE_GPU);
        !it.Done(); ++it) {
-    gpu = it.GetData().GetProcess().Pid();
+    gpu = it.GetProcess().Pid();
   }
   const pid_t page = page_->GetPrimaryMainFrame()->GetProcess()->GetProcess().Pid();
   const auto measure = [&](const char* name) {
