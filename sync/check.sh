@@ -34,7 +34,7 @@ timed=(renaming_one_of_ten_thousand_bookmarks_stays_quick importing_while_signed
 speed() {
   say "Speed, with nothing beside it"
   cargo_test --test speed
-  (cd chromium && checked_tests --test browsers "${timed[@]/#/recorded::}")
+  (cd chromium && checked_tests --test browsers -- "${timed[@]/#/recorded::}")
 }
 
 histories() {
