@@ -466,6 +466,145 @@ mod tests {
         }
     }
 
+    /// What is between this Mac and the server. A lost connection says
+    /// nothing: it stays open and nothing gets through.
+    #[derive(Default)]
+    struct Way {
+        lost: std::sync::atomic::AtomicU64,
+        away: std::sync::atomic::AtomicBool,
+        open: std::sync::Mutex<Vec<std::net::TcpStream>>,
+    }
+
+    impl Way {
+        fn to(server: &str) -> (Arc<Self>, String) {
+            use std::io::{Read, Write};
+            use std::sync::atomic::Ordering::SeqCst;
+            let server = server.strip_prefix("http://").unwrap().to_owned();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let way = Arc::new(Self::default());
+            let all = way.clone();
+            std::thread::spawn(move || {
+                for near in listener.incoming().flatten() {
+                    if all.away.load(SeqCst) {
+                        continue;
+                    }
+                    let far = std::net::TcpStream::connect(&server).unwrap();
+                    let since = all.lost.load(SeqCst);
+                    for (mut from, mut to) in [(near.try_clone().unwrap(), far.try_clone().unwrap()), (far, near)] {
+                        all.open.lock().unwrap().push(from.try_clone().unwrap());
+                        let all = all.clone();
+                        std::thread::spawn(move || {
+                            let mut bytes = [0; 4096];
+                            while let Ok(n @ 1..) = from.read(&mut bytes) {
+                                if all.lost.load(SeqCst) == since && to.write_all(&bytes[..n]).is_err() {
+                                    break;
+                                }
+                            }
+                            if all.lost.load(SeqCst) == since {
+                                let _ = to.shutdown(std::net::Shutdown::Both);
+                            }
+                        });
+                    }
+                }
+            });
+            (way, url)
+        }
+        /// Every connection there is now, without a word to either end.
+        fn lose(&self) {
+            self.lost.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        /// The server is gone, and says so.
+        fn end(&self) {
+            self.away.store(true, std::sync::atomic::Ordering::SeqCst);
+            for stream in self.open.lock().unwrap().drain(..) {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+        }
+        fn back(&self) {
+            self.away.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    #[ignore = "starts the local sync Worker"]
+    fn a_socket_comes_back_after_any_loss() {
+        use tangent_sync::{Key, live::When};
+        const PING: Duration = Duration::from_secs(3);
+        let server = Server::start();
+        let email = &server.new_email();
+        let mut a = Browser { origin: server.url.clone(), running: None };
+        call(&mut a, json!({"op":"code","for":"sign-up","email":email,"session":null}));
+        let mut code = server.code(email);
+        let device = |b: &mut Browser| call(b, json!({"op":"device"}))["device"].clone();
+        let mut login = json!({"op":"create","email":email,"password":PASSWORD,"code":code,"device":device(&mut a)});
+        let mine = call(&mut a, login.clone())["session"].clone();
+        login = json!({"op":"login","email":email,"password":PASSWORD,"device":device(&mut a)});
+        assert_eq!(call(&mut a, login.clone())["needsCode"], true);
+        code = server.code(email);
+        login["code"] = json!(code);
+        let theirs: Session = serde_json::from_value(call(&mut a, login)["session"].clone()).unwrap();
+        let root = std::env::temp_dir().join(tangent_sync::new_id());
+        call(&mut a, json!({"op":"start","session":mine,"directory":root.join("a")}));
+
+        // The other device, with the only way that can be lost.
+        let (way, url) = Way::to(&server.url);
+        let choice = Choice { kinds: ["item".to_owned()].into(), ..Default::default() };
+        let engine = Engine::open(Connection::open_in_memory().unwrap(), theirs, choice).unwrap();
+        let pace = Pace { ping: PING, retry: Duration::from_secs(1), ..Pace::default() };
+        let b = Live::start(engine, Arc::new(Network::new(&url)), pace);
+        let name = tangent_sync::new_id();
+        let edit = |title: &str| {
+            let (key, value) = (Key::new("item", "", &name), json!({"title":title,"type":"link"}));
+            assert!(a.port().unwrap().with(When::AtOnce, move |e| e.edit(key, value, network::now()).unwrap()));
+        };
+        let arrives = |title: &str| {
+            let start = Instant::now();
+            let value = Some(json!({"title":title,"type":"link"}));
+            until(|| {
+                let (send, receive) = mpsc::channel();
+                let key = Key::new("item", "", &name);
+                assert!(b.port().with(When::Soon, move |e| { let _ = send.send(e.get(&key).unwrap().and_then(|c| c.value)); }));
+                receive.recv().unwrap() == value
+            });
+            let time = start.elapsed();
+            println!("{title}: {time:.1?}");
+            time
+        };
+        edit("first");
+        arrives("first");
+        // Long enough for pings both ways, so it's the socket that brings it.
+        std::thread::sleep(PING * 2);
+        edit("by the socket");
+        assert!(arrives("by the socket") < Duration::from_secs(3));
+
+        way.end();
+        edit("while the server was away");
+        std::thread::sleep(Duration::from_secs(4));
+        way.back();
+        arrives("while the server was away");
+        // A call would try a lost connection of the last 15 seconds again, and
+        // wait for its answer for a minute. This is about the socket.
+        let rest = Duration::from_secs(16);
+        std::thread::sleep(rest);
+
+        // Another network, which the browser hears of.
+        way.lose();
+        edit("over another network");
+        b.wake();
+        assert!(arrives("over another network") < Duration::from_secs(3));
+        std::thread::sleep(rest);
+
+        // Nobody says anything. The next ping goes out within PING, and the
+        // one after it finds that no answer came.
+        way.lose();
+        edit("after silence");
+        assert!(arrives("after silence") < PING * 2 + Duration::from_secs(5));
+        b.stop(Duration::ZERO);
+        call(&mut a, json!({"op":"stop","immediate":true}));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Everything that a person can do in "Password and account".
     #[test]
     #[ignore = "starts the local sync Worker"]
