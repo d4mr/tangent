@@ -3156,8 +3156,12 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
   EXPECT_TRUE(pressable());
 
   // This one comes after uBlock has built its filters, and uBlock builds them
-  // no second time by itself.
-  const int without = bridge->snapshot().net_filter_count;
+  // no second time by itself. The count is the old one until the recount.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return bridge->snapshot().net_filter_count == 2; }))
+      << bridge->snapshot().net_filter_count;
+  control_test::Frames(400);
+  at_rest = [Find(window, button) accessibilityFrame];
   InUBlock(R"(
     io.fetchFilterList = () => new Promise(() => {});
     await io.purge('easylist');
@@ -3169,8 +3173,8 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
       '! Title: T\n||a.example^\n||b.example^\n||c.example^\n');)");
   EXPECT_TRUE(says(@"Filter lists updated"));
   EXPECT_TRUE(base::test::RunUntil(
-      [&] { return bridge->snapshot().net_filter_count == without + 2; }))
-      << without << " " << bridge->snapshot().net_filter_count;
+      [&] { return bridge->snapshot().net_filter_count == 4; }))
+      << bridge->snapshot().net_filter_count;
   control_test::Frames(400);
   at_rest = [Find(window, button) accessibilityFrame];
 
@@ -3285,7 +3289,11 @@ protected:
   // The name of what VoiceOver takes for focused in the window of `view`.
   static std::string Focused(TangentBrowserView *view) {
     id at = view->GetNativeViewAccessible().Get();
-    for (int depth = 0; at && depth < 8; ++depth) {
+    // The chain ends at a node of the chrome, which does not answer.
+    for (int depth = 0;
+         [at respondsToSelector:@selector(accessibilityFocusedUIElement)] &&
+         depth < 8;
+         ++depth) {
       id next = [at accessibilityFocusedUIElement];
       if (!next || next == at) {
         break;
