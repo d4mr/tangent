@@ -806,7 +806,7 @@ index 37a8bd7..f977ebe 100644
  // Tests opening a new window from a browser command while incognito is forced.
  // Regression test for https://crbug.com/40181046
 diff --git a/chrome/browser/ui/cocoa/main_menu_builder.mm b/chrome/browser/ui/cocoa/main_menu_builder.mm
-index 5e507eb..6abbb92 100644
+index 5e507eb..974d058 100644
 --- a/chrome/browser/ui/cocoa/main_menu_builder.mm
 +++ b/chrome/browser/ui/cocoa/main_menu_builder.mm
 @@ -69,9 +69,7 @@
@@ -943,7 +943,21 @@ index 5e507eb..6abbb92 100644
                Item(IDS_SHOW_EXTENSIONS_MAC)
                    .command_id(IDC_MANAGE_EXTENSIONS)
                    .remove_if(is_pwa),
-@@ -546,12 +468,7 @@
+@@ -518,12 +440,7 @@
+       Item(IDS_TAB_MENU_MAC)
+           .tag(IDC_TAB_MENU)
+           .submenu({
+-              Item(is_rtl ? IDS_TAB_CXMENU_NEWTABTOLEFT
+-                          : IDS_TAB_CXMENU_NEWTABTORIGHT)
+-                  .command_id(IDC_NEW_TAB_TO_RIGHT),
+-              Item(IDS_TAB_CXMENU_NEWTABBELOW)
+-                  .command_id(IDC_NEW_TAB_TO_RIGHT)
+-                  .set_hidden(true),
++              // Tangent omits New Tab to the Right: its New Tab isn't a page.
+               Item(IDS_NEXT_TAB_MAC)
+                   .command_id(IDC_CYCLE_TO_NEXT_TAB),
+               Item(IDS_PREV_TAB_MAC)
+@@ -546,12 +463,7 @@
                    .command_id(IDC_PIN_TARGET_TAB)
                    .is_alternate()
                    .key_equivalent(@"", NSEventModifierFlagOption),
@@ -957,7 +971,7 @@ index 5e507eb..6abbb92 100644
                Item(IDS_TAB_CXMENU_CLOSEOTHERTABS)
                    .command_id(IDC_WINDOW_CLOSE_OTHER_TABS),
                Item(is_rtl ? IDS_TAB_CXMENU_CLOSETABSTOLEFT
-@@ -564,8 +481,7 @@
+@@ -564,8 +476,7 @@
                    .command_id(IDC_MOVE_TAB_TO_NEW_WINDOW),
                Item(IDS_TAB_CXMENU_ADD_TAB_TO_NEW_SPLIT)
                    .command_id(IDC_NEW_SPLIT_TAB),
@@ -967,7 +981,7 @@ index 5e507eb..6abbb92 100644
                Item().is_separator(),
            })
            .Build();
-@@ -625,8 +541,8 @@
+@@ -625,8 +536,8 @@
             &BuildEditMenu,
             &BuildViewMenu,
             &BuildHistoryMenu,
