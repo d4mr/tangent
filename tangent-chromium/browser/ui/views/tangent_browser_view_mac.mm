@@ -1721,8 +1721,12 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
   // light origins back to y=14pt on title updates (`setTitle:` on every tab
   // switch / navigation), sheet dismissal, and internal layout passes without
   // firing window-resize notifications. Observing frame changes directly on
-  // the close button and its titlebar container catches every reset instantly.
+  // the close button and its titlebar container catches every reset. A button
+  // ignores setFrameOrigin: while AppKit itself is moving it, so what doesn't
+  // hold at once is put right as soon as AppKit is done, before the window is
+  // drawn.
   NSButton* close_button = [ns_window standardWindowButton:NSWindowCloseButton];
+  __block bool scheduled = false;
   for (NSView* watched in close_button && close_button.superview
                               ? @[ close_button, close_button.superview ]
                               : (close_button ? @[ close_button ] : @[])) {
@@ -1734,6 +1738,17 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
                      queue:nil
                 usingBlock:^(NSNotification*) {
                   PositionTrafficLights(weak_window);
+                  if (scheduled) {
+                    return;
+                  }
+                  scheduled = true;
+                  [NSRunLoop.mainRunLoop
+                      performInModes:@[ NSRunLoopCommonModes ]
+                               block:^{
+                                 PositionTrafficLights(weak_window);
+                                 // Last, so its own moves schedule nothing.
+                                 scheduled = false;
+                               }];
                 }];
     [tokens addObject:token];
   }
