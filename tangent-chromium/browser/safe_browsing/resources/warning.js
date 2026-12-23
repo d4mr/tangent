@@ -5,15 +5,17 @@
 // does (SafeBrowsingBlockingPage::CommandReceived), so no address leaves here.
 
 document.addEventListener('DOMContentLoaded', () => {
-  const browser = window.certificateErrorPageController;
+  // Looked up when something is pressed: it isn't there yet while the page
+  // loads.
+  const browser = () => window.certificateErrorPageController;
   const byId = id => document.getElementById(id);
 
-  byId('primary').addEventListener('click', () => browser.dontProceed());
-  byId('proceed').addEventListener('click', () => browser.proceed());
+  byId('primary').addEventListener('click', () => browser().dontProceed());
+  byId('proceed').addEventListener('click', () => browser().proceed());
 
   for (const [id, open] of
-           [['learn', () => browser.openHelpCenter()],
-            ['credit', () => browser.openDiagnostic()]]) {
+           [['learn', () => browser().openHelpCenter()],
+            ['credit', () => browser().openDiagnostic()]]) {
     const link = byId(id);
     link.addEventListener('click', event => {
       event.preventDefault();

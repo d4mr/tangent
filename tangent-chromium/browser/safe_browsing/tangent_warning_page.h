@@ -33,9 +33,6 @@ struct WarningFacts {
   WarningKind kind = WarningKind::kDeceptive;
   // The listed site, as people read it.
   std::u16string listed_host;
-  // The site of the page that shows the listed one in a frame. Unset when the
-  // page itself is listed.
-  std::optional<std::u16string> page_host;
   bool can_go_back = true;
   bool can_proceed = true;
   // Unset for a list that asks for no credit.

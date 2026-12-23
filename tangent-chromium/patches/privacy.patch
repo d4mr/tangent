@@ -615,7 +615,7 @@ index 3f0ce42..9e4164b 100644
        "//base",
        "//components/no_state_prefetch/browser",
 diff --git a/components/safe_browsing/content/browser/interstitials/safe_browsing_blocking_page.cc b/components/safe_browsing/content/browser/interstitials/safe_browsing_blocking_page.cc
-index 57c76de..65c7c14 100644
+index 57c76de..1893ba6 100644
 --- a/components/safe_browsing/content/browser/interstitials/safe_browsing_blocking_page.cc
 +++ b/components/safe_browsing/content/browser/interstitials/safe_browsing_blocking_page.cc
 @@ -12,7 +12,9 @@
@@ -644,7 +644,7 @@ index 57c76de..65c7c14 100644
  
  using content::BrowserThread;
  using content::WebContents;
-@@ -138,6 +142,68 @@ SafeBrowsingBlockingPage::GetTypeForTesting() {
+@@ -138,6 +142,63 @@ SafeBrowsingBlockingPage::GetTypeForTesting() {
    return SafeBrowsingBlockingPage::kTypeForTesting;
  }
  
@@ -665,16 +665,11 @@ index 57c76de..65c7c14 100644
 +void SafeBrowsingBlockingPage::PopulateInterstitialStrings(
 +    base::DictValue& load_time_data) {
 +  using security_interstitials::common_string_util::GetFormattedHostName;
-+  const GURL& listed = unsafe_resources()[0].url;
 +  const bool page_is_loading = IsMainPageResourceLoadPending(unsafe_resources());
 +  tangent::safe_browsing::WarningFacts facts;
 +  facts.kind = WarningKind();
-+  facts.listed_host = GetFormattedHostName(listed);
-+  // The page is already there when one of its frames is listed.
-+  const GURL& page = web_contents()->GetLastCommittedURL();
-+  if (!page_is_loading && page.GetHost() != listed.GetHost()) {
-+    facts.page_host = GetFormattedHostName(page);
-+  }
++  // The list comes by value: no reference into it may outlive the statement.
++  facts.listed_host = GetFormattedHostName(unsafe_resources()[0].url);
 +  facts.can_go_back = page_is_loading
 +                          ? controller()->CanGoBackBeforeNavigation()
 +                          : controller()->CanGoBack();

@@ -46,22 +46,11 @@ TEST(TangentWarningPageTest, EveryKindNamesTheSiteAndStaysCautious) {
   }
 }
 
-TEST(TangentWarningPageTest, AFrameNamesThePageAndTheListedSite) {
-  WarningFacts facts = Facts(WarningKind::kMalware);
-  facts.page_host = u"page.test";
-  const base::DictValue strings = WarningStrings(facts);
-  EXPECT_TRUE(strings.FindString("message")->starts_with(
-      "<b>page.test</b> shows content from <b>listed.test</b>, which may "));
-  EXPECT_TRUE(strings.FindString("heading")->starts_with("This page"));
-}
-
 TEST(TangentWarningPageTest, AHostNameCannotWriteIntoThePage) {
   WarningFacts facts = Facts(WarningKind::kDeceptive);
   facts.listed_host = u"<img src=x>";
-  facts.page_host = u"\"><b>";
   const std::string message = *WarningStrings(facts).FindString("message");
   EXPECT_FALSE(message.contains("<img"));
-  EXPECT_FALSE(message.contains("\"><b>"));
 }
 
 TEST(TangentWarningPageTest, TheAnswersFollowWhatIsPossible) {
