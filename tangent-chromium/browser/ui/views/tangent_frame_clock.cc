@@ -12,6 +12,7 @@
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/task/sequenced_task_runner.h"
+#include "ui/display/mac/ca_display_link_mac.h"
 
 namespace tangent {
 
@@ -158,7 +159,11 @@ void TangentFrameClock::BindVSyncSource() {
   const bool force_timer =
       clock_override && std::string_view(clock_override) == "timer";
   if (display_id != display::kInvalidDisplayId && !force_timer) {
-    display_link_ = ui::DisplayLinkMac::GetForDisplay(display_id);
+    // Not DisplayLinkMac's own choice. That is CVDisplayLink unless a field
+    // trial says otherwise, and Tangent has none. macOS deprecates it, and
+    // its thread has crashed inside CoreVideo as windows opened and closed.
+    // This one calls on this thread's run loop.
+    display_link_ = ui::CADisplayLinkMac::GetForDisplay(display_id);
   }
   if (display_link_) {
     // The callback is delivered on THIS thread (VSyncCallbackMac posts from
