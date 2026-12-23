@@ -795,7 +795,7 @@ index ba3d0d2..870e2bc 100644
 +    return true;
 +  }
 +
-+  scroll_drag_state_->pointer.Hide();
++  scroll_drag_state_->pointer.Hide(pip_window);
 +  scroll_drag_state_->speed = tangent::PipDragSpeed::OfThisMac();
 +  scroll_drag_state_->drag_active = true;
 +  scroll_drag_state_->swallow_momentum = false;

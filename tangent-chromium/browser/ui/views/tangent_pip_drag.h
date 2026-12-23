@@ -25,7 +25,7 @@ namespace tangent {
 // While two fingers carry the video, the video is the pointer: the real one is
 // hidden, and comes back in the middle of the video when the fingers lift. It
 // never stays hidden: a mouse that moves in between brings it back at once,
-// and so does the end of this object.
+// and so does a video that closes.
 class PipDragPointer {
  public:
   // The one pointer of this Mac. Tests put their own in its place.
@@ -44,18 +44,19 @@ class PipDragPointer {
   PipDragPointer& operator=(const PipDragPointer&) = delete;
   ~PipDragPointer() { Show(); }
 
-  void Hide() {
+  void Hide(NSWindow* video) {
     start_ = NSEvent.mouseLocation;
+    video_ = video;
     if (watch_.IsRunning()) {
       return;
     }
     TheScreen().set_hidden(true);
-    // Scrolling never moves the pointer, and other apps' events may not come
-    // here, so look whether a mouse did.
+    // Scrolling never moves the pointer, other apps' events may not come here,
+    // and a page can close its video at any time, so look.
     watch_.Start(FROM_HERE, base::Milliseconds(50),
                  base::BindRepeating(
                      [](PipDragPointer* self) {
-                       if (self->Moved()) {
+                       if (self->Moved() || !self->video_.visible) {
                          self->Show();
                        }
                      },
@@ -116,6 +117,7 @@ class PipDragPointer {
   }
 
   CGPoint start_ = {};
+  __weak NSWindow* video_ = nil;
   base::RepeatingTimer watch_;
 };
 

@@ -606,7 +606,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     // In the gaps between rows, where only the card paints.
     const NSPoint within = NSMakePoint(NSMidX(mood), NSMaxY(mood) + 1);
     const NSPoint below = NSMakePoint(NSMidX(under), NSMinY(under) - 1.5);
-    controls.Move(NSMakePoint(NSMidX(frame), NSMidY(frame)), 400);
+    // Away from the rows, in the same sidebar: a test's pointer leaves no view.
+    controls.Move(NSMakePoint(NSMidX(mood), NSMinY(frame) + 150), 400);
     NSBitmapImageRep *rest = controls.Save(nil);
     controls.Move(middle_of(label), 400);
     NSBitmapImageRep *over = controls.Save(shot);
