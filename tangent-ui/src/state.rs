@@ -2939,8 +2939,10 @@ impl WindowState {
             Some(_) if ring.len() < 2 => return None,
             Some(at) if forward => (at + 1) % ring.len(),
             Some(at) => (at + ring.len() - 1) % ring.len(),
+            // A space without a tab has nothing to go to.
+            None if ring.is_empty() => return None,
             None if forward => 0,
-            None => ring.len().checked_sub(1)?,
+            None => ring.len() - 1,
         };
         Some(match &ring[next] {
             VisibleTab::Live(target) => crate::host_event::HostEvent::TabSelected {
@@ -5176,6 +5178,15 @@ mod today_section_tests {
         let mut state = window(vec![tab(1, space())], Vec::new());
         state.active_space_id = Some(space());
         state.active_tab_id = Some(TabKey::new(profile_a(), Uuid::from_u128(1)));
+        assert!(state.tab_cycle_selection(true).is_none());
+        assert!(state.tab_cycle_selection(false).is_none());
+    }
+
+    /// The first entry of an empty ring ended the window's chrome.
+    #[test]
+    fn ctrl_tab_without_a_tab_does_nothing() {
+        let mut state = window(Vec::new(), Vec::new());
+        state.active_space_id = Some(space());
         assert!(state.tab_cycle_selection(true).is_none());
         assert!(state.tab_cycle_selection(false).is_none());
     }
