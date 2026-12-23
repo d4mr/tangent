@@ -601,7 +601,13 @@ fn format_bytes(bytes: i64) -> String {
 }
 
 pub(super) fn recent_detail(row: &DownloadRow, seconds: i64) -> String {
-    let age = seconds.saturating_sub(row.time_unix_sec);
+    time_since(row.time_unix_sec, seconds)
+}
+
+/// How long before `seconds` the moment `then` was, both in Unix seconds:
+/// "2 hours ago" within a day, the day or the date before that.
+pub(super) fn time_since(then: i64, seconds: i64) -> String {
+    let age = seconds.saturating_sub(then);
     match age {
         ..=0 => "Just now".to_owned(),
         1 => "1 second ago".into(),
@@ -611,7 +617,7 @@ pub(super) fn recent_detail(row: &DownloadRow, seconds: i64) -> String {
         3600..=7199 => "1 hour ago".into(),
         7200..=86399 => format!("{} hours ago", age / 3600),
         _ => {
-            let (date, now) = (LocalTime::of(row.time_unix_sec), LocalTime::of(seconds));
+            let (date, now) = (LocalTime::of(then), LocalTime::of(seconds));
             match DayGroup::of(&date, &now) {
                 day @ (DayGroup::Yesterday | DayGroup::Weekday(_)) => day.label(&now),
                 _ => date.short_label(&now),

@@ -18,6 +18,7 @@
 #include "base/observer_list.h"
 #include "base/observer_list_types.h"
 #include "base/scoped_observation.h"
+#include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/values.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
@@ -48,6 +49,23 @@ struct UBlockFilterList {
   bool is_custom = false;
   int entry_count = 0;
   int entry_used_count = 0;
+  // From uBO's cache metadata: when its copy was last written, whether that
+  // copy is past its own update date, and when a download last failed. Null
+  // times: never.
+  base::Time written;
+  bool obsolete = false;
+  base::Time download_failed;
+};
+
+// How an update of the filter lists ended, as far as uBO's own answers prove.
+enum class UBlockUpdateOutcome {
+  kNone,
+  // At least one list in use was written, and none failed to download.
+  kUpdated,
+  // Nothing was written and nothing failed: uBO had no list to fetch.
+  kCurrent,
+  // A list in use failed to download, or uBO stopped answering.
+  kFailed,
 };
 
 // Disposable projection of uBlock Origin's live authoritative state for one
@@ -108,6 +126,8 @@ struct UBlockSnapshot {
   bool parse_cosmetic_filters = true;
   bool ignore_generic_cosmetic_filters = false;
   bool is_updating = false;
+  UBlockUpdateOutcome update_outcome = UBlockUpdateOutcome::kNone;
+  base::Time update_finished;
   int net_filter_count = 0;
   int cosmetic_filter_count = 0;
   int64_t storage_used_bytes = 0;
@@ -127,6 +147,14 @@ void ParseUBlockWhitelist(const base::DictValue& dict,
                           UBlockSnapshot* snapshot);
 void ParseUBlockLocalData(const base::DictValue& dict,
                           UBlockSnapshot* snapshot);
+// The newest copy among the lists in use; null when uBO has downloaded none.
+base::Time NewestListWrite(const UBlockSnapshot& snapshot);
+// What `snapshot`, uBO's first answer after an update that began at `started`
+// ended, proves about it. uBO doesn't report a small patch it could not
+// fetch, so with no network at all (`offline`) nothing counts as current.
+UBlockUpdateOutcome OutcomeOfListUpdate(const UBlockSnapshot& snapshot,
+                                        base::Time started,
+                                        bool offline);
 base::DictValue SerializeUBlockSnapshot(const UBlockSnapshot& snapshot);
 std::vector<std::string> BuildUpdatedFilterListSelection(
     const std::vector<UBlockFilterList>& lists,
@@ -179,6 +207,9 @@ class UBlockBridge : public KeyedService,
   // Returns true if the key was handled.
   bool HandleSettingAction(const std::string& key, const std::string& value);
 
+  // How long uBO may take over one answer during a list update.
+  static base::TimeDelta& UpdateAnswerLimitForTesting();
+
   // KeyedService:
   void Shutdown() override;
 
@@ -197,7 +228,18 @@ class UBlockBridge : public KeyedService,
                    ResponseCallback callback);
   void OnPortMessage(uint64_t generation, const std::string& raw_json);
   void OnPortDisconnected(uint64_t generation, const std::string& error);
-  void ScheduleUpdatePollIfNeeded();
+  // One list update, from the press (or from first seeing uBO at it) to its
+  // outcome. `update_started_` is set exactly while one is followed.
+  void BeginListUpdate();
+  void FinishListUpdate(UBlockUpdateOutcome outcome);
+  void ForgetListUpdate();
+  void FailListUpdate();
+  void ScheduleUpdatePoll();
+  void PollListUpdate();
+  // `poll`: the answer to PollListUpdate, the only one that can end an update;
+  // any other may have been asked before it began.
+  void FetchLists(bool poll);
+  void OnLists(bool poll, const base::Value& response);
   void NotifyObservers();
 
   // extensions::ExtensionRegistryObserver:
@@ -241,9 +283,13 @@ class UBlockBridge : public KeyedService,
   int next_msg_id_ = 0;
   std::map<int, ResponseCallback> pending_requests_;
   int connect_retries_ = 0;
-  int update_poll_remaining_ = 0;
+  std::optional<base::Time> update_started_;
+  // uBO has answered the request to update, so it is at it by now.
+  bool update_acknowledged_ = false;
   base::OneShotTimer retry_timer_;
   base::OneShotTimer update_poll_timer_;
+  base::OneShotTimer update_answer_timer_;
+  base::OneShotTimer update_limit_timer_;
 
   base::ScopedObservation<extensions::ExtensionRegistry,
                           extensions::ExtensionRegistryObserver>

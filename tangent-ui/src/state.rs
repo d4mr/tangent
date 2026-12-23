@@ -736,6 +736,11 @@ pub struct AdblockFilterList {
     pub entry_used_count: i32,
 }
 
+/// Unix seconds as Chromium writes them: a JSON number with a fraction.
+fn whole_seconds<'de, D: serde::Deserializer<'de>>(from: D) -> Result<i64, D::Error> {
+    <f64 as serde::Deserialize>::deserialize(from).map(|seconds| seconds as i64)
+}
+
 /// Active-profile bundled uBlock Origin settings snapshot projected from
 /// Chromium's ExtensionRegistry/ToolbarActionsModel and uBlock Origin's own
 /// `vAPI.messaging` (`UBlockBridge`).
@@ -783,6 +788,15 @@ pub struct AdblockSettingsSnapshot {
     pub parse_cosmetic_filters: bool,
     pub ignore_generic_cosmetic_filters: bool,
     pub is_updating: bool,
+    /// How the last list update ended: "updated", "current", "failed", or
+    /// empty when none has ended yet.
+    pub update_outcome: String,
+    /// When it ended, in Unix seconds.
+    #[serde(deserialize_with = "whole_seconds")]
+    pub update_finished: i64,
+    /// When the newest list in use was written; 0 when none was downloaded.
+    #[serde(deserialize_with = "whole_seconds")]
+    pub lists_updated: i64,
     pub net_filter_count: i32,
     pub cosmetic_filter_count: i32,
     pub storage_used_bytes: u64,
@@ -830,6 +844,9 @@ impl Default for AdblockSettingsSnapshot {
             parse_cosmetic_filters: true,
             ignore_generic_cosmetic_filters: false,
             is_updating: false,
+            update_outcome: String::new(),
+            update_finished: 0,
+            lists_updated: 0,
             net_filter_count: if cfg!(test) { 112_450 } else { 0 },
             cosmetic_filter_count: if cfg!(test) { 48_320 } else { 0 },
             storage_used_bytes: 0,

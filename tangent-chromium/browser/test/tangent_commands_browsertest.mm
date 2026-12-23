@@ -6,6 +6,11 @@
 #include "chrome/browser/ui/view_ids.h"
 #include "chrome/browser/browser_process.h"
 #include "tangent/browser/test/chrome_control_test.h"
+#include "base/auto_reset.h"
+#include "chrome/browser/extensions/component_loader.h"
+#include "extensions/browser/background_script_executor.h"
+#include "tangent/browser/extensions/bundled_extensions.h"
+#include "tangent/browser/extensions/ublock_bridge.h"
 #include "tangent/browser/privacy/tangent_privacy_prefs.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #include "tangent/common/tangent_privacy_prefs.h"
@@ -2625,6 +2630,112 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
   EXPECT_EQ(local->GetString(prefs::kDnsOverHttpsMode), "secure");
   EXPECT_EQ(local->GetString(prefs::kDnsOverHttpsTemplates),
             "https://dns.test/dns-query");
+}
+
+class TangentFilterListUpdateTest : public TangentEmptySpaceCommandTest {
+protected:
+  void SetUp() override {
+    extensions::ComponentLoader::EnableBackgroundExtensionsForTesting();
+    TangentEmptySpaceCommandTest::SetUp();
+  }
+
+  // Runs `body` in uBlock Origin's own background page, with its list store as
+  // `io`, and waits until it is through.
+  void InUBlock(const std::string &body) {
+    EXPECT_EQ(extensions::BackgroundScriptExecutor::ExecuteScript(
+                  browser()->GetProfile(), kUBlockOriginExtensionId,
+                  base::StrCat({"(async () => { try {"
+                                "const io = (await import('/js/assets.js'))"
+                                ".default;",
+                                body,
+                                "chrome.test.sendScriptResult('done');"
+                                "} catch (e) {"
+                                "chrome.test.sendScriptResult(String(e)); }"
+                                "})()"}),
+                  extensions::BackgroundScriptExecutor::ResultCapture::
+                      kSendScriptResult),
+              base::Value("done"));
+  }
+};
+
+// The real button and the real uBlock Origin. No name outside resolves in a
+// test, so the first press fails by itself; the later ones get their lists
+// from this test.
+IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
+  using control_test::Find;
+  NSString *const button = @"Update Filter Lists";
+  UBlockBridge *bridge = UBlockBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_TRUE(bridge);
+  bridge->Refresh();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return bridge->snapshot().ready && !bridge->snapshot().filter_lists.empty();
+  }));
+
+  ASSERT_TRUE(ShowEmptySpace(browser()->GetProfile()));
+  ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+  NSWindow *window = WindowOf(view_);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Find(window, @"Settings sections") != nil; }));
+  control_test::Frames(700);
+  control_test::ChromeControl controls = SettingsControls(view_);
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = @"Ad Blocker", .shot = @"lists-section"}));
+  control_test::Frames(400);
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return Find(window, button) != nil; }));
+  const NSRect at_rest = [Find(window, button) accessibilityFrame];
+  const auto says = [&](NSString *line) {
+    return base::test::RunUntil([&] { return Find(window, line) != nil; });
+  };
+  const auto pressable = [&] {
+    return base::test::RunUntil(
+        [&] { return [Find(window, button) isAccessibilityEnabled]; });
+  };
+
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = button, .shot = @"lists-fail"}));
+  EXPECT_TRUE(says(@"Couldn’t update some lists. Check your connection."));
+  EXPECT_TRUE(pressable());
+
+  // Every list in use is fresh now, so there is nothing to fetch.
+  for (const UBlockFilterList &list : bridge->snapshot().filter_lists) {
+    if (list.enabled) {
+      InUBlock(base::StrCat({"await io.put('", list.key,
+                             "', '! Title: T\\n||ads.example^\\n');"}));
+    }
+  }
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = button, .shot = @"lists-current"}));
+  EXPECT_TRUE(says(@"Already up to date"));
+  EXPECT_TRUE(pressable());
+
+  // One is due, and its download takes a while. The button waits with it.
+  InUBlock(R"(
+    self.held = new Promise(resolve => { self.letGo = resolve; });
+    io.fetchFilterList = async url => {
+      await self.held;
+      return { url, content: '! Title: T\n||more.example^\n' };
+    };
+    await io.purge('easylist');)");
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = button, .shot = @"lists-updated"}));
+  EXPECT_TRUE(says(@"Updating filter lists…"));
+  EXPECT_FALSE([Find(window, button) isAccessibilityEnabled]);
+  EXPECT_TRUE(NSEqualRects([Find(window, button) accessibilityFrame], at_rest));
+  control_test::Frames(3500);
+  EXPECT_TRUE(Find(window, @"Updating filter lists…"));
+  InUBlock("self.letGo();");
+  EXPECT_TRUE(says(@"Filter lists updated"));
+  EXPECT_TRUE(pressable());
+
+  // uBlock never answers again.
+  base::AutoReset<base::TimeDelta> soon(
+      &UBlockBridge::UpdateAnswerLimitForTesting(), base::Seconds(2));
+  InUBlock("vAPI.messaging.onPortMessage = () => {};");
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = button, .shot = @"lists-silent"}));
+  EXPECT_TRUE(says(@"Couldn’t update some lists. Check your connection."));
+  EXPECT_TRUE(pressable());
 }
 
 // AppKit puts the buttons back whenever the window's title changes, and

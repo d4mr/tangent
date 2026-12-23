@@ -125,6 +125,11 @@ impl Plan {
         Plan { rect, compact, gutter, measure, two_up: measure >= TWO_UP_FROM }
     }
 
+    /// The width of one of the two groups in a [`pair`].
+    fn paired(&self) -> f32 {
+        if self.two_up { (self.measure - COLUMN_GAP) / 2.0 } else { self.measure }
+    }
+
     fn rail(&self) -> f32 {
         if self.compact { RAIL_COMPACT } else { RAIL_WIDTH }
     }
@@ -508,28 +513,34 @@ fn rows(craft: &Craft, inset: f32, rows: impl IntoIterator<Item = El>) -> El {
     list
 }
 
+/// The least width a row's text is set in before its control goes under it.
+const TEXT_LEAST: f32 = 120.0;
+
 /// A row's two lines of text: what it is, and a line about it.
 fn row_text(title: &str, detail: &str) -> El {
     column()
         .grow()
+        .basis(TEXT_LEAST)
         .min_width(0.0)
         .gap(2.0)
         .child(text(title).font_size(13.0).weight(500.0).ink(Ink::Primary))
         .child(text(detail).font_size(11.5).line_height(1.35).ink(Ink::Faint).wrap())
 }
 
-/// A row that states a setting and ends in its control.
+/// A row that states a setting and ends in its control, which goes under the
+/// text where it would squeeze it.
 fn setting_row(title: &str, detail: &str, trailing: El) -> El {
-    row().fill_width().min_height(52.0).padding_xy(14.0, 10.0).gap(14.0).align(Align::Center).child(row_text(title, detail)).child(trailing)
+    row().fill_width().wrap().min_height(52.0).padding_xy(14.0, 10.0).gap(14.0).align(Align::Center).child(row_text(title, detail)).child(trailing)
 }
 
 /// Under this much room a row of choices goes below its text: beside it, one
 /// of them would be cut off.
 const CHOICES_BESIDE_FROM: f32 = 500.0;
 
-/// A [`setting_row`] whose control is a row of choices.
-fn choice_row(plan: &Plan, title: &str, detail: &str, choices: El) -> El {
-    if plan.measure >= CHOICES_BESIDE_FROM {
+/// A [`setting_row`] whose control is a row of choices, in a card `room`
+/// wide ([`Plan::measure`], or [`Plan::paired`] in a [`pair`]).
+fn choice_row(room: f32, title: &str, detail: &str, choices: El) -> El {
+    if room >= CHOICES_BESIDE_FROM {
         return setting_row(title, detail, choices);
     }
     column()
@@ -538,7 +549,7 @@ fn choice_row(plan: &Plan, title: &str, detail: &str, choices: El) -> El {
         .gap(10.0)
         .align(Align::Start)
         .child(row().fill_width().child(row_text(title, detail)))
-        .child(choices.max_width(plan.measure - 28.0).wrap())
+        .child(choices.max_width(room - 28.0).wrap())
 }
 
 /// A row that goes somewhere: a monochrome icon, its text, an optional key
@@ -1138,14 +1149,14 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
             .on_press(move |_| import.request(RootRequest::ImportFromBrowser)),
     );
     let startup_row = choice_row(
-        plan,
+        plan.measure,
         "On Startup",
         "Choose what Tangent shows when you launch a fresh session.",
         segmented_pills(&craft, [("restore", "Restore Session"), ("landing", "Fresh Landing")], &bs.startup_mode, "settings-startup", "startup_mode", host),
     );
     let archive_after = bs.archive_after_hours.to_string();
     let archive_row = choice_row(
-        plan,
+        plan.measure,
         "Archive Unused Tabs After",
         "They stay in History, marked as archived. Saved tabs and Favorites stay where they are.",
         segmented_pills(
@@ -1188,7 +1199,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
     );
     let zoom_active = bs.default_zoom_percent.to_string();
     let zoom_row = choice_row(
-        plan,
+        plan.measure,
         "Default Page Zoom",
         "Scale applied to web pages that do not have a custom zoom.",
         segmented_pills(
@@ -1415,6 +1426,7 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                 .padding_xy(14.0, 10.0)
                 .gap(12.0)
                 .align(Align::Center)
+                .wrap()
                 .cursor(Cursor::Pointer)
                 .role(Role::Radio)
                 .label(format!("Use {} as default search engine", engine.name))
@@ -2612,42 +2624,49 @@ fn adblock_segmented_pills<const N: usize>(
     numeric: bool,
     host: &Rc<Host>,
 ) -> El {
-    let c = *craft;
-    let mut bar = recessed(row().padding(3.0).gap(2.0).radius(9.0).squircle().align(Align::Center), craft);
-    for (value, label) in options {
-        let chosen = value == active;
-        let h = host.clone();
-        let pill = row()
-            .key(format!("{key_prefix}-{value}"))
-            .height(24.0)
-            .padding_xy(if N > 3 { 8.0 } else { 10.0 }, 0.0)
-            .radius(6.5)
-            .squircle()
-            .align(Align::Center)
-            .cursor(Cursor::Pointer)
-            .role(Role::Radio)
-            .label(label)
-            .selected(chosen)
-            .child(text(label).font_size(12.0).weight(if chosen { 600.0 } else { 500.0 }).ink(if chosen { Ink::Primary } else { Ink::Quiet }));
-        let pill = if chosen {
-            raised(pill, craft)
-        } else {
-            pill.hover(move |s| s.fill(c.wash.rest))
-                .press_scale(0.97)
-                .pressed(move |s| s.fill(c.wash.hover))
-                .animate_look(motion::SNAPPY)
-                .on_press(move |_| {
-                    let json_val = if numeric {
-                        serde_json::Value::from(value.parse::<i64>().unwrap_or(50))
-                    } else {
-                        serde_json::Value::String(value.to_string())
-                    };
-                    send_adblock_user_setting(&h, ubo_name, json_val);
-                })
-        };
-        bar = bar.child(pill);
+    let host = host.clone();
+    pills(craft, options, active, key_prefix, Pressable::Others, move |_, value| {
+        let value = if numeric { serde_json::Value::from(value.parse::<i64>().unwrap_or(50)) } else { serde_json::Value::from(value) };
+        send_adblock_user_setting(&host, ubo_name, value);
+    })
+}
+
+/// How long the page says how an update ended before it says when the lists
+/// were last updated.
+const LIST_OUTCOME_SECS: i64 = 60;
+
+/// What the page says about the filter lists at `now` (Unix seconds), and in
+/// how many seconds that will read differently by itself.
+fn filter_list_status(ab: &crate::state::AdblockSettingsSnapshot, now: i64) -> (String, Option<i64>) {
+    let since = now - ab.update_finished;
+    let standing = (0..LIST_OUTCOME_SECS).contains(&since).then_some(LIST_OUTCOME_SECS - since);
+    match (ab.update_outcome.as_str(), standing) {
+        _ if ab.is_updating => ("Updating filter lists…".into(), None),
+        ("failed", _) => ("Couldn’t update some lists. Check your connection.".into(), None),
+        ("updated", Some(left)) => ("Filter lists updated".into(), Some(left)),
+        ("current", Some(left)) => ("Already up to date".into(), Some(left)),
+        _ if ab.lists_updated <= 0 => ("Filter lists not updated yet".into(), None),
+        _ => {
+            let age = (now - ab.lists_updated).max(0);
+            let when = match age {
+                0..60 => "just now".into(),
+                _ => super::library::time_since(ab.lists_updated, now).replace("Yesterday", "yesterday"),
+            };
+            let step = if age < 3600 { 60 } else { 3600 };
+            (format!("Last updated {when}"), Some(step - age % step))
+        }
     }
-    bar
+}
+
+/// The line under the ad blocker's name that says how its lists are, read
+/// out as it changes. It keeps itself up to date while the page is open.
+fn filter_list_line(cx: &mut Cx, ab: &crate::state::AdblockSettingsSnapshot) -> El {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let (line, changes_in) = filter_list_status(ab, now);
+    let at = changes_in.map(|seconds| cx.now() + seconds as f64);
+    cx.rebuild_at("filter-list-line", at);
+    let ink = if ab.update_outcome == "failed" && !ab.is_updating { Ink::Primary } else { Ink::Faint };
+    text(line.clone()).key("settings-adblock-list-status").font_size(12.0).line_height(1.35).ink(ink).wrap().role(Role::Status).label(line)
 }
 
 fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
@@ -2688,12 +2707,21 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
     let mut header_actions = row().gap(8.0).align(Align::Center);
     if ab.installed && ab.enabled {
         let h = host.clone();
-        let update_label = if ab.is_updating { "Updating…" } else { "Update Filter Lists" };
+        // The resting words keep their room, so nothing beside it moves.
+        let face = row()
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .child(button_label("Update Filter Lists").opacity(if ab.is_updating { 0.0 } else { 1.0 }))
+            .children(ab.is_updating.then(|| row().inset(0.0).align(Align::Center).justify(Justify::Center).child(button_label("Updating…"))));
+        let waits = ab.is_updating || !ab.ready;
         header_actions = header_actions.child(
-            push_button(&craft, Weight::Raised, 30.0, button_label(update_label))
+            push_button(&craft, Weight::Raised, 30.0, face)
                 .key("settings-adblock-update-lists")
-                .label("Update uBlock Origin filter lists now")
-                .opacity(if ab.is_updating { 0.65 } else { 1.0 })
+                .label("Update Filter Lists")
+                .focusable()
+                .focus_ring(true)
+                .disabled(waits)
+                .opacity(if waits { 0.65 } else { 1.0 })
                 .on_press(move |_| send_setting(&h, "adblock_update_lists", "true")),
         );
     }
@@ -2708,19 +2736,23 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
         .children((ab.installed && ab.enabled && ab.ready).then(|| live_dot(&craft, true)))
         .child(text(status_label).font_size(11.5).weight(600.0).ink(if ab.enabled && ab.ready { Ink::Primary } else { Ink::Quiet }));
 
+    let list_line = (ab.installed && ab.enabled && ab.ready).then(|| filter_list_line(cx, ab));
     let status_row = row()
         .fill_width()
         .padding_xy(14.0, 14.0)
         .gap(12.0)
         .align(Align::Center)
+        .wrap()
         .child(icon_well(&craft, ph::SHIELD, 38.0))
         .child(
             column()
                 .grow()
+                .basis(TEXT_LEAST)
                 .min_width(0.0)
                 .gap(4.0)
-                .child(row().gap(8.0).align(Align::Center).child(text("uBlock Origin").font_size(14.5).weight(650.0).ink(Ink::Primary)).child(status_pill))
-                .child(text(status_detail).font_size(12.0).line_height(1.35).ink(Ink::Faint).wrap()),
+                .child(row().fill_width().gap(8.0).align(Align::Center).wrap().child(text("uBlock Origin").font_size(14.5).weight(650.0).ink(Ink::Primary)).child(status_pill))
+                .child(text(status_detail).font_size(12.0).line_height(1.35).ink(Ink::Faint).wrap())
+                .children(list_line),
         )
         .child(header_actions);
 
@@ -2813,7 +2845,8 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
             host,
         ));
     }
-    general_rows.push(setting_row(
+    general_rows.push(choice_row(
+        plan.paired(),
         "uBlock Origin Theme",
         "Appearance used for uBlock Origin’s popup panel, logger and dashboard.",
         adblock_segmented_pills(&craft, [("auto", "Auto"), ("light", "Light"), ("dark", "Dark")], &ab.ui_theme, "settings-adblock-theme", "uiTheme", false, host),
@@ -2846,7 +2879,8 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
             "noLargeMedia",
             host,
         ),
-        setting_row(
+        choice_row(
+            plan.paired(),
             "Large Media Threshold",
             &media_size_detail,
             adblock_segmented_pills(
@@ -3429,6 +3463,7 @@ fn proxy_url_row(
                 .fill_width()
                 .gap(12.0)
                 .align(Align::Center)
+                .wrap()
                 .child(row_text(title, detail))
                 .child(
                     text(active_display)
@@ -3482,7 +3517,7 @@ fn secure_dns_group(cx: &mut Cx, plan: &Plan, craft: &Craft, bs: &BrowserSetting
     } else {
         "Encrypt DNS lookups to protect browsing destinations from local network observers."
     };
-    let mode_row = choice_row(plan, "DNS-over-HTTPS Mode", detail, if locked { modes.opacity(0.5) } else { modes });
+    let mode_row = choice_row(plan.measure, "DNS-over-HTTPS Mode", detail, if locked { modes.opacity(0.5) } else { modes });
 
     let servers = ((custom && !locked) || choosing).then(|| {
         let mut presets = row().gap(6.0).wrap();
@@ -4596,6 +4631,9 @@ mod tests {
 
     /// The smallest window there is, and one more with the sidebar dragged wide.
     const LEAST: (f32, f32) = (600.0, 400.0);
+    /// About the narrowest that sets two groups side by side, beside a
+    /// sidebar 200 wide: their columns are narrower than in [`SMALL`].
+    const TWO_UP: (f32, f32) = (1200.0, 800.0);
 
     #[test]
     fn no_choice_is_cut_off_in_the_smallest_window() {
@@ -4608,6 +4646,8 @@ mod tests {
                 (SettingsSection::General, "settings-archive", &["12", "24", "168", "720", "0"]),
                 (SettingsSection::General, "settings-zoom", &["75", "90", "100", "110", "125", "150"]),
                 (SettingsSection::Privacy, "settings-doh-mode", &["automatic", "secure", "off"]),
+                (SettingsSection::AdBlocker, "settings-adblock-theme", &["auto", "light", "dark"]),
+                (SettingsSection::AdBlocker, "settings-adblock-media-size", &["25", "50", "100", "250", "500"]),
             ] {
                 ui.provide(section);
                 ui.settle(LEAST.0, LEAST.1, 1.0 / 60.0, 90);
@@ -4621,6 +4661,120 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Beside a control that takes the room, a description must not be set one
+    /// letter to a line.
+    #[test]
+    fn no_description_is_squeezed_in_any_window() {
+        const SENSIBLE: f64 = 75.0;
+        let mut private = model();
+        private.private = true;
+        let mut busy = model();
+        busy.browser_settings.adblock.cloud_storage_supported = true;
+        busy.browser_settings.adblock.update_outcome = "failed".into();
+        busy.browser_settings.download_dir = "/Volumes/A long disk name/Downloads from the browser".into();
+        busy.browser_settings.dns_over_https_mode = "secure".into();
+        busy.browser_settings.dns_over_https_templates = "https://dns.quad9.net/dns-query".into();
+        assert!(Plan::of(island(TWO_UP, 200.0), TWO_UP.0, TWO_UP.1).two_up);
+        let mut squeezed = Vec::new();
+        for (window, sidebar) in [(LEAST, SIDEBAR), (LEAST, 300.0), (SMALL, SIDEBAR), ((1100.0, 733.0), 184.0), ((1100.0, 733.0), 8.0), (TWO_UP, 200.0), (WINDOW, SIDEBAR)] {
+            for model in [model(), private.clone(), busy.clone()] {
+                let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), SettingsModel { island: island(window, sidebar), ..model }, window);
+                for section in SECTIONS {
+                    ui.provide(section);
+                    ui.settle(window.0, window.1, 1.0 / 60.0, 90);
+                    let tree = ui.tree_json();
+                    let texts: Vec<_> = tree["nodes"].as_array().unwrap().iter().filter(|node| node["text"].is_string()).collect();
+                    assert!(texts.len() > 5, "{section:?} is read");
+                    for node in texts {
+                        let (width, height) = (node["rect"][2].as_f64().unwrap(), node["rect"][3].as_f64().unwrap());
+                        // More than one line, and none of them has room.
+                        if height > 30.0 && width < SENSIBLE {
+                            squeezed.push(format!("{window:?} beside {sidebar}, {section:?}: {width} x {height} {}", node["text"]));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(squeezed.is_empty(), "{}", squeezed.join("\n"));
+    }
+
+    #[test]
+    fn the_page_says_how_a_list_update_ended() {
+        const NOW: i64 = 1_766_480_000;
+        let status = |outcome: &str, finished: i64, updated: i64, is_updating: bool| {
+            let ab = crate::state::AdblockSettingsSnapshot { update_outcome: outcome.into(), update_finished: finished, lists_updated: updated, is_updating, ..Default::default() };
+            let (line, left) = filter_list_status(&ab, NOW);
+            (line, left.unwrap_or(0))
+        };
+        let is = |line: &str, left: i64| (line.to_string(), left);
+        assert_eq!(status("", 0, 0, false), is("Filter lists not updated yet", 0));
+        assert_eq!(status("", 0, NOW - 7205, false), is("Last updated 2 hours ago", 3595));
+        assert_eq!(status("failed", NOW - 9000, NOW - 7205, true), is("Updating filter lists…", 0));
+        assert_eq!(status("updated", NOW - 10, NOW - 11, false), is("Filter lists updated", 50));
+        assert_eq!(status("current", NOW, NOW - 7205, false), is("Already up to date", 60));
+        // Then it says since when, and a failure stands until something changes.
+        assert_eq!(status("updated", NOW - 60, NOW - 61, false), is("Last updated 1 minute ago", 59));
+        assert_eq!(status("current", NOW - 60, NOW - 5, false), is("Last updated just now", 55));
+        assert_eq!(status("failed", NOW - 9000, 0, false), is("Couldn’t update some lists. Check your connection.", 0));
+    }
+
+    /// Nothing moves while the lists update, and the button waits.
+    #[test]
+    fn the_update_button_waits_and_keeps_its_place() {
+        let shown = |is_updating: bool| {
+            let mut m = model();
+            m.island = island((1100.0, 733.0), 184.0);
+            m.browser_settings.adblock.is_updating = is_updating;
+            let (mut ui, host) = page_in(PALETTES[0].spec(Appearance::Dark), m, (1100.0, 733.0));
+            ui.provide(SettingsSection::AdBlocker);
+            ui.settle(1100.0, 733.0, 1.0 / 60.0, 90);
+            (ui, host)
+        };
+        let ((mut rest, rest_host), (mut busy, busy_host)) = (shown(false), shown(true));
+        for key in ["settings-adblock-update-lists", "settings-adblock-toggle-collapseBlocked"] {
+            assert_eq!(rect(&rest, key), rect(&busy, key), "{key} stays put");
+        }
+        assert!(labelled(&busy, "Updating filter lists…"));
+        let (sent, waits) = (vec![RootRequest::BrowserSettingAction { key: "adblock_update_lists".into(), value: "true".into() }], vec![]);
+        for (ui, host, expected, focuses) in [(&mut rest, rest_host, sent, true), (&mut busy, busy_host, waits, false)] {
+            press_key_in(ui, (1100.0, 733.0), "settings-adblock-update-lists");
+            assert_eq!(host.take_requests(), expected);
+            assert_eq!(ui.focus_key("settings-adblock-update-lists"), focuses);
+        }
+    }
+
+    #[test]
+    #[ignore = "writes PNGs; run on demand"]
+    fn filter_list_pngs() {
+        let mut gpu = secant::gpu::Headless::new().unwrap();
+        for (name, spec) in themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str())) {
+            for (size, window, sidebar) in [("usual", TWO_UP, 200.0), ("least", LEAST, SIDEBAR), ("tight", LEAST, 300.0)] {
+                for (state, outcome, is_updating) in [("rest", "", false), ("busy", "", true), ("failed", "failed", false)] {
+                    let mut m = model();
+                    m.island = island(window, sidebar);
+                    m.browser_settings.adblock.update_outcome = outcome.into();
+                    m.browser_settings.adblock.is_updating = is_updating;
+                    m.browser_settings.adblock.lists_updated = 1_766_480_000;
+                    let (mut ui, _) = page_in(spec, m, window);
+                    ui.provide(SettingsSection::AdBlocker);
+                    ui.settle(window.0, window.1, 1.0 / 60.0, 90);
+                    if state == "failed" && size == "usual" {
+                        assert!(ui.focus_key("settings-adblock-media-size-50"));
+                        ui.settle(window.0, window.1, 1.0 / 60.0, 90);
+                    }
+                    snapshot(&mut gpu, &ui, window, &format!("lists-{size}-{state}-{name}"));
+                }
+            }
+        }
+    }
+
+    /// Chromium writes the times as numbers with a fraction.
+    #[test]
+    fn list_times_arrive_as_chromium_writes_them() {
+        let ab: crate::state::AdblockSettingsSnapshot = serde_json::from_str(r#"{"update_outcome":"current","update_finished":1766480000.0,"lists_updated":0}"#).unwrap();
+        assert_eq!((ab.update_outcome.as_str(), ab.update_finished, ab.lists_updated), ("current", 1_766_480_000, 0));
     }
 
     #[test]

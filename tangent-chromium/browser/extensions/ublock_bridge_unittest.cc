@@ -4,9 +4,12 @@
 #include "tangent/browser/extensions/ublock_bridge.h"
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/json/json_reader.h"
+#include "base/strings/strcat.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -149,6 +152,58 @@ TEST(UBlockBridgeTest, ParsesUserSettingsListsWhitelistAndLocalData) {
   EXPECT_EQ(*serialized.FindInt("net_filter_count"), 123456);
   EXPECT_EQ(serialized.FindList("filter_lists")->size(), 3u);
   EXPECT_EQ(serialized.FindList("trusted_sites")->size(), 2u);
+}
+
+// The outcome of an update is what uBO's own answer proves, no more.
+TEST(UBlockBridgeTest, SaysHowAListUpdateEnded) {
+  const auto outcome = [](std::string_view easylist, bool offline = false) {
+    auto answer = base::JSONReader::ReadDict(
+        base::StrCat({R"JSON({
+          "isUpdating": false,
+          "available": {
+            "easylist": {"content": "filters", "group": "ads"},
+            "spare": {"content": "filters", "group": "ads", "off": true}
+          },
+          "cache": {
+            "spare": {"writeTime": 9000, "error": {"time": 9000}},
+            "easylist": )JSON",
+                      easylist, "}}"}),
+        base::JSON_PARSE_RFC);
+    CHECK(answer);
+    UBlockSnapshot snapshot;
+    ParseUBlockLists(*answer, &snapshot);
+    return OutcomeOfListUpdate(
+        snapshot, base::Time::FromMillisecondsSinceUnixEpoch(5000), offline);
+  };
+  using enum UBlockUpdateOutcome;
+  EXPECT_EQ(outcome(R"({"writeTime": 5000})"), kUpdated);
+  EXPECT_EQ(outcome(R"({"writeTime": 4999})"), kCurrent);
+  // A list that was only looked at with no network proves nothing.
+  EXPECT_EQ(outcome(R"({"writeTime": 4999})", /*offline=*/true), kFailed);
+  EXPECT_EQ(outcome(R"({"writeTime": 1, "error": {"time": 5000}})"), kFailed);
+  // An old failure counts only while the list still waits for its download.
+  EXPECT_EQ(outcome(R"({"writeTime": 1, "error": {"time": 2}})"), kCurrent);
+  EXPECT_EQ(
+      outcome(R"({"writeTime": 1, "obsolete": true, "error": {"time": 2}})"),
+      kFailed);
+  // Never downloaded: the copy that came with uBO is in use.
+  EXPECT_EQ(outcome(R"({"writeTime": 0, "obsolete": true})"), kCurrent);
+}
+
+TEST(UBlockBridgeTest, SettingsLearnTheNewestListInUse) {
+  UBlockSnapshot snapshot;
+  EXPECT_EQ(SerializeUBlockSnapshot(snapshot).FindDouble("lists_updated"), 0);
+  snapshot.filter_lists.resize(3);
+  snapshot.filter_lists[0].enabled = true;
+  snapshot.filter_lists[0].written =
+      base::Time::FromMillisecondsSinceUnixEpoch(1766480000900);
+  snapshot.filter_lists[1].enabled = true;
+  snapshot.filter_lists[2].written =
+      base::Time::FromMillisecondsSinceUnixEpoch(1766490000000);
+  snapshot.update_outcome = UBlockUpdateOutcome::kFailed;
+  base::DictValue serialized = SerializeUBlockSnapshot(snapshot);
+  EXPECT_EQ(serialized.FindDouble("lists_updated"), 1766480000);
+  EXPECT_EQ(*serialized.FindString("update_outcome"), "failed");
 }
 
 TEST(UBlockBridgeTest, UpdatesFilterListSelectionAndWhitelistDeterministically) {

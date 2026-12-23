@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <string>
@@ -39,6 +40,7 @@
 #include "extensions/common/api/messaging/port_context.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/mojom/message_port.mojom-shared.h"
+#include "net/base/network_change_notifier.h"
 #include "tangent/browser/extensions/bundled_extensions.h"
 #include "url/gurl.h"
 
@@ -47,10 +49,37 @@ namespace tangent {
 namespace {
 
 constexpr int kMaxConnectRetries = 12;
-constexpr int kMaxUpdatePolls = 15;
+constexpr base::TimeDelta kUpdatePollInterval = base::Seconds(1);
+// uBO ends an update by itself: each download stops after 30 seconds without
+// progress. This is for one that never does.
+constexpr base::TimeDelta kUpdateLimit = base::Minutes(10);
+// uBO builds its filters from the new lists after the update has ended.
+constexpr base::TimeDelta kRecountDelay = base::Seconds(5);
 
 bool ParseBoolString(std::string_view value) {
   return value == "true" || value == "1";
+}
+
+base::Time TimeFromJs(std::optional<double> ms) {
+  return ms && *ms > 0 ? base::Time::FromMillisecondsSinceUnixEpoch(*ms)
+                       : base::Time();
+}
+
+double SecondsForSettings(base::Time time) {
+  return time.is_null() ? 0 : std::floor(time.InSecondsFSinceUnixEpoch());
+}
+
+std::string_view OutcomeName(UBlockUpdateOutcome outcome) {
+  switch (outcome) {
+    case UBlockUpdateOutcome::kNone:
+      return "";
+    case UBlockUpdateOutcome::kUpdated:
+      return "updated";
+    case UBlockUpdateOutcome::kCurrent:
+      return "current";
+    case UBlockUpdateOutcome::kFailed:
+      return "failed";
+  }
 }
 
 int GroupOrder(std::string_view group) {
@@ -253,6 +282,8 @@ void ParseUBlockLists(const base::DictValue& dict, UBlockSnapshot* snapshot) {
     return;
   }
 
+  const base::DictValue* cache = dict.FindDict("cache");
+
   std::vector<UBlockFilterList> parsed;
   for (const auto [key, value] : *available) {
     const base::DictValue* entry = value.GetIfDict();
@@ -283,6 +314,13 @@ void ParseUBlockLists(const base::DictValue& dict, UBlockSnapshot* snapshot) {
     list.entry_count = std::max(0, entry->FindInt("entryCount").value_or(0));
     list.entry_used_count =
         std::max(0, entry->FindInt("entryUsedCount").value_or(0));
+    if (const base::DictValue* copy = cache ? cache->FindDict(key) : nullptr) {
+      list.written = TimeFromJs(copy->FindDouble("writeTime"));
+      list.obsolete = copy->FindBool("obsolete").value_or(false);
+      if (const base::DictValue* error = copy->FindDict("error")) {
+        list.download_failed = TimeFromJs(error->FindDouble("time"));
+      }
+    }
     parsed.push_back(std::move(list));
   }
 
@@ -338,6 +376,33 @@ void ParseUBlockLocalData(const base::DictValue& dict,
   }
 }
 
+base::Time NewestListWrite(const UBlockSnapshot& snapshot) {
+  base::Time newest;
+  for (const UBlockFilterList& list : snapshot.filter_lists) {
+    if (list.enabled) {
+      newest = std::max(newest, list.written);
+    }
+  }
+  return newest;
+}
+
+UBlockUpdateOutcome OutcomeOfListUpdate(const UBlockSnapshot& snapshot,
+                                        base::Time started,
+                                        bool offline) {
+  for (const UBlockFilterList& list : snapshot.filter_lists) {
+    // uBO keeps the last failure of a list until it downloads it whole. An
+    // older one counts only while the list still waits for that.
+    if (list.enabled && !list.download_failed.is_null() &&
+        (list.download_failed >= started || list.obsolete)) {
+      return UBlockUpdateOutcome::kFailed;
+    }
+  }
+  if (NewestListWrite(snapshot) >= started) {
+    return UBlockUpdateOutcome::kUpdated;
+  }
+  return offline ? UBlockUpdateOutcome::kFailed : UBlockUpdateOutcome::kCurrent;
+}
+
 base::DictValue SerializeUBlockSnapshot(const UBlockSnapshot& s) {
   base::DictValue out;
   out.Set("installed", s.installed);
@@ -381,6 +446,9 @@ base::DictValue SerializeUBlockSnapshot(const UBlockSnapshot& s) {
   out.Set("parse_cosmetic_filters", s.parse_cosmetic_filters);
   out.Set("ignore_generic_cosmetic_filters", s.ignore_generic_cosmetic_filters);
   out.Set("is_updating", s.is_updating);
+  out.Set("update_outcome", OutcomeName(s.update_outcome));
+  out.Set("update_finished", SecondsForSettings(s.update_finished));
+  out.Set("lists_updated", SecondsForSettings(NewestListWrite(s)));
   out.Set("net_filter_count", s.net_filter_count);
   out.Set("cosmetic_filter_count", s.cosmetic_filter_count);
   out.Set("storage_used_bytes",
@@ -512,7 +580,6 @@ UBlockBridge::~UBlockBridge() = default;
 
 void UBlockBridge::Shutdown() {
   retry_timer_.Stop();
-  update_poll_timer_.Stop();
   ClosePort();
   registry_observation_.Reset();
   process_manager_observation_.Reset();
@@ -650,6 +717,7 @@ void UBlockBridge::EnsureConnectedAndFetch() {
 
 void UBlockBridge::ClosePort() {
   retry_timer_.Stop();
+  ForgetListUpdate();
   pending_requests_.clear();
   if (port_open_ && profile_) {
     if (auto* message_service = extensions::MessageService::Get(profile_)) {
@@ -737,23 +805,7 @@ void UBlockBridge::FetchAllState() {
           },
           weak_factory_.GetWeakPtr()));
 
-  base::DictValue lists_req;
-  lists_req.Set("what", "getLists");
-  SendRequest(
-      "dashboard", std::move(lists_req),
-      base::BindOnce(
-          [](base::WeakPtr<UBlockBridge> self, const base::Value& resp) {
-            if (!self || !resp.is_dict()) {
-              return;
-            }
-            ParseUBlockLists(resp.GetDict(), &self->snapshot_);
-            self->state_ = ConnectionState::kConnected;
-            self->snapshot_.ready = true;
-            self->connect_retries_ = 0;
-            self->ScheduleUpdatePollIfNeeded();
-            self->NotifyObservers();
-          },
-          weak_factory_.GetWeakPtr()));
+  FetchLists(/*poll=*/false);
 
   base::DictValue whitelist_req;
   whitelist_req.Set("what", "getWhitelist");
@@ -807,6 +859,7 @@ void UBlockBridge::OnPortDisconnected(uint64_t generation,
   }
   VLOG(1) << "Tangent UBlockBridge port disconnected: " << error;
   port_open_ = false;
+  FailListUpdate();
   pending_requests_.clear();
   snapshot_.ready = false;
   SyncChromiumState();
@@ -817,40 +870,100 @@ void UBlockBridge::OnPortDisconnected(uint64_t generation,
   NotifyObservers();
 }
 
-void UBlockBridge::ScheduleUpdatePollIfNeeded() {
-  if (!snapshot_.is_updating) {
-    update_poll_timer_.Stop();
-    update_poll_remaining_ = 0;
+// static
+base::TimeDelta& UBlockBridge::UpdateAnswerLimitForTesting() {
+  static base::TimeDelta limit = base::Seconds(30);
+  return limit;
+}
+
+void UBlockBridge::BeginListUpdate() {
+  update_started_ = base::Time::Now();
+  update_acknowledged_ = false;
+  snapshot_.is_updating = true;
+  snapshot_.update_outcome = UBlockUpdateOutcome::kNone;
+  update_limit_timer_.Start(FROM_HERE, kUpdateLimit, this,
+                            &UBlockBridge::FailListUpdate);
+}
+
+void UBlockBridge::ForgetListUpdate() {
+  update_poll_timer_.Stop();
+  update_answer_timer_.Stop();
+  update_limit_timer_.Stop();
+  update_started_.reset();
+  snapshot_.is_updating = false;
+}
+
+void UBlockBridge::FinishListUpdate(UBlockUpdateOutcome outcome) {
+  ForgetListUpdate();
+  snapshot_.update_outcome = outcome;
+  snapshot_.update_finished = base::Time::Now();
+  update_poll_timer_.Start(FROM_HERE, kRecountDelay,
+                           base::BindOnce(&UBlockBridge::FetchLists,
+                                          base::Unretained(this),
+                                          /*poll=*/false));
+}
+
+void UBlockBridge::FailListUpdate() {
+  if (!update_started_) {
     return;
   }
-  if (update_poll_remaining_ <= 0 || update_poll_timer_.IsRunning()) {
+  FinishListUpdate(UBlockUpdateOutcome::kFailed);
+  NotifyObservers();
+}
+
+void UBlockBridge::ScheduleUpdatePoll() {
+  update_poll_timer_.Start(FROM_HERE, kUpdatePollInterval, this,
+                           &UBlockBridge::PollListUpdate);
+}
+
+void UBlockBridge::PollListUpdate() {
+  update_answer_timer_.Start(FROM_HERE, UpdateAnswerLimitForTesting(), this,
+                             &UBlockBridge::FailListUpdate);
+  FetchLists(/*poll=*/true);
+}
+
+void UBlockBridge::FetchLists(bool poll) {
+  base::DictValue request;
+  request.Set("what", "getLists");
+  SendRequest("dashboard", std::move(request),
+              base::BindOnce(&UBlockBridge::OnLists,
+                             weak_factory_.GetWeakPtr(), poll));
+}
+
+void UBlockBridge::OnLists(bool poll, const base::Value& response) {
+  if (!response.is_dict()) {
     return;
   }
-  --update_poll_remaining_;
-  update_poll_timer_.Start(
-      FROM_HERE, base::Seconds(1),
-      base::BindOnce(
-          [](base::WeakPtr<UBlockBridge> self) {
-            if (!self || !self->port_open_) {
-              return;
-            }
-            base::DictValue lists_req;
-            lists_req.Set("what", "getLists");
-            self->SendRequest(
-                "dashboard", std::move(lists_req),
-                base::BindOnce(
-                    [](base::WeakPtr<UBlockBridge> inner,
-                       const base::Value& resp) {
-                      if (!inner || !resp.is_dict()) {
-                        return;
-                      }
-                      ParseUBlockLists(resp.GetDict(), &inner->snapshot_);
-                      inner->ScheduleUpdatePollIfNeeded();
-                      inner->NotifyObservers();
-                    },
-                    self));
-          },
-          weak_factory_.GetWeakPtr()));
+  // The parser takes uBO's own word for whether it is updating. While an
+  // update is followed only a poll's answer decides that.
+  ParseUBlockLists(response.GetDict(), &snapshot_);
+  const bool ubo_updating = snapshot_.is_updating;
+  state_ = ConnectionState::kConnected;
+  snapshot_.ready = true;
+  connect_retries_ = 0;
+
+  if (update_started_ && poll && update_acknowledged_) {
+    update_answer_timer_.Stop();
+    if (ubo_updating) {
+      ScheduleUpdatePoll();
+    } else {
+      FinishListUpdate(
+          OutcomeOfListUpdate(snapshot_, *update_started_,
+                              net::NetworkChangeNotifier::IsOffline()));
+    }
+  } else if (update_started_) {
+    snapshot_.is_updating = true;
+  } else if (ubo_updating) {
+    // Begun on uBO's own dashboard.
+    BeginListUpdate();
+    update_acknowledged_ = true;
+    ScheduleUpdatePoll();
+  } else if (snapshot_.update_outcome == UBlockUpdateOutcome::kFailed &&
+             NewestListWrite(snapshot_) > snapshot_.update_finished) {
+    // uBO's own schedule has fetched lists since.
+    snapshot_.update_outcome = UBlockUpdateOutcome::kNone;
+  }
+  NotifyObservers();
 }
 
 void UBlockBridge::NotifyObservers() {
@@ -1070,21 +1183,29 @@ bool UBlockBridge::HandleSettingAction(const std::string& key,
   }
 
   if (key == "adblock_update_lists") {
-    update_poll_remaining_ = kMaxUpdatePolls;
+    if (update_started_) {
+      return true;
+    }
+    BeginListUpdate();
+    if (!port_open_) {
+      FailListUpdate();
+      return true;
+    }
+    update_answer_timer_.Start(FROM_HERE, UpdateAnswerLimitForTesting(), this,
+                               &UBlockBridge::FailListUpdate);
     base::DictValue req;
     req.Set("what", "updateNow");
-    SendRequest(
-        "dashboard", std::move(req),
-        base::BindOnce(
-            [](base::WeakPtr<UBlockBridge> self, const base::Value&) {
-              if (!self) {
-                return;
-              }
-              self->snapshot_.is_updating = true;
-              self->NotifyObservers();
-              self->ScheduleUpdatePollIfNeeded();
-            },
-            weak_factory_.GetWeakPtr()));
+    SendRequest("dashboard", std::move(req),
+                base::BindOnce(
+                    [](base::WeakPtr<UBlockBridge> self, const base::Value&) {
+                      if (self && self->update_started_) {
+                        self->update_acknowledged_ = true;
+                        self->update_answer_timer_.Stop();
+                        self->ScheduleUpdatePoll();
+                      }
+                    },
+                    weak_factory_.GetWeakPtr()));
+    NotifyObservers();
     return true;
   }
 
@@ -1176,6 +1297,7 @@ void UBlockBridge::OnBackgroundHostCreated(extensions::ExtensionHost* host) {
 void UBlockBridge::OnBackgroundHostClose(
     const extensions::ExtensionId& extension_id) {
   if (extension_id == kUBlockOriginExtensionId) {
+    FailListUpdate();
     ClosePort();
     SyncChromiumState();
     NotifyObservers();
