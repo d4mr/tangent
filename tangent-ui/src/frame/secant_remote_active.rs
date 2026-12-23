@@ -218,9 +218,6 @@ pub(crate) fn element(cx: &mut Cx, model: &RemoteActiveModel, host: &Rc<Host>) -
         });
     });
 
-    // Crisp all-around bezel + elevation so the card stays sharply separated
-    // even over dark page snapshots.
-    let card_bezel = if dark { Paint::white(0.16) } else { Paint::black(0.10) };
     let card = column()
         .key(CARD)
         .fill_width()
@@ -229,12 +226,7 @@ pub(crate) fn element(cx: &mut Cx, model: &RemoteActiveModel, host: &Rc<Host>) -
         .gap(16.0)
         .align(Align::Center)
         .radius(CARD_RADIUS)
-        .squircle()
-        .clip()
-        .material(cx, secant_kit::Material::Thick)
-        .elevation(cx.theme(), 4)
-        .hairline(card_bezel)
-        .border_place(BorderPlace::Inside)
+        .floating_glass(cx, 4)
         .child(emblem)
         .child(copy)
         .child(action_button);

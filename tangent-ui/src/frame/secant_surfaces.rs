@@ -4,7 +4,7 @@
 //! press does is held by the behavioural gate.
 //!
 //! The look is the About sheet's craft ([`Craft`]): each card is a sheet of
-//! Thick glass under one light from above, headed by a line mark for what
+//! floating glass under one light from above, headed by a line mark for what
 //! it is about, with what it concerns set in a recess and its answers
 //! under that. Colour is spent on the one filled answer (the space's
 //! accent, deep enough for white words), on what is selected, and on amber
@@ -34,7 +34,7 @@ use secant::color::gamut_max_chroma;
 use secant::prelude::*;
 use secant::theme::Theme;
 use secant_kit::chrome::{Glyph, LOADER_PERIOD, glyph};
-use secant_kit::{Kit, Material, Themed};
+use secant_kit::Kit;
 
 use super::secant_about::{Craft, Mark, ico, live_dot, mark, ph, raised, recessed, rule};
 use super::secant_catalog::CatalogPage;
@@ -259,32 +259,9 @@ fn caution(dark: bool) -> Oklch {
     if dark { Oklch::new(0.83, 0.13, 80.0) } else { Oklch::new(0.56, 0.115, 68.0) }
 }
 
-/// The sheet's tint over what its glass blurs. Over a page the overlay has
-/// no pixels to blur unless a panel asks for the page's capture, and Thick
-/// glass's own tint would let a quarter of the raw page through sharp; this
-/// one is deep enough that the card reads as one frosted sheet over
-/// anything, and still takes a breath of colour from what is behind it.
-/// Where the host says glass has nothing behind it (`frost`), it closes
-/// further, as the kit's materials do.
-fn ground(theme: &Theme, lift: f32, frost: bool) -> Paint {
-    let h = theme.seed().h_deg;
-    if theme.dark {
-        let l = 0.215 + lift;
-        Paint::Raw(Oklch::new(l, (theme.surface.c * 1.2).min(0.85 * gamut_max_chroma(l, h)), h), if frost { 0.96 } else { 0.88 })
-    } else {
-        Paint::Raw(Oklch::new(0.97 + lift * 0.3, (theme.surface.c * 0.7).min(0.03), h), if frost { 0.96 } else { 0.90 })
-    }
-}
-
-/// Make `el` a sheet of the cards' glass, `level` steps above the page.
-pub(super) fn glazed(el: El, cx: &Cx, level: u8) -> El {
-    let ground = ground(cx.theme(), 0.0, cx.frost_fallback());
-    el.squircle().clip().material(cx, Material::Thick).fill(ground).floating(cx, level)
-}
-
 /// A card's shell: a dialog named by its heading.
 fn sheet(cx: &Cx, key: String, label: &str) -> El {
-    glazed(column().key(key).fill_width().padding(PAD).gap(12.0).radius(RADIUS), cx, 4).role(Role::Dialog).label(label.to_string())
+    column().key(key).fill_width().padding(PAD).gap(12.0).radius(RADIUS).floating_glass(cx, 4).role(Role::Dialog).label(label.to_string())
 }
 
 fn shell(cx: &Cx, id: SurfaceId, label: &str) -> El {
@@ -631,14 +608,14 @@ fn permission_card(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &PermissionPromp
 /// A permission Chromium marked quiet: one line that opens into the full
 /// card on a press (re-arming it, in the root).
 fn quiet_permission(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &PermissionPrompt) -> El {
-    let theme = cx.theme().clone();
-    let frost = cx.frost_fallback();
+    let wash = Craft::of(cx.theme()).wash;
     let asked = prompt.requests.first().map(request_line);
     let name = asked.as_ref().map_or(crate::icons::SHIELD, |(name, _)| name);
     let label = asked.as_ref().map_or_else(|| "Use a permission".to_string(), |(_, words)| words.clone());
     let words = format!("{} asked to {}", prompt.origin, label.to_lowercase());
-    glazed(row().key(card_key(id)).fill_width().min_height(36.0).padding_xy(12.0, 9.0).gap(9.0).align(Align::Center).radius(13.0), cx, 3)
-        .hover(move |s| s.fill(ground(&theme, 0.035, frost)))
+    row().key(card_key(id)).fill_width().min_height(36.0).padding_xy(12.0, 9.0).gap(9.0).align(Align::Center).radius(13.0)
+        .floating_glass(cx, 3)
+        .hover(move |s| s.fill(wash.rest))
         .press_scale(0.99).pressed(|s| s.opacity(0.82))
         .animate_look(motion::SNAPPY)
         .role(Role::Button)
@@ -935,7 +912,11 @@ fn chip_card(cx: &Cx, wire: &Wire, id: SurfaceId, chip: &ContentChip) -> El {
         .child(chevron(open));
     // No corner X: the chip goes when Chromium's icon would. Closed, it is
     // the one line; open, that line heads the bubble under it.
-    let card = glazed(column().key(card_key(id)).fill_width().radius(if open { RADIUS } else { 13.0 }), cx, if open { 4 } else { 3 })
+    let card = column()
+        .key(card_key(id))
+        .fill_width()
+        .radius(if open { RADIUS } else { 13.0 })
+        .floating_glass(cx, if open { 4 } else { 3 })
         .role(Role::Dialog)
         .label(heading)
         .child(header);
@@ -1127,7 +1108,7 @@ fn auth_card(cx: &mut Cx, wire: &Wire, id: SurfaceId, auth: &HttpAuth) -> El {
 /// what the user types is theirs.
 fn find_card(cx: &mut Cx, wire: &Wire, id: SurfaceId, find: &Find) -> El {
     let controls = find_row(cx, wire, id, find);
-    glazed(column().key(card_key(id)).fill_width().padding(6.0).radius(13.0), cx, 4).role(Role::Dialog).label("Find in page").child(controls)
+    column().key(card_key(id)).fill_width().padding(6.0).radius(13.0).floating_glass(cx, 4).role(Role::Dialog).label("Find in page").child(controls)
 }
 
 /// The find controls both presentations share: a card's, and the Peek

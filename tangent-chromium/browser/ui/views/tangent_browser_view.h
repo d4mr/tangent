@@ -885,6 +885,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventTransientUiOpened(const base::DictValue& event);
   void OnEventTransientUiClosed(const base::DictValue& event);
   void OnEventSiteMenuGlass(const base::DictValue& event);
+  void OnEventPageUnderGlass(const base::DictValue& event);
   void OnEventThemeBackdrop(const base::DictValue& event);
   void OnEventNavigate(const base::DictValue& event);
   void OnEventSearchClipboardImage(const base::DictValue& event);
@@ -1064,13 +1065,16 @@ class TangentBrowserView : public BrowserView,
     gfx::RectF rect_in_window;
     gfx::Rect content_rect;
   };
-  // Back to front, while a glass overlay is visible; empty otherwise.
+  // Back to front, while glass over the page is shown; empty otherwise.
   std::vector<CapturedSurface> captured_surfaces_;
   // A composite of several surfaces' newest frames is queued for this task
   // turn (frames from every capturer coalesce into one composite).
   bool island_frame_compose_posted_ = false;
-  // GPUI's last site_menu_glass visibility and bounds: read by capture
-  // projection and cursor gating (so resize cursors never bleed over popovers).
+  // Rust's last page_under_glass: whether any glass shown lies over the page
+  // area. The capture projection's one input from the chrome.
+  bool page_under_glass_wanted_ = false;
+  // GPUI's last site_menu_glass visibility and bounds: read by cursor gating
+  // (so resize cursors never bleed over popovers).
   bool overlay_glass_visible_ = false;
   gfx::RectF overlay_glass_rect_;
   std::vector<gfx::RectF> input_claims_;

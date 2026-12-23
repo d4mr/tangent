@@ -67,6 +67,7 @@ inline constexpr std::string_view kOnboardingFinished = "onboarding_finished";
 inline constexpr std::string_view kOnboardingImport = "onboarding_import";
 inline constexpr std::string_view kOnboardingPresented = "onboarding_presented";
 inline constexpr std::string_view kPageEngineRequested = "page_engine_requested";
+inline constexpr std::string_view kPageUnderGlass = "page_under_glass";
 inline constexpr std::string_view kPaletteClosed = "palette_closed";
 inline constexpr std::string_view kPaletteQuery = "palette_query";
 inline constexpr std::string_view kPaletteSuggestionChosen = "palette_suggestion_chosen";
@@ -153,7 +154,7 @@ inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remem
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 136> kAll = {
+inline constexpr std::array<std::string_view, 137> kAll = {
     kBrowserCommand,
     kBrowserSettingAction,
     kChromeFocusReleased,
@@ -205,6 +206,7 @@ inline constexpr std::array<std::string_view, 136> kAll = {
     kOnboardingImport,
     kOnboardingPresented,
     kPageEngineRequested,
+    kPageUnderGlass,
     kPaletteClosed,
     kPaletteQuery,
     kPaletteSuggestionChosen,

@@ -761,7 +761,9 @@ impl Zones {
                 Some("transient_ui_closed") => self.transient_open = false,
                 _ => {}
             }
-            if parsed["type"] == "theme_backdrop" {
+            // How a panel is painted, not what it does: which glass wants the
+            // page is held by `the_page_is_wanted_while_glass_lies_over_it`.
+            if parsed["type"] == "theme_backdrop" || parsed["type"] == "page_under_glass" {
                 continue;
             }
             if parsed["type"] == "site_menu_glass" {

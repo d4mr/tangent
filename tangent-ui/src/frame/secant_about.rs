@@ -17,7 +17,7 @@ use secant::prelude::*;
 use secant::text::Span;
 use secant::theme::Theme;
 use secant_kit::chrome::{Glaze, Glyph, glaze, glyph, phosphor};
-use secant_kit::{Kit, Material, Wash, wash};
+use secant_kit::{Kit, Wash, wash};
 
 use super::secant_sidebar::{Host, RootRequest};
 use crate::state::WindowState;
@@ -692,10 +692,7 @@ pub(crate) fn element(cx: &mut Cx, model: &AboutModel, host: &Rc<Host>) -> El {
         .padding_sides([16.0, 30.0, 16.0, 16.0])
         .align(Align::Center)
         .radius(PANEL_RADIUS)
-        .squircle()
-        .clip()
-        .material(cx, Material::Thick)
-        .floating(cx, 5)
+        .floating_glass(cx, 5)
         .role(Role::Dialog)
         .label("About Tangent")
         // Tab stays on the sheet: what is behind it is out of reach.

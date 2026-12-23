@@ -1684,7 +1684,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     return page && !page->GetViewBounds().IsEmpty();
   })) << "the shown page was never laid out";
 
-  view_->OnGpuiEvent(SiteMenuGlassEvent(/*visible=*/true));
+  view_->OnGpuiEvent(PageUnderGlassEvent(/*wanted=*/true));
   ASSERT_TRUE(shown->IsBeingVisiblyCaptured())
       << "the open glass never captured the shown page";
 
@@ -1705,7 +1705,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       [&] { return opened->IsBeingVisiblyCaptured(); }))
       << "the overlay never sampled the page the viewport shows";
 
-  view_->OnGpuiEvent(SiteMenuGlassEvent(/*visible=*/false));
+  view_->OnGpuiEvent(PageUnderGlassEvent(/*wanted=*/false));
   EXPECT_FALSE(opened->IsBeingVisiblyCaptured());
   EXPECT_FALSE(shown->IsBeingVisiblyCaptured());
   ExpectSystemInvariants();
@@ -1738,7 +1738,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     return page && !page->GetViewBounds().IsEmpty();
   })) << "the shown page was never laid out";
 
-  view_->OnGpuiEvent(SiteMenuGlassEvent(/*visible=*/true));
+  view_->OnGpuiEvent(PageUnderGlassEvent(/*wanted=*/true));
   ASSERT_TRUE(shown->IsBeingVisiblyCaptured())
       << "the open glass never captured the shown page";
 
@@ -1763,7 +1763,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       [&] { return opened->IsBeingVisiblyCaptured(); }))
       << "the overlay never sampled the page the viewport shows";
 
-  view_->OnGpuiEvent(SiteMenuGlassEvent(/*visible=*/false));
+  view_->OnGpuiEvent(PageUnderGlassEvent(/*wanted=*/false));
   EXPECT_FALSE(opened->IsBeingVisiblyCaptured());
   EXPECT_FALSE(shown->IsBeingVisiblyCaptured());
   ExpectSystemInvariants();

@@ -109,6 +109,8 @@ pub(crate) struct OverlayPaint {
     /// A Peek is attached: its keys are live, card shown or not.
     pub peek_attached: bool,
     pub agent: AgentOverlayPaint,
+    /// Where the page shows, window points.
+    pub page_area: [f32; 4],
     /// The kit theme the chrome wears: the frame's resolved theme (a draft, a
     /// swipe's blend and a slide included).
     pub theme: Option<ThemeSpec>,
@@ -333,6 +335,7 @@ impl OverlayPaint {
         let icon_picker = if state.fullscreen { None } else { facts.icon_picker.clone() };
         let profile_sheet = facts.profile_sheet.clone().map(|sheet| super::secant_profile_sheet::ProfileSheetModel::capture(sheet, theme));
         let agent = AgentOverlayPaint::capture(state, theme);
+        let page = state.page_rect();
         let prompts = (!state.fullscreen).then(|| super::secant_surfaces::PromptsModel::capture(state, &facts.prompts));
         let peek = facts.peek.as_ref().and_then(|frame| super::secant_peek::PeekModel::capture(state, theme, frame));
         let peek_attached = state.peek.is_some();
@@ -354,7 +357,7 @@ impl OverlayPaint {
         let site_menu_from_lock = state.site_menu_from_lock;
         let download_notice = state.download_arrival.filter(|a| a.after_hold)
             .map(|_| super::surfaces::card_column(crate::surfaces::Pane::Leading, &state.page_layout()));
-        Self { checking_mail: facts.checking_mail && !state.fullscreen, download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { checking_mail: facts.checking_mail && !state.fullscreen, download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, page_area: [page.0 as f32, page.1 as f32, page.2 as f32, page.3 as f32], theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -514,8 +517,22 @@ fn page_element(page: Option<PageBackdrop>) -> El {
         .clip()
         .pass_through()
         .decorative()
-        .child(texture(&frame).left(bx - x).top(by - y).size(bw, bh).fit(Fit::Stretch).decorative())
+        .child(
+            // Into the glass over the time a panel takes to appear: beside
+            // the panel it lies on its own live self and shows nothing.
+            texture(&frame)
+                .left(bx - x)
+                .top(by - y)
+                .size(bw, bh)
+                .fit(Fit::Stretch)
+                .decorative()
+                .enter(|s| s.opacity(0.0))
+                .animate_look(PAGE_IN),
+        )
 }
+
+/// How the captured page comes in under the glass.
+const PAGE_IN: Spring = Spring::new(0.14, 0.0);
 
 /// The host a remembered surface was built to act through. Its handlers
 /// hold it, so another host is another build.
@@ -727,7 +744,7 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         root = root.child(super::secant_icon_picker::element(cx, picker, host));
     }
     if let (Some(sheet), Some(host)) = (&overlay.profile_sheet, &host) {
-        root = root.child(super::secant_profile_sheet::element(cx, sheet, host, overlay.draft.is_some()));
+        root = root.child(super::secant_profile_sheet::element(cx, sheet, host));
     }
     if let (Some(history), Some(host)) = (&overlay.history, &host) {
         root = root.child(super::secant_history::element(cx, history, host, overlay.width));
@@ -1004,6 +1021,7 @@ pub(crate) struct OverlayRoot {
     page_shown: Option<PageBackdrop>,
     /// Whether the active page is a live WebKit tab (no IOSurface capture).
     webkit_active: bool,
+    page_area: [f32; 4],
     /// Last `FrostFallback` state provided to Secant's tree.
     frost_fallback: bool,
     /// The focused control when last laid out: a move shows on the next frame.
@@ -1078,7 +1096,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, page_area: [0.0; 4], frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -1187,11 +1205,33 @@ impl OverlayRoot {
             .or_else(|| self.ui.rect_of_key(super::secant_remote_active::CARD).map(|rect| (rect, super::secant_remote_active::CARD_RADIUS)))
     }
 
-    /// Tell the host where the frontmost glass panel is.
+    /// Tell the host where the frontmost glass panel is, and whether any
+    /// glass wants the page under it.
     fn publish_glass(&self) {
         if let Some((cell, bridge)) = &self.glass {
             super::overlay_glass::publish(cell, bridge, self.frontmost_glass());
+            super::overlay_glass::want_page(cell, bridge, self.glass_over_page());
         }
+    }
+
+    /// Nothing of this window is on screen: no page is captured for it.
+    fn release_page(&self) {
+        if let Some((cell, bridge)) = &self.glass {
+            super::overlay_glass::want_page(cell, bridge, false);
+        }
+    }
+
+    /// Whether the last frame drew any glass over the page area: read off
+    /// the scene, so a panel cannot be forgotten, and one that is leaving
+    /// counts until it is gone. A Peek's page and its dimming lie between
+    /// the page and this layer, so with one up no glass shows the page.
+    fn glass_over_page(&self) -> bool {
+        let [px, py, pw, ph] = self.page_area;
+        !self.peek_attached
+            && self.ui.scene().quads().filter(|quad| quad.backdrop.is_some_and(|fx| !fx.is_identity())).any(|quad| {
+                let [x, y, w, h] = quad.xf.bounds(quad.rect);
+                w > 0.0 && h > 0.0 && x < px + pw && x + w > px && y < py + ph && y + h > py
+            })
     }
 
     /// The captured page this root may show behind its glass.
@@ -1202,7 +1242,7 @@ impl OverlayRoot {
     /// Whether a new captured frame shows: it is on screen, or a panel is
     /// waiting for it.
     fn page_shows(&self) -> bool {
-        self.page_shown.is_some() || self.frontmost_glass().is_some()
+        self.page_shown.is_some() || self.glass_over_page()
     }
 
     /// Keep Secant's glass frost fallback synced: on WebKit tabs there is no
@@ -1228,7 +1268,7 @@ impl OverlayRoot {
         }
         let (width, height) = self.size;
         host_frame(&mut self.ui, width as f64, height as f64, now);
-        let wanted = self.page.filter(|_| self.frontmost_glass().is_some());
+        let wanted = self.page.filter(|_| self.glass_over_page());
         if wanted != self.page_shown {
             self.page_shown = wanted;
             self.ui.provide(PageUnderGlass(wanted));
@@ -1517,6 +1557,7 @@ impl OverlayRoot {
             self.backdrop_under = paint_spec.backdrop_under;
         }
         self.webkit_active = paint_spec.webkit_active;
+        self.page_area = paint_spec.page_area;
         self.sync_frost_fallback();
         let sidebar_width = paint_spec.sidebar.as_ref().map(|sidebar| sidebar.presence.width);
         let sidebar_resized = self.sidebar_width.is_some() && sidebar_width.is_some() && sidebar_width != self.sidebar_width;
@@ -2224,6 +2265,7 @@ impl SecantOverlay {
         let visible = visible && !layer.is_occluded();
         schedule.set_visible(visible);
         if !visible {
+            root.release_page();
             layer.trim();
             return super::SurfaceReport::default();
         }
@@ -2263,6 +2305,7 @@ impl SecantOverlay {
 
     pub(crate) fn set_hidden(&mut self) {
         self.schedule.set_visible(false);
+        self.root.release_page();
         self.layer.trim();
     }
 
@@ -2357,6 +2400,7 @@ impl OverlayAccess {
 
 #[cfg(test)]
 mod tests {
+    use secant_kit::Kit;
     use std::rc::Rc;
 
     use super::*;
@@ -2416,6 +2460,7 @@ mod tests {
         let theme = Theme::default_dark();
         OverlayPaint {
             checking_mail: false,
+            page_area: [250.0, 0.0, 950.0, 800.0],
             sidebar: None,
             arrival: None,
             download_notice: None,
@@ -2866,17 +2911,18 @@ mod tests {
             let page = cx.read::<PageUnderGlass>().0;
             let mut tree = stack().fill_width().fill_height().child(page_element(page));
             if open.get() {
-                tree = tree.child(el().key(PALETTE_PANEL).left(50.0).top(50.0).size(100.0, 100.0));
+                tree = tree.child(el().left(50.0).top(50.0).size(100.0, 100.0).floating_glass(cx, 4));
             }
             tree
         }));
-        root.layout(OverlayPaint::default(), 400.0, 300.0, 1.0);
+        let paint = || OverlayPaint { page_area: [10.0, 10.0, 300.0, 200.0], ..OverlayPaint::default() };
+        root.layout(paint(), 400.0, 300.0, 1.0);
         let page = PageBackdrop { texture: ExternalTexture::new(800, 600).opaque(), page: [10.0, 10.0, 300.0, 200.0], buffer: [10.0, 10.0, 300.0, 200.0] };
         root.set_page(Some(page));
         let mut schedule = Schedule::default();
         let mut tick = |root: &mut OverlayRoot, now: f64| {
             schedule.invalidate();
-            tick_root(root, &mut schedule, OverlayPaint::default(), now, |ui, now| {
+            tick_root(root, &mut schedule, paint(), now, |ui, now| {
                 host_frame(ui, 400.0, 300.0, now);
                 ui.rect_of_key("captured-page").is_some()
             })
@@ -2889,6 +2935,59 @@ mod tests {
         panel.set(false);
         root.ui().update::<PageUnderGlass>(|_| {});
         assert_eq!(tick(&mut root, 1.3), Tick::Skipped, "the closing frame already shows the live page");
+    }
+
+    /// The host captures the page for as long as any glass is drawn over it,
+    /// whatever that glass belongs to: not for a panel beside the page, not
+    /// under a Peek, and not for a window that is off screen.
+    #[test]
+    fn the_page_is_wanted_while_glass_lies_over_it() {
+        let left = Rc::new(Cell::new(None::<f32>));
+        let at = left.clone();
+        let mut root = OverlayRoot::with_ui(Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
+            cx.read::<PageUnderGlass>();
+            let panel = at.get().map(|x| {
+                el().key("panel").left(x).top(50.0).size(100.0, 100.0).floating_glass(cx, 4).exit(|s| s.opacity(0.0)).animate_look(PAGE_IN)
+            });
+            stack().fill_width().fill_height().children(panel)
+        }));
+        let paint = |peek_attached| OverlayPaint { page_area: [150.0, 10.0, 240.0, 280.0], peek_attached, ..OverlayPaint::default() };
+        let wanted = |root: &mut OverlayRoot, x: Option<f32>, peek: bool, now: f64| {
+            left.set(x);
+            root.ui().update::<PageUnderGlass>(|_| {});
+            root.provide(paint(peek));
+            host_frame(root.ui(), 400.0, 300.0, now);
+            root.glass_over_page()
+        };
+        assert!(!wanted(&mut root, None, false, 1.0));
+        assert!(!wanted(&mut root, Some(20.0), false, 1.1), "beside the page");
+        assert!(wanted(&mut root, Some(100.0), false, 1.2), "partly over it");
+        assert!(!wanted(&mut root, Some(100.0), true, 1.3), "a Peek lies between");
+        assert!(wanted(&mut root, Some(200.0), false, 1.4));
+        assert!(wanted(&mut root, None, false, 1.41), "leaving, it is still glass over the page");
+        assert!(!wanted(&mut root, None, false, 3.0), "gone");
+    }
+
+    /// The captured page comes into the glass over a moment, so a capture
+    /// that arrives late does not flash in the panel.
+    #[test]
+    fn the_captured_page_fades_into_the_glass() {
+        let page = PageBackdrop { texture: ExternalTexture::new(800, 600).opaque(), page: [0.0, 0.0, 400.0, 300.0], buffer: [0.0, 0.0, 400.0, 300.0] };
+        let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
+            let page = cx.read::<PageUnderGlass>().0;
+            stack().fill_width().fill_height().child(page_element(page))
+        });
+        let mut now = 1.0;
+        host_frame(&mut ui, 400.0, 300.0, now);
+        ui.provide(PageUnderGlass(Some(page)));
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            now += 1.0 / 120.0;
+            host_frame(&mut ui, 400.0, 300.0, now);
+            seen.push(ui.scene().prims.iter().find_map(|prim| if let secant::scene::Prim::Texture(t) = prim { Some(t.opacity) } else { None }).unwrap_or(0.0));
+        }
+        assert!(seen[0] < 0.2 && seen.windows(2).all(|w| w[1] - w[0] < 0.25), "in steps: {seen:?}");
+        assert_eq!(*seen.last().unwrap(), 1.0, "and then whole, with no group left to draw");
     }
 
     /// With DevTools docked the page view holds only part of the island: the
