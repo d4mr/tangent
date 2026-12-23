@@ -5,6 +5,8 @@
 
 #include "chrome/browser/ui/view_ids.h"
 #include "tangent/browser/test/chrome_control_test.h"
+#include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
+#include "tangent/common/tangent_privacy_prefs.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_browsertest_util.h"
 #include "chrome/browser/ui/browser_command_controller.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -1732,6 +1734,54 @@ protected:
     ASSERT_TRUE([window performKeyEquivalent:event]);
   }
 
+  // Turns Tangent's own three switches off in the Settings that `view` shows,
+  // with the pointer. Any Incognito window made Chromium end the browser here.
+  static void PressPrivacySwitches(TangentBrowserView *view,
+                                   PrefService *prefs) {
+    using control_test::Find;
+    NSWindow *window = WindowOf(view);
+    control_test::ChromeControl controls(
+        view, NSProcessInfo.processInfo.environment[@"TANGENT_COMMAND_CAPTURE"],
+        @"Tangent Settings");
+    ASSERT_NO_FATAL_FAILURE(
+        controls.Click({.label = @"Privacy", .shot = @"privacy"}));
+    control_test::Frames(400);
+    const NSRect frame = window.frame;
+    // Over the page, not over the list of sections.
+    const NSPoint over = NSMakePoint(NSMaxX(frame) - NSWidth(frame) / 4,
+                                     NSMaxY(NSScreen.screens.firstObject.frame) -
+                                         NSMidY(frame));
+    for (const auto &[label, pref] :
+         {std::pair(@"Fingerprinting Resistance",
+                    privacy::kFingerprintingProtectionPref),
+          std::pair(@"Strip Tracking Query Parameters",
+                    privacy::kStripTrackingParamsPref),
+          std::pair(@"Block Trackers in WebKit Tabs",
+                    privacy::kWebKitContentBlockingPref)}) {
+      // macOS is only told about rows that are in view.
+      const auto shown = [&] {
+        id row = Find(window, label);
+        return row && NSMinY([row accessibilityFrame]) > NSMinY(frame) + 60;
+      };
+      for (int i = 0; i < 150 && !shown(); ++i) {
+        CGEventRef wheel = CGEventCreateScrollWheelEvent(
+            nullptr, kCGScrollEventUnitPixel, 1, -30);
+        CGEventSetLocation(wheel, NSPointToCGPoint(over));
+        [(NSView *)gpui_bridge_internal::HostViewFor(view->gpui_handle())
+            scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+        CFRelease(wheel);
+        control_test::Frames(60);
+      }
+      ASSERT_TRUE(shown()) << pref;
+      control_test::Frames(400);
+      ASSERT_TRUE(prefs->GetBoolean(pref)) << pref;
+      ASSERT_NO_FATAL_FAILURE(controls.Click({.label = label, .shot = label}));
+      EXPECT_TRUE(
+          base::test::RunUntil([&] { return !prefs->GetBoolean(pref); }))
+          << pref;
+    }
+  }
+
   static std::set<Browser *> IncognitoWindows() {
     std::set<Browser *> windows;
     ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
@@ -2443,6 +2493,7 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
   incognito->OnGpuiEvent(
       R"({"type":"browser_setting_action","key":"do_not_track","value":"true"})");
   EXPECT_TRUE(prefs->GetBoolean(prefs::kEnableDoNotTrack));
+  ASSERT_NO_FATAL_FAILURE(PressPrivacySwitches(incognito, prefs));
 
   ASSERT_NO_FATAL_FAILURE(
       controls.Click({.label = @"Autofill", .shot = @"incognito-autofill"}));
@@ -2453,6 +2504,21 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
   EXPECT_TRUE(base::test::RunUntil(
       [&] { return host->tab_strip_model()->count() == 1; }));
   EXPECT_EQ(incognito->browser()->GetTabStripModel()->count(), 1);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       PrivacySwitchesWorkWhileIncognitoIsOpen) {
+  Profile *profile = browser()->GetProfile();
+  ASSERT_TRUE(ShowEmptySpace(profile));
+  // What an Incognito window brings along and Chromium's check hangs on.
+  ASSERT_TRUE(profile->GetPrimaryOTRProfile(/*create_if_needed=*/true));
+  ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return control_test::Find(WindowOf(view_), @"Settings sections") != nil;
+  }));
+  control_test::Frames(700);
+  ASSERT_NO_FATAL_FAILURE(PressPrivacySwitches(view_, profile->GetPrefs()));
   ExpectSystemInvariants();
 }
 

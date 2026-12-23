@@ -38,6 +38,7 @@
 #include "services/preferences/public/mojom/tracked_preference_validation_delegate.mojom.h"
 #include "tangent/browser/sync/sync_test_support.h"
 #include "tangent/browser/webkit/tangent_content_engine_core.h"
+#include "tangent/common/tangent_privacy_prefs.h"
 #include "third_party/blink/public/common/page/page_zoom.h"
 #include "ui/base/resource/resource_bundle.h"
 
@@ -61,6 +62,9 @@ extern "C" bool sync_test_entry(const Account*,
 constexpr char kDefaultSearch[] = "default_search_provider.guid";
 constexpr char kPins[] = "extensions.pinned_extensions";
 constexpr char kSpell[] = "spellcheck.dictionaries";
+constexpr const char* kPrivacy[] = {privacy::kFingerprintingProtectionPref,
+                                    privacy::kStripTrackingParamsPref,
+                                    privacy::kWebKitContentBlockingPref};
 
 const char* Path(Store store) {
   return store == kSecure ? prefs::kShowHomeButton : prefs::kEnableDoNotTrack;
@@ -120,6 +124,8 @@ class ProfileFiles {
     registry->RegisterDictionaryPref("tangent.extension_removals");
     registry->RegisterStringPref(kDefaultSearch, "");
     registry->RegisterStringPref("unrelated", "");
+    for (const char* path : kPrivacy)
+      registry->RegisterBooleanPref(path, true);
     if (future)
       registry->RegisterBooleanPref(prefs::kExtensionsUIDeveloperMode, false);
 
@@ -742,6 +748,19 @@ TEST_F(PreferenceSync, RefusedRetriedOrReplaced) {
             "false");
 }
 
+// What an older Tangent does with a setting that a newer one added.
+TEST_F(PreferenceSync, UnknownSettingIsKeptAndNotWritten) {
+  sync_test_change(account.get(), "setting", "x-chromium.unrelated",
+                   "\"new\"");
+  Sync(kPreferences);
+  EXPECT_EQ(files->service->GetString("unrelated"), "");
+  EXPECT_TRUE(stream.trace->commits.empty());
+  const auto disk = files->Read(kPreferences);
+  const auto* kept = disk.kept.FindString("setting\nunrelated");
+  ASSERT_TRUE(kept);
+  EXPECT_EQ(*kept, "\"new\"");
+}
+
 TEST_F(PreferenceSync, TwoDevicesAllForms) {
   auto wildcard = Pattern::Wildcard();
   auto site = Pattern::FromString(kSite);
@@ -749,6 +768,8 @@ TEST_F(PreferenceSync, TwoDevicesAllForms) {
   auto within = Pattern::FromString("https://two.example:443");
   files->service->SetInteger(prefs::kRestoreOnStartup, 1);
   files->service->SetInteger(prefs::kUserColor, 123);
+  for (const char* path : kPrivacy)
+    files->service->SetBoolean(path, false);
   files->service->SetList(kSpell, base::ListValue().Append("fr").Append("hi"));
   files->service->SetDict(prefs::kExtensionCommands,
                           base::DictValue().Set("old", 1).Set("other", 2));
@@ -787,12 +808,14 @@ TEST_F(PreferenceSync, TwoDevicesAllForms) {
     EXPECT_TRUE(stream.trace->commits.empty());
     auto disk = files->Read(store);
     EXPECT_TRUE(disk.kept.empty()) << disk.kept;
-    EXPECT_EQ(disk.entities.size(), store == kPreferences ? 13u : 2u);
+    EXPECT_EQ(disk.entities.size(), store == kPreferences ? 16u : 2u);
     for (const auto& [key, data] : disk.entities)
       EXPECT_EQ(data.sequence_number(), 0) << key;
   }
   EXPECT_EQ(files->service->GetInteger(prefs::kRestoreOnStartup), 1);
   EXPECT_EQ(files->service->GetInteger(prefs::kUserColor), 123);
+  for (const char* path : kPrivacy)
+    EXPECT_FALSE(files->service->GetBoolean(path)) << path;
   EXPECT_EQ(files->service->GetList(kSpell),
             base::ListValue().Append("fr").Append("hi"));
   EXPECT_EQ(files->service->GetDict(prefs::kExtensionCommands),
@@ -1000,6 +1023,10 @@ TEST_F(PreferenceSync, RegisteredChoicesAgreeWithRust) {
         prefs::kBrowserFollowsSystemThemeColors}) {
     EXPECT_TRUE(PreferenceRecorder::IsSetting(path));
     check(path, std::string("setting\n") + path, "[]");
+  }
+  for (const char* path : kPrivacy) {
+    EXPECT_TRUE(PreferenceRecorder::IsSetting(path));
+    check(path, std::string("setting\n") + path, "false");
   }
   check(prefs::kPartitionDefaultZoomLevel, "setting\nzoom", "110");
   check(prefs::kPartitionPerHostZoomLevels, "site-setting\nzoom\none.example",

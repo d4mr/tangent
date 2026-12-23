@@ -6,6 +6,7 @@
 #include "base/json/json_reader.h"
 #include "base/test/run_until.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/sync/prefs/chrome_syncable_prefs_database.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/pref_names.h"
@@ -13,6 +14,8 @@
 #include "components/content_settings/core/browser/cookie_settings.h"
 #include "components/content_settings/core/common/pref_names.h"
 #include "components/embedder_support/pref_names.h"
+#include "components/pref_registry/pref_registry_syncable.h"
+#include "components/prefs/pref_registry.h"
 #include "components/prefs/pref_service.h"
 #include "components/privacy_sandbox/privacy_sandbox_prefs.h"
 #include "components/universal_optout/prefs.h"
@@ -52,6 +55,25 @@ class TangentPrivacyBrowserTest : public TangentBrowserTestBase {
     ASSERT_TRUE(embedded_test_server()->Start());
   }
 };
+
+// Chromium ends the browser when a preference changes that is registered as
+// syncable and isn't in its list.
+IN_PROC_BROWSER_TEST_F(TangentPrivacyBrowserTest,
+                       EverySyncablePreferenceIsInChromiumsList) {
+  PrefRegistry* registry =
+      browser()->GetProfile()->GetPrefs()->DeprecatedGetPrefRegistry();
+  const ChromeSyncablePrefsDatabase database;
+  size_t syncable = 0;
+  for (const auto& [path, value] : *registry) {
+    if (registry->GetRegistrationFlags(path) &
+        (user_prefs::PrefRegistrySyncable::SYNCABLE_PREF |
+         user_prefs::PrefRegistrySyncable::SYNCABLE_PRIORITY_PREF)) {
+      ++syncable;
+      EXPECT_TRUE(database.IsPreferenceSyncable(path)) << path;
+    }
+  }
+  EXPECT_GT(syncable, 50u);
+}
 
 IN_PROC_BROWSER_TEST_F(TangentPrivacyBrowserTest,
                        SensiblePrivacyDefaultsAndToggleableProtections) {

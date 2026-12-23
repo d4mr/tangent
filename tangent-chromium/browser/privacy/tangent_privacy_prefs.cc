@@ -12,15 +12,12 @@
 namespace tangent::privacy {
 
 void RegisterPrivacyProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
-  registry->RegisterBooleanPref(
-      kFingerprintingProtectionPref, true,
-      user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
-  registry->RegisterBooleanPref(
-      kStripTrackingParamsPref, true,
-      user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
-  registry->RegisterBooleanPref(
-      kWebKitContentBlockingPref, true,
-      user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+  // Without SYNCABLE_PREF: that is for the names in Chromium's own list, and
+  // with an Incognito window open Chromium ends the browser when any other
+  // one changes. PreferenceRecorder syncs these.
+  registry->RegisterBooleanPref(kFingerprintingProtectionPref, true);
+  registry->RegisterBooleanPref(kStripTrackingParamsPref, true);
+  registry->RegisterBooleanPref(kWebKitContentBlockingPref, true);
 }
 
 void RegisterPrivacyLocalStatePrefs(PrefRegistrySimple* registry) {
