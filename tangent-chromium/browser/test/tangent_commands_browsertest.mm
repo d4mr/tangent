@@ -1580,6 +1580,22 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   Frames(500);
   controls.Save(@"passwords-open");
 
+  // The command is the last row. One Up goes round to it, and Enter takes it
+  // instead of searching for the word.
+  open(u"addr");
+  ASSERT_TRUE(shown(@"Saved Addresses"));
+  controls.Key(ui::VKEY_UP);
+  Frames(400);
+  controls.Save(@"addr-up");
+  controls.Key(ui::VKEY_RETURN);
+  EXPECT_TRUE(gone(@"Search or enter address"));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    auto* page = view_->EffectiveActiveWebContents();
+    return page && page->GetVisibleURL().spec().find("addresses") !=
+                       std::string::npos;
+  }));
+  Frames(500);
+
   // An empty space answers Cmd+T with its own field.
   const auto empty = base::Uuid::GenerateRandomV4().AsLowercaseString();
   ASSERT_TRUE(AddBoundSpace(empty));
