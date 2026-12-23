@@ -4,7 +4,6 @@
 #include "tangent/browser/test/workspace_presentation_test.h"
 
 #include <algorithm>
-#include <array>
 
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/strings/strcat.h"
@@ -1017,9 +1016,11 @@ class TangentPeekParkingTest : public TangentPeekNavigationBrowserTest {
     int red = 0;
     for (NSInteger y = 0; y < cut.pixelsHigh; ++y) {
       for (NSInteger x = 0; x < cut.pixelsWide; ++x) {
-        std::array<NSUInteger, 5> p{};
-        [cut getPixel:p.data() atX:x y:y];
-        red += p[0] > 170 && p[1] < 80 && p[2] < 80;
+        // By color, not by component: a picture can store its alpha first.
+        NSColor* ink = [[cut colorAtX:x y:y]
+            colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        red += ink.redComponent > 0.7 && ink.greenComponent < 0.3 &&
+               ink.blueComponent < 0.3;
       }
     }
     return red / (scale * scale);
