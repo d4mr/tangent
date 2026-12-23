@@ -285,16 +285,27 @@ pub(crate) struct LibraryProjection {
     pub empty: Option<LibraryEmpty>,
 }
 
+/// The line under a download's name: "Image · example.com · 4 MB · 8:02 PM",
+/// or how it ended, all of it in `what`. In its parts, because a narrow row
+/// shortens the site and keeps the rest.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct RowDetail {
+    pub what: String,
+    /// With its divider in front, as `rest`; empty when there is none.
+    pub site: String,
+    pub rest: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LibraryItem {
     /// A day header, and whether it is the first.
     Header(String, bool),
-    /// A download row: id, name, subtitle, kind, armed, thumbnail, the
+    /// A download row: id, name, detail, kind, armed, thumbnail, the
     /// commands the host accepts for it now, and whether it may be removed.
     Row {
         id: u32,
         filename: String,
-        subtitle: String,
+        detail: RowDetail,
         kind: DownloadKind,
         armed: bool,
         icon: Option<crate::state::Png>,
@@ -402,18 +413,21 @@ impl SidebarState {
                     }
                     let kind = DownloadKind::of(row);
                     let host = row.host.trim_start_matches("www.");
-                    let mut details = vec![kind_label(kind, &row.kind)];
-                    if !host.is_empty() {
-                        details.push(host.to_string());
-                    }
-                    if row.received_bytes > 0 {
-                        details.push(format_bytes(row.received_bytes));
-                    }
-                    details.push(when.short_label(&now));
+                    let detail = match download_status(row) {
+                        Some(status) => RowDetail { what: status, ..Default::default() },
+                        None => RowDetail {
+                            what: kind_label(kind, &row.kind),
+                            site: if host.is_empty() { String::new() } else { format!(" · {host}") },
+                            rest: match row.received_bytes {
+                                ..=0 => format!(" · {}", when.short_label(&now)),
+                                bytes => format!(" · {} · {}", format_bytes(bytes), when.short_label(&now)),
+                            },
+                        },
+                    };
                     items.push(LibraryItem::Row {
                         id: row.id,
                         filename: row.filename.clone(),
-                        subtitle: download_status(row).unwrap_or_else(|| details.join(" · ")),
+                        detail,
                         kind,
                         armed: panel.selection == ix + 1,
                         icon: row.icon_png.clone(),

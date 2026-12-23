@@ -281,6 +281,16 @@ IN_PROC_BROWSER_TEST_F(TangentLibraryMediaTest, MANUAL_Samples) {
     NSString* look = appearance ? @"light" : @"dark";
     Press(@"Downloads");
     control.Save([look stringByAppendingString:@"-downloads"]);
+    // The second row, with the pointer on it.
+    id second = names.size() < 2
+                    ? nil
+                    : Find(window_, base::SysUTF8ToNSString(
+                                        names[names.size() - 2]));
+    if (second) {
+      const NSRect frame = [second accessibilityFrame];
+      control.Move(NSMakePoint(NSMinX(frame) + 80, NSMidY(frame)), 500);
+      control.Save([look stringByAppendingString:@"-downloads-hover"]);
+    }
     Press(@"Media");
     Frames(1500);
     control.Save([look stringByAppendingString:@"-media"]);

@@ -21,7 +21,7 @@ use secant::prelude::*;
 use secant_kit::chrome::{Glaze, Glyph, glaze, glyph, phosphor};
 
 use super::anim::{FADE_MS, eased_out_cubic};
-use super::library::{self as lib, LibraryEmpty, LibraryItem, LibraryPress, LibraryProjection, LiveDownload};
+use super::library::{self as lib, LibraryEmpty, LibraryItem, LibraryPress, LibraryProjection, LiveDownload, RowDetail};
 use super::secant_host::{frame_fill, paint};
 use super::secant_sidebar::{Host, RootRequest};
 use crate::host_event::DownloadCommand;
@@ -346,8 +346,8 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
                     .padding_sides([ALIGN_X, 0.0, ALIGN_X, 5.0])
                     .child(text(label.clone()).font_size(model.row_text).weight(600.0).ink(Ink::Faint).truncate()),
             ),
-            LibraryItem::Row { id, filename, subtitle, kind, armed, icon, commands, removable } => {
-                list.child(download_row(model, host, *id, filename, subtitle, *kind, *armed, icon.as_ref(), commands, *removable))
+            LibraryItem::Row { id, filename, detail, kind, armed, icon, commands, removable } => {
+                list.child(download_row(model, host, *id, filename, &detail.line(), *kind, *armed, icon.as_ref(), commands, *removable))
             }
             LibraryItem::Tile { .. } => list,
         };
@@ -1025,8 +1025,11 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
                         list = flush_group(list, current_header.take(), rows);
                         current_header = Some(label.clone());
                     }
-                    LibraryItem::Row { id, filename, subtitle, kind, armed, icon, commands, removable } => {
-                        current_rows.push(after_download_row(model, host, g, dark, *id, filename, subtitle, *kind, *armed, icon.as_ref(), commands, *removable));
+                    LibraryItem::Row { id, filename, detail, kind, armed, icon, commands, removable } => {
+                        // A view of its own knows when the keyboard is in the row.
+                        current_rows.push(cx.scope(format!("library-row-{id}"), |cx| {
+                            download_row(cx, model, host, g, dark, *id, filename, detail, *kind, *armed, icon.as_ref(), commands, *removable)
+                        }));
                     }
                     LibraryItem::Tile { .. } => {}
                 }
@@ -1115,15 +1118,32 @@ fn live_card(cx: &Cx, model: &LibraryModel, host: &Rc<Host>, dl: &LiveDownload, 
         .child(track)
 }
 
+/// What a row's menu and Remove buttons take at its end.
+const HOVER_BUTTONS: f32 = 50.0;
+
+/// The line under a row's name. Where it is too long, the site ends in an
+/// ellipsis and the size and the time stay whole.
+fn detail_line(detail: &RowDetail) -> El {
+    let part = |words: &str| text(words.to_string()).font_size(11.0).ink(Ink::Faint);
+    if detail.rest.is_empty() {
+        return part(&detail.what).truncate();
+    }
+    row()
+        .child(row().max_width(110.0).child(part(&detail.what).truncate()))
+        .child(part(&detail.site).truncate())
+        .child(part(&detail.rest))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn download_row(
+    cx: &Cx,
     model: &LibraryModel,
     host: &Rc<Host>,
     g: Glaze,
     dark: bool,
     id: u32,
     filename: &str,
-    subtitle: &str,
+    detail: &RowDetail,
     kind: DownloadKind,
     armed: bool,
     png: Option<&crate::state::Png>,
@@ -1133,8 +1153,23 @@ fn download_row(
     let group = format!("library-row-{id}");
     let hv = g.row_hover;
     let controls_room = if commands.is_empty() { 0.0 } else { commands.len() as f32 * 24.0 + (commands.len() - 1) as f32 * 4.0 };
-    let remove_room = if removable { 50.0 } else { 0.0 };
+    let remove_room = if removable { HOVER_BUTTONS } else { 0.0 };
     let between = if controls_room > 0.0 && removable { 4.0 } else { 0.0 };
+    // The menu and Remove show while the pointer or the keyboard is in the row.
+    // Until then the words have their room; then the words fade out before
+    // them, where they are. The other controls always show and keep their own.
+    let keys = cx.focused();
+    let gives_way = removable && commands.is_empty();
+    let fade = move |strength: f32| OpacityMask::right(HOVER_BUTTONS, 16.0).strength(strength);
+    let mut words = column()
+        .key("library-row-words")
+        .grow()
+        .gap(1.5)
+        .child(text(filename.to_string()).font_size(12.5).weight(500.0).ink(Ink::Primary).truncate())
+        .child(detail_line(detail));
+    if gives_way {
+        words = words.opacity_mask(fade(if keys { 1.0 } else { 0.0 })).group_hover(&group, move |s| s.opacity_mask(fade(1.0))).animate_look(secant::motion::SNAPPY);
+    }
 
     let mut line = row()
         .fill_width()
@@ -1147,14 +1182,10 @@ fn download_row(
         .label(filename.to_string())
         .pressed(|s| s.fill(Tok::Press))
         .child(thumb(kind, png, 32.0, dark))
-        .child(
-            column()
-                .grow()
-                .gap(1.5)
-                .child(text(filename.to_string()).font_size(12.5).weight(500.0).ink(Ink::Primary).truncate())
-                .child(text(subtitle.to_string()).font_size(11.0).ink(Ink::Faint).truncate()),
-        )
-        .child(el().size(controls_room + between + remove_room, 24.0));
+        .child(words);
+    if !gives_way {
+        line = line.child(el().size(controls_room + between + remove_room, 24.0));
+    }
 
     line = if armed {
         line.fill(g.row_selected)
@@ -1181,12 +1212,12 @@ fn download_row(
             .hover(move |s| s.fill(g.tile_hover))
             .pressed(|s| s.fill(Tok::Press))
             .child(icon(&glyph(Glyph::More)).size(16.0, 16.0).ink(Ink::Quiet).decorative())
-            .opacity(0.0)
+            .opacity(if keys { 1.0 } else { 0.0 })
+            .focusable()
             .group_hover(&group, |s| s.opacity(1.0))
             .press_keeps_focus()
             .on_press(move |_| menu.emit(crate::host_event::HostEvent::DownloadsContextRequested { id }));
         over = over.child(more.right(36.0).top(14.0));
-        let remove = host.clone();
         let control = row()
             .size(22.0, 22.0)
             .radius(11.0)
@@ -1198,10 +1229,19 @@ fn download_row(
             .hover(move |s| s.fill(g.tile_hover))
             .pressed(|s| s.fill(Tok::Press))
             .child(icon(&glyph(Glyph::Close)).size(18.0, 18.0).ink(Ink::Quiet).decorative())
-            .opacity(0.0)
+            .opacity(if keys { 1.0 } else { 0.0 })
+            .focusable()
             .group_hover(&group, |s| s.opacity(1.0))
             .press_keeps_focus()
-            .on_press_down(move |_| remove.request(RootRequest::Library(LibraryPress::Remove(id))));
+            .on_press_down(ask(host, LibraryPress::Remove(id)))
+            .on_press({
+                let keys = ask(host, LibraryPress::Remove(id));
+                move |act| {
+                    if !act.by_pointer() {
+                        keys(act);
+                    }
+                }
+            });
         over = over.child(control.right(10.0).top(14.0));
     }
     // Secondary clicks belong to the whole row, including its overlaid controls.
@@ -1538,6 +1578,126 @@ mod tests {
         ui.input(Input::PointerLeave);
         ui.frame_at(382., 300., 0.21);
         assert_eq!(label(&ui), rest);
+    }
+
+    /// As wide as the sidebar can be dragged.
+    const WIDEST: f32 = 420.;
+
+    /// Downloads of a finished file in a Library `width` wide.
+    fn finished_row(width: f32, site: &str) -> Ui {
+        let (mut frame, state) = test_frame::mount(|state| {
+            state.sidebar_width = width.into();
+            state.downloads_list.push(DownloadRow {
+                id: 7, filename: "A long name of a picture that reaches the end of its row in any sidebar at all, however wide.jpg".into(),
+                kind: "JPEG".into(), host: site.into(),
+                time_unix_sec: 0, icon_png: None, received_bytes: 880_500, total_bytes: Some(880_500),
+                state: DownloadState::Complete, actions: Default::default(),
+            });
+        });
+        frame.open_library(LibrarySection::Downloads);
+        let model = LibraryModel::capture(frame.sidebar.library_projection().unwrap(), &Theme::default_dark(), width, width, 300.);
+        let host = Host::new(state.clone(), HostBridge::for_window(state));
+        let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &host));
+        ui.frame_at(width, 300., 0.);
+        ui
+    }
+
+    /// The words of the row, from its name on: what is drawn, from where to where.
+    fn row_words(ui: &Ui) -> Vec<(String, f32, f32)> {
+        let texts = ui.scene().prims.iter().filter_map(|p| match p {
+            Prim::Text(t) => Some((t.shaped.shown.clone(), t.origin[0], t.origin[0] + t.shaped.width)),
+            _ => None,
+        });
+        texts.skip_while(|(words, ..)| !words.starts_with("A long name")).take(4).collect()
+    }
+
+    /// How far the row's words are faded out before its buttons.
+    fn row_fade(ui: &Ui) -> f32 {
+        ui.scene().prims.iter().find_map(|p| match p {
+            Prim::Layer(layer) => layer.mask.map(|mask| mask.strength),
+            _ => None,
+        }).unwrap_or(0.0)
+    }
+
+    /// At rest a row's words have the room of the buttons it isn't showing.
+    /// Where they still don't fit, the site is shortened, never size or time.
+    #[test]
+    fn a_download_keeps_its_size_and_time_at_every_width() {
+        for width in [crate::state::LIBRARY_MIN_WIDTH, 382., WIDEST] {
+            for site in ["127.0.0.1", "release-assets.a-very-long-name.githubusercontent.example.com"] {
+                let ui = finished_row(width, site);
+                let words = row_words(&ui);
+                let [name, what, place, rest] = &words[..] else { panic!("{words:?}") };
+                assert_eq!(what.0, "Image", "{width}: {words:?}");
+                assert!(rest.0.starts_with(" · 880.5 KB · ") && !rest.0.contains('…'), "{width}: {words:?}");
+                let end = width - 24.0;
+                assert!(rest.2 <= end + 0.5, "{width}: {words:?}");
+                // One line without gaps, as if it were one text.
+                assert!((place.1 - what.2).abs() < 1.0 && (rest.1 - place.2).abs() < 8.0, "{width}: {words:?}");
+                let whole = place.0 == format!(" · {site}");
+                assert_eq!(whole, site.len() < 20, "{width}: {words:?}");
+                assert!(whole || place.0.starts_with(" · release") && place.0.ends_with('…'), "{width}: {words:?}");
+                // The name uses that room as well.
+                assert!(name.2 > end - 20.0, "{width}: {words:?}");
+            }
+        }
+    }
+
+    /// The pointer, or the keyboard, brings the row's buttons: the words stay
+    /// where they are and fade out before them, and come back afterwards.
+    #[test]
+    fn a_downloads_words_give_way_to_its_buttons_without_a_jump() {
+        for width in [crate::state::LIBRARY_MIN_WIDTH, 382., WIDEST] {
+            let mut ui = finished_row(width, "release-assets.a-very-long-name.githubusercontent.example.com");
+            let rest = row_words(&ui);
+            assert_eq!(row_fade(&ui), 0.0);
+            let (_, y) = ui.find_label("Actions for A long name of a picture that reaches the end of its row in any sidebar at all, however wide.jpg").unwrap();
+            ui.input(Input::PointerMove { x: 80., y });
+            // At once, with the buttons.
+            ui.frame_at(width, 300., 0.016);
+            assert_eq!(row_words(&ui), rest);
+            assert_eq!(row_fade(&ui), 1.0);
+            ui.input(Input::PointerLeave);
+            let mut seen = Vec::new();
+            for step in 2..=60 {
+                ui.frame_at(width, 300., step as f64 * 0.016);
+                assert_eq!(row_words(&ui), rest);
+                seen.push(row_fade(&ui));
+            }
+            assert!(seen.iter().rev().is_sorted() && seen.iter().any(|fade| (0.1..0.9).contains(fade)), "{seen:?}");
+            assert_eq!(seen.last(), Some(&0.0));
+
+            // Tab: past the search field, to the row's menu and Remove, and on.
+            let mut held = Vec::new();
+            for step in 0..9 {
+                ui.input(Input::KeyDown { key: Key::Tab, modifiers: Modifiers::NONE, repeat: false });
+                for frame in 0..60 {
+                    ui.frame_at(width, 300., 2.0 + step as f64 + frame as f64 * 0.016);
+                }
+                assert_eq!(row_words(&ui), rest);
+                held.push(row_fade(&ui) > 0.99);
+            }
+            assert_eq!(held.iter().filter(|held| **held).count(), 2, "{held:?}");
+        }
+    }
+
+    /// Return on the focused Remove button removes the download.
+    #[test]
+    fn remove_works_from_the_keyboard() {
+        let (mut ui, host) = downloads();
+        for _ in 0..20 {
+            ui.input(Input::KeyDown { key: Key::Tab, modifiers: Modifiers::NONE, repeat: false });
+            ui.frame_at(382., 300., 0.);
+            ui.input(Input::KeyDown { key: Key::Enter, modifiers: Modifiers::NONE, repeat: false });
+            ui.frame_at(382., 300., 0.);
+            for request in host.take_requests() {
+                if let RootRequest::Library(LibraryPress::Remove(id)) = request {
+                    assert_eq!(id, 7);
+                    return;
+                }
+            }
+        }
+        panic!("Tab never reached Remove");
     }
 
     /// Media with 200 pictures asks for those in view, once, and for others
