@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "base/base_switches.h"
 #include "base/files/file_util.h"
 #include "base/functional/function_ref.h"
 #include "base/strings/stringprintf.h"
@@ -168,6 +169,10 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
     TangentWorkspacePresentationTest::SetUpCommandLine(line);
     // As the app is, not as Chromium's tests are.
     line->AppendSwitch(variations::switches::kDisableFieldTrialTestingConfig);
+    // A window's picture leaves out what another process draws into it. This
+    // way the page's surface is a layer of the window's own.
+    line->AppendSwitchASCII(switches::kDisableFeatures,
+                            "RemoteCoreAnimationAPI");
   }
 
   void SetUpOnMainThread() override {
@@ -306,10 +311,13 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
 
   // ---- The cards ----
 
-  // Where the pointer opens nothing.
+  // Where the pointer opens nothing. On its way it crosses the empty end of
+  // the sidebar: a move over the page goes to the page, and the chrome hears
+  // that the pointer left it only from the real one.
   void Rest() {
     const NSRect frame = window_.frame;
     controls_ = std::make_unique<control_test::ChromeControl>(view_, nil);
+    controls_->Move(NSMakePoint(NSMinX(frame) + 90, NSMinY(frame) + 180), 500);
     controls_->Move(NSMakePoint(NSMaxX(frame) - 40, NSMinY(frame) + 40), 32);
   }
   void PointAtFolder() {
