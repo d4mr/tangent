@@ -4,13 +4,17 @@
 // The width somebody drags the sidebar to stays: in windows opened later and
 // after a restart (browser/ui/sidebar_width.h).
 
+#include "base/strings/stringprintf.h"
+#include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_run_loop_timeout.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
 #include "tangent/browser/ui/sidebar_width.h"
+#include "tangent/browser/ui/views/tangent_browser_view_layout.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
+#include "ui/compositor/compositor.h"
 
 namespace tangent::presentation_test {
 namespace {
@@ -120,7 +124,16 @@ IN_PROC_BROWSER_TEST_F(TangentSidebarWidthTest, ThePageFollowsTheWholeDrag) {
              view_->GetGpuiContentBounds().x();
     });
   };
-  const base::test::ScopedRunLoopTimeout soon(FROM_HERE, base::Seconds(2));
+  const auto stands = [&] {
+    return base::StringPrintf(
+        "page at %d, sidebar ends at %d, pages settled: %d, drawn: %d",
+        view_->transplant_controller()->pane_host_view(0)->bounds().x(),
+        view_->GetGpuiContentBounds().x(),
+        view_->GetTangentLayout()->pages_settled(),
+        view_->GetWidget()->GetCompositor()->IsVisible());
+  };
+  const base::test::ScopedRunLoopTimeout soon(FROM_HERE, base::Seconds(2),
+                                              base::BindLambdaForTesting(stands));
   // Taken hold of beside the edge, it doesn't jump to the pointer.
   const int before = view_->GetGpuiContentBounds().x();
   ASSERT_NO_FATAL_FAILURE(PressEdge(view_, kDefault + 4));
