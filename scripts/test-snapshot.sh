@@ -79,7 +79,10 @@ case "$BINARY" in
                 exit 2
                 ;;
         esac
-        ARGS=("--tangent-dylib=$DYLIB" ${ARGS[@]+"${ARGS[@]}"})
+        # Chromium's test launcher turns on a list of field trials that no
+        # one who runs Tangent has. They can hide a crash that people would
+        # see.
+        ARGS=("--tangent-dylib=$DYLIB" "--disable-field-trial-config" ${ARGS[@]+"${ARGS[@]}"})
         ;;
 esac
 

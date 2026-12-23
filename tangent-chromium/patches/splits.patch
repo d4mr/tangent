@@ -330,6 +330,53 @@ diff --git a/chrome/browser/ui/tabs/tab_strip_model.h b/chrome/browser/ui/tabs/t
    // Reverses the order of tabs with `split_id`.
    void ReverseTabsInSplit(split_tabs::SplitTabId split_id);
  
+diff --git a/chrome/browser/ui/views/tabs/browser_tab_strip_controller.cc b/chrome/browser/ui/views/tabs/browser_tab_strip_controller.cc
+--- a/chrome/browser/ui/views/tabs/browser_tab_strip_controller.cc
++++ b/chrome/browser/ui/views/tabs/browser_tab_strip_controller.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "chrome/browser/ui/views/tabs/browser_tab_strip_controller.h"
+ 
++#include <algorithm>
+ #include <memory>
+ #include <optional>
+ #include <utility>
+@@ -767,8 +768,33 @@
+       tabstrip_->StopAnimating();
+     }
+   } else if (change.type == SplitTabChange::Type::kContentsChanged) {
+-    tabstrip_->OnSplitContentsChanged(
+-        to_handles(change.GetContentsChange()->new_tabs()));
++    // Tangent: a tab can join or leave a live split (MoveTabForSplit). Each
++    // tab view keeps its own split, so tell the ones that changed first. A
++    // closed tab is in prev_tabs() too, but no longer in the strip.
++    const auto& prev_tabs = change.GetContentsChange()->prev_tabs();
++    const auto& new_tabs = change.GetContentsChange()->new_tabs();
++    std::vector<tabs::TabHandle> joined;
++    for (const auto& [tab, index] : new_tabs) {
++      if (!std::ranges::contains(prev_tabs, tab,
++                                 &std::pair<tabs::TabInterface*, int>::first)) {
++        joined.push_back(tab->GetHandle());
++      }
++    }
++    std::vector<tabs::TabHandle> left;
++    for (const auto& [tab, index] : prev_tabs) {
++      if (!std::ranges::contains(new_tabs, tab,
++                                 &std::pair<tabs::TabInterface*, int>::first) &&
++          model_->GetIndexOfTab(tab) != TabStripModel::kNoTab) {
++        left.push_back(tab->GetHandle());
++      }
++    }
++    if (!joined.empty()) {
++      tabstrip_->OnSplitCreated(joined, change.split_id);
++    }
++    if (!left.empty()) {
++      tabstrip_->OnSplitRemoved(left);
++    }
++    tabstrip_->OnSplitContentsChanged(to_handles(new_tabs));
+     tabstrip_->StopAnimating();
+   }
+ }
 diff --git a/components/sessions/core/live_tab.cc b/components/sessions/core/live_tab.cc
 --- a/components/sessions/core/live_tab.cc
 +++ b/components/sessions/core/live_tab.cc
