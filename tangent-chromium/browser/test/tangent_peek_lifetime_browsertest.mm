@@ -3,7 +3,16 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include <algorithm>
+#include <array>
+
+#include "base/memory/raw_ptr_exclusion.h"
+#include "base/strings/strcat.h"
+#include "base/strings/stringprintf.h"
+#include "base/strings/sys_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/timer/timer.h"
+#include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "ui/gfx/geometry/point_conversions.h"
@@ -836,6 +845,340 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   // An explicit null appends.
   reorder(e, base::Value());
   EXPECT_EQ(order(), (std::vector<std::string>{d, b, a, e}));
+  ExpectSystemInvariants();
+}
+
+// A Peek whose favourite is left is parked, not dismissed: nothing of it
+// moves on the way out or back, whatever took its place, and its favourite's
+// tile keeps saying it is there. Only a dismissal lets it go with a motion.
+class TangentPeekParkingTest : public TangentPeekNavigationBrowserTest {
+ protected:
+  // One state of the window on screen, from the first it was in.
+  struct Moment {
+    // Only compared: a page may be gone by the time they are.
+    RAW_PTR_EXCLUSION content::WebContents* displayed = nullptr;
+    RAW_PTR_EXCLUSION content::WebContents* peek = nullptr;
+    float recede = 0;
+    gfx::Rect presented;
+    double ms = 0;
+    bool operator==(const Moment& other) const {
+      return displayed == other.displayed && peek == other.peek &&
+             recede == other.recede && presented == other.presented;
+    }
+  };
+
+  // Every state `view` goes through while `act` runs and for 400 ms after,
+  // longer than any motion of a Peek. The receipt changes on a frame, and
+  // this looks more often than any display draws.
+  std::vector<Moment> Watch(TangentBrowserView* view,
+                            base::FunctionRef<void()> act) {
+    std::vector<Moment> moments;
+    const base::TimeTicks start = base::TimeTicks::Now();
+    const auto look = [&] {
+      Moment now;
+      now.displayed = service_->DisplayedContents(view->viewport_id());
+      auto* presenter = view->transplant_controller()->peek_presenter();
+      if (presenter && presenter->is_attached()) {
+        now.peek = presenter->target().contents;
+      }
+      if (const auto& shown = view->peek_presentation().presentation()) {
+        now.recede = shown->recede;
+        now.presented = shown->presented;
+      }
+      now.ms = (base::TimeTicks::Now() - start).InMillisecondsF();
+      if (moments.empty() || !(moments.back() == now)) {
+        moments.push_back(now);
+      }
+    };
+    look();
+    base::RepeatingTimer timer;
+    timer.Start(FROM_HERE, base::Milliseconds(1),
+                base::BindLambdaForTesting(look));
+    act();
+    control_test::Frames(400);
+    timer.Stop();
+    return moments;
+  }
+
+  static std::string Say(const std::vector<Moment>& moments) {
+    std::string said;
+    for (const Moment& at : moments) {
+      base::StrAppend(&said, {base::StringPrintf(
+          "\n%7.1f ms page %p peek %p recede %.3f at ", at.ms,
+          at.displayed, at.peek, at.recede),
+          at.presented.ToString()});
+    }
+    return said;
+  }
+
+  static bool Moved(const std::vector<Moment>& moments) {
+    return std::ranges::any_of(moments, [](const Moment& at) {
+      return at.recede > 0 && at.recede < 1;
+    });
+  }
+
+  // The Peek was there, then all at once it wasn't: no island on its way
+  // back, no card shrinking, and never the next page still set back.
+  void ExpectParked(const std::vector<Moment>& moments) {
+    EXPECT_FALSE(Moved(moments)) << Say(moments);
+    ASSERT_FALSE(moments.empty());
+    EXPECT_EQ(moments.front().recede, 1) << Say(moments);
+    EXPECT_EQ(moments.back().recede, 0) << Say(moments);
+    EXPECT_FALSE(moments.back().peek) << Say(moments);
+    for (const Moment& at : moments) {
+      if (at.peek) {
+        EXPECT_EQ(at.presented, moments.front().presented) << Say(moments);
+      }
+    }
+    for (size_t i = 0; i < moments.size(); ++i) {
+      if (moments[i].displayed != anchor_ && moments[i].recede != 0) {
+        // The page is swapped in one task, the island follows with the frame
+        // that task asks for.
+        const double until =
+            i + 1 < moments.size() ? moments[i + 1].ms : moments[i].ms + 400;
+        EXPECT_LT(until - moments[i].ms, 34) << Say(moments);
+      }
+    }
+  }
+
+  // It is back as it was left.
+  void ExpectSettled(const std::vector<Moment>& moments,
+                     const gfx::Rect& presented) {
+    EXPECT_FALSE(Moved(moments)) << Say(moments);
+    ASSERT_FALSE(moments.empty());
+    EXPECT_EQ(moments.back().recede, 1) << Say(moments);
+    EXPECT_EQ(moments.back().peek, peek_) << Say(moments);
+    for (const Moment& at : moments) {
+      if (at.peek && at.recede == 1) {
+        EXPECT_EQ(at.presented, presented) << Say(moments);
+      }
+    }
+  }
+
+  std::string AddFavorite(Browser* host, const std::string& space,
+                          const GURL& url, const std::u16string& name) {
+    const std::string tab = AddTab(host, true, url);
+    EXPECT_TRUE(content::WaitForLoadStop(ContentsOf(host, tab)));
+    SelectTab(tab);
+    auto* bridge = TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+    const auto saved =
+        bridge->AddRow(base::Uuid::ParseLowercase(space), "Test space", url,
+                       name, std::nullopt, base::Uuid::ParseLowercase(tab));
+    EXPECT_TRUE(saved);
+    base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+    service_->SetFavorite(SavedTarget(space, saved->AsLowercaseString()), tab,
+                          true, favorited.GetCallback());
+    EXPECT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+    SelectTab(tab);
+    return tab;
+  }
+
+  static content::WebContents* ContentsOf(Browser* host,
+                                          const std::string& tab) {
+    return TangentTabId::FindInModel(host->tab_strip_model(),
+                                     base::Uuid::ParseLowercase(tab));
+  }
+
+  NSWindow* WindowOf(TangentBrowserView* view) {
+    return view->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  }
+
+  NSPoint Centre(TangentBrowserView* view, NSString* label) {
+    id control = control_test::Find(WindowOf(view), label);
+    EXPECT_TRUE(control) << base::SysNSStringToUTF8(label);
+    const NSRect rect = [control accessibilityFrame];
+    return NSMakePoint(NSMidX(rect), NSMidY(rect));
+  }
+
+  // A real press on it, down and up where it stands.
+  void Press(TangentBrowserView* view, NSString* label) {
+    const NSPoint at = Centre(view, label);
+    control_test::ChromeControl(view, nil).Drag(at, at, 0, [](int) {});
+  }
+
+  // How much of the peeked page's red icon the favourite's tile shows, in
+  // points: the badge is the only red thing in the sidebar.
+  double Badge(TangentBrowserView* view, NSString* shot) {
+    NSWindow* window = WindowOf(view);
+    id tile = control_test::Find(window, @"Peek anchor");
+    EXPECT_TRUE(tile);
+    const char* folder = getenv("TANGENT_PEEK_SHOTS");
+    NSString* prefix =
+        folder ? [@(folder) stringByAppendingPathComponent:@"peek"] : nil;
+    NSBitmapImageRep* picture =
+        control_test::ChromeControl(view, prefix).Save(prefix ? shot : nil);
+    NSBitmapImageRep* cut =
+        control_test::Cut(picture, window, [tile accessibilityFrame]);
+    EXPECT_TRUE(cut);
+    if (!cut) {
+      return 0;
+    }
+    const double scale = picture.pixelsWide / NSWidth(window.frame);
+    int red = 0;
+    for (NSInteger y = 0; y < cut.pixelsHigh; ++y) {
+      for (NSInteger x = 0; x < cut.pixelsWide; ++x) {
+        std::array<NSUInteger, 5> p{};
+        [cut getPixel:p.data() atX:x y:y];
+        red += p[0] > 170 && p[1] < 80 && p[2] < 80;
+      }
+    }
+    return red / (scale * scale);
+  }
+
+  raw_ptr<content::WebContents> anchor_ = nullptr;
+  raw_ptr<content::WebContents> peek_ = nullptr;
+
+  void TearDownOnMainThread() override {
+    anchor_ = nullptr;
+    peek_ = nullptr;
+    TangentPeekNavigationBrowserTest::TearDownOnMainThread();
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentPeekParkingTest,
+                       SwitchingParksThePeekStillAndItsTileKeepsTheBadge) {
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const auto elsewhere = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  ASSERT_TRUE(AddBoundSpace(elsewhere));
+  SelectSpace(space);
+  const std::string plain = AddTab(host, true,
+      GURL("data:text/html,<title>Plain tab</title>"));
+  const std::string beside = AddTab(host, false,
+      GURL("data:text/html,<title>Beside</title>"));
+  AddFavorite(host, space, embedded_test_server()->GetURL("other.test", "/x"),
+              u"Other favourite");
+  auto* other = service_->DisplayedContents(view_->viewport_id());
+  const std::string anchor_tab = AddFavorite(
+      host, space, embedded_test_server()->GetURL("anchor.test", "/anchor"),
+      u"Peek anchor");
+  anchor_ = service_->DisplayedContents(view_->viewport_id());
+  ASSERT_TRUE(other && anchor_ && other != anchor_);
+
+  NSWindow* window = WindowOf(view_);
+  [window setFrame:NSMakeRect(NSMinX(window.frame), NSMinY(window.frame), 1280,
+                              860)
+           display:YES];
+  window.level = NSFloatingWindowLevel;
+  [window orderFront:nil];
+  [window makeKeyWindow];
+  control_test::Frames(500);
+  EXPECT_LT(Badge(view_, @"none"), 1) << "no Peek yet";
+
+  // A click on the link opens it, and that moves.
+  ASSERT_TRUE(content::ExecJs(
+      anchor_, content::JsReplace(
+                   "document.getElementById('peek-link').href = $1;",
+                   embedded_test_server()->GetURL("peek.test", "/peek"))));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(anchor_, "document.getElementById('peek-link')"
+                                    ".getBoundingClientRect().width > 0")
+        .ExtractBool();
+  }));
+  const auto opening = Watch(view_, [&] {
+    content::SimulateMouseClickOrTapElementWithId(anchor_, "peek-link");
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      const auto peeks = service_->CatalogSnapshot().peeks;
+      return peeks.size() == 1u &&
+             peeks.front().phase == workspace::PeekPhase::kLive;
+    }));
+  });
+  EXPECT_TRUE(Moved(opening)) << "an opening moves" << Say(opening);
+  peek_ = opening.back().peek;
+  ASSERT_TRUE(peek_);
+  ASSERT_TRUE(content::WaitForLoadStop(peek_));
+  ASSERT_TRUE(content::ExecJs(peek_, R"(
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 32;
+      const ink = canvas.getContext('2d');
+      ink.fillStyle = '#e01020';
+      ink.fillRect(0, 0, 32, 32);
+      const icon = document.createElement('link');
+      icon.rel = 'icon';
+      icon.href = canvas.toDataURL();
+      document.head.append(icon);)"));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    control_test::Frames(50);
+    return Badge(view_, nil) > 80;
+  })) << "the peeked page's icon on its favourite's tile";
+  Badge(view_, @"attached");
+  control_test::Frames(400);
+  const gfx::Rect settled = view_->peek_presentation().presentation()->presented;
+
+  // The other favourite, and back.
+  auto away = Watch(view_, [&] { Press(view_, @"Other favourite"); });
+  EXPECT_EQ(away.back().displayed, other);
+  ExpectParked(away);
+  LOG(INFO) << "parked by the other favourite:" << Say(away);
+  EXPECT_EQ(service_->CatalogSnapshot().peeks.size(), 1u);
+  EXPECT_GT(Badge(view_, @"parked"), 80) << "parked, it is still there";
+  auto back = Watch(view_, [&] { Press(view_, @"Peek anchor"); });
+  EXPECT_EQ(back.back().displayed, anchor_);
+  ExpectSettled(back, settled);
+  LOG(INFO) << "and back:" << Say(back);
+  EXPECT_GT(Badge(view_, @"back"), 80);
+
+  // An ordinary tab.
+  away = Watch(view_, [&] { Press(view_, @"Plain tab"); });
+  EXPECT_EQ(away.back().displayed, ContentsOf(host, plain));
+  ExpectParked(away);
+  ExpectSettled(Watch(view_, [&] { Press(view_, @"Peek anchor"); }), settled);
+
+  // A split.
+  SelectTab(plain);
+  base::test::TestFuture<TabSelectionOutcome> paired;
+  service_->CreateSplit(view_->viewport_id(), TabTarget(beside),
+                        paired.GetCallback());
+  ASSERT_EQ(paired.Get(), TabSelectionOutcome::kSelected);
+  ExpectSettled(Watch(view_, [&] { Press(view_, @"Peek anchor"); }), settled);
+  ExpectParked(Watch(view_, [&] { SelectTab(plain); }));
+  EXPECT_TRUE(view_->transplant_controller()->pane_contents(1));
+  ExpectSettled(Watch(view_, [&] { SelectTab(anchor_tab); }), settled);
+
+  // Another space.
+  ExpectParked(Watch(view_, [&] { SelectSpace(elsewhere); }));
+  ExpectSettled(Watch(view_, [&] {
+    SelectSpace(space);
+    SelectTab(anchor_tab);
+  }), settled);
+
+  // Another window takes the favourite: parked here, placed there. Its tile
+  // wears the badge in both.
+  auto* second = AddViewport();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(second->viewport_id(), space, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  control_test::Frames(500);
+  EXPECT_GT(Badge(second, @"second-before"), 80);
+  std::vector<Moment> there;
+  const auto here = Watch(view_, [&] {
+    there = Watch(second, [&] {
+      base::test::TestFuture<TabSelectionOutcome> taken;
+      service_->SelectTab(second->viewport_id(), TabTarget(anchor_tab),
+                          taken.GetCallback());
+      ASSERT_EQ(taken.Get(), TabSelectionOutcome::kSelected);
+    });
+  });
+  ExpectParked(here);
+  EXPECT_FALSE(Moved(there)) << Say(there);
+  EXPECT_EQ(there.back().recede, 1) << Say(there);
+  EXPECT_EQ(there.back().peek, peek_);
+  LOG(INFO) << "in the window that took it:" << Say(there);
+  EXPECT_GT(Badge(second, @"second"), 80);
+  EXPECT_GT(Badge(view_, @"first"), 80);
+
+  // A dismissal still lets it go with a motion, and takes the badge off
+  // every window's tile.
+  peek_ = nullptr;
+  const auto closing = Watch(second, [&] { Press(second, @"Close Peek"); });
+  EXPECT_TRUE(Moved(closing)) << "a dismissal moves" << Say(closing);
+  EXPECT_EQ(closing.back().recede, 0) << Say(closing);
+  EXPECT_EQ(closing.back().displayed, anchor_);
+  EXPECT_TRUE(service_->CatalogSnapshot().peeks.empty());
+  control_test::Frames(300);
+  EXPECT_LT(Badge(second, @"second-closed"), 1);
+  EXPECT_LT(Badge(view_, @"first-closed"), 1);
   ExpectSystemInvariants();
 }
 
