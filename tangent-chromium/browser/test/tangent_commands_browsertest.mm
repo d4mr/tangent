@@ -9,6 +9,10 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
+#include "ui/shell_dialogs/select_file_dialog.h"
+#include "ui/shell_dialogs/select_file_dialog_factory.h"
+#include "ui/shell_dialogs/select_file_policy.h"
+#include "ui/shell_dialogs/selected_file_info.h"
 #include "ui/gfx/range/range.h"
 #include "ui/views/focus/focus_manager.h"
 
@@ -1656,6 +1660,242 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   Frames(500);
   controls.Save(@"empty-about-escaped");
   window.level = level;
+}
+
+// Answers the Open File panel with `path` as soon as it's asked for.
+class AnsweredFileDialog : public ui::SelectFileDialog {
+public:
+  AnsweredFileDialog(Listener *listener,
+                     std::unique_ptr<ui::SelectFilePolicy> policy,
+                     const base::FilePath &path)
+      : ui::SelectFileDialog(listener, std::move(policy)), path_(path) {}
+
+  bool IsRunning(gfx::NativeWindow) const override { return false; }
+  void ListenerDestroyed() override { listener_ = nullptr; }
+
+protected:
+  void SelectFileImpl(Type, const std::u16string &, const base::FilePath &,
+                      const FileTypeInfo *, int,
+                      const base::FilePath::StringType &, gfx::NativeWindow,
+                      const GURL *) override {
+    if (listener_) {
+      listener_->FileSelected(ui::SelectedFileInfo(path_), 0);
+    }
+  }
+
+private:
+  ~AnsweredFileDialog() override = default;
+  bool HasMultipleFileTypeChoicesImpl() override { return false; }
+
+  const base::FilePath path_;
+};
+
+class AnsweredFileDialogFactory : public ui::SelectFileDialogFactory {
+public:
+  explicit AnsweredFileDialogFactory(const base::FilePath &path)
+      : path_(path) {}
+  ui::SelectFileDialog *
+  Create(ui::SelectFileDialog::Listener *listener,
+         std::unique_ptr<ui::SelectFilePolicy> policy) override {
+    return new AnsweredFileDialog(listener, std::move(policy), path_);
+  }
+
+private:
+  const base::FilePath path_;
+};
+
+// Commands in a space without a page. The displayed space's host is empty
+// there, and Chromium's guard for a window without a selected tab swallowed
+// every command that wasn't named: New Incognito Window was enabled, and did
+// nothing from the menu or the keyboard.
+class TangentEmptySpaceCommandTest : public TangentCommandTableBrowserTest {
+protected:
+  static NSWindow *WindowOf(TangentBrowserView *view) {
+    return view->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  }
+
+  // The real menu item, handed to `view`'s window. No window is key on the
+  // virtual display, so NSApp can't find it by itself.
+  static void PressMenuItem(TangentBrowserView *view, int command) {
+    NSMenuItem *item = ItemWithTag(NSApp.mainMenu, command);
+    ASSERT_TRUE(item) << command;
+    NSWindow *window = WindowOf(view);
+    ASSERT_TRUE([(id)window validateUserInterfaceItem:item])
+        << base::SysNSStringToUTF8(item.title) << " is disabled";
+    ASSERT_TRUE([window tryToPerform:item.action with:item]);
+  }
+
+  // Cmd+Shift+N as AppKit hands it to the window.
+  static void PressIncognitoKey(TangentBrowserView *view) {
+    NSWindow *window = WindowOf(view);
+    NSEvent *event = [NSEvent
+                   keyEventWithType:NSEventTypeKeyDown
+                           location:NSZeroPoint
+                      modifierFlags:NSEventModifierFlagCommand |
+                                    NSEventModifierFlagShift
+                          timestamp:NSProcessInfo.processInfo.systemUptime
+                       windowNumber:window.windowNumber
+                            context:nil
+                         characters:@"n"
+        charactersIgnoringModifiers:@"N"
+                          isARepeat:NO
+                            keyCode:kVK_ANSI_N];
+    ASSERT_EQ(CommandForKeyEvent(event).chrome_command,
+              IDC_NEW_INCOGNITO_WINDOW);
+    ASSERT_TRUE([window performKeyEquivalent:event]);
+  }
+
+  static std::set<Browser *> IncognitoWindows() {
+    std::set<Browser *> windows;
+    ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+        [&](BrowserWindowInterface *window) {
+          if (window->GetProfile()->IsIncognitoProfile()) {
+            windows.insert(BrowserForInterface(window));
+          }
+          return true;
+        });
+    return windows;
+  }
+
+  // Runs `press` and returns the one Incognito window it opened, set up as
+  // production sets up a window, or null.
+  TangentBrowserView *OpenedBy(base::FunctionRef<void()> press) {
+    const std::set<Browser *> before = IncognitoWindows();
+    press();
+    if (!base::test::RunUntil(
+            [&] { return IncognitoWindows().size() > before.size(); })) {
+      return nullptr;
+    }
+    base::RunLoop().RunUntilIdle();
+    std::vector<Browser *> opened;
+    for (Browser *window : IncognitoWindows()) {
+      if (!before.contains(window)) {
+        opened.push_back(window);
+      }
+    }
+    EXPECT_EQ(opened.size(), 1u);
+    if (opened.empty()) {
+      return nullptr;
+    }
+    auto *view = views::AsViewClass<TangentBrowserView>(
+        BrowserView::GetBrowserViewForBrowser(opened.front()));
+    EXPECT_TRUE(view);
+    if (view && view->viewport_id().empty()) {
+      view->InitializeWorkspaceViewportForTesting();
+    }
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return view && !service_->CommittedSpaceId(view->viewport_id()).empty();
+    }));
+    return view;
+  }
+
+  // Opens an Incognito window from `from` with the menu and with the key, and
+  // checks whose it is and that `from` stays as it was. Returns the last one.
+  TangentBrowserView *CheckBothWays(TangentBrowserView *from,
+                                    Profile *parent) {
+    const std::string space = service_->CommittedSpaceId(from->viewport_id());
+    TangentBrowserView *last = nullptr;
+    for (bool key : {false, true}) {
+      SCOPED_TRACE(key ? "Cmd+Shift+N" : "File > New Incognito Window");
+      last = OpenedBy([&] {
+        if (key) {
+          PressIncognitoKey(from);
+        } else {
+          PressMenuItem(from, IDC_NEW_INCOGNITO_WINDOW);
+        }
+      });
+      EXPECT_TRUE(last);
+      if (!last) {
+        return nullptr;
+      }
+      EXPECT_EQ(last->browser()->GetProfile()->GetOriginalProfile(), parent);
+      EXPECT_EQ(last->browser()->GetTabStripModel()->count(), 0);
+      EXPECT_NE(service_->CommittedSpaceId(last->viewport_id()), space);
+      EXPECT_EQ(service_->CommittedSpaceId(from->viewport_id()), space);
+      EXPECT_FALSE(service_->DisplayedContents(from->viewport_id()));
+    }
+    return last;
+  }
+
+  // A new empty space of `profile`, shown in the first window.
+  Browser *ShowEmptySpace(Profile *profile) {
+    const std::string space =
+        base::Uuid::GenerateRandomV4().AsLowercaseString();
+    Browser *host = AddBoundSpaceForProfile(space, profile);
+    EXPECT_TRUE(host);
+    SelectSpace(space);
+    EXPECT_FALSE(service_->DisplayedContents(view_->viewport_id()));
+    return host;
+  }
+};
+
+// The window's own Browser belongs to the first profile throughout, so an
+// Incognito window for the window instead of the space fails the second half.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       IncognitoOpensForTheProfileOfTheSpaceShown) {
+  Profile *first = browser()->GetProfile();
+  Profile *second = CreateProfile(u"Second");
+  ASSERT_TRUE(second);
+  for (Profile *profile : {first, second}) {
+    SCOPED_TRACE(profile == first ? "first profile" : "second profile");
+    Browser *host = ShowEmptySpace(profile);
+    ASSERT_TRUE(host);
+    TangentBrowserView *incognito = CheckBothWays(view_, profile);
+    ASSERT_TRUE(incognito);
+    EXPECT_EQ(host->tab_strip_model()->count(), 0);
+    // And again from that Incognito window, which has no tab either.
+    SCOPED_TRACE("from an Incognito window without a tab");
+    ASSERT_TRUE(CheckBothWays(incognito, profile));
+  }
+  EXPECT_EQ(IncognitoWindows().size(), 8u);
+  ExpectSystemInvariants();
+}
+
+// The other commands the menus offer in a space without a page.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       MenuCommandsWithoutAPageAreNotSilent) {
+  Profile *second = CreateProfile(u"Second");
+  ASSERT_TRUE(second);
+  base::ScopedAllowBlockingForTesting allow_blocking;
+  base::ScopedTempDir directory;
+  ASSERT_TRUE(directory.CreateUniqueTempDir());
+  const base::FilePath file = directory.GetPath().AppendASCII("page.html");
+  ASSERT_TRUE(base::WriteFile(file, "<title>Opened file</title>"));
+  ui::ScopedSetSelectFileDialogFactory files(
+      std::make_unique<AnsweredFileDialogFactory>(file));
+  for (int command : {IDC_MANAGE_EXTENSIONS, IDC_HELP_PAGE_VIA_MENU,
+                      IDC_OPEN_FILE}) {
+    SCOPED_TRACE(command);
+    Browser *host = ShowEmptySpace(second);
+    ASSERT_TRUE(host);
+    PressMenuItem(view_, command);
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return host->tab_strip_model()->count() == 1; }));
+    content::WebContents *page = host->tab_strip_model()->GetWebContentsAt(0);
+    if (command == IDC_MANAGE_EXTENSIONS) {
+      EXPECT_EQ(page->GetVisibleURL(), GURL("chrome://extensions"));
+    } else if (command == IDC_OPEN_FILE) {
+      EXPECT_TRUE(page->GetVisibleURL().SchemeIsFile());
+    }
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return service_->DisplayedContents(view_->viewport_id()) == page;
+    }));
+  }
+
+  ASSERT_TRUE(ShowEmptySpace(second));
+  const auto task_manager = []() -> NSWindow * {
+    for (NSWindow *window in NSApp.windows) {
+      if (window.visible && [window.title containsString:@"Task Manager"]) {
+        return window;
+      }
+    }
+    return nil;
+  };
+  ASSERT_FALSE(task_manager());
+  PressMenuItem(view_, IDC_TASK_MANAGER_MAIN_MENU);
+  EXPECT_TRUE(base::test::RunUntil([&] { return task_manager() != nil; }));
+  [task_manager() close];
+  ExpectSystemInvariants();
 }
 
 }  // namespace tangent::presentation_test

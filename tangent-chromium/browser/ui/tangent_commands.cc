@@ -257,7 +257,26 @@ Browser *BrowserForUnhandledCommand(Browser *browser, int command_id) {
 }
 
 bool ShouldExecuteWithoutSelectedTab(int command_id) {
-  return command_id == IDC_RESTORE_TAB || IsVisibleWindowCommand(command_id);
+  if (IsVisibleWindowCommand(command_id)) {
+    return true;
+  }
+  // These run on the displayed space's host, which is empty in a space without
+  // a page, and take only its profile. They open a window or a tab of their
+  // own. A command left out of here that the menus offer in such a space does
+  // nothing when it's pressed.
+  switch (command_id) {
+    case IDC_RESTORE_TAB:
+    case IDC_NEW_INCOGNITO_WINDOW:
+    case IDC_NEW_ISOLATED_WINDOW:
+    case IDC_OPEN_FILE:
+    case IDC_MANAGE_EXTENSIONS:
+    case IDC_HELP_PAGE_VIA_MENU:
+    case IDC_TASK_MANAGER:
+    case IDC_TASK_MANAGER_MAIN_MENU:
+      return true;
+    default:
+      return false;
+  }
 }
 
 bool ShouldUseCloseTabAccelerator(gfx::NativeWindow window) {
