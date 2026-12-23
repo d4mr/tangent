@@ -3557,6 +3557,7 @@ fn secure_dns_group(cx: &mut Cx, plan: &Plan, craft: &Craft, bs: &BrowserSetting
                         Paint::black(0.05)
                     })
                     .hover(move |s| s.fill(if dark { Paint::white(0.14) } else { Paint::black(0.10) }))
+                    .pressed(move |s| s.fill(if dark { Paint::white(0.22) } else { Paint::black(0.18) }))
                     .press_scale(0.97)
                     .animate_look(motion::SNAPPY)
                     .cursor(Cursor::Pointer)
