@@ -3098,9 +3098,12 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
   };
   // The pointer still rests on the button after a press, and Click checks
   // that arriving there shows.
-  const auto press = [&](NSString *shot) {
+  // After the keyboard, a press also takes the ring around the button away.
+  const auto press = [&](NSString *shot, bool ringed = false) {
     controls.Move(NSMakePoint(NSMinX(at_rest) - 60, NSMinY(at_rest) - 60));
-    controls.Click({.label = button, .shot = shot});
+    controls.Click({.label = button,
+                    .shot = shot,
+                    .guard = ringed ? at_rest : NSZeroRect});
   };
   const auto pressable = [&] {
     return base::test::RunUntil(
@@ -3141,7 +3144,7 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
       return { url, content: '! Title: T\n||more.example^\n' };
     };
     await io.purge('easylist');)");
-  ASSERT_NO_FATAL_FAILURE(press(@"lists-updated"));
+  ASSERT_NO_FATAL_FAILURE(press(@"lists-updated", /*ringed=*/true));
   EXPECT_TRUE(says(@"Updating filter lists…"));
   EXPECT_FALSE([Find(window, button) isAccessibilityEnabled]);
   EXPECT_TRUE(NSEqualRects([Find(window, button) accessibilityFrame], at_rest));
@@ -3300,7 +3303,12 @@ protected:
       }
       at = next;
     }
-    return base::SysNSStringToUTF8([at accessibilityLabel] ?: @"");
+    NSString *name = [at accessibilityLabel];
+    if (!name.length &&
+        [at respondsToSelector:@selector(accessibilityTitle)]) {
+      name = [at accessibilityTitle];
+    }
+    return base::SysNSStringToUTF8(name ?: @"");
   }
   static bool Reaches(TangentBrowserView *view, const std::string &name) {
     const bool reached =
