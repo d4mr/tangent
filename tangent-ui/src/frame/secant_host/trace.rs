@@ -81,13 +81,13 @@ pub(super) fn surface(name: &str, surface: &Surface, before: secant::Stats, ui: 
     FRAME.with_borrow_mut(|frame| {
         let _ = write!(
             frame.surfaces,
-            " {name}[total={} view={} layout={} paint={} acquire={} encode={} submit={} gpu={} drawn={:.4} passes={} chains={} layers={} canvas={} draws={} uploads={} builds={} memo={} built={} kept={} measures={} shapes={}]",
+            " {name}[total={} view={} layout={} paint={} acquire={} encode={} submit={} gpu={} drawn={:.4} passes={} chains={} layers={} canvas={} draws={} uploads={} builds={} memo={} reused={} built={} kept={} measures={} shapes={}]",
             total.as_micros(), times.view.as_micros(), times.layout.as_micros(), times.paint.as_micros(),
             timing.acquire.as_micros(), timing.encode.as_micros(), timing.submit.as_micros(),
             timing.gpu.unwrap_or_default().as_micros(),
             stats.pixels as f64 / (width as f64 * height as f64),
             stats.passes, stats.chains, stats.layers, stats.canvas as u8, stats.draw_calls, stats.image_uploads,
-            now.builds - before.builds, now.memo_runs - before.memo_runs, now.nodes_built - before.nodes_built,
+            now.builds - before.builds, now.memo_runs - before.memo_runs, now.memo_reuses - before.memo_reuses, now.nodes_built - before.nodes_built,
             now.nodes_kept - before.nodes_kept, now.measures - before.measures, now.shapes - before.shapes,
         );
     });

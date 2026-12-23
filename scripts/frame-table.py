@@ -8,8 +8,16 @@ The test marks each action ("FrameSpan"), the renderer writes one
 reached the screen. Repeated actions and several logs are added up.
 
 A frame is due one interval after a tick that asked for the next one. It is
-missed when that tick came later than half an interval past its time. Own
-work is the tick and the input before it, without waiting for a drawable.
+missed when that tick came later than half an interval past its time, and
+also when the tick came but its frame never reached the screen: a surface had
+no drawable for it ("refused"), or the display replaced it before showing it
+("unshown", only where the display reports times). So a tick that is on time
+because it leaves its frame out gains nothing. Tables from before this rule
+count late ticks only: `late_ticks` in the JSON is that number.
+
+Own work is the tick and the input before it, without waiting for a drawable.
+"Sent" is the ticks that gave the display something new, and "to glass" the
+time from a tick's state to the screen.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -17,6 +25,7 @@ import json
 import re
 from pathlib import Path
 
+CAUSES = ("own", "task", "wait", "clock", "refused", "unshown")
 SPAN = re.compile(r"FrameSpan (begin|end)=(\S+)(?: page=(\S+))? t=([0-9.]+)")
 TASK = re.compile(r"FrameTask t=([0-9.]+) us=(\d+) from=(\S+)")
 PAGE = re.compile(r"FramePage t=([0-9.]+) hidden=(\d)")
@@ -49,6 +58,8 @@ class Row:
         self.late, self.blame = Counter(), Counter()
         self.shown_gaps, self.shown_due, self.shown_missed, self.dropped = [], 0, 0, 0
         self.hidden = []
+        self.sent, self.late_ticks, self.to_glass = 0, 0, []
+        self.split = defaultdict(list)
 
 
 def read(path, rows, pages, hz):
@@ -71,27 +82,43 @@ def read(path, rows, pages, hz):
             row.missed += frames - 1
             row.gaps.append(gap * 1000)
             if frames > 1:
+                row.late_ticks += frames - 1
                 row.late[blame(a, b)] += frames - 1
+            if b["refused"]:
+                row.missed += 1
+                row.late["refused"] += 1
         for tick in ticks:
             row.ticks += 1
             row.own.append(tick["own"] / 1000)
             row.input.append(tick["input_max"] / 1000)
             surfaces = tick["surfaces"]
+            row.sent += any(frame > 0 for _, frame in tick["presents"])
+            if not surfaces:
+                continue
+            row.wait.append(tick["wait"] / 1000)
+            surfaces = {k: s for k, s in surfaces.items() if "refused" not in s}
             if not surfaces:
                 continue
             drew = any(s["drawn"] > 0 for s in surfaces.values())
             row.drawn += drew
             row.empty += sum(s["drawn"] == 0 for s in surfaces.values())
             row.whole += any(s["drawn"] >= 1 for s in surfaces.values())
-            total = lambda key: sum(s[key] for s in surfaces.values())
+            total = lambda key: sum(s.get(key, 0) for s in surfaces.values())
             row.gpu.append(total("gpu") / 1000)
-            row.wait.append(total("acquire") / 1000)
             for key in ("view", "layout", "paint", "encode"):
                 getattr(row, key).append(total(key) / 1000)
             row.passes = max(row.passes, int(total("passes")))
             row.uploads += tick["uploads"]
             row.canvas += any(s["canvas"] for s in surfaces.values())
             row.builds += total("builds") > 0
+            if drew:
+                split = {"capture": tick.get("capture", 0), "build": total("view"), "layout and text": total("layout"),
+                         "drawing": total("paint") + total("encode") + total("submit")}
+                split["everything else"] = tick["own"] - sum(split.values())
+                for part, spent in split.items():
+                    row.split[part].append(spent / 1000)
+                for count in ("built", "reused"):
+                    row.split[count].append(total(count))
         spans.append((span, list(ticks)))
 
     def blame(a, b):
@@ -146,8 +173,11 @@ def read(path, rows, pages, hz):
             tick["surfaces"], tick["presents"], presents = surfaces, presents, []
             tick["wait"] = sum(s["acquire"] for s in surfaces.values())
             tick["own"] = tick["work"] - tick["wait"] + tick["input"]
+            tick["refused"] = any("refused" in s for s in surfaces.values())
             tick["uploads"] = 0
             for key, s in surfaces.items():
+                if "refused" in s:
+                    continue
                 tick["uploads"] += max(0, s["uploads"] - uploads.get(key, s["uploads"]))
                 uploads[key] = s["uploads"]
             if span:
@@ -156,7 +186,17 @@ def read(path, rows, pages, hz):
     # When frames reached the glass, where the display says so.
     for key, ticks in spans:
         row = rows[key]
+        # A display that says 0 for most frames doesn't report at all.
+        said = [receipts[p] for tick in ticks for p in tick["presents"] if p in receipts]
+        reports = sum(t > 0 for t in said) * 2 > len(said)
+        for tick in ticks if reports else ():
+            times = [receipts.get(p) for p in tick["presents"]]
+            if times and all(times):
+                row.to_glass.append((max(times) - tick["t"]) * 1000)
         for a, b in zip(ticks, ticks[1:]):
+            if reports and a["next"] and not b["refused"] and any(receipts.get(p) == 0 for p in b["presents"]):
+                row.missed += 1
+                row.late["unshown"] += 1
             both = []
             for tick in (a, b):
                 times = [receipts.get(p) for p in tick["presents"]]
@@ -176,31 +216,47 @@ def main():
     parser.add_argument("logs", nargs="+")
     parser.add_argument("--hz", type=float, default=120)
     parser.add_argument("--json")
+    parser.add_argument("--split", action="store_true", help="also what the own CPU time of each drawn frame went into")
     args = parser.parse_args()
     rows, pages = defaultdict(Row), defaultdict(list)
     for path in args.logs:
         read(path, rows, pages, args.hz)
-    print("| page | action | frames due | missed | late: own/task/wait/clock | tick interval p50 / p95 / max | "
+    print("| page | action | frames due | missed | of these: own/task/wait/clock/refused/unshown | sent | to glass p50 / p99 | tick interval p50 / p95 / max | "
           "on glass: due / missed / dropped / max | own CPU p50 / p99 / max | drawable wait p99 / max | GPU p50 / p99 | "
           "passes | whole-frame draws | uploads | layouts | empty presents |")
-    print("|" + "---|" * 15)
+    print("|" + "---|" * 17)
     out = {}
     for (page, name), r in rows.items():
-        late = "/".join(str(r.late[k]) for k in ("own", "task", "wait", "clock"))
+        late = "/".join(str(r.late[k]) for k in CAUSES)
         glass = (f"{r.shown_due} / {r.shown_missed} / {r.dropped} / {max(r.shown_gaps):.1f}"
                  if r.shown_gaps else "-")
-        print(f"| {page} | {name} | {r.due} | {r.missed} | {late} | "
+        to_glass = f"{share(r.to_glass, .5):.1f} / {share(r.to_glass, .99):.1f}" if r.to_glass else "-"
+        print(f"| {page} | {name} | {r.due} | {r.missed} | {late} | {r.sent} | {to_glass} | "
               f"{share(r.gaps, .5):.1f} / {share(r.gaps, .95):.1f} / {max(r.gaps, default=0):.1f} | {glass} | "
               f"{share(r.own, .5):.1f} / {share(r.own, .99):.1f} / {max(r.own, default=0):.1f} | "
               f"{share(r.wait, .99):.1f} / {max(r.wait, default=0):.1f} | "
               f"{share(r.gpu, .5):.1f} / {share(r.gpu, .99):.1f} | {r.passes} | {r.whole}/{r.drawn} | {r.uploads} | "
               f"{r.builds} | {r.empty} |")
         out[f"{page}/{name}"] = {
-            "due": r.due, "missed": r.missed, "late": dict(r.late), "tasks": dict(r.blame.most_common(6)),
+            "due": r.due, "missed": r.missed, "late_ticks": r.late_ticks, "sent": r.sent,
+            "to_glass": [share(r.to_glass, part) for part in (.5, .99)] if r.to_glass else None, "late": dict(r.late), "tasks": dict(r.blame.most_common(6)),
             "p99": {k: share(getattr(r, k), .99) for k in
                     ("own", "input", "view", "layout", "paint", "encode", "wait", "gpu")},
+            "split": {k: [share(v, .5), share(v, .99)] for k, v in r.split.items()},
             "drawn": r.drawn, "canvas": r.canvas, "hidden_ms": r.hidden,
         }
+    if args.split:
+        parts = ("capture", "build", "layout and text", "drawing", "everything else")
+        print("\nOwn CPU time of the frames that drew, ms, p50 / p99, and elements built and remembered views used again:\n")
+        print("| page | action | drawn | own | " + " | ".join(parts) + " | built | reused |")
+        print("|" + "---|" * 11)
+        for (page, name), r in rows.items():
+            if r.drawn:
+                whole = [sum(one) for one in zip(*(r.split[part] for part in parts))]
+                both = lambda values, form: f"{share(values, .5):{form}} / {share(values, .99):{form}}"
+                print(f"| {page} | {name} | {r.drawn} | {both(whole, '.2f')} | "
+                      + " | ".join(both(r.split[part], ".2f") for part in parts)
+                      + f" | {both(r.split['built'], '.0f')} | {both(r.split['reused'], '.0f')} |")
     print("\nRest: a `rest.` row counts frames while nothing moves; `whole-frame draws` there should read 0/0.\n")
     for (page, name), values in pages.items():
         print(f"page {page} {name}: " + "; ".join(

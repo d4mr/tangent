@@ -56,13 +56,45 @@ double Now() {
 
 // Every task that kept the UI thread for long, and when the page layer was
 // hidden and shown. Tells Chromium's work and waits from the chrome's.
+//
+// The short tasks and the run loop's sleep are kept in memory and written
+// after each action, so that writing them holds up none of its frames. They
+// say what the thread did while a frame of the clock was late: many short
+// tasks, AppKit or Core Animation outside any task, or nothing at all.
 class LongTasks : public base::TaskObserver {
  public:
   explicit LongTasks(NSWindow* window) : window_(window) {
+    busy_.reserve(1 << 16);
     base::CurrentThread::Get()->AddTaskObserver(this);
+    sleep_ = CFRunLoopObserverCreateWithHandler(
+        nullptr, kCFRunLoopBeforeWaiting | kCFRunLoopAfterWaiting, true, 0,
+        ^(CFRunLoopObserverRef, CFRunLoopActivity activity) {
+          if (activity == kCFRunLoopBeforeWaiting) {
+            asleep_since_ = Now();
+          } else if (asleep_since_) {
+            busy_.push_back({asleep_since_, Now() - asleep_since_, nullptr, 0});
+            asleep_since_ = 0;
+          }
+        });
+    CFRunLoopAddObserver(CFRunLoopGetMain(), sleep_, kCFRunLoopCommonModes);
   }
   ~LongTasks() override {
+    CFRunLoopRemoveObserver(CFRunLoopGetMain(), sleep_, kCFRunLoopCommonModes);
+    CFRelease(sleep_);
     base::CurrentThread::Get()->RemoveTaskObserver(this);
+  }
+
+  // Forgets what was before the action, or writes what was in it.
+  void Forget() { busy_.clear(); }
+  void Write() {
+    std::string lines;
+    for (const Busy& at : busy_) {
+      base::StringAppendF(&lines, "FrameBusy t=%.6f us=%d what=%s:%d\n",
+                          at.start, int(at.spent * 1e6),
+                          at.file ? at.file : "sleep", at.line);
+    }
+    busy_.clear();
+    fputs(lines.c_str(), stderr);
   }
 
   void WillProcessTask(const base::PendingTask&, bool) override {
@@ -76,6 +108,11 @@ class LongTasks : public base::TaskObserver {
     const Task done = open_.back();
     open_.pop_back();
     const double end = Now();
+    if (!done.nests && end - done.start > 0.00005) {
+      busy_.push_back({done.start, end - done.start,
+                       task.posted_from.file_name(),
+                       task.posted_from.line_number()});
+    }
     // A task that ran a nested loop held the thread for none of that time.
     if (!done.nests && end - done.start > 0.002) {
       LOG(INFO) << base::StringPrintf(
@@ -108,8 +145,19 @@ class LongTasks : public base::TaskObserver {
     return false;
   }
 
+  // A task, or the run loop asleep (no file).
+  struct Busy {
+    double start;
+    double spent;
+    const char* file;
+    int line;
+  };
+
   NSWindow* window_;
   std::vector<Task> open_;
+  std::vector<Busy> busy_;
+  CFRunLoopObserverRef sleep_ = nullptr;
+  double asleep_since_ = 0;
   bool hidden_ = false;
 };
 
@@ -457,6 +505,7 @@ class TangentFrameRateTest : public TangentWorkspacePresentationTest {
   // `work` and the `after` ms in which what it started comes to rest.
   void Span(const std::string& name, int after, base::FunctionRef<void()> work) {
     SCOPED_TRACE(name);
+    tasks_->Forget();
     LOG(INFO) << base::StringPrintf("FrameSpan begin=%s page=%s t=%.6f",
                                     name.c_str(), page_, Now());
     work();
@@ -465,6 +514,7 @@ class TangentFrameRateTest : public TangentWorkspacePresentationTest {
     getloadavg(&load, 1);
     LOG(INFO) << base::StringPrintf("FrameSpan end=%s t=%.6f load=%.1f",
                                     name.c_str(), Now(), load);
+    tasks_->Write();
   }
   // Nothing moves in the chrome, so nothing should be drawn.
   void Rest(const std::string& name) {
@@ -628,6 +678,24 @@ void TangentFrameRateTest::Tabs() {
       Span("tab.switch", 500, [&] { Click(*row); });
   }
   SelectTab(tabs_[0]);
+  Frames(400);
+
+  // One background tab's title changes, and nothing else.
+  content::WebContents* background =
+      service_->Resolve(TabTarget(tabs_[6])).contents;
+  ASSERT_TRUE(background);
+  Rest("tab.title");
+  Span("tab.title", 500, [&] {
+    for (int i = 0; i < 20; ++i) {
+      EXPECT_TRUE(content::ExecJs(
+          background, content::JsReplace("document.title = $1",
+                                         base::StringPrintf("Notes, part %d", i)),
+          content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
+      Frames(100);
+    }
+    EXPECT_EQ(background->GetTitle(), u"Notes, part 19");
+  });
+  EXPECT_TRUE(content::ExecJs(background, "document.title = 'Field notes 6'"));
   Frames(400);
 
   // A link from a favorite to another site opens a Peek.

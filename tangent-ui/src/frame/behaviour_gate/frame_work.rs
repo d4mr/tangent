@@ -475,6 +475,11 @@ fn every_motion_keeps_to_its_work_per_frame() {
         window.push(|state| state.active_tab_id = Some(key(3))),
         LIST,
     );
+    let title = window.push(|state| {
+        let row = state.tabs.iter_mut().find(|row| row.title == "Field notes 22");
+        row.unwrap().title = "Notes, part 2".into();
+    });
+    report.note("tab.title", title, LIST);
     window.driver.state.borrow_mut().tabs[0].is_loading = true;
     report.note("tab.loading", window.run(0.5), LIST);
     report.note(
