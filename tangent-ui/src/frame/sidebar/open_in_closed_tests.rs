@@ -426,6 +426,18 @@ fn open_in_closed_pngs() {
             let path = dir.join(format!("{name}-{}.png", if light { "light" } else { "dark" }));
             cx.motion_frame(FRAME, |_, ui| headless.render_over(ui.scene(), 300.0, 520.0, 2.0, ground).unwrap().write_png(&path).unwrap());
             println!("{}", path.display());
+            // And with the pointer on the outer folder, then on one in it.
+            for (at, folder) in [("outer", "Research"), ("inner", "Client work")] {
+                let Some(r) = node(&mut cx, folder, |node| node.bounds()).flatten() else { continue };
+                let [x0, y0, x1, y1] = [r.x0, r.y0, r.x1, r.y1].map(|v| v as f32);
+                cx.mouse(2, (x0 + x1) / 2.0, (y0 + y1) / 2.0, u32::MAX, 0, 0);
+                for _ in 0..30 {
+                    cx.motion_frame(FRAME, |_, _| {});
+                }
+                let path = path.with_extension(format!("{at}.png"));
+                cx.motion_frame(FRAME, |_, ui| headless.render_over(ui.scene(), 300.0, 520.0, 2.0, ground).unwrap().write_png(&path).unwrap());
+                println!("{}", path.display());
+            }
         }
     }
 }

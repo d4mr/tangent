@@ -2366,7 +2366,7 @@ impl<'a> SavedTree<'a> {
         // which the host finds again in the whole tree.
         let mut slots = Vec::new();
         let mut last = None;
-        let mut child_top = top + ROW_PITCH + if super::secant_feedback::is_after() && !collapsed { 2.5 } else { 0.0 };
+        let mut child_top = top + ROW_PITCH + 2.5;
         while let Some(child) = self.rows.next_if(|child| child.depth > row.depth) {
             slots.extend(slot_before(child));
             last = Some(child);
