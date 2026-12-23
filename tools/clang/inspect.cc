@@ -123,11 +123,61 @@ class Inspector : public RecursiveASTVisitor<Inspector> {
     return TraverseStmt(op->getRHS());
   }
 
+  static const Expr* negated(const Expr* expr) {
+    auto* op = dyn_cast<UnaryOperator>(expr->IgnoreParenImpCasts());
+    return op && op->getOpcode() == UO_LNot ? op->getSubExpr() : nullptr;
+  }
+
+  // Whether an open menu makes `result` false: a conjunction with
+  // !trackingContextMenu.
+  static bool falseForMenu(const Expr* result) {
+    if (auto* op = dyn_cast<BinaryOperator>(result->IgnoreParenImpCasts()))
+      return op->getOpcode() == BO_LAnd &&
+             (falseForMenu(op->getLHS()) || falseForMenu(op->getRHS()));
+    auto* inner = negated(result);
+    return inner && readsMenu(inner);
+  }
+
+  // Every return of the function itself, not of a lambda or block inside it.
+  static bool returnsFalseForMenu(const Stmt* stmt, bool& checks) {
+    if (!stmt || isa<LambdaExpr, BlockExpr>(stmt))
+      return true;
+    if (auto* ret = dyn_cast<ReturnStmt>(stmt)) {
+      const Expr* value = ret->getRetValue();
+      if (!value)
+        return false;
+      if (falseForMenu(value))
+        return checks = true;
+      auto* literal = dyn_cast<CXXBoolLiteralExpr>(value->IgnoreParenImpCasts());
+      return literal && !literal->getValue();
+    }
+    for (auto* child : stmt->children())
+      if (!returnsFalseForMenu(child, checks))
+        return false;
+    return true;
+  }
+
+  // Follows a call one level: the function counts for what its body checks,
+  // never for its name.
+  static bool callIsFalseForMenu(const Expr* expr) {
+    auto* call = dyn_cast<CallExpr>(expr->IgnoreParenImpCasts());
+    auto* func = call ? call->getDirectCallee() : nullptr;
+    bool checks = false;
+    return func && returnsFalseForMenu(func->getBody(), checks) && checks;
+  }
+
   static bool stopsForMenu(const Expr* condition) {
     condition = condition->IgnoreParenImpCasts();
     if (auto* op = dyn_cast<BinaryOperator>(condition))
       return op->getOpcode() == BO_LOr &&
              (stopsForMenu(op->getLHS()) || stopsForMenu(op->getRHS()));
+    if (auto* inner = negated(condition))
+      return callIsFalseForMenu(inner);
+    return readsMenu(condition);
+  }
+
+  static bool readsMenu(const Expr* condition) {
+    condition = condition->IgnoreParenImpCasts();
     if (auto* obj = dyn_cast<PseudoObjectExpr>(condition))
       condition = obj->getSyntacticForm();
     auto* prop = dyn_cast<ObjCPropertyRefExpr>(condition);
@@ -235,11 +285,21 @@ class Inspector : public RecursiveASTVisitor<Inspector> {
     return type->getAsCXXRecordDecl();
   }
 
+  // The second argument when it is an enumerator itself, not a variable that
+  // may hold one.
+  static std::string eventKind(const CallExpr* expr) {
+    if (expr->getNumArgs() < 2)
+      return {};
+    auto* ref = dyn_cast<DeclRefExpr>(expr->getArg(1)->IgnoreParenImpCasts());
+    auto* kind = ref ? dyn_cast<EnumConstantDecl>(ref->getDecl()) : nullptr;
+    return kind ? kind->getNameAsString() : std::string();
+  }
+
   bool VisitCallExpr(CallExpr* expr) {
     auto* func = expr->getDirectCallee();
     if (!func) {
       if (auto* field = dyn_cast<MemberExpr>(expr->getCallee()->IgnoreParenImpCasts()))
-        emit(expr->getExprLoc(), "indirect", field->getMemberDecl()->getQualifiedNameAsString());
+        emit(expr->getExprLoc(), "indirect", field->getMemberDecl()->getQualifiedNameAsString(), eventKind(expr));
       if (auto* ref =
               dyn_cast<DeclRefExpr>(expr->getCallee()->IgnoreParenImpCasts()))
         emit(expr->getExprLoc(), "indirect", ref->getDecl()->getNameAsString());

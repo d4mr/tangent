@@ -348,6 +348,70 @@ class CompilerTest(unittest.TestCase):
                               "view.PrepareForNativeContextMenu(); PauseContextMenuPointerMac();")
         self.assertEqual(len(failures(late)), 1)
 
+    def pointer_failures(self, code):
+        rows = self.compile("tangent/browser/pointer.mm", """
+            @interface Host
+            @property(readonly) bool trackingContextMenu;
+            @property(readonly) id panel;
+            @end
+            typedef enum { TANGENT_MOUSE_DOWN, TANGENT_MOUSE_EXITED = 4 } Kind;
+            namespace tangent {
+            namespace gpui_bridge_internal {
+            struct TangentGpuiApi { bool (*window_handle_mouse)(Host*, unsigned, double); };
+            }
+            gpui_bridge_internal::TangentGpuiApi g_api;
+        """ + code + "}")
+        failures = contracts.collect(rows, {})[-1]
+        for failure in failures:
+            self.assertIn("check trackingContextMenu", failure)
+        return len(failures)
+
+    def test_a_helper_counts_for_the_menu_check_in_its_body(self):
+        source = """
+            bool TakesPointer(Host* host) {
+              if (!host) { return false; }
+              return !host.trackingContextMenu && !host.panel;
+            }
+            bool Forward(Host* host, unsigned kind) {
+              if (!TakesPointer(host)) { return false; }
+              return g_api.window_handle_mouse(host, kind, 0);
+            }
+        """
+        self.assertEqual(self.pointer_failures(source), 0)
+        for old, new in [
+            # Without the check, or with a helper that doesn't make it.
+            ("if (!TakesPointer(host)) { return false; }", ""),
+            ("!host.trackingContextMenu && ", ""),
+            ("!host.trackingContextMenu &&", "!host.trackingContextMenu ||"),
+            ("!host.trackingContextMenu", "host.trackingContextMenu"),
+            ("if (!host) { return false; }", "if (!host) { return true; }"),
+            ("return !host.tracking", "auto unused = [&] { return !host.trackingContextMenu; }; return host.panel || !host.tracking"),
+            # The answer the wrong way round, or without effect.
+            ("if (!TakesPointer(host))", "if (TakesPointer(host))"),
+            ("if (!TakesPointer(host))", "if (kind && !TakesPointer(host))"),
+            ("{ return false; }\n              return g_api", "{ kind = 0; }\n              return g_api"),
+        ]:
+            with self.subTest(old=old, new=new):
+                self.assertEqual(source.count(old), 1)
+                self.assertEqual(self.pointer_failures(source.replace(old, new)), 1)
+        # One level only: a helper's helper isn't read.
+        nested = source.replace("bool Forward", "bool Outer(Host* host) { return TakesPointer(host); }\n            bool Forward")
+        self.assertEqual(self.pointer_failures(nested.replace("if (!TakesPointer", "if (!Outer")), 1)
+        # A helper this file only declares can't be read either.
+        declared = "bool TakesPointer(Host*);" + source[source.index("            bool Forward"):]
+        self.assertEqual(self.pointer_failures(declared), 1)
+
+    def test_only_the_pointer_leaving_needs_no_menu_check(self):
+        source = """
+            void Forget(Host* host, unsigned kind) {
+              g_api.window_handle_mouse(host, TANGENT_MOUSE_EXITED, -1);
+            }
+        """
+        self.assertEqual(self.pointer_failures(source), 0)
+        for kind in ("TANGENT_MOUSE_DOWN", "kind", "4", "kind ? TANGENT_MOUSE_EXITED : TANGENT_MOUSE_DOWN"):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.pointer_failures(source.replace("TANGENT_MOUSE_EXITED", kind)), 1)
+
     def test_direct_viewport_writes_even_from_a_friend(self):
         rows = self.compile("tangent/browser/spaces/adapter.cc", """
             namespace tangent {

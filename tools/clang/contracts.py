@@ -224,7 +224,9 @@ def collect(rows, changed, *, require_menu=False):
                 failures.append(f"{location}: route native menus through TangentContextMenus::RunContextMenu")
             if kind == "menu-guard":
                 menu_guards.add((path, caller))
-            if kind == "indirect" and name == MOUSE_ENTRY and (path, caller) not in menu_guards:
+            # The pointer leaving moves and presses nothing under a menu.
+            if (kind == "indirect" and name == MOUSE_ENTRY and detail != "TANGENT_MOUSE_EXITED" and
+                    (path, caller) not in menu_guards):
                 failures.append(f"{location}: check trackingContextMenu before forwarding pointer input")
             if kind == "call" and caller in MENU_STEPS and name in MENU_STEPS[caller]:
                 menu_calls[caller].append(name)
