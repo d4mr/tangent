@@ -502,10 +502,10 @@ index 51526b8..ba0ec55 100644
  
  #endif  // CHROME_BROWSER_UI_VIEWS_OVERLAY_VIDEO_OVERLAY_WINDOW_NATIVE_WIDGET_MAC_H_
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
-index ba3d0d2..0cb5a2d 100644
+index ba3d0d2..870e2bc 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
-@@ -5,16 +5,344 @@
+@@ -5,16 +5,339 @@
  #include "chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h"
  
  #import <Cocoa/Cocoa.h>
@@ -525,7 +525,7 @@ index ba3d0d2..0cb5a2d 100644
 +  bool drag_active = false;
 +  bool pinch_active = false;
 +  bool swallow_momentum = false;
-+  tangent::PipDragAnchor anchor;
++  tangent::PipDragPointer pointer;
 +  tangent::PipDragSpeed speed;
 +};
  
@@ -600,6 +600,7 @@ index ba3d0d2..0cb5a2d 100644
 +  if (scroll_drag_state_) {
 +    scroll_drag_state_->drag_active = false;
 +    scroll_drag_state_->swallow_momentum = swallow_momentum;
++    scroll_drag_state_->pointer.Show();
 +    MaybeRemoveGlobalScrollMonitor();
 +  }
 +  if (overlay_window_) {
@@ -623,6 +624,7 @@ index ba3d0d2..0cb5a2d 100644
 +  scroll_drag_state_->drag_active = false;
 +  scroll_drag_state_->pinch_active = false;
 +  scroll_drag_state_->swallow_momentum = false;
++  scroll_drag_state_->pointer.Show();
 +  if (scroll_drag_state_->local_monitor) {
 +    [NSEvent removeMonitor:scroll_drag_state_->local_monitor];
 +    scroll_drag_state_->local_monitor = nil;
@@ -710,16 +712,9 @@ index ba3d0d2..0cb5a2d 100644
 +    raw_dy = -raw_dy;
 +  }
 +  auto finish_drag = [&](bool swallow_momentum) {
-+    const auto target = scroll_drag_state_->anchor.CursorAfterMove(
-+        pip_window.frame, NSEvent.mouseLocation,
-+        NSMaxY(NSScreen.screens.firstObject.frame));
++    scroll_drag_state_->pointer.LandOn(
++        pip_window.frame, NSMaxY(NSScreen.screens.firstObject.frame));
 +    StopScrollDrag(swallow_momentum);
-+    if (target) {
-+      CGWarpMouseCursorPosition(*target);
-+      // After a warp macOS holds the pointer still for a quarter of a second,
-+      // unless it is told that the mouse still moves it.
-+      CGAssociateMouseAndMouseCursorPosition(true);
-+    }
 +  };
 +  auto move = [&] {
 +    const float gain = static_cast<float>(scroll_drag_state_->speed.GainFor(
@@ -741,7 +736,7 @@ index ba3d0d2..0cb5a2d 100644
 +          [event window] == pip_window &&
 +          !NSPointInRect([NSEvent mouseLocation], [pip_window frame]);
 +      if (!departing_pip_cancel) {
-+        StopScrollDrag(/*swallow_momentum=*/true);
++        finish_drag(/*swallow_momentum=*/true);
 +      }
 +      return true;
 +    }
@@ -800,7 +795,7 @@ index ba3d0d2..0cb5a2d 100644
 +    return true;
 +  }
 +
-+  scroll_drag_state_->anchor = {screen_pt, frame.origin};
++  scroll_drag_state_->pointer.Hide();
 +  scroll_drag_state_->speed = tangent::PipDragSpeed::OfThisMac();
 +  scroll_drag_state_->drag_active = true;
 +  scroll_drag_state_->swallow_momentum = false;

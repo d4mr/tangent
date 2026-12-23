@@ -40,7 +40,7 @@ tests=(
     TangentWorkspacePresentationTest.ClosingATabEndsItsJavaScriptDialogSheet
     TangentWorkspacePresentationTest.FullscreenUsesViewportAndKeepsFramesFlowing
     TangentWorkspacePresentationTest.FullscreenNoticePreservesOriginAndShortcut
-    TangentWorkspacePresentationTest.PipDragPreservesPointerOffsetOnRelease
+    TangentWorkspacePresentationTest.TwoFingersTakeTheVideoAsFarAsThePointerGoes
     TangentWorkspacePresentationTest.PipControlsStayCenteredWhenSeekReturns
     TangentWorkspacePresentationTest.PipMuteTracksOnlyThePresentedPlayer
     TangentWorkspacePresentationTest.SidebarMuteTargetsVideoWithoutMutingTabOrOtherAudio

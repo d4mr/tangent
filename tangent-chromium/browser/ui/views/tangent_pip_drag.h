@@ -4,40 +4,119 @@
 #ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_PIP_DRAG_H_
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_PIP_DRAG_H_
 
+#import <AppKit/AppKit.h>
 #include <CoreGraphics/CoreGraphics.h>
-#import <Foundation/Foundation.h>
 #include <IOKit/IOKitLib.h>
+#include <dlfcn.h>
 
 #include <algorithm>
 #include <cmath>
 #include <optional>
 
 #include "base/apple/bridging.h"
+#include "base/functional/bind.h"
+#include "base/location.h"
 #include "base/mac/scoped_ioobject.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
 
 namespace tangent {
 
-// AppKit global coordinates use a bottom-left origin. Quartz uses the
-// primary screen's top left, also in points. Use the window's actual frame
-// after clamping, never the sum of the input deltas.
-struct PipDragAnchor {
-  CGPoint start = {};
-  CGPoint origin = {};
-
-  std::optional<CGPoint> CursorAfterMove(CGRect frame,
-                                         CGPoint cursor,
-                                         CGFloat primary_top) const {
-    if (CGPointEqualToPoint(origin, frame.origin) ||
-        !CGPointEqualToPoint(cursor, start)) {
-      return std::nullopt;  // No displacement, or the user moved the mouse.
-    }
-    CGPoint target = CGPointMake(frame.origin.x + (start.x - origin.x),
-                                 frame.origin.y + (start.y - origin.y));
-    if (!CGRectContainsPoint(frame, target)) {
-      return std::nullopt;
-    }
-    return CGPointMake(target.x, primary_top - target.y);
+// While two fingers carry the video, the video is the pointer: the real one is
+// hidden, and comes back in the middle of the video when the fingers lift. It
+// never stays hidden: a mouse that moves in between brings it back at once,
+// and so does the end of this object.
+class PipDragPointer {
+ public:
+  // The one pointer of this Mac. Tests put their own in its place.
+  struct Screen {
+    void (*set_hidden)(bool hidden);
+    // Quartz: points from the top left of the primary screen.
+    void (*move_to)(CGPoint point);
+  };
+  static Screen& TheScreen() {
+    static Screen screen = {&SetHidden, &MoveTo};
+    return screen;
   }
+
+  PipDragPointer() = default;
+  PipDragPointer(const PipDragPointer&) = delete;
+  PipDragPointer& operator=(const PipDragPointer&) = delete;
+  ~PipDragPointer() { Show(); }
+
+  void Hide() {
+    start_ = NSEvent.mouseLocation;
+    if (watch_.IsRunning()) {
+      return;
+    }
+    TheScreen().set_hidden(true);
+    // Scrolling never moves the pointer, and other apps' events may not come
+    // here, so look whether a mouse did.
+    watch_.Start(FROM_HERE, base::Milliseconds(50),
+                 base::BindRepeating(
+                     [](PipDragPointer* self) {
+                       if (self->Moved()) {
+                         self->Show();
+                       }
+                     },
+                     base::Unretained(this)));
+  }
+
+  void Show() {
+    if (watch_.IsRunning()) {
+      watch_.Stop();
+      TheScreen().set_hidden(false);
+    }
+  }
+
+  // `video` is the window's frame in AppKit's coordinates, whose origin is the
+  // bottom left of the primary screen, `primary_top` points high.
+  void LandOn(CGRect video, CGFloat primary_top) {
+    if (watch_.IsRunning() && !Moved()) {
+      TheScreen().move_to(CGPointMake(CGRectGetMidX(video),
+                                      primary_top - CGRectGetMidY(video)));
+    }
+    Show();
+  }
+
+ private:
+  bool Moved() const {
+    return !CGPointEqualToPoint(NSEvent.mouseLocation, start_);
+  }
+
+  // The video mostly floats over another app, and macOS lets only the app in
+  // front hide the pointer, unless its connection asks to do it from behind.
+  static void SetHidden(bool hidden) {
+    using Connection = int (*)();
+    using SetProperty = CGError (*)(int, int, CFStringRef, CFTypeRef);
+    static const auto connection = reinterpret_cast<Connection>(
+        dlsym(RTLD_DEFAULT, "CGSMainConnectionID"));
+    static const auto set_property = reinterpret_cast<SetProperty>(
+        dlsym(RTLD_DEFAULT, "CGSSetConnectionProperty"));
+    const auto from_behind = [](CFBooleanRef allowed) {
+      if (connection && set_property) {
+        set_property(connection(), connection(),
+                     CFSTR("SetsCursorInBackground"), allowed);
+      }
+    };
+    if (hidden) {
+      from_behind(kCFBooleanTrue);
+      [NSCursor hide];
+    } else {
+      [NSCursor unhide];
+      from_behind(kCFBooleanFalse);
+    }
+  }
+
+  static void MoveTo(CGPoint point) {
+    CGWarpMouseCursorPosition(point);
+    // After a warp macOS holds the pointer still for a quarter of a second,
+    // unless it is told that the mouse still moves it.
+    CGAssociateMouseAndMouseCursorPosition(true);
+  }
+
+  CGPoint start_ = {};
+  base::RepeatingTimer watch_;
 };
 
 // macOS gives a trackpad two speed curves, one for the pointer and one for
