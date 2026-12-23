@@ -2656,6 +2656,24 @@ protected:
                       kSendScriptResult),
               base::Value("done"));
   }
+
+  // Whether the page says `words`. A status line has its words as its value,
+  // where Find doesn't look.
+  static bool Says(id node, NSString *words) {
+    if ([node respondsToSelector:@selector(accessibilityValue)] &&
+        [[node accessibilityValue] isEqual:words]) {
+      return true;
+    }
+    if (![node respondsToSelector:@selector(accessibilityChildren)]) {
+      return false;
+    }
+    for (id child in [node accessibilityChildren]) {
+      if (Says(child, words)) {
+        return true;
+      }
+    }
+    return false;
+  }
 };
 
 // The real button and the real uBlock Origin. No name outside resolves in a
@@ -2685,15 +2703,20 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
       base::test::RunUntil([&] { return Find(window, button) != nil; }));
   const NSRect at_rest = [Find(window, button) accessibilityFrame];
   const auto says = [&](NSString *line) {
-    return base::test::RunUntil([&] { return Find(window, line) != nil; });
+    return base::test::RunUntil([&] { return Says(window, line); });
+  };
+  // The pointer still rests on the button after a press, and Click checks
+  // that arriving there shows.
+  const auto press = [&](NSString *shot) {
+    controls.Move(NSMakePoint(NSMinX(at_rest) - 60, NSMinY(at_rest) - 60));
+    controls.Click({.label = button, .shot = shot});
   };
   const auto pressable = [&] {
     return base::test::RunUntil(
         [&] { return [Find(window, button) isAccessibilityEnabled]; });
   };
 
-  ASSERT_NO_FATAL_FAILURE(
-      controls.Click({.label = button, .shot = @"lists-fail"}));
+  ASSERT_NO_FATAL_FAILURE(press(@"lists-fail"));
   EXPECT_TRUE(says(@"Couldn’t update some lists. Check your connection."));
   EXPECT_TRUE(pressable());
 
@@ -2704,8 +2727,8 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
                              "', '! Title: T\\n||ads.example^\\n');"}));
     }
   }
-  ASSERT_NO_FATAL_FAILURE(
-      controls.Click({.label = button, .shot = @"lists-current"}));
+  ASSERT_TRUE(controls.TabTo(button, @"lists-current"));
+  controls.Key(ui::VKEY_SPACE);
   EXPECT_TRUE(says(@"Already up to date"));
   EXPECT_TRUE(pressable());
 
@@ -2717,13 +2740,12 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
       return { url, content: '! Title: T\n||more.example^\n' };
     };
     await io.purge('easylist');)");
-  ASSERT_NO_FATAL_FAILURE(
-      controls.Click({.label = button, .shot = @"lists-updated"}));
+  ASSERT_NO_FATAL_FAILURE(press(@"lists-updated"));
   EXPECT_TRUE(says(@"Updating filter lists…"));
   EXPECT_FALSE([Find(window, button) isAccessibilityEnabled]);
   EXPECT_TRUE(NSEqualRects([Find(window, button) accessibilityFrame], at_rest));
   control_test::Frames(3500);
-  EXPECT_TRUE(Find(window, @"Updating filter lists…"));
+  EXPECT_TRUE(Says(window, @"Updating filter lists…"));
   InUBlock("self.letGo();");
   EXPECT_TRUE(says(@"Filter lists updated"));
   EXPECT_TRUE(pressable());
@@ -2732,8 +2754,7 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
   base::AutoReset<base::TimeDelta> soon(
       &UBlockBridge::UpdateAnswerLimitForTesting(), base::Seconds(2));
   InUBlock("vAPI.messaging.onPortMessage = () => {};");
-  ASSERT_NO_FATAL_FAILURE(
-      controls.Click({.label = button, .shot = @"lists-silent"}));
+  ASSERT_NO_FATAL_FAILURE(press(@"lists-silent"));
   EXPECT_TRUE(says(@"Couldn’t update some lists. Check your connection."));
   EXPECT_TRUE(pressable());
 }
