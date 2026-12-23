@@ -129,13 +129,18 @@
   void NarrowSignIn() { ShowSignIn(false, true); }
 
   void SignInFilled(NSString* label, NSString* shot) {
-    // The filled button has a drop shadow which scales with its face.
+    // The filled button has a drop shadow which scales with its face. The
+    // quiet answer close under it may still be losing the pointer.
     NSRect face = [Find(window_, label) accessibilityFrame];
     ASSERT_FALSE(NSIsEmptyRect(face));
+    id quiet = Find(window_, @"Use another account");
     ASSERT_NO_FATAL_FAILURE(Press({.label = label,
                                    .shot = shot,
                                    .paint = NSInsetRect(face, -2, -2),
-                                   .guard = NSInsetRect(face, -6, -6)}));
+                                   .guard = NSInsetRect(face, -6, -6),
+                                   .moving_sibling =
+                                       quiet ? [quiet accessibilityFrame]
+                                             : NSZeroRect}));
   }
 
   void PickNewAccount() {
@@ -160,8 +165,7 @@
                                    .shot = @"sign-in-term",
                                    .feedback = Feedback::kUnderline,
                                    .paint = link,
-                                   .cursor = NSCursor.pointingHandCursor,
-                                   .navigates = true}));
+                                   .cursor = NSCursor.pointingHandCursor}));
     ASSERT_TRUE(base::test::RunUntil(
         [&] { return view_->EffectiveActiveWebContents() != page; }));
     auto* opened = view_->EffectiveActiveWebContents();
@@ -208,7 +212,9 @@
 
   void CloseSignIn() {
     ASSERT_NO_FATAL_FAILURE(
-        Press({@"Dismiss", @"close-sign-in", Feedback::kCircle}));
+        Press({.label = @"Dismiss",
+               .shot = @"close-sign-in",
+               .ends_on_down = true}));
     EXPECT_EQ(sign_in_closed_, 1);
     EXPECT_EQ(sign_in_reason_, FedCm::DismissReason::kCloseButton);
     SignInGone();

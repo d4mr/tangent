@@ -223,6 +223,8 @@ fn account_row(cx: &Cx, wire: &Wire, id: SurfaceId, account: &SignInAccount, bus
         } else {
             format!("{}, {detail}", account.name)
         })
+        .focusable()
+        .press_keeps_focus()
         .cursor(Cursor::Pointer)
         .hover(move |s| s.fill(hover))
         .pressed(move |s| s.fill(press))
