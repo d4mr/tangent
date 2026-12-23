@@ -24,23 +24,26 @@ base::CommandLine CommandLineWithProxy(const std::string& value) {
   return command_line;
 }
 
-TEST(TangentSbConfigTest, NoProxyMeansNotConfigured) {
-  const SbConfig config =
-      ParseSbConfig(base::CommandLine(base::CommandLine::NO_PROGRAM));
-  EXPECT_TRUE(config.proxy_url_prefix.empty());
-  EXPECT_FALSE(IsConfigured(config));
+// This build has no server. The change that builds an address in changes this
+// test too.
+TEST(TangentSbConfigTest, NoServerIsBuiltInYet) {
+  EXPECT_FALSE(IsConfigured(
+      ParseSbConfig(base::CommandLine(base::CommandLine::NO_PROGRAM))));
+  EXPECT_FALSE(IsConfigured());
+  EXPECT_EQ(ProxyV5UrlPrefix(), nullptr);
 }
 
 TEST(TangentSbConfigTest, ProxyPrefixIsNormalized) {
   const SbConfig config =
       ParseSbConfig(CommandLineWithProxy("https://sb.example.test/base/"));
   EXPECT_EQ(config.proxy_url_prefix, "https://sb.example.test/base");
+  EXPECT_EQ(V5UrlPrefix(config), "https://sb.example.test/base/v5");
   EXPECT_TRUE(IsConfigured(config));
 }
 
 TEST(TangentSbConfigTest, UnsafeProxyUrlsAreRefused) {
   for (const char* url :
-       {"http://sb.example.test", "not a url", "https://sb.example.test/?a=1",
+       {"", "http://sb.example.test", "not a url", "https://sb.example.test/?a=1",
         "https://sb.example.test/#ref", "https://user:pw@sb.example.test/"}) {
     SCOPED_TRACE(url);
     EXPECT_FALSE(IsConfigured(ParseSbConfig(CommandLineWithProxy(url))));
@@ -48,7 +51,7 @@ TEST(TangentSbConfigTest, UnsafeProxyUrlsAreRefused) {
 }
 
 TEST(TangentSbConfigTest, AGoogleKeyAloneNeverEnablesSafeBrowsing) {
-  base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
+  base::CommandLine command_line = CommandLineWithProxy("");
   command_line.AppendSwitch(kSendGoogleApiKeySwitch);
   const SbConfig config = ParseSbConfig(command_line);
   EXPECT_FALSE(IsConfigured(config));
@@ -70,11 +73,9 @@ TEST(TangentSbConfigTest, KeyTravelsOnlyWhenAskedAndReal) {
   EXPECT_EQ(ApiKeyForRequest(config, kPlaceholderKey, false), "");
 }
 
-// This process has no proxy switch, as a stock Tangent build has none. The
-// update and key-fetch builders are covered by their own suites, whose
-// expectations go through ApiKeyForRequest.
+// This process has no switch, as a stock Tangent has none. The update builder
+// is covered by its own suite, whose expectations go through ApiKeyForRequest.
 TEST(TangentSbConfigTest, ProtocolConfigCarriesNoPlaceholderKey) {
-  ASSERT_FALSE(IsConfigured());
   EXPECT_EQ(ApiKeyForRequest(), "");
   const ::safe_browsing::SBProtocolConfig config =
       ::safe_browsing::GetSBProtocolConfig("chromium", false);
@@ -87,8 +88,7 @@ TEST(TangentSbConfigTest, ProtocolConfigCarriesNoPlaceholderKey) {
   EXPECT_EQ(request_url.spec().find("key="), std::string::npos);
 }
 
-TEST(TangentSbConfigTest, SearchHashesUrlCarriesNoPlaceholderKey) {
-  ASSERT_FALSE(IsConfigured());
+TEST(TangentSbConfigTest, SearchesCarryNoKey) {
   ::safe_browsing::V5::SearchHashesRequest request;
   request.add_hash_prefixes("aaaa");
   const std::string url =

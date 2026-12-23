@@ -304,6 +304,7 @@ tangent_ui_deps = [
   "//components/sync_bookmarks",
   "//components/universal_optout",
   "//tangent/browser/privacy:tracking_param_stripper",
+  "//components/safe_browsing/core/common:safe_browsing_prefs",
   "//tangent/browser/safe_browsing:sb_config",
   "//tangent/browser/safe_storage",
   "//tangent/browser/update:policy",

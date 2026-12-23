@@ -17,7 +17,7 @@ void RegisterPrivacyProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
 void RegisterPrivacyLocalStatePrefs(PrefRegistrySimple* registry);
 
 // Syncs user-configured proxy URLs from Local State into runtime holders
-// (Safe Browsing proxy, Extension Update proxy). Safe to call repeatedly.
+// (Extension Update proxy). Safe to call repeatedly.
 void ApplyLocalStateProxyPrefs(const PrefService* local_state);
 
 }  // namespace tangent::privacy

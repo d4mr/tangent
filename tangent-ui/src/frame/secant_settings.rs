@@ -887,6 +887,10 @@ fn send_setting(host: &Rc<Host>, key: &'static str, value: impl Into<String>) {
     host.request(RootRequest::BrowserSettingAction { key: key.to_string(), value: value.into() });
 }
 
+const SAFE_BROWSING_TITLE: &str = "Warn About Dangerous Sites";
+/// Google's terms ask for this notice where the protection is turned on.
+const SAFE_BROWSING_LIMITS: &str = "No list is complete: some risky sites aren’t listed, and some safe sites are listed by mistake. Downloads and extensions aren’t checked.";
+
 fn bool_setting_row(craft: &Craft, title: &str, detail: &str, on: bool, key: &'static str, host: &Rc<Host>) -> El {
     let h = host.clone();
     let next = if on { "false" } else { "true" };
@@ -3398,7 +3402,6 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
     let ab = &bs.adblock;
 
     let doh_draft = cx.component("settings-privacy", |cx| cx.state("doh-draft", String::new));
-    let sb_proxy_draft = cx.component("settings-privacy", |cx| cx.state("sb-proxy-draft", String::new));
     let comp_proxy_draft = cx.component("settings-privacy", |cx| cx.state("comp-proxy-draft", String::new));
     let ext_proxy_draft = cx.component("settings-privacy", |cx| cx.state("ext-proxy-draft", String::new));
 
@@ -3482,6 +3485,23 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
     );
     let autofill = autofill_switches(&craft, bs, host);
 
+    let safe_browsing = bs.safe_browsing.map(|on| {
+        let warnings = if bs.safe_browsing_locked {
+            let state = if on { "On" } else { "Off" };
+            setting_row(SAFE_BROWSING_TITLE, "An extension or your organization controls this.", text(state).font_size(12.5).ink(Ink::Quiet))
+        } else {
+            bool_setting_row(
+                &craft,
+                SAFE_BROWSING_TITLE,
+                "Warns you before a site that may be deceptive or harmful, using lists from Google Safe Browsing kept on this Mac. When an address may be on a list, Tangent’s server is asked with a short code in place of the address.",
+                on,
+                "safe_browsing",
+                host,
+            )
+        };
+        group(Some("Safe Browsing"), rows(&craft, 14.0, [warnings]), Some(SAFE_BROWSING_LIMITS))
+    });
+
     // Secure DNS (DNS-over-HTTPS)
     let doh_mode_row = choice_row(
         plan,
@@ -3559,18 +3579,6 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                 proxy_url_row(
                     cx,
                     &craft,
-                    "settings-proxy-sb",
-                    "Safe Browsing Proxy URL",
-                    "Route Safe Browsing V4/V5 hash checks through your own HTTPS proxy. Leave blank to keep Safe Browsing off.",
-                    "https://sb.your-proxy.example",
-                    &bs.safe_browsing_proxy_url,
-                    sb_proxy_draft,
-                    "safe_browsing_proxy_url",
-                    host,
-                ),
-                proxy_url_row(
-                    cx,
-                    &craft,
                     "settings-proxy-components",
                     "Component Updater Mirror URL",
                     "Override Chromium’s security component mirror (CRLSets, CT logs). Leave blank for Chromium’s default.",
@@ -3595,7 +3603,7 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
             ]
             .map(|row| row.padding_xy(14.0, 12.0)),
         ),
-        Some("Tangent does not operate proxy servers. Only plain https:// URLs without query strings are accepted."),
+        Some("Tangent runs none of these. Only plain https:// URLs without query strings are accepted."),
     );
 
     let mut adblock_privacy_rows: Vec<El> = Vec::new();
@@ -3676,6 +3684,7 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         .fill_width()
         .gap(GROUP_GAP)
         .child(group(Some("Browsing Protection"), protection, Some("Sensible privacy protections are enabled by default. Turn any protection off if a site requires it.")))
+        .children(safe_browsing)
         .child(doh_group)
         .child(proxies_group)
         .child(pair(
@@ -3702,7 +3711,7 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                 across,
                 [
                     autofill_link(&craft, section),
-                    page(ph::PRIVACY, "Privacy & Security", "Safe Browsing, secure DNS and security keys.", "chrome://settings/privacy"),
+                    page(ph::PRIVACY, "Privacy & Security", "Secure connections, security keys and certificates.", "chrome://settings/privacy"),
                     page(ph::PERMISSIONS, "Site Permissions", "Camera, microphone, location, notifications and pop-ups.", "chrome://settings/content"),
                     page(ph::CLEAR, "Clear Browsing Data", "Delete cached files, cookies and history.", "chrome://settings/clearBrowserData"),
                 ],
@@ -4958,7 +4967,7 @@ mod tests {
         let [left, ..] = rect("settings-doh-preset-Cloudflare");
         let [x, _, width, _] = rect("settings-toggle-https_only_mode");
         let mut above = 0.0;
-        for row in ["settings-doh-template", "settings-proxy-sb", "settings-proxy-components", "settings-proxy-extensions"] {
+        for row in ["settings-doh-template", "settings-proxy-components", "settings-proxy-extensions"] {
             let [field, ..] = rect(&format!("{row}-field"));
             let [save, top, wide, tall] = rect(&format!("{row}-save"));
             // The field's own padding is ten points.
@@ -5007,6 +5016,57 @@ mod tests {
                 value: "https://dns.quad9.net/dns-query".into(),
             }]
         );
+    }
+
+    #[test]
+    fn safe_browsing_is_a_switch_unless_something_else_decides() {
+        const SWITCH: &str = "settings-toggle-safe_browsing";
+        let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), model());
+        open(&mut ui, SettingsSection::Privacy);
+        assert!(ui.rect_of_key(SWITCH).is_none(), "a build with no server to ask has no switch");
+        let shown = ui.tree_json().to_string();
+        assert!(!shown.contains(SAFE_BROWSING_TITLE) && !shown.contains("Safe Browsing"), "nor a word about it");
+        for (on, next) in [(true, "false"), (false, "true")] {
+            for locked in [false, true] {
+                let mut model = model();
+                model.browser_settings.safe_browsing = Some(on);
+                model.browser_settings.safe_browsing_locked = locked;
+                let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model);
+                open(&mut ui, SettingsSection::Privacy);
+                let shown = ui.tree_json().to_string();
+                assert!(shown.contains(SAFE_BROWSING_LIMITS), "the limits are said before anyone turns it on");
+                assert_eq!(shown.contains("An extension or your organization controls this."), locked);
+                let Some([_, y, _, _]) = ui.rect_of_key(SWITCH) else {
+                    assert!(locked, "the switch is missing");
+                    continue;
+                };
+                assert!(!locked, "a switch nobody can press");
+                scroll_settings(&mut ui, 260.0 - y);
+                press_key(&mut ui, SWITCH);
+                assert_eq!(
+                    host.take_requests(),
+                    vec![RootRequest::BrowserSettingAction { key: "safe_browsing".into(), value: next.into() }]
+                );
+            }
+        }
+    }
+
+    /// The Safe Browsing group, light and dark, to PNG.
+    #[test]
+    #[ignore = "writes PNGs; run on demand"]
+    fn safe_browsing_pngs() {
+        let mut gpu = secant::gpu::Headless::new().expect("a GPU");
+        for (name, spec) in themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str())) {
+            let mut model = model();
+            model.browser_settings.safe_browsing = Some(true);
+            let (mut ui, _) = page(spec, model);
+            open(&mut ui, SettingsSection::Privacy);
+            let [_, y, _, _] = ui.rect_of_key("settings-toggle-safe_browsing").expect("the switch");
+            scroll_settings(&mut ui, 300.0 - y);
+            ui.input(Input::PointerLeave);
+            ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 120);
+            snapshot(&mut gpu, &ui, WINDOW, &format!("safe-browsing-{name}"));
+        }
     }
 
     #[test]

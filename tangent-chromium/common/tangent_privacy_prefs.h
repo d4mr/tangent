@@ -15,9 +15,7 @@ inline constexpr char kWebKitContentBlockingPref[] =
     "tangent.privacy.webkit_content_blocking";
 
 // Local State preferences (browser-wide optional user-configured HTTPS proxies;
-// Tangent does not host proxy infrastructure). Empty string means default/off.
-inline constexpr char kSafeBrowsingProxyUrlPref[] =
-    "tangent.privacy.safe_browsing_proxy_url";
+// Tangent hosts none for these). Empty string means default/off.
 inline constexpr char kComponentUpdaterProxyUrlPref[] =
     "tangent.privacy.component_updater_proxy_url";
 inline constexpr char kExtensionUpdateProxyUrlPref[] =

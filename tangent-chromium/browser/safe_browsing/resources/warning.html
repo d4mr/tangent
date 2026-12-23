@@ -1,0 +1,35 @@
+<!doctype html>
+<html dir="$i18n{textdirection}" lang="$i18n{language}">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <meta name="viewport" content="initial-scale=1, minimum-scale=1, width=device-width">
+  <meta http-equiv="Content-Security-Policy"
+      content="require-trusted-types-for 'script'; trusted-types;">
+  <title>$i18n{tabTitle}</title>
+  <link rel="stylesheet" href="warning.css">
+  <script src="warning.js"></script>
+</head>
+<body>
+  <main role="alertdialog" aria-labelledby="heading" aria-describedby="message">
+    <header>
+      <span class="sign" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4M12 16h.01"/></svg>
+      </span>
+      <h1 id="heading">$i18n{heading}</h1>
+    </header>
+    <p id="message">$i18nRaw{message} <a href="#" id="learn">$i18n{learnMore}</a></p>
+    <div class="answers">
+      <button id="primary">$i18n{primaryButton}</button>
+      <button id="details-button" aria-expanded="false" aria-controls="details">$i18n{detailsButton}
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+    </div>
+    <section id="details" hidden>
+      <p>$i18n{explanation}</p>
+      <p id="proceed-paragraph" $i18n{proceedHidden}>$i18n{proceedBefore} <button class="link" id="proceed">$i18n{proceedLink}</button>$i18n{proceedAfter}</p>
+    </section>
+    <footer><span $i18n{creditHidden}><a href="#" id="credit">$i18n{credit}</a>. </span>$i18n{caution}</footer>
+  </main>
+</body>
+</html>

@@ -5,7 +5,6 @@
 #define TANGENT_BROWSER_SAFE_BROWSING_TANGENT_SB_CONFIG_H_
 
 #include <string>
-#include <string_view>
 
 namespace base {
 class CommandLine;
@@ -13,7 +12,20 @@ class CommandLine;
 
 namespace tangent::safe_browsing {
 
-// The base URL of Tangent's Safe Browsing proxy. Must be https. Requests go to <value>/v4/... and <value>/v5/...
+// Tangent's Safe Browsing server (release/safe-worker). It passes the browser's
+// requests on to Google with its own key, so Google never sees who asks.
+//
+// Empty means this build has no server, and without one there is no Safe
+// Browsing: no setting, no list, no request, whatever a profile says.
+inline constexpr char kServerUrl[] = "";
+
+// Tangent checks sites against the public lists and reports nothing back. The
+// services that would describe a page, a download, a password or a certificate
+// to Google all ask this first.
+inline constexpr bool kReportsToGoogle = false;
+
+// Another server's base URL, for testing. Must be https; anything else, also
+// nothing at all, turns Safe Browsing off. Requests go to <value>/v5/...
 inline constexpr char kProxyUrlSwitch[] = "tangent-sb-proxy-url";
 // Lets a real Google API key travel to the proxy. Off by default: the proxy
 // holds its own credential.
@@ -26,11 +38,12 @@ struct SbConfig {
   bool send_google_api_key = false;
 };
 
-// A malformed or non-https proxy URL is logged and treated as no proxy.
+// Without the switch, `kServerUrl`. A malformed or non-https switch is logged
+// and treated as no server.
 SbConfig ParseSbConfig(const base::CommandLine& command_line);
 
-// Safe Browsing works only through the proxy: Google's own API terms are
-// non-commercial, so a Google key alone never turns it on.
+// Safe Browsing works only through a server: a Google key alone never turns
+// it on.
 bool IsConfigured(const SbConfig& config);
 
 // The key a request may carry; empty means send no key parameter. Never
@@ -39,18 +52,13 @@ std::string ApiKeyForRequest(const SbConfig& config,
                              const std::string& google_api_key,
                              bool has_google_api_key);
 
-// The same, for this process's command line (or user-configured Local State
-// proxy URL when no command-line proxy switch was passed).
+// The same, for this process's command line.
 bool IsConfigured();
 std::string ApiKeyForRequest();
 // The proxy's versioned URL prefixes; null when there is no proxy.
 const char* ProxyV4UrlPrefix();
 const char* ProxyV5UrlPrefix();
-
-// Sets an optional user-configured HTTPS Safe Browsing proxy URL from Local
-// State. Ignored when --tangent-sb-proxy-url is set on the command line.
-// Malformed or non-HTTPS URLs clear the pref-backed proxy.
-void SetPrefProxyUrl(std::string_view raw_url);
+std::string V5UrlPrefix(const SbConfig& config);
 
 }  // namespace tangent::safe_browsing
 

@@ -57,6 +57,42 @@ index 5949802..0666bc6 100644
  #if BUILDFLAG(IS_MAC)
    bool ReportingIsEnforcedByPolicy(bool* breakpad_enabled) override;
  #endif
+diff --git a/chrome/browser/download/BUILD.gn b/chrome/browser/download/BUILD.gn
+index 5a353a9..a9feaf5 100644
+--- a/chrome/browser/download/BUILD.gn
++++ b/chrome/browser/download/BUILD.gn
+@@ -233,6 +233,7 @@ source_set("impl") {
+     "//components/strings",
+     "//components/supervised_user/core/browser",
+     "//components/supervised_user/core/common",
++    "//tangent/browser/safe_browsing:sb_config",
+     "//third_party/re2",
+     "//ui/base/unowned_user_data",
+     "//url",
+diff --git a/chrome/browser/download/download_ui_safe_browsing_util.cc b/chrome/browser/download/download_ui_safe_browsing_util.cc
+index 58852a0..1b7835b 100644
+--- a/chrome/browser/download/download_ui_safe_browsing_util.cc
++++ b/chrome/browser/download/download_ui_safe_browsing_util.cc
+@@ -12,6 +12,7 @@
+ #include "components/safe_browsing/buildflags.h"
+ #include "components/safe_browsing/core/common/features.h"
+ #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
++#include "tangent/browser/safe_browsing/tangent_sb_config.h"
+ 
+ #if BUILDFLAG(SAFE_BROWSING_DOWNLOAD_PROTECTION)
+ #include "chrome/browser/browser_process.h"
+@@ -61,6 +62,11 @@ bool WasSafeBrowsingVerdictObtained(const download::DownloadItem* item) {
+ 
+ bool ShouldShowWarningForNoSafeBrowsing(Profile* profile) {
+ #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
++  // Tangent: a download is never checked, so the switch isn't the reason.
++  if (tangent::safe_browsing::IsConfigured() &&
++      !tangent::safe_browsing::kReportsToGoogle) {
++    return false;
++  }
+   return safe_browsing::GetSafeBrowsingState(*profile->GetPrefs()) ==
+          safe_browsing::SafeBrowsingState::NO_SAFE_BROWSING;
+ #else
 diff --git a/chrome/browser/preloading/preloading_prefs.cc b/chrome/browser/preloading/preloading_prefs.cc
 index e798a3b..e0ddc79 100644
 --- a/chrome/browser/preloading/preloading_prefs.cc
@@ -70,6 +106,98 @@ index e798a3b..e0ddc79 100644
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
  }
  
+diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts b/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
+index 87fca50..910ed14 100644
+--- a/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
++++ b/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
+@@ -44,7 +44,7 @@ export function getHtml(this: SettingsPrivacyPageElement) {
+   </cr-link-row>
+   <cr-link-row id="securityLinkRow" start-icon="${routes.SECURITY.getIcon()}"
+       class="hr" label="$i18n{securityPageTitle}"
+-      sub-label="$i18n{securityPageDescription}"
++      sub-label="Secure connections and other security settings"
+       @click="${this.onSecurityPageClick_}"
+       role-description="$i18n{subpageArrowRoleDescription}">
+   </cr-link-row>
+diff --git a/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts b/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
+index 19048e9..661e5cf 100644
+--- a/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
++++ b/chrome/browser/resources/settings/privacy_page/security/security_page.html.ts
+@@ -4,6 +4,8 @@
+ 
+ import {html} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+ 
++import {loadTimeData} from '../../i18n_setup.js';
++
+ import {SafeBrowsingSetting} from './safe_browsing_types.js';
+ import {HttpsFirstModeSetting} from './security_page.js';
+ import type {SettingsSecurityPageElement} from './security_page.js';
+@@ -11,15 +13,15 @@ import type {SettingsSecurityPageElement} from './security_page.js';
+ export function getHtml(this: SettingsSecurityPageElement) {
+   return html`<!--_html_template_start_-->
+ <settings-subpage page-title="$i18n{securityPageTitle}"
+-    learn-more-url="$i18n{safeBrowsingHelpCenterURL}"
+     route-path="${this.routePath}">
+-  <div id="safeBrowsingSection">
++  <div id="safeBrowsingSection"
++      ?hidden="${!loadTimeData.getBoolean('tangentSafeBrowsing')}">
+     <h2 class="cr-title-text">$i18n{safeBrowsingSectionLabel}</h2>
+     <settings-radio-group id="safeBrowsingRadioGroup" no-set-pref
+         pref-key="generated.safe_browsing"
+         selectable-elements="cr-radio-button, settings-collapse-radio-button"
+         @change="${this.onSafeBrowsingRadioChange_}">
+-      <settings-collapse-radio-button id="safeBrowsingEnhanced"
++      <settings-collapse-radio-button id="safeBrowsingEnhanced" hidden
+           name="${SafeBrowsingSetting.ENHANCED}"
+           pref-key="generated.safe_browsing" label="$i18n{safeBrowsingEnhanced}"
+           sub-label="$i18n{safeBrowsingEnhancedDescUpdated}"
+@@ -99,31 +101,16 @@ export function getHtml(this: SettingsSecurityPageElement) {
+           </div>
+         </div>
+       </settings-collapse-radio-button>
+-      <settings-collapse-radio-button id="safeBrowsingStandard"
+-          ?no-collapse="${this.hideExtendedReportingRadioButton_}"
++      <settings-collapse-radio-button id="safeBrowsingStandard" no-collapse
+           name="${SafeBrowsingSetting.STANDARD}"
+-          pref-key="generated.safe_browsing" label="$i18n{safeBrowsingStandard}"
+-          sub-label="${this.getSafeBrowsingStandardSubLabel_()}"
+-          indicator-aria-label="$i18n{controlledSettingPolicy}"
+-          expand-aria-label="$i18n{safeBrowsingStandardExpandA11yLabel}"
+-          @expand-clicked="${this.onStandardProtectionExpandClicked_}"
+-          no-automatic-collapse>
+-        <div slot="noSelectionCollapse">
+-          ${!this.hideExtendedReportingRadioButton_ ? html`
+-            <settings-toggle-button id="safeBrowsingReportingToggle"
+-                pref-key="safebrowsing.scout_reporting_enabled"
+-                label="$i18n{safeBrowsingStandardReportingLabel}"
+-                sub-label="$i18n{safeBrowsingEnableExtendedReportingDesc}"
+-                @change="${this.onSafeBrowsingExtendedReportingChange_}"
+-                ?disabled="${this.getDisabledExtendedSafeBrowsing_()}">
+-            </settings-toggle-button>
+-          ` : ''}
+-        </div>
++          pref-key="generated.safe_browsing" label="On"
++          sub-label="Warns you before a site that may be deceptive or harmful, using lists from Google Safe Browsing kept on this Mac. No list is complete: some risky sites aren’t listed, and some safe sites are listed by mistake. Downloads and extensions aren’t checked."
++          indicator-aria-label="$i18n{controlledSettingPolicy}">
+       </settings-collapse-radio-button>
+       <settings-collapse-radio-button id="safeBrowsingDisabled" no-collapse
+           name="${SafeBrowsingSetting.DISABLED}"
+-          pref-key="generated.safe_browsing" label="$i18n{safeBrowsingNone}"
+-          sub-label="$i18n{safeBrowsingNoneDesc}"
++          pref-key="generated.safe_browsing" label="Off"
++          sub-label="Tangent won’t warn you before dangerous sites."
+           indicator-aria-label="$i18n{controlledSettingPolicy}">
+       </settings-collapse-radio-button>
+     </settings-radio-group>
+@@ -228,7 +215,7 @@ export function getHtml(this: SettingsSecurityPageElement) {
+   ${this.showDisableSafebrowsingDialog_ ? html`
+     <settings-simple-confirmation-dialog
+         title-text="$i18n{safeBrowsingDisableDialog}"
+-        body-text="$i18n{safeBrowsingDisableDialogDesc}"
++        body-text="Tangent will no longer warn you before sites that may try to trick you or harm your Mac."
+         confirm-text="$i18n{safeBrowsingDisableDialogConfirm}"
+         @close="${this.onDisableSafebrowsingDialogClose_}">
+     </settings-simple-confirmation-dialog>
 diff --git a/chrome/browser/safe_browsing/BUILD.gn b/chrome/browser/safe_browsing/BUILD.gn
 index 1105245..dcdfc0c 100644
 --- a/chrome/browser/safe_browsing/BUILD.gn
@@ -114,7 +242,7 @@ index 73add26..a1019ba 100644
  
  }  // namespace safe_browsing
 diff --git a/chrome/browser/safe_browsing/download_protection/download_protection_delegate_desktop.cc b/chrome/browser/safe_browsing/download_protection/download_protection_delegate_desktop.cc
-index 39a3694..8fe8c31 100644
+index 39a3694..e1e44c4 100644
 --- a/chrome/browser/safe_browsing/download_protection/download_protection_delegate_desktop.cc
 +++ b/chrome/browser/safe_browsing/download_protection/download_protection_delegate_desktop.cc
 @@ -17,6 +17,7 @@
@@ -134,6 +262,36 @@ index 39a3694..8fe8c31 100644
    if (!api_key.empty()) {
      url = url.Resolve("?key=" +
                        base::EscapeQueryParamValue(api_key, /*use_plus=*/true));
+@@ -68,7 +69,8 @@ bool DownloadProtectionDelegateDesktop::ShouldCheckDownloadUrl(
+ 
+ bool DownloadProtectionDelegateDesktop::MayCheckClientDownload(
+     download::DownloadItem* item) const {
+-  if (!IsSafeBrowsingEnabledForDownloadProfile(item)) {
++  if (!tangent::safe_browsing::kReportsToGoogle ||
++      !IsSafeBrowsingEnabledForDownloadProfile(item)) {
+     return false;
+   }
+   return IsSupportedDownload(*item, item->GetTargetFilePath()) !=
+@@ -78,7 +80,8 @@ bool DownloadProtectionDelegateDesktop::MayCheckClientDownload(
+ bool DownloadProtectionDelegateDesktop::MayCheckFileSystemAccessWrite(
+     content::FileSystemAccessWriteItem* item) const {
+   Profile* profile = Profile::FromBrowserContext(item->browser_context);
+-  if (!profile || !IsSafeBrowsingEnabled(*profile->GetPrefs())) {
++  if (!tangent::safe_browsing::kReportsToGoogle || !profile ||
++      !IsSafeBrowsingEnabled(*profile->GetPrefs())) {
+     return false;
+   }
+   DownloadCheckResultReason ignored_reason = REASON_MAX;
+@@ -90,6 +93,9 @@ bool DownloadProtectionDelegateDesktop::MayCheckFileSystemAccessWrite(
+ MayCheckDownloadResult DownloadProtectionDelegateDesktop::IsSupportedDownload(
+     download::DownloadItem& item,
+     const base::FilePath& target_path) const {
++  if (!tangent::safe_browsing::kReportsToGoogle) {
++    return MayCheckDownloadResult::kMayNotCheckDownload;
++  }
+   // TODO(nparker): Remove the CRX check here once can support
+   // UNKNOWN types properly.  http://crbug.com/41236548
+   if (download_type_util::GetDownloadType(target_path) ==
 diff --git a/chrome/browser/safe_browsing/incident_reporting/incident_report_uploader_impl.cc b/chrome/browser/safe_browsing/incident_reporting/incident_report_uploader_impl.cc
 index 8103e4c..62d5c8f 100644
 --- a/chrome/browser/safe_browsing/incident_reporting/incident_report_uploader_impl.cc
@@ -155,6 +313,61 @@ index 8103e4c..62d5c8f 100644
    if (api_key.empty())
      return url;
    return url.Resolve("?key=" + base::EscapeQueryParamValue(api_key, true));
+diff --git a/chrome/browser/safe_browsing/password_protection/chrome_password_protection_service.cc b/chrome/browser/safe_browsing/password_protection/chrome_password_protection_service.cc
+index efc8b5b..447b182 100644
+--- a/chrome/browser/safe_browsing/password_protection/chrome_password_protection_service.cc
++++ b/chrome/browser/safe_browsing/password_protection/chrome_password_protection_service.cc
+@@ -108,6 +108,7 @@
+ #include "ui/base/mojom/window_open_disposition.mojom.h"
+ #include "ui/base/page_transition_types.h"
+ #include "ui/gfx/geometry/size.h"
++#include "tangent/browser/safe_browsing/tangent_sb_config.h"
+ #include "url/gurl.h"
+ #include "url/url_util.h"
+ 
+@@ -1716,7 +1717,7 @@ bool ChromePasswordProtectionService::IsInPasswordAlertMode(
+ bool ChromePasswordProtectionService::IsPingingEnabled(
+     LoginReputationClientRequest::TriggerType trigger_type,
+     ReusedPasswordAccountType password_type) {
+-  if (!IsSafeBrowsingEnabled()) {
++  if (!tangent::safe_browsing::kReportsToGoogle || !IsSafeBrowsingEnabled()) {
+     return false;
+   }
+   bool extended_reporting_enabled = IsExtendedReporting();
+diff --git a/chrome/browser/ssl/BUILD.gn b/chrome/browser/ssl/BUILD.gn
+index 0a3f178..c182ef6 100644
+--- a/chrome/browser/ssl/BUILD.gn
++++ b/chrome/browser/ssl/BUILD.gn
+@@ -115,6 +115,7 @@ source_set("impl") {
+   public_deps = [ ":ssl" ]
+ 
+   deps = [
++    "//tangent/browser/safe_browsing:sb_config",
+     "//chrome/browser:browser_process",
+     "//chrome/browser:browser_process_platform_part",
+     "//chrome/browser/content_settings:content_settings_factory",
+diff --git a/chrome/browser/ssl/sct_reporting_service.cc b/chrome/browser/ssl/sct_reporting_service.cc
+index a3756c2..f9bbc32 100644
+--- a/chrome/browser/ssl/sct_reporting_service.cc
++++ b/chrome/browser/ssl/sct_reporting_service.cc
+@@ -25,6 +25,7 @@
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
+ #include "services/network/public/mojom/network_service.mojom.h"
++#include "tangent/browser/safe_browsing/tangent_sb_config.h"
+ 
+ constexpr net::NetworkTrafficAnnotationTag kSCTAuditReportTrafficAnnotation =
+     net::DefineNetworkTrafficAnnotation("sct_auditing", R"(
+@@ -223,7 +224,8 @@ network::mojom::SCTAuditingMode SCTReportingService::GetReportingMode() {
+   is_sct_auditing_enabled =
+       SystemNetworkContextManager::IsCertificateTransparencyEnabled();
+ #endif
+-  if (profile_->IsOffTheRecord() || !is_sct_auditing_enabled) {
++  if (!tangent::safe_browsing::kReportsToGoogle ||
++      profile_->IsOffTheRecord() || !is_sct_auditing_enabled) {
+     return network::mojom::SCTAuditingMode::kDisabled;
+   }
+   if (safe_browsing::IsSafeBrowsingEnabled(*pref_service_)) {
 diff --git a/chrome/browser/translate/translate_service.cc b/chrome/browser/translate/translate_service.cc
 index 71995f2..006248b 100644
 --- a/chrome/browser/translate/translate_service.cc
@@ -210,6 +423,38 @@ index 71995f2..006248b 100644
  }
  
  bool TranslateService::IsAvailable(PrefService* prefs) {
+diff --git a/chrome/browser/ui/webui/settings/BUILD.gn b/chrome/browser/ui/webui/settings/BUILD.gn
+index f0596c8..f26a303 100644
+--- a/chrome/browser/ui/webui/settings/BUILD.gn
++++ b/chrome/browser/ui/webui/settings/BUILD.gn
+@@ -367,6 +367,7 @@ source_set("impl") {
+     "//components/webauthn/core/browser:passkey_model",
+     "//extensions/browser",
+     "//services/device/public/cpp:device_features",
++    "//tangent/browser/safe_browsing:sb_config",
+     "//third_party/blink/public:buildflags",
+     "//ui/base",
+     "//ui/webui/tracked_element",
+diff --git a/chrome/browser/ui/webui/settings/security_settings_provider.cc b/chrome/browser/ui/webui/settings/security_settings_provider.cc
+index 8e35b19..02be802 100644
+--- a/chrome/browser/ui/webui/settings/security_settings_provider.cc
++++ b/chrome/browser/ui/webui/settings/security_settings_provider.cc
+@@ -10,10 +10,15 @@
+ #include "components/safe_browsing/core/common/features.h"
+ #include "components/safe_browsing/core/common/hashprefix_realtime/hash_realtime_utils.h"
+ #include "content/public/browser/web_ui_data_source.h"
++#include "tangent/browser/safe_browsing/tangent_sb_config.h"
+ 
+ namespace settings {
+ 
+ void AddSecurityData(content::WebUIDataSource* html_source) {
++  // Tangent: without a server there is no protection to offer.
++  html_source->AddBoolean("tangentSafeBrowsing",
++                          tangent::safe_browsing::IsConfigured());
++
+   html_source->AddBoolean("enableHttpsFirstModeNewSettings",
+                           IsBalancedModeAvailable());
+ 
 diff --git a/components/crash/core/app/crashpad.cc b/components/crash/core/app/crashpad.cc
 index 900b474..98a9af1 100644
 --- a/components/crash/core/app/crashpad.cc
@@ -258,6 +503,178 @@ index 845c3db..c4ee717 100644
  #endif
  
  namespace {
+diff --git a/components/resources/security_interstitials_resources.grdp b/components/resources/security_interstitials_resources.grdp
+index 202a81e..c08f969 100644
+--- a/components/resources/security_interstitials_resources.grdp
++++ b/components/resources/security_interstitials_resources.grdp
+@@ -11,6 +11,7 @@
+   <include name="IDR_SECURITY_INTERSTITIAL_CONNECTION_HELP_JS" file="${root_gen_dir}/components/security_interstitials/content/resources/tsc/connection_help.js" use_base_dir="false" type="BINDATA" />
+   <include name="IDR_SECURITY_INTERSTITIAL_CONTENT_RESTRICTION_HTML" file="../security_interstitials/core/browser/resources/interstitial_webview_content_restriction.html" flattenhtml="true" type="BINDATA" />
+   <include name="IDR_SECURITY_INTERSTITIAL_SUPERVISED_USER_HTML" file="../security_interstitials/core/browser/resources/interstitial_webview_supervised_user.html" flattenhtml="true" type="BINDATA" />
++  <include name="IDR_TANGENT_WARNING_HTML" file="../../tangent/browser/safe_browsing/resources/warning.html" flattenhtml="true" type="BINDATA" />
+   <include name="IDR_KNOWN_INTERCEPTION_HTML" file="../security_interstitials/content/resources/known_interception_disclosure.html" type="BINDATA" />
+   <include name="IDR_KNOWN_INTERCEPTION_CSS" file="../security_interstitials/content/resources/known_interception_disclosure.css" type="BINDATA" />
+   <include name="IDR_KNOWN_INTERCEPTION_ICON_1X_PNG" file="../security_interstitials/core/browser/resources/images/1x/triangle_red.png" type="BINDATA" />
+diff --git a/components/safe_browsing/content/browser/BUILD.gn b/components/safe_browsing/content/browser/BUILD.gn
+index 3f0ce42..9e4164b 100644
+--- a/components/safe_browsing/content/browser/BUILD.gn
++++ b/components/safe_browsing/content/browser/BUILD.gn
+@@ -44,6 +44,8 @@ if (safe_browsing_mode > 0) {
+     ]
+ 
+     deps = [
++      "//components/resources:components_resources_grit",
++      "//tangent/browser/safe_browsing:warning_page",
+       ":browser",
+       "//base",
+       "//components/no_state_prefetch/browser",
+diff --git a/components/safe_browsing/content/browser/interstitials/safe_browsing_blocking_page.cc b/components/safe_browsing/content/browser/interstitials/safe_browsing_blocking_page.cc
+index 57c76de..65c7c14 100644
+--- a/components/safe_browsing/content/browser/interstitials/safe_browsing_blocking_page.cc
++++ b/components/safe_browsing/content/browser/interstitials/safe_browsing_blocking_page.cc
+@@ -12,7 +12,9 @@
+ #include "base/lazy_instance.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/metrics/histogram_macros.h"
++#include "base/strings/string_number_conversions.h"
+ #include "build/build_config.h"
++#include "components/grit/components_resources.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/safe_browsing/content/browser/interstitials/content_unsafe_resource_util.h"
+ #include "components/safe_browsing/content/browser/navigation_observer/safe_browsing_navigation_observer_manager.h"
+@@ -27,6 +29,7 @@
+ #include "components/safe_browsing/core/common/utils.h"
+ #include "components/security_interstitials/content/security_interstitial_controller_client.h"
+ #include "components/security_interstitials/content/settings_page_helper.h"
++#include "components/security_interstitials/core/common_string_util.h"
+ #include "components/security_interstitials/core/controller_client.h"
+ #include "components/security_interstitials/core/safe_browsing_loud_error_ui.h"
+ #include "components/security_interstitials/core/unsafe_resource.h"
+@@ -38,6 +41,7 @@
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "services/metrics/public/cpp/ukm_recorder.h"
+ #include "services/metrics/public/cpp/ukm_source_id.h"
++#include "tangent/browser/safe_browsing/tangent_warning_page.h"
+ 
+ using content::BrowserThread;
+ using content::WebContents;
+@@ -138,6 +142,68 @@ SafeBrowsingBlockingPage::GetTypeForTesting() {
+   return SafeBrowsingBlockingPage::kTypeForTesting;
+ }
+ 
++tangent::safe_browsing::WarningKind SafeBrowsingBlockingPage::WarningKind()
++    const {
++  switch (GetInterstitialReason(unsafe_resources())) {
++    case BaseSafeBrowsingErrorUI::SB_REASON_MALWARE:
++      return tangent::safe_browsing::WarningKind::kMalware;
++    case BaseSafeBrowsingErrorUI::SB_REASON_HARMFUL:
++      return tangent::safe_browsing::WarningKind::kUnwantedSoftware;
++    // No public list has billing pages; they are a way to trick people.
++    case BaseSafeBrowsingErrorUI::SB_REASON_BILLING:
++    case BaseSafeBrowsingErrorUI::SB_REASON_PHISHING:
++      return tangent::safe_browsing::WarningKind::kDeceptive;
++  }
++}
++
++void SafeBrowsingBlockingPage::PopulateInterstitialStrings(
++    base::DictValue& load_time_data) {
++  using security_interstitials::common_string_util::GetFormattedHostName;
++  const GURL& listed = unsafe_resources()[0].url;
++  const bool page_is_loading = IsMainPageResourceLoadPending(unsafe_resources());
++  tangent::safe_browsing::WarningFacts facts;
++  facts.kind = WarningKind();
++  facts.listed_host = GetFormattedHostName(listed);
++  // The page is already there when one of its frames is listed.
++  const GURL& page = web_contents()->GetLastCommittedURL();
++  if (!page_is_loading && page.GetHost() != listed.GetHost()) {
++    facts.page_host = GetFormattedHostName(page);
++  }
++  facts.can_go_back = page_is_loading
++                          ? controller()->CanGoBackBeforeNavigation()
++                          : controller()->CanGoBack();
++  facts.can_proceed = !sb_error_ui()->is_proceed_anyway_disabled();
++  facts.source = tangent::safe_browsing::GoogleSafeBrowsing();
++  load_time_data.Merge(tangent::safe_browsing::WarningStrings(facts));
++}
++
++int SafeBrowsingBlockingPage::GetHTMLTemplateId() {
++  return IDR_TANGENT_WARNING_HTML;
++}
++
++void SafeBrowsingBlockingPage::CommandReceived(const std::string& command) {
++  int number = 0;
++  if (base::StringToInt(command, &number)) {
++    switch (number) {
++      case security_interstitials::CMD_PROCEED:
++      case security_interstitials::CMD_DONT_PROCEED:
++        break;
++      case security_interstitials::CMD_OPEN_HELP_CENTER:
++        controller()->OpenUrlInNewForegroundTab(
++            tangent::safe_browsing::LearnMoreUrl(WarningKind()));
++        return;
++      case security_interstitials::CMD_OPEN_DIAGNOSTIC:
++        controller()->OpenUrlInNewForegroundTab(
++            tangent::safe_browsing::GoogleSafeBrowsing().credit_url);
++        return;
++      default:
++        // The rest would carry the page's address to Google.
++        return;
++    }
++  }
++  BaseBlockingPage::CommandReceived(command);
++}
++
+ void SafeBrowsingBlockingPage::OnInterstitialClosing() {
+   interstitial_interactions_ =
+       sb_error_ui()->get_interstitial_interaction_data();
+diff --git a/components/safe_browsing/content/browser/interstitials/safe_browsing_blocking_page.h b/components/safe_browsing/content/browser/interstitials/safe_browsing_blocking_page.h
+index 64d6de5..ab5eca3 100644
+--- a/components/safe_browsing/content/browser/interstitials/safe_browsing_blocking_page.h
++++ b/components/safe_browsing/content/browser/interstitials/safe_browsing_blocking_page.h
+@@ -33,6 +33,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "components/safe_browsing/content/browser/interstitials/base_blocking_page.h"
+ #include "components/safe_browsing/content/browser/interstitials/base_ui_manager.h"
++#include "tangent/browser/safe_browsing/tangent_warning_page.h"
+ 
+ namespace history {
+ class HistoryService;
+@@ -65,8 +66,14 @@ class SafeBrowsingBlockingPage : public BaseBlockingPage {
+   // SecurityInterstitialPage method:
+   security_interstitials::SecurityInterstitialPage::TypeID GetTypeForTesting()
+       override;
++  // Tangent: only the presses Tangent's warning page has are carried out.
++  void CommandReceived(const std::string& command) override;
+ 
+  protected:
++  // Tangent: its own warning page (tangent/browser/safe_browsing).
++  void PopulateInterstitialStrings(base::DictValue& load_time_data) override;
++  int GetHTMLTemplateId() override;
++
+   friend class ChromeSafeBrowsingBlockingPageFactory;
+   friend class SafeBrowsingBlockingPageTestBase;
+   friend class SafeBrowsingBlockingPageBrowserTest;
+@@ -162,6 +169,8 @@ class SafeBrowsingBlockingPage : public BaseBlockingPage {
+   SBThreatType threat_type_;
+ 
+  private:
++  tangent::safe_browsing::WarningKind WarningKind() const;
++
+   raw_ptr<history::HistoryService> history_service_ = nullptr;
+   raw_ptr<SafeBrowsingNavigationObserverManager> navigation_observer_manager_ =
+       nullptr;
+diff --git a/components/safe_browsing/core/browser/BUILD.gn b/components/safe_browsing/core/browser/BUILD.gn
+index f333389..83f4070 100644
+--- a/components/safe_browsing/core/browser/BUILD.gn
++++ b/components/safe_browsing/core/browser/BUILD.gn
+@@ -31,6 +31,7 @@ source_set("browser") {
+   ]
+ 
+   deps = [
++    "//tangent/browser/safe_browsing:sb_config",
+     ":verdict_cache_manager",
+     "//base",
+     "//components/content_settings/core/browser",
 diff --git a/components/safe_browsing/core/browser/client_side_detection/BUILD.gn b/components/safe_browsing/core/browser/client_side_detection/BUILD.gn
 index 6fc96ac..595eb40 100644
 --- a/components/safe_browsing/core/browser/client_side_detection/BUILD.gn
@@ -271,7 +688,7 @@ index 6fc96ac..595eb40 100644
      "//components/keyed_service/core",
      "//components/optimization_guide/core",
 diff --git a/components/safe_browsing/core/browser/client_side_detection/client_side_detection_service_base.cc b/components/safe_browsing/core/browser/client_side_detection/client_side_detection_service_base.cc
-index f78bb40..5a2a96a 100644
+index f78bb40..7555689 100644
 --- a/components/safe_browsing/core/browser/client_side_detection/client_side_detection_service_base.cc
 +++ b/components/safe_browsing/core/browser/client_side_detection/client_side_detection_service_base.cc
 @@ -31,6 +31,7 @@
@@ -282,7 +699,18 @@ index f78bb40..5a2a96a 100644
  #include "components/safe_browsing/core/common/utils.h"
  #include "google_apis/google_api_keys.h"
  #include "net/base/ip_address.h"
-@@ -662,7 +663,7 @@ std::optional<double> ClientSideDetectionServiceBase::ComputeCosineSimilarity(
+@@ -196,7 +197,9 @@ void ClientSideDetectionServiceBase::OnPrefsUpdated() {
+     return;
+   }
+ 
+-  bool enabled = IsSafeBrowsingEnabled(*prefs_);
++  // Tangent: a suspicious page would be described to Google.
++  bool enabled = tangent::safe_browsing::kReportsToGoogle &&
++                 IsSafeBrowsingEnabled(*prefs_);
+   bool extended_reporting = IsEnhancedProtectionEnabled(*prefs_) ||
+                             IsExtendedReportingEnabled(*prefs_);
+   if (enabled == IsEnabled() && extended_reporting_ == extended_reporting) {
+@@ -662,7 +665,7 @@ std::optional<double> ClientSideDetectionServiceBase::ComputeCosineSimilarity(
  GURL ClientSideDetectionServiceBase::GetClientReportUrl(
      const std::string& report_url) {
    GURL url(report_url);
@@ -292,10 +720,18 @@ index f78bb40..5a2a96a 100644
      url = url.Resolve("?key=" + base::EscapeQueryParamValue(api_key, true));
    }
 diff --git a/components/safe_browsing/core/browser/db/BUILD.gn b/components/safe_browsing/core/browser/db/BUILD.gn
-index c3bda09..844be9f 100644
+index c3bda09..4da34b2 100644
 --- a/components/safe_browsing/core/browser/db/BUILD.gn
 +++ b/components/safe_browsing/core/browser/db/BUILD.gn
-@@ -148,6 +148,7 @@ source_set("v5_search_hashes_util") {
+@@ -40,6 +40,7 @@ static_library("database_manager") {
+   ]
+ 
+   deps = [
++    "//tangent/browser/safe_browsing:sb_config",
+     ":sb_protocol_manager_util",
+     ":util",
+     ":v4_get_hash_protocol_manager",
+@@ -148,6 +149,7 @@ source_set("v5_search_hashes_util") {
    deps = [
      ":v5_search_hashes_cache",
      "//base",
@@ -303,7 +739,7 @@ index c3bda09..844be9f 100644
      "//components/safe_browsing/core/common",
      "//google_apis",
      "//net",
-@@ -211,6 +212,7 @@ source_set("sb_protocol_config") {
+@@ -211,6 +213,7 @@ source_set("sb_protocol_config") {
    ]
  
    deps = [
@@ -311,7 +747,7 @@ index c3bda09..844be9f 100644
      "//components/version_info",
      "//google_apis",
    ]
-@@ -224,6 +226,7 @@ source_set("sb_protocol_manager_util") {
+@@ -224,6 +227,7 @@ source_set("sb_protocol_manager_util") {
  
    public_deps = [ ":safebrowsing_proto" ]
    deps = [
@@ -319,7 +755,7 @@ index c3bda09..844be9f 100644
      ":sb_protocol_config",
      "//base",
      "//components/safe_browsing/core/common:features",
-@@ -373,6 +376,7 @@ static_library("sb_update_protocol_manager") {
+@@ -373,6 +377,7 @@ static_library("sb_update_protocol_manager") {
      ":util",
      ":v5_rice",
      "//base",
@@ -327,7 +763,7 @@ index c3bda09..844be9f 100644
      "//components/safe_browsing:buildflags",
      "//components/safe_browsing/core/common",
      "//components/safe_browsing/core/common:safe_browsing_prefs",
-@@ -450,6 +454,7 @@ source_set("unit_tests_local_db") {
+@@ -450,6 +455,7 @@ source_set("unit_tests_local_db") {
      "v5_update_protocol_manager_unittest.cc",
    ]
    deps = [
@@ -335,6 +771,29 @@ index c3bda09..844be9f 100644
      ":database_manager",
      ":sb_database",
      ":sb_local_database_manager",
+diff --git a/components/safe_browsing/core/browser/db/database_manager.cc b/components/safe_browsing/core/browser/db/database_manager.cc
+index c08d4e0..5e4189b 100644
+--- a/components/safe_browsing/core/browser/db/database_manager.cc
++++ b/components/safe_browsing/core/browser/db/database_manager.cc
+@@ -15,6 +15,7 @@
+ #include "components/safe_browsing/core/common/features.h"
+ #include "mojo/public/cpp/bindings/callback_helpers.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "tangent/browser/safe_browsing/tangent_sb_config.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ namespace safe_browsing {
+@@ -68,7 +69,9 @@ bool SafeBrowsingDatabaseManager::CheckNotificationAbuseUrl(const GURL& url,
+   CHECK(client);
+ 
+   // Make sure we can check this url and that the service is enabled.
+-  if (!IsDatabaseReady() ||
++  // Tangent: no public list names these sites, so asking would send a hash of
++  // the site for nothing.
++  if (!tangent::safe_browsing::kReportsToGoogle || !IsDatabaseReady() ||
+       !(url.SchemeIs(url::kHttpScheme) || url.SchemeIs(url::kHttpsScheme))) {
+     return true;
+   }
 diff --git a/components/safe_browsing/core/browser/db/sb_protocol_config.cc b/components/safe_browsing/core/browser/db/sb_protocol_config.cc
 index 4412035..a569450 100644
 --- a/components/safe_browsing/core/browser/db/sb_protocol_config.cc
@@ -598,6 +1057,29 @@ index 4764e13..91b646d 100644
    return url.Resolve("?key=" + base::EscapeQueryParamValue(api_key, true));
  }
  
+diff --git a/components/safe_browsing/core/browser/ping_manager/ping_manager.cc b/components/safe_browsing/core/browser/ping_manager/ping_manager.cc
+index a565e91..093e289 100644
+--- a/components/safe_browsing/core/browser/ping_manager/ping_manager.cc
++++ b/components/safe_browsing/core/browser/ping_manager/ping_manager.cc
+@@ -42,6 +42,7 @@
+ #include "services/network/public/cpp/simple_url_loader.h"
+ #include "services/network/public/mojom/url_response_head.mojom.h"
+ #include "url/gurl.h"
++#include "tangent/browser/safe_browsing/tangent_sb_config.h"
+ 
+ namespace {
+ 
+@@ -378,6 +379,10 @@ void PingManager::OnThreatDetailsReportURLLoaderComplete(
+ // Sends threat details for users who opt-in.
+ PingManager::ReportThreatDetailsResult PingManager::ReportThreatDetails(
+     std::unique_ptr<ClientSafeBrowsingReportRequest> report) {
++  // Tangent: every report goes through here, and none may leave.
++  if (!tangent::safe_browsing::kReportsToGoogle) {
++    return ReportThreatDetailsResult::EMPTY_REPORT;
++  }
+   std::string serialized_report;
+   ReportThreatDetailsResult result =
+       FinalizeAndSerializeReport(report.get(), &serialized_report);
 diff --git a/components/safe_browsing/core/common/BUILD.gn b/components/safe_browsing/core/common/BUILD.gn
 index feaf042..701d43c 100644
 --- a/components/safe_browsing/core/common/BUILD.gn
@@ -610,8 +1092,22 @@ index feaf042..701d43c 100644
      ":features",
      ":switches",
      "//components/pref_registry",
+diff --git a/components/safe_browsing/core/common/features.cc b/components/safe_browsing/core/common/features.cc
+index 5d39538..d1bd149 100644
+--- a/components/safe_browsing/core/common/features.cc
++++ b/components/safe_browsing/core/common/features.cc
+@@ -442,7 +442,8 @@ constexpr base::FeatureParam<int> kHashPrefixRealTimeLookupsSampleRate{
+ 
+ BASE_FEATURE(kLocalListsUseSBv5,
+              "SafeBrowsingLocalListsUseSBv5",
+-             base::FEATURE_DISABLED_BY_DEFAULT);
++             // Tangent: v4 is deprecated, and Tangent's server speaks only v5.
++             base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ #if BUILDFLAG(IS_ANDROID)
+ BASE_FEATURE(kMaliciousApkDownloadCheck, base::FEATURE_ENABLED_BY_DEFAULT);
 diff --git a/components/safe_browsing/core/common/safe_browsing_prefs.cc b/components/safe_browsing/core/common/safe_browsing_prefs.cc
-index 71ef1f8..7a8ffda 100644
+index 71ef1f8..e6b9736 100644
 --- a/components/safe_browsing/core/common/safe_browsing_prefs.cc
 +++ b/components/safe_browsing/core/common/safe_browsing_prefs.cc
 @@ -17,6 +17,7 @@
@@ -622,7 +1118,55 @@ index 71ef1f8..7a8ffda 100644
  #include "url/gurl.h"
  #include "url/url_canon.h"
  
-@@ -361,8 +362,10 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
+@@ -131,7 +132,7 @@ void SetSecurityBundleSetting(PrefService& prefs,
+ SafeBrowsingState GetSafeBrowsingState(const PrefService& prefs) {
+   if (IsEnhancedProtectionEnabled(prefs)) {
+     return SafeBrowsingState::ENHANCED_PROTECTION;
+-  } else if (prefs.GetBoolean(prefs::kSafeBrowsingEnabled)) {
++  } else if (IsSafeBrowsingEnabled(prefs)) {
+     return SafeBrowsingState::STANDARD_PROTECTION;
+   } else {
+     return SafeBrowsingState::NO_SAFE_BROWSING;
+@@ -251,13 +252,17 @@ void SetSafeBrowsingState(PrefService* prefs,
+ }
+ 
+ bool IsSafeBrowsingEnabled(const PrefService& prefs) {
+-  return prefs.GetBoolean(prefs::kSafeBrowsingEnabled);
++  // Tangent: whatever a profile, sync or a policy says, there is none without
++  // a server, and nothing falls back to Google's.
++  return tangent::safe_browsing::IsConfigured() &&
++         prefs.GetBoolean(prefs::kSafeBrowsingEnabled);
+ }
+ 
+ bool IsEnhancedProtectionEnabled(const PrefService& prefs) {
+   // SafeBrowsingEnabled is checked too due to devices being out
+   // of sync or not on a version that includes SafeBrowsingEnhanced pref.
+-  return prefs.GetBoolean(prefs::kSafeBrowsingEnhanced) &&
++  return tangent::safe_browsing::kReportsToGoogle &&
++         prefs.GetBoolean(prefs::kSafeBrowsingEnhanced) &&
+          IsSafeBrowsingEnabled(prefs);
+ }
+ 
+@@ -272,13 +277,17 @@ ExtendedReportingLevel GetExtendedReportingLevel(const PrefService& prefs) {
+ }
+ 
+ bool IsExtendedReportingOptInAllowed(const PrefService& prefs) {
+-  if (IsExtendedReportingDeprecated()) {
++  if (!tangent::safe_browsing::kReportsToGoogle ||
++      IsExtendedReportingDeprecated()) {
+     return false;
+   }
+   return prefs.GetBoolean(prefs::kSafeBrowsingExtendedReportingOptInAllowed);
+ }
+ 
+ bool IsExtendedReportingEnabled(const PrefService& prefs) {
++  if (!tangent::safe_browsing::kReportsToGoogle) {
++    return false;
++  }
+   if (IsExtendedReportingDeprecated()) {
+     return IsEnhancedProtectionEnabled(prefs);
+   }
+@@ -361,8 +370,10 @@ void RegisterProfilePrefs(PrefRegistrySimple* registry) {
        prefs::kSafeBrowsingEsbProtegoPingWithTokenLastLogTime, base::Time());
    registry->RegisterTimePref(
        prefs::kSafeBrowsingEsbProtegoPingWithoutTokenLastLogTime, base::Time());

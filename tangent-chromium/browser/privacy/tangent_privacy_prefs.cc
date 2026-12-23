@@ -6,7 +6,6 @@
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
-#include "tangent/browser/safe_browsing/tangent_sb_config.h"
 #include "tangent/common/tangent_fingerprint_runtime.h"
 #include "tangent/common/tangent_privacy_prefs.h"
 
@@ -25,7 +24,6 @@ void RegisterPrivacyProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
 }
 
 void RegisterPrivacyLocalStatePrefs(PrefRegistrySimple* registry) {
-  registry->RegisterStringPref(kSafeBrowsingProxyUrlPref, std::string());
   registry->RegisterStringPref(kComponentUpdaterProxyUrlPref, std::string());
   registry->RegisterStringPref(kExtensionUpdateProxyUrlPref, std::string());
 }
@@ -33,10 +31,6 @@ void RegisterPrivacyLocalStatePrefs(PrefRegistrySimple* registry) {
 void ApplyLocalStateProxyPrefs(const PrefService* local_state) {
   if (!local_state) {
     return;
-  }
-  if (local_state->FindPreference(kSafeBrowsingProxyUrlPref)) {
-    tangent::safe_browsing::SetPrefProxyUrl(
-        local_state->GetString(kSafeBrowsingProxyUrlPref));
   }
   if (local_state->FindPreference(kExtensionUpdateProxyUrlPref)) {
     SetExtensionUpdateProxyUrl(

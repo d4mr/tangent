@@ -913,6 +913,13 @@ pub struct BrowserSettingsSnapshot {
     #[serde(default)]
     pub webkit_origins: Vec<String>,
     pub https_only_mode: bool,
+    /// Warnings before listed sites, for this profile. None in a build with no
+    /// server to ask: there is nothing to switch.
+    #[serde(default)]
+    pub safe_browsing: Option<bool>,
+    /// An extension or a policy decides, not the person.
+    #[serde(default)]
+    pub safe_browsing_locked: bool,
     pub do_not_track: bool,
     pub global_privacy_control: bool,
     pub fingerprinting_protection: bool,
@@ -923,7 +930,6 @@ pub struct BrowserSettingsSnapshot {
     pub block_third_party_cookies: bool,
     pub dns_over_https_mode: String,
     pub dns_over_https_templates: String,
-    pub safe_browsing_proxy_url: String,
     pub component_updater_proxy_url: String,
     pub extension_update_proxy_url: String,
     pub offer_save_passwords: bool,
@@ -994,6 +1000,8 @@ impl Default for BrowserSettingsSnapshot {
             archive_after_hours: -1,
             webkit_origins: Vec::new(),
             https_only_mode: true,
+            safe_browsing: None,
+            safe_browsing_locked: false,
             do_not_track: false,
             global_privacy_control: true,
             fingerprinting_protection: true,
@@ -1004,7 +1012,6 @@ impl Default for BrowserSettingsSnapshot {
             block_third_party_cookies: true,
             dns_over_https_mode: "automatic".into(),
             dns_over_https_templates: String::new(),
-            safe_browsing_proxy_url: String::new(),
             component_updater_proxy_url: String::new(),
             extension_update_proxy_url: String::new(),
             offer_save_passwords: true,

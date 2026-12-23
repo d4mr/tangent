@@ -40,6 +40,7 @@
 #include "components/performance_manager/public/user_tuning/prefs.h"
 #include "components/prefs/pref_service.h"
 #include "components/privacy_sandbox/privacy_sandbox_prefs.h"
+#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_data.h"
 #include "components/search_engines/template_url_prepopulate_data_resolver.h"
@@ -49,6 +50,7 @@
 #include "tangent/browser/archive/tab_archiver.h"
 #include "tangent/browser/crash/tangent_crash_reports.h"
 #include "tangent/browser/privacy/tangent_privacy_prefs.h"
+#include "tangent/browser/safe_browsing/tangent_sb_config.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_palette_autocomplete_controller.h"
@@ -253,7 +255,7 @@ void TangentSettingsController::RebindProfile(Profile* profile) {
         for (const char* key :
              {webkit::kWebKitOriginsPref, prefs::kSearchSuggestEnabled,
               prefs::kHttpsOnlyModeEnabled, prefs::kHttpsFirstBalancedMode,
-              prefs::kCookieControlsMode,
+              prefs::kCookieControlsMode, prefs::kSafeBrowsingEnabled,
               prefs::kEnableDoNotTrack, prefs::kWebRTCIPHandlingPolicy,
               universal_optout::prefs::kUniversalOptOutEnabled,
               prefs::kPrivacySandboxM1TopicsEnabled,
@@ -434,6 +436,13 @@ void TangentSettingsController::SyncSettings() {
            prefs ? (prefs->GetBoolean(prefs::kHttpsOnlyModeEnabled) ||
                     prefs->GetBoolean(prefs::kHttpsFirstBalancedMode))
                  : true);
+  // Named only where there is a server to ask: without one there is no switch.
+  // An extension or a policy may hold the setting; then nobody can press it.
+  if (prefs && safe_browsing::IsConfigured()) {
+    root.Set("safe_browsing", ::safe_browsing::IsSafeBrowsingEnabled(*prefs));
+    root.Set("safe_browsing_locked", !prefs->IsUserModifiablePreference(
+                                         prefs::kSafeBrowsingEnabled));
+  }
   root.Set("do_not_track",
            prefs ? prefs->GetBoolean(prefs::kEnableDoNotTrack) : false);
   root.Set("global_privacy_control",
@@ -488,11 +497,6 @@ void TangentSettingsController::SyncSettings() {
   root.Set("dns_over_https_templates", doh_templates);
 
   // Optional user-configured HTTPS privacy proxies (Local State)
-  root.Set("safe_browsing_proxy_url",
-           local_state && local_state->FindPreference(
-                              privacy::kSafeBrowsingProxyUrlPref)
-               ? local_state->GetString(privacy::kSafeBrowsingProxyUrlPref)
-               : std::string());
   root.Set("component_updater_proxy_url",
            local_state && local_state->FindPreference(
                               privacy::kComponentUpdaterProxyUrlPref)
@@ -707,6 +711,12 @@ void TangentSettingsController::HandleSettingAction(const std::string& key,
     if (!enabled) {
       prefs->SetBoolean(prefs::kHttpsOnlyModeEnabled, false);
     }
+  } else if (key == "safe_browsing" && prefs &&
+             safe_browsing::IsConfigured()) {
+    ::safe_browsing::SetSafeBrowsingState(
+        prefs, ParseBoolValue(value)
+                   ? ::safe_browsing::SafeBrowsingState::STANDARD_PROTECTION
+                   : ::safe_browsing::SafeBrowsingState::NO_SAFE_BROWSING);
   } else if (key == "do_not_track" && prefs) {
     prefs->SetBoolean(prefs::kEnableDoNotTrack, ParseBoolValue(value));
   } else if (key == "global_privacy_control" && prefs) {
@@ -754,11 +764,6 @@ void TangentSettingsController::HandleSettingAction(const std::string& key,
         local_state->FindPreference(prefs::kDnsOverHttpsMode)) {
       local_state->SetString(prefs::kDnsOverHttpsMode, "secure");
     }
-  } else if (key == "safe_browsing_proxy_url" && local_state &&
-             local_state->FindPreference(privacy::kSafeBrowsingProxyUrlPref)) {
-    const std::string clean = privacy::SanitizeHttpsProxyUrl(value);
-    local_state->SetString(privacy::kSafeBrowsingProxyUrlPref, clean);
-    privacy::ApplyLocalStateProxyPrefs(local_state);
   } else if (key == "component_updater_proxy_url" && local_state &&
              local_state->FindPreference(
                  privacy::kComponentUpdaterProxyUrlPref)) {

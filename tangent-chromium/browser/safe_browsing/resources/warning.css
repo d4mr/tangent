@@ -1,0 +1,93 @@
+/* Copyright 2026 The Tangent Authors
+ * Use of this source code is governed by the MIT license in the LICENSE file.
+ *
+ * One sheet on a quiet ground, drawn as Tangent's own cards are: the values
+ * are those of tangent-ui/src/frame/secant_surfaces.rs. */
+:root {
+  color-scheme: light dark;
+  --hue: 280; --chroma: .13;
+  --ground: oklch(.955 .003 80); --sheet: oklch(.985 .002 80);
+  --ink: oklch(.25 .008 280); --quiet: oklch(.25 .008 280 / .72); --faint: oklch(.25 .008 280 / .60);
+  --rim: rgb(0 0 0 / .085); --lit: rgb(255 255 255 / .8);
+  --well: rgb(0 0 0 / .04); --well-rim: rgb(0 0 0 / .065);
+  --wash: rgb(0 0 0 / .045); --wash-down: rgb(0 0 0 / .08);
+  --caution: oklch(.56 .115 68); --caution-fill: .14; --caution-rim: .34;
+  --button-l: .51; --link: oklch(.47 .14 var(--hue));
+  --drop: 0 1px 2px rgb(0 0 0 / .05), 0 12px 36px -8px rgb(0 0 0 / .14);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: oklch(.175 .004 280); --sheet: oklch(.225 .008 280);
+    --ink: oklch(.95 .004 280); --quiet: oklch(.95 .004 280 / .72); --faint: oklch(.95 .004 280 / .56);
+    --rim: rgb(255 255 255 / .10); --lit: rgb(255 255 255 / .07);
+    --well: rgb(0 0 0 / .22); --well-rim: rgb(255 255 255 / .055);
+    --wash: rgb(255 255 255 / .06); --wash-down: rgb(255 255 255 / .10);
+    --caution: oklch(.83 .13 80); --caution-fill: .15; --caution-rim: .30;
+    --button-l: .54; --link: oklch(.78 .10 var(--hue));
+    --drop: 0 1px 2px rgb(0 0 0 / .3), 0 16px 44px -8px rgb(0 0 0 / .5);
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+/* Chromium appends its own rules for a body's font; :root outranks them. */
+:root body {
+  background: var(--ground); color: var(--ink);
+  font: 13px/1.45 system-ui, -apple-system, sans-serif;
+  display: grid; justify-items: center;
+  /* The optical middle sits a little above the measured one. */
+  grid-template-rows: 5fr auto 7fr;
+  min-height: 100vh; padding: 16px;
+  -webkit-font-smoothing: antialiased; user-select: none; cursor: default;
+}
+main {
+  grid-row: 2; width: 100%; max-width: 440px; padding: 22px; display: grid; gap: 16px;
+  background: var(--sheet); border-radius: 24px; corner-shape: squircle;
+  box-shadow: inset 0 0 0 1px var(--rim), inset 0 1px 0 var(--lit), var(--drop);
+}
+header { display: flex; gap: 12px; align-items: center; }
+.sign {
+  flex: none; width: 36px; height: 36px; border-radius: 13px; corner-shape: squircle;
+  display: grid; place-items: center; color: var(--caution);
+  background: oklch(from var(--caution) l c h / var(--caution-fill));
+  box-shadow: inset 0 0 0 1px oklch(from var(--caution) l c h / var(--caution-rim));
+}
+.sign svg { width: 19px; height: 19px; }
+h1 { font-size: 17px; line-height: 1.25; font-weight: 620; letter-spacing: -.01em; margin: 0; text-wrap: balance; }
+p { margin: 0; color: var(--quiet); text-wrap: pretty; }
+p b { color: var(--ink); font-weight: 560; overflow-wrap: anywhere; user-select: text; }
+a, button.link {
+  all: unset; color: var(--link); cursor: pointer; border-radius: 4px; -webkit-font-smoothing: antialiased;
+}
+a:hover, button.link:hover { text-decoration: underline; text-underline-offset: 2px; }
+a:active, button.link:active { opacity: .62; }
+:is(a, button):focus-visible { outline: 2px solid oklch(.62 .15 var(--hue)); outline-offset: 2px; }
+.answers { display: flex; flex-wrap: wrap; gap: 8px; }
+.answers button {
+  all: unset; box-sizing: border-box; height: 32px; padding: 0 14px; border-radius: 12px; corner-shape: squircle;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer;
+  font-size: 13px; transition: scale .12s ease-out, background-color .12s ease-out, filter .12s ease-out;
+}
+.answers button:active { scale: .985; }
+.answers button:focus-visible { outline: 2px solid oklch(.62 .15 var(--hue)); outline-offset: 2px; }
+#primary {
+  flex: 1 1 200px; font-weight: 600; color: rgb(255 255 255 / .97);
+  background: linear-gradient(oklch(calc(var(--button-l) + .045) var(--chroma) var(--hue)), oklch(calc(var(--button-l) - .035) var(--chroma) var(--hue)));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .28), inset 0 0 0 1px rgb(255 255 255 / .08), 0 1px 2px rgb(0 0 0 / .18);
+}
+#primary:hover { filter: brightness(1.07); }
+#primary:active { filter: brightness(.92); }
+#details-button { font-weight: 500; color: var(--ink); background: var(--wash); box-shadow: inset 0 0 0 1px var(--well-rim); }
+#details-button:hover { background: var(--wash-down); }
+#details-button svg { width: 12px; height: 12px; opacity: .6; transition: rotate .16s ease-out; }
+#details-button[aria-expanded=true] svg { rotate: 180deg; }
+#details {
+  padding: 12px 14px; border-radius: 14px; corner-shape: squircle; display: grid; gap: 10px;
+  background: var(--well); box-shadow: inset 0 0 0 1px var(--well-rim); font-size: 12.5px;
+}
+#details[hidden] { display: none; }
+footer { color: var(--faint); font-size: 11.5px; line-height: 1.4; text-wrap: pretty; }
+/* Opening Details grows the card downwards: the button stays put. */
+body.pinned { grid-template-rows: auto auto 1fr; }
+@media (min-width: 640px) and (min-height: 480px) { main { zoom: 1.15; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+#learn { white-space: nowrap; }

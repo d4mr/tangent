@@ -1072,7 +1072,7 @@ index ef1425c..aee37d3 100644
          class="managed-fragment" slot="view">
      </privacy-guide-cookies-fragment>
 diff --git a/chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts b/chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts
-index b9083e1..8fc9068 100644
+index b9083e1..e98cdbf 100644
 --- a/chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts
 +++ b/chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts
 @@ -11,14 +11,11 @@ import 'chrome://resources/cr_elements/cr_button/cr_button.js';
@@ -1090,7 +1090,15 @@ index b9083e1..8fc9068 100644
  import {PrefService} from '/shared/settings/prefs2/pref_service.js';
  import {PrefServiceObserverMixinLit} from '/shared/settings/prefs2/pref_service_observer_mixin_lit.js';
  import type {CrViewManagerElement} from 'chrome://resources/cr_elements/cr_view_manager/cr_view_manager.js';
-@@ -98,21 +95,17 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+@@ -35,7 +32,6 @@ import {routes} from '../../route.js';
+ import type {Route} from '../../router.js';
+ import {RouteObserverMixinLit, Router} from '../../router.js';
+ import {ContentSetting} from '../../site_settings/constants.js';
+-import {SafeBrowsingSetting} from '../security/safe_browsing_types.js';
+ 
+ import {PrivacyGuideStep} from './constants.js';
+ import {PrivacyGuideAvailabilityMixinLit} from './privacy_guide_availability_mixin_lit.js';
+@@ -98,21 +94,17 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
      return {
        privacyGuideStep_: {type: String},
        stepIndicatorModel_: {type: Object},
@@ -1112,7 +1120,7 @@ index b9083e1..8fc9068 100644
    private privacyGuideStepToComponentsMap_:
        Map<PrivacyGuideStep, PrivacyGuideStepComponents>;
  
-@@ -135,12 +128,6 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+@@ -135,12 +127,6 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
      for (const pref of prefsToObserve) {
        this.addPrefObserver(pref, () => this.onPrefsChanged_());
      }
@@ -1125,7 +1133,7 @@ index b9083e1..8fc9068 100644
    }
  
    override willUpdate(changedProperties: PropertyValues<this>) {
-@@ -193,7 +180,8 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+@@ -193,7 +179,8 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
        [
          PrivacyGuideStep.MSBB,
          {
@@ -1135,7 +1143,7 @@ index b9083e1..8fc9068 100644
            previousStep: PrivacyGuideStep.WELCOME,
            recordForwardNavigationMetrics: () => {
              this.metricsBrowserProxy_.recordPrivacyGuideNextNavigationHistogram(
-@@ -208,34 +196,12 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+@@ -208,34 +195,12 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
            isAvailable: () => true,
          },
        ],
@@ -1172,6 +1180,16 @@ index b9083e1..8fc9068 100644
            recordForwardNavigationMetrics: () => {
              this.metricsBrowserProxy_.recordPrivacyGuideNextNavigationHistogram(
                  PrivacyGuideInteractions.SAFE_BROWSING_NEXT_BUTTON);
+@@ -246,7 +211,8 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+             this.metricsBrowserProxy_.recordAction(
+                 'Settings.PrivacyGuide.BackClickSafeBrowsing');
+           },
+-          isAvailable: () => this.shouldShowSafeBrowsingCard_(),
++          // Tangent: its one choice, on or off, is in Settings.
++          isAvailable: () => false,
+         },
+       ],
+       [
 @@ -289,13 +255,7 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
      return false;
    }
@@ -1232,6 +1250,22 @@ index b9083e1..8fc9068 100644
    private shouldShowCookiesCard_(): boolean {
      // Don't show the 3PC card if the user has chosen to block 1PCs.
      return PrefService.getInstance()
+@@ -496,15 +447,6 @@ export class SettingsPrivacyGuidePageElement extends PrivacyGuideBase {
+                .value !== ContentSetting.BLOCK;
+   }
+ 
+-  private shouldShowSafeBrowsingCard_(): boolean {
+-    const currentSafeBrowsingSetting =
+-        PrefService.getInstance()
+-            .getPref<SafeBrowsingSetting>('generated.safe_browsing')
+-            .value;
+-    return currentSafeBrowsingSetting === SafeBrowsingSetting.ENHANCED ||
+-        currentSafeBrowsingSetting === SafeBrowsingSetting.STANDARD;
+-  }
+-
+   protected showAnySettingFragment_(): boolean {
+     return this.privacyGuideStep_ !== PrivacyGuideStep.WELCOME &&
+         this.privacyGuideStep_ !== PrivacyGuideStep.COMPLETION;
 diff --git a/chrome/browser/resources/settings/route.ts b/chrome/browser/resources/settings/route.ts
 index 6fc01d2..8ed873d 100644
 --- a/chrome/browser/resources/settings/route.ts

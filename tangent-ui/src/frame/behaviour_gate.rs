@@ -3540,7 +3540,7 @@ fn download_feedback_pngs() {
     let driver = SecantDriver::mount_product(|state| {
         prompt_seed(state, crate::surfaces::SurfaceFacts::DownloadWarning(crate::surfaces::DownloadWarning {
             file_name: NAME.into(),
-            summary: "This file can't be verified because Safe Browsing is off".into(),
+            summary: "This file type isn't commonly downloaded and it may be dangerous".into(),
             detail: None,
             actions: vec![button(1, "Delete from history", true), button(2, KEEP, false)],
         }));

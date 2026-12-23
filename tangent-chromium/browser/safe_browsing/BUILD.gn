@@ -16,16 +16,32 @@ source_set("sb_config") {
   ]
 }
 
+# The words of the Safe Browsing warning; the page itself is
+# resources/warning.html, built into //components/resources.
+source_set("warning_page") {
+  sources = [
+    "tangent_warning_page.cc",
+    "tangent_warning_page.h",
+  ]
+
+  deps = [
+    "//base",
+    "//url",
+  ]
+}
+
 source_set("unit_tests") {
   testonly = true
 
   sources = [
     "tangent_outbound_defaults_unittest.cc",
     "tangent_sb_config_unittest.cc",
+    "tangent_warning_page_unittest.cc",
   ]
 
   deps = [
     ":sb_config",
+    ":warning_page",
     "//base",
     "//build:branding_buildflags",
     "//components/autofill/core/common:features",
@@ -33,6 +49,7 @@ source_set("unit_tests") {
     "//components/prefs:test_support",
     "//components/safe_browsing/core/browser/client_side_detection:client_side_detection_service_base",
     "//components/safe_browsing/core/browser/password_protection",
+    "//components/safe_browsing/core/common:features",
     "//components/safe_browsing/core/common:safe_browsing_prefs",
     "//google_apis",
     "//components/safe_browsing/core/browser/db:sb_protocol_config",

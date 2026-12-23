@@ -8,6 +8,7 @@
 #include <string>
 
 #include "base/feature_list.h"
+#include "base/values.h"
 #include "build/branding_buildflags.h"
 #include "components/autofill/core/common/autofill_debug_features.h"
 #include "components/network_time/network_time_tracker.h"
@@ -16,6 +17,7 @@
 #include "components/safe_browsing/core/browser/db/sb_protocol_config.h"
 #include "components/safe_browsing/core/browser/db/sb_protocol_manager_util.h"
 #include "components/safe_browsing/core/browser/password_protection/password_protection_service_base.h"
+#include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "google_apis/google_api_keys.h"
 #include "tangent/browser/safe_browsing/tangent_sb_config.h"
@@ -47,12 +49,47 @@ TEST(TangentOutboundDefaultsTest, FormsAreNotSentToGooglesAutofillServer) {
             base::FEATURE_DISABLED_BY_DEFAULT);
 }
 
-TEST(TangentOutboundDefaultsTest, SafeBrowsingIsOffWithoutAProxy) {
-  ASSERT_FALSE(safe_browsing::IsConfigured());
+// It is on exactly where there is a server to ask. Without one a profile, a
+// synced setting or a policy can't start it either, and it never falls back to
+// Google's own address.
+TEST(TangentOutboundDefaultsTest, SafeBrowsingNeedsAServer) {
   TestingPrefServiceSimple prefs;
   ::safe_browsing::RegisterProfilePrefs(prefs.registry());
+  EXPECT_EQ(::safe_browsing::IsSafeBrowsingEnabled(prefs),
+            safe_browsing::IsConfigured());
 
-  EXPECT_FALSE(::safe_browsing::IsSafeBrowsingEnabled(prefs));
+  ::safe_browsing::SetSafeBrowsingState(
+      &prefs, ::safe_browsing::SafeBrowsingState::STANDARD_PROTECTION);
+  prefs.SetManagedPref(prefs::kSafeBrowsingEnabled, base::Value(true));
+  EXPECT_EQ(::safe_browsing::IsSafeBrowsingEnabled(prefs),
+            safe_browsing::IsConfigured());
+  EXPECT_EQ(::safe_browsing::GetSafeBrowsingState(prefs),
+            safe_browsing::IsConfigured()
+                ? ::safe_browsing::SafeBrowsingState::STANDARD_PROTECTION
+                : ::safe_browsing::SafeBrowsingState::NO_SAFE_BROWSING);
+}
+
+TEST(TangentOutboundDefaultsTest, SafeBrowsingSpeaksV5) {
+  // v4 is deprecated, and Tangent's server doesn't know it.
+  EXPECT_EQ(::safe_browsing::kLocalListsUseSBv5.GetDefaultState(),
+            base::FEATURE_ENABLED_BY_DEFAULT);
+}
+
+// Reports, telemetry, live lookups and deep scans all depend on these two. A
+// profile, a synced setting or a policy must not bring them back.
+TEST(TangentOutboundDefaultsTest, NoSettingTurnsReportsToGoogleOn) {
+  TestingPrefServiceSimple prefs;
+  ::safe_browsing::RegisterProfilePrefs(prefs.registry());
+  prefs.SetBoolean(prefs::kSafeBrowsingEnabled, true);
+  prefs.SetBoolean(prefs::kSafeBrowsingEnhanced, true);
+  prefs.SetBoolean(prefs::kSafeBrowsingScoutReportingEnabled, true);
+  prefs.SetBoolean(prefs::kSafeBrowsingExtendedReportingOptInAllowed, true);
+
+  EXPECT_FALSE(::safe_browsing::IsEnhancedProtectionEnabled(prefs));
+  EXPECT_FALSE(::safe_browsing::IsExtendedReportingEnabled(prefs));
+  EXPECT_FALSE(::safe_browsing::IsExtendedReportingOptInAllowed(prefs));
+  EXPECT_NE(::safe_browsing::GetSafeBrowsingState(prefs),
+            ::safe_browsing::SafeBrowsingState::ENHANCED_PROTECTION);
 }
 
 TEST(TangentOutboundDefaultsTest, SafeBrowsingSendersCarryNoKey) {
