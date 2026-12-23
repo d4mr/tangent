@@ -11,6 +11,7 @@
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/logging.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "ui/display/mac/ca_display_link_mac.h"
 
@@ -19,6 +20,9 @@ namespace tangent {
 namespace {
 
 constexpr base::TimeDelta kFallbackInterval = base::Hertz(120);
+
+// How long a bound display link may stay silent.
+constexpr base::TimeDelta kSilentLink = base::Milliseconds(500);
 
 // Clocks that hold a vsync source. UI thread.
 int g_running_clocks = 0;
@@ -116,6 +120,7 @@ void TangentFrameClock::RunTick() {
 }
 
 void TangentFrameClock::OnVSync(ui::VSyncParamsMac params) {
+  ++vsyncs_;
   base::TimeDelta interval =
       params.callback_times_valid
           ? params.callback_interval
@@ -162,23 +167,29 @@ void TangentFrameClock::BindVSyncSource() {
     // Not DisplayLinkMac's own choice. That is CVDisplayLink unless a field
     // trial says otherwise, and Tangent has none. macOS deprecates it, and
     // its thread has crashed inside CoreVideo as windows opened and closed.
-    // This one calls on this thread's run loop.
     display_link_ = ui::CADisplayLinkMac::GetForDisplay(display_id);
   }
   if (display_link_) {
-    // The callback is delivered on THIS thread (VSyncCallbackMac posts from
-    // the display-link thread to the registering sequence), once per vsync
-    // of the window's own display, for as long as the callback object lives.
-    vsync_callback_ = display_link_->RegisterCallback(base::BindRepeating(
-        [](base::WeakPtr<TangentFrameClock> self, ui::VSyncParamsMac params) {
-          if (self) {
-            self->OnVSync(params);
-          }
-        },
-        weak_factory_.GetWeakPtr()));
+    // Once per vsync of the window's own display, for as long as the callback
+    // object lives. The link calls from this thread's run loop, also inside
+    // AppKit's tracking loops, so the frame is posted: it must not run within
+    // the host call that opened a menu, nor release the link from under it.
+    vsync_callback_ = display_link_->RegisterCallback(
+        base::BindPostTaskToCurrentDefault(base::BindRepeating(
+            [](base::WeakPtr<TangentFrameClock> self,
+               ui::VSyncParamsMac params) {
+              // One posted before the link was released comes too late.
+              if (self && self->vsync_callback_) {
+                self->OnVSync(params);
+              }
+            },
+            weak_factory_.GetWeakPtr())));
   }
   if (vsync_callback_) {
     frame_timer_.Stop();
+    vsyncs_at_link_check_ = vsyncs_;
+    link_check_.Start(FROM_HERE, kSilentLink, this,
+                      &TangentFrameClock::CheckLink);
     policy_.set_min_frame_interval(display_link_->GetRefreshInterval());
     VLOG(1) << "TangentBrowserView: frame clock = display link, display "
             << display_id << " interval "
@@ -192,8 +203,22 @@ void TangentFrameClock::BindVSyncSource() {
   }
 }
 
+void TangentFrameClock::CheckLink() {
+  if (vsyncs_ != vsyncs_at_link_check_) {
+    vsyncs_at_link_check_ = vsyncs_;
+    return;
+  }
+  ReleaseVSyncSource();
+  BindVSyncSource();
+}
+
+void TangentFrameClock::SilenceLinkForTesting() {
+  vsync_callback_ = display_link_->RegisterCallback(base::DoNothing());
+}
+
 void TangentFrameClock::ReleaseVSyncSource() {
   frame_timer_.Stop();
+  link_check_.Stop();
   vsync_callback_.reset();
   display_link_.reset();
   display_link_display_id_ = display::kInvalidDisplayId;

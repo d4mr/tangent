@@ -68,6 +68,8 @@ class TangentFrameClock {
   // Browser-test receipts: the policy state and how many frames really ran.
   FrameClockPolicy::State state_for_testing() const { return policy_.state(); }
   uint64_t ticks_for_testing() const { return ticks_run_; }
+  // The bound link goes silent, as one might after sleep or a display change.
+  void SilenceLinkForTesting();
 
  private:
   struct WakeRelay;
@@ -81,12 +83,19 @@ class TangentFrameClock {
   // bound to it.
   void BindVSyncSource();
   void ReleaseVSyncSource();
+  // Takes a fresh link when the bound one has gone silent. A clock waiting
+  // for vsync has no other way to run, and its window would stand still.
+  void CheckLink();
 
   const base::RepeatingCallback<int64_t()> display_id_;
   const base::RepeatingCallback<TickResult()> tick_;
   FrameClockPolicy policy_;
   base::RepeatingTimer frame_timer_;
   base::OneShotTimer wake_timer_;
+  // Runs only while a link is bound.
+  base::RepeatingTimer link_check_;
+  uint64_t vsyncs_ = 0;
+  uint64_t vsyncs_at_link_check_ = 0;
   scoped_refptr<ui::DisplayLinkMac> display_link_;
   std::unique_ptr<ui::VSyncCallbackMac> vsync_callback_;
   int64_t display_link_display_id_ = display::kInvalidDisplayId;

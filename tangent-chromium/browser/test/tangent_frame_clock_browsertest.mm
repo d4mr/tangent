@@ -113,6 +113,20 @@ IN_PROC_BROWSER_TEST_F(TangentFrameClockTest,
   EXPECT_NE(clock()->state_for_testing(), State::kSleeping);
 }
 
+// A display link can go silent, after sleep or a display change. The window
+// must not stand still with it.
+IN_PROC_BROWSER_TEST_F(TangentFrameClockTest, ASilentLinkIsReplaced) {
+  ASSERT_TRUE(SettlesAsleep());
+  clock()->RequestFrame();
+  clock()->SilenceLinkForTesting();
+  const uint64_t before = ticks();
+  clock()->RequestFrame();
+  // Without a new link neither the frame nor the way back to sleep comes.
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return ticks() > before && clock()->state_for_testing() == State::kSleeping;
+  }));
+}
+
 // The whole wake path: a GPUI state change, its frame waker, the host
 // callback, and the clock.
 IN_PROC_BROWSER_TEST_F(TangentFrameClockTest,
