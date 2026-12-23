@@ -1714,11 +1714,19 @@ IN_PROC_BROWSER_TEST_F(TangentWindowConfirmTest,
 // ExtensionActionRunner), never Chromium's Views dialog. Reload reloads.
 IN_PROC_BROWSER_TEST_F(TangentWindowConfirmTest,
                        ReloadingForAnExtensionAsksInASheet) {
+  auto* view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  // Only the window that shows the page may ask about it.
+  ASSERT_NO_FATAL_FAILURE(ShowExtensionTestPage(view, browser()->GetProfile()));
+  content::WebContents* page =
+      TangentWorkspaceService::GetInstance()->DisplayedContents(
+          view->viewport_id());
+  ASSERT_TRUE(page);
   scoped_refptr<const extensions::Extension> extension = LoadExtension();
   ASSERT_TRUE(extension);
-  extensions::ReloadPageDialogController controller(contents(),
+  extensions::ReloadPageDialogController controller(page,
                                                     browser()->GetProfile());
-  content::TestNavigationObserver reloaded(contents());
+  content::TestNavigationObserver reloaded(page);
   controller.TriggerShow({extension.get()});
   ASSERT_TRUE(base::test::RunUntil([] { return sheet_test::SheetText().has_value(); }));
   EXPECT_NE(sheet_test::SheetText()->find("Tangent Test Extension"),
