@@ -5,8 +5,12 @@
 
 #include "chrome/browser/ui/view_ids.h"
 #include "tangent/browser/test/chrome_control_test.h"
+#include "chrome/browser/renderer_context_menu/render_view_context_menu_browsertest_util.h"
 #include "chrome/browser/ui/browser_command_controller.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/chrome_pages.h"
+#include "chrome/common/pref_names.h"
+#include "chrome/common/webui_url_constants.h"
 #include "components/browsing_data/core/pref_names.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_input_client.h"
@@ -1690,6 +1694,13 @@ protected:
     return view->GetWidget()->GetNativeWindow().GetNativeNSWindow();
   }
 
+  // Whether the menu bar shows `command` lit while `view`'s window is in front.
+  static bool Lit(TangentBrowserView *view, int command) {
+    NSMenuItem *item = ItemWithTag(NSApp.mainMenu, command);
+    EXPECT_TRUE(item) << command;
+    return item && [(id)WindowOf(view) validateUserInterfaceItem:item];
+  }
+
   // The real menu item, handed to `view`'s window. No window is key on the
   // virtual display, so NSApp can't find it by itself.
   static void PressMenuItem(TangentBrowserView *view, int command) {
@@ -2108,6 +2119,76 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
   ExpectSystemInvariants();
 }
 
+// Open Link in Incognito Window, with one open already. The window came to the
+// front, and its activation put the old tab back before the new one was shown.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       ALinkSentToTheOpenIncognitoWindowIsShown) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL target = embedded_test_server()->GetURL("/title1.html");
+  const GURL page_url("data:text/html,<a href='" + target.spec() +
+                      "' style='position:fixed;inset:0'>link</a>");
+  const auto shown = [&](TangentBrowserView *view) {
+    return service_->DisplayedContents(view->viewport_id());
+  };
+
+  Browser *host = ShowEmptySpace(browser()->GetProfile());
+  ASSERT_TRUE(host);
+  TangentBrowserView *incognito = OpenedBy([&] { PressIncognitoKey(view_); });
+  ASSERT_TRUE(incognito);
+  TabStripModel *secrets = incognito->browser()->GetTabStripModel();
+  AddTab(BrowserForInterface(incognito->browser()), /*foreground=*/true);
+  content::WebContents *secret = secrets->GetWebContentsAt(0);
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return shown(incognito) == secret; }));
+
+  AddTab(host, /*foreground=*/true, page_url);
+  content::WebContents *page = host->tab_strip_model()->GetWebContentsAt(0);
+  ASSERT_TRUE(base::test::RunUntil([&] { return shown(view_) == page; }));
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+
+  for (int tabs = 2; tabs <= 3; ++tabs) {
+    SCOPED_TRACE(tabs);
+    NSWindow *window = WindowOf(view_);
+    window.level = NSFloatingWindowLevel;
+    [window makeKeyAndOrderFront:nil];
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return service_->state()
+          .FindViewport(workspace::ViewportId(view_->viewport_id()))
+          ->focused;
+    }));
+    control_test::Frames(400);
+    const size_t windows = GetAllBrowserWindowInterfaces().size();
+
+    ContextMenuWaiter menu(IDC_CONTENT_CONTEXT_OPENLINKOFFTHERECORD);
+    content::SimulateMouseClickAt(page, 0, blink::WebMouseEvent::Button::kRight,
+                                  gfx::Point(200, 200));
+    menu.WaitForMenuOpenAndClose();
+    ASSERT_EQ(menu.IsCommandExecuted(), true);
+
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return secrets->count() == tabs; }));
+    content::WebContents *opened = secrets->GetWebContentsAt(tabs - 1);
+    EXPECT_TRUE(
+        base::test::RunUntil([&] { return shown(incognito) == opened; }));
+    EXPECT_TRUE(content::WaitForLoadStop(opened));
+    EXPECT_EQ(opened->GetLastCommittedURL(), target);
+    EXPECT_EQ(secrets->GetActiveWebContents(), opened);
+    // Without this the window was never activated and the test proves nothing.
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return service_->state()
+          .FindViewport(workspace::ViewportId(incognito->viewport_id()))
+          ->focused;
+    }));
+
+    // The window the link came from stays as it was.
+    EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), windows);
+    EXPECT_EQ(shown(view_), page);
+    EXPECT_EQ(host->tab_strip_model()->count(), 1);
+    EXPECT_EQ(host->tab_strip_model()->GetActiveWebContents(), page);
+  }
+  ExpectSystemInvariants();
+}
+
 // The dialog's page sits in a hidden space host, whose BrowserView is never a
 // visible element. Stock Chromium insists on that element when the dialog is
 // cancelled and after history is deleted, and would stop the whole browser.
@@ -2223,6 +2304,183 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
     EXPECT_FALSE(other_page->IsCrashed());
   }
   ExpectSystemInvariants();
+}
+
+// The space's host has no tab, and Chromium's own state for these commands
+// doesn't say so: they were lit and did nothing.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       MenuItemsAreLitOnlyWhereTheyDoSomething) {
+  Profile *profile = browser()->GetProfile();
+  const std::vector<int> page = {
+      IDC_SAVE_PAGE,  IDC_PRINT,      IDC_COPY_URL,      IDC_FIND,
+      IDC_RELOAD,     IDC_ZOOM_PLUS,  IDC_VIEW_SOURCE,   IDC_DEV_TOOLS,
+      IDC_CLOSE_TAB,  IDC_WINDOW_MUTE_SITE, IDC_DUPLICATE_TAB};
+  const std::vector<int> always = {
+      IDC_NEW_TAB,   IDC_NEW_WINDOW,          IDC_NEW_INCOGNITO_WINDOW,
+      IDC_OPEN_FILE, IDC_CLEAR_BROWSING_DATA, IDC_SHOW_HISTORY,
+      IDC_CLOSE_WINDOW, TANGENT_COMMAND_TANGENT_TOGGLE_SIDEBAR};
+  const auto check = [&](TangentBrowserView *view, bool shown) {
+    for (int command : page) {
+      EXPECT_TRUE(base::test::RunUntil(
+          [&] { return Lit(view, command) == shown; }))
+          << command;
+    }
+    for (int command : always) {
+      EXPECT_TRUE(Lit(view, command)) << command;
+    }
+    // Chromium's home is its New Tab page, which Tangent doesn't have.
+    EXPECT_FALSE(Lit(view, IDC_HOME));
+  };
+  EXPECT_FALSE(ItemWithTag(NSApp.mainMenu, IDC_NEW_TAB_TO_RIGHT));
+
+  Browser *host = ShowEmptySpace(profile);
+  ASSERT_TRUE(host);
+  check(view_, false);
+  EXPECT_FALSE(Lit(view_, IDC_NEW_SPLIT_TAB));
+  EXPECT_FALSE(Lit(view_, IDC_CYCLE_TO_NEXT_TAB));
+  // Without a tab to go to, this ended the window's chrome.
+  EXPECT_TRUE(chrome::ExecuteCommand(view_->browser(), IDC_CYCLE_TO_NEXT_TAB));
+  EXPECT_TRUE(chrome::ExecuteCommand(view_->browser(), IDC_CLOSE_TAB));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(view_->GetWidget()->IsClosed());
+  EXPECT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return host->tab_strip_model()->count() == 1; }))
+      << "The window's chrome no longer answers";
+  check(view_, true);
+  EXPECT_FALSE(Lit(view_, IDC_NEW_SPLIT_TAB));
+  AddTab(host, /*foreground=*/true);
+  EXPECT_TRUE(
+      base::test::RunUntil([&] { return Lit(view_, IDC_NEW_SPLIT_TAB); }));
+  EXPECT_TRUE(Lit(view_, IDC_CYCLE_TO_NEXT_TAB));
+
+  PrefService *prefs = profile->GetPrefs();
+  prefs->SetBoolean(prefs::kHomePageIsNewTabPage, false);
+  prefs->SetString(prefs::kHomePage, "https://home.test/");
+  EXPECT_TRUE(Lit(view_, IDC_HOME));
+  ASSERT_TRUE(ShowEmptySpace(profile));
+  EXPECT_TRUE(base::test::RunUntil([&] { return !Lit(view_, IDC_HOME); }));
+  prefs->ClearPref(prefs::kHomePage);
+  prefs->ClearPref(prefs::kHomePageIsNewTabPage);
+
+  TangentBrowserView *incognito = OpenedBy([&] { PressIncognitoKey(view_); });
+  ASSERT_TRUE(incognito);
+  check(incognito, false);
+  AddTab(BrowserForInterface(incognito->browser()), /*foreground=*/true);
+  check(incognito, true);
+  ExpectSystemInvariants();
+}
+
+// Chromium hung a bubble for Incognito on its avatar button, which Tangent
+// hides, so it showed up in the window's corner.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       IncognitoOpensTheRegularDeleteBrowsingData) {
+  Browser *host = ShowEmptySpace(browser()->GetProfile());
+  ASSERT_TRUE(host);
+  TangentBrowserView *incognito = OpenedBy([&] { PressIncognitoKey(view_); });
+  ASSERT_TRUE(incognito);
+  PressMenuItem(incognito, IDC_CLEAR_BROWSING_DATA);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return host->tab_strip_model()->count() == 1; }));
+  content::WebContents *page = host->tab_strip_model()->GetWebContentsAt(0);
+  EXPECT_EQ(page->GetVisibleURL(),
+            chrome::GetSettingsUrl(chrome::kClearBrowserDataSubPage));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == page;
+  }));
+  EXPECT_EQ(incognito->browser()->GetTabStripModel()->count(), 0);
+
+  // Chromium's own ways to History say in a bubble there that there is none.
+  runs_.clear();
+  chrome::ShowIncognitoHistoryDisclaimerDialog(incognito->browser());
+  EXPECT_TRUE(std::ranges::any_of(runs_, [](const Run &run) {
+    return run.command == IDC_SHOW_HISTORY && run.claimed;
+  }));
+  ExpectSystemInvariants();
+}
+
+// Settings in an Incognito window are the regular profile's, and offer only
+// what that window can do.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       IncognitoSettingsAreTheRegularProfiles) {
+  using control_test::Find;
+  using control_test::Frames;
+  Profile *profile = browser()->GetProfile();
+  Browser *host = ShowEmptySpace(profile);
+  ASSERT_TRUE(host);
+  TangentBrowserView *incognito = OpenedBy([&] { PressIncognitoKey(view_); });
+  ASSERT_TRUE(incognito);
+  NSWindow *window = WindowOf(incognito);
+  window.level = NSFloatingWindowLevel;
+  [window orderFront:nil];
+  ASSERT_TRUE(incognito->HandleBrowserCommand(IDC_OPTIONS));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Find(window, @"Settings sections") != nil; }));
+  Frames(700);
+  control_test::ChromeControl controls(
+      incognito,
+      NSProcessInfo.processInfo.environment[@"TANGENT_COMMAND_CAPTURE"]);
+
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = @"Spaces", .shot = @"incognito-spaces"}));
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return Find(window, @"Incognito, active") != nil; }));
+  EXPECT_FALSE(Find(window, @"Switch to Test space"));
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = @"Profiles", .shot = @"incognito-profiles"}));
+  Frames(400);
+  EXPECT_FALSE(Find(window, @"Switch to Test space"));
+
+  PrefService *prefs = profile->GetPrefs();
+  ASSERT_FALSE(prefs->GetBoolean(prefs::kEnableDoNotTrack));
+  incognito->OnGpuiEvent(
+      R"({"type":"browser_setting_action","key":"do_not_track","value":"true"})");
+  EXPECT_TRUE(prefs->GetBoolean(prefs::kEnableDoNotTrack));
+
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = @"Autofill", .shot = @"incognito-autofill"}));
+  Frames(400);
+  ASSERT_EQ(host->tab_strip_model()->count(), 0);
+  ASSERT_NO_FATAL_FAILURE(controls.Click(
+      {.label = @"Saved Passwords", .shot = @"incognito-passwords"}));
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return host->tab_strip_model()->count() == 1; }));
+  EXPECT_EQ(incognito->browser()->GetTabStripModel()->count(), 1);
+  ExpectSystemInvariants();
+}
+
+// AppKit puts the buttons back whenever the window's title changes, and
+// ignores a move made while it does so: they sat 5 points too high after every
+// page load.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       WindowButtonsStayPutWhenTheTitleChanges) {
+  NSWindow *window = WindowOf(view_);
+  const auto frames = [&] {
+    std::vector<NSRect> rects;
+    for (NSWindowButton kind : {NSWindowCloseButton, NSWindowMiniaturizeButton,
+                                NSWindowZoomButton}) {
+      NSButton *button = [window standardWindowButton:kind];
+      rects.push_back([button convertRect:button.bounds toView:nil]);
+    }
+    return rects;
+  };
+  const auto placed = [&](const std::vector<NSRect> &rects) {
+    return std::abs(NSMinX(rects[0]) - 16) < 0.5 &&
+           std::ranges::all_of(rects, [&](NSRect rect) {
+             return std::abs(NSHeight(window.frame) - NSMidY(rect) - 26) < 0.5;
+           });
+  };
+  ASSERT_TRUE(base::test::RunUntil([&] { return placed(frames()); }));
+  const std::vector<NSRect> before = frames();
+  for (NSString *title in @[ @"One page", @"Another page", @"" ]) {
+    window.title = title;
+    EXPECT_TRUE(base::test::RunUntil([&] { return placed(frames()); }))
+        << base::SysNSStringToUTF8(title);
+    const std::vector<NSRect> after = frames();
+    for (size_t i = 0; i < before.size(); ++i) {
+      EXPECT_TRUE(NSEqualRects(before[i], after[i])) << i;
+    }
+  }
 }
 
 }  // namespace tangent::presentation_test
