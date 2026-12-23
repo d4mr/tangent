@@ -115,6 +115,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       if (e.code === 'Space') ++window.spaces;
     });
   )"));
+  // Chromium drops keys until a new page has drawn its first picture. On a busy
+  // Mac that comes after the first press here, so end that wait first.
+  content::SimulateEndOfPaintHoldingOnPrimaryMainFrame(page);
+  ASSERT_EQ(true, content::EvalJs(page, "true"));
 
   NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
   auto* focus = view_->GetFocusManager();
