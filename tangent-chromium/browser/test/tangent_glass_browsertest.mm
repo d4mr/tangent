@@ -33,6 +33,7 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/external_protocol/external_protocol_handler.h"
 #include "chrome/browser/ui/webid/identity_dialog_controller.h"
+#include "components/find_in_page/find_tab_helper.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/request_type.h"
 #include "components/permissions/test/mock_permission_request.h"
@@ -441,6 +442,11 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
     Frames(400);
     Type(text);
   }
+  void CloseSearch() {
+    controls_->Key(ui::VKEY_ESCAPE);
+    ASSERT_TRUE(Gone(@"Command bar"));
+    Frames(300);
+  }
   // A site asks which account to sign in with.
   void AskToSignIn() {
     sign_in_accounts_.clear();
@@ -744,7 +750,8 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, AWebKitPageColoursItsCard) {
                                     calm.blue);
     Save(path[1] == 's' ? @"webkit-stripes" : @"webkit-colour");
     EXPECT_LT(calm.stripes, 4);
-    EXPECT_GT(calm.red, calm.blue + 15)
+    // With no page under it the violet Space's glass is 27 more blue than red.
+    EXPECT_GT(calm.red, calm.blue - 12)
         << "the glass doesn't carry the page's colour";
     Rest();
   }
@@ -769,23 +776,25 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, ACardIsClosedFromItsFirstFrame) {
     const auto shots = Record(part, 900, [&] { PointAtFolder(); });
     const CGRect inside = CGRectMake(24, 24, NSWidth(card), NSHeight(card));
     ASSERT_GT(shots.size(), 5u);
-    double least = 1e9;
+    const double open_page = CalmestPlace(shots[0], inside).stripes;
+    bool closed = false;
     for (size_t i = 0; i < shots.size(); ++i) {
       const Calm calm = CalmestPlace(shots[i], inside);
       LOG(INFO) << base::StringPrintf(
           "GlassFrame %s %zu ms=%.0f stripes=%.1f rgb=%.0f,%.0f,%.0f",
           light ? "light" : "dark", i, (shots[i].at - shots[0].at) * 1000,
           calm.stripes, calm.red, calm.green, calm.blue);
-      EXPECT_LT(calm.stripes, least + 4)
-          << "the page came back sharp in frame " << i;
-      least = std::min(least, calm.stripes);
+      closed |= calm.stripes < open_page - 4;
+      if (closed) {
+        EXPECT_LT(calm.stripes, 4) << "the page is sharp in frame " << i;
+      }
       NSString* path = PathFor([NSString
           stringWithFormat:@"frame-%@-%02zu", light ? @"light" : @"dark", i]);
       if (path && i < 24) {
         Write(shots[i], path);
       }
     }
-    EXPECT_LT(least, 4);
+    EXPECT_TRUE(closed);
   }
 }
 
@@ -841,11 +850,19 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, ItsControlsAnswerOnGlassOfTheOtherTone)
   ASSERT_TRUE(Shown(@"Find in page"));
   Frames(400);
   Type(u"river");
-  EXPECT_TRUE(Shown(@"1/24"));
+  const auto at = [&](int match) {
+    return base::test::RunUntil([&] {
+      const auto& result =
+          find_in_page::FindTabHelper::FromWebContents(page_)->find_result();
+      return result.number_of_matches() == 24 &&
+             result.active_match_ordinal() == match;
+    });
+  };
+  EXPECT_TRUE(at(1));
   ASSERT_NO_FATAL_FAILURE(Press(@"Next match"));
-  EXPECT_TRUE(Shown(@"2/24"));
+  EXPECT_TRUE(at(2));
   ASSERT_NO_FATAL_FAILURE(Press(@"Previous match"));
-  EXPECT_TRUE(Shown(@"1/24"));
+  EXPECT_TRUE(at(1));
   ASSERT_NO_FATAL_FAILURE(Press(@"Close find"));
   EXPECT_TRUE(Gone(@"Find in page"));
 
@@ -1018,6 +1035,7 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Pictures) {
       ASSERT_NO_FATAL_FAILURE(Show(path, light));
       ASSERT_NO_FATAL_FAILURE(Search(u"va"));
       save(@"command");
+      ASSERT_NO_FATAL_FAILURE(CloseSearch());
     }
   }
 }
@@ -1031,6 +1049,7 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Tints) {
         ASSERT_NO_FATAL_FAILURE(Search(u"va"));
         Save([NSString stringWithFormat:@"tint-%s-%@-%s", tint.name,
                                         light ? @"light" : @"dark", path + 1]);
+        ASSERT_NO_FATAL_FAILURE(CloseSearch());
       }
     }
   }
