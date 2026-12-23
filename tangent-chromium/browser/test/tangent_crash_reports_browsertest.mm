@@ -1,0 +1,497 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+// A crash that never happened, asked about, answered with the real buttons,
+// and what the real crash handler then sends to a receiver on this Mac.
+
+#include "tangent/browser/crash/tangent_crash_reports.h"
+
+#include <sys/stat.h>
+
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "base/files/file_util.h"
+#include "base/strings/string_split.h"
+#include "base/synchronization/lock.h"
+#include "base/threading/thread_restrictions.h"
+#include "tangent/browser/crash/made_up_crash.h"
+#include "tangent/browser/test/chrome_control_test.h"
+#include "tangent/browser/test/workspace_presentation_test.h"
+#include "tangent/crash/upload_url.h"
+#include "third_party/crashpad/crashpad/client/crash_report_database.h"
+#include "third_party/crashpad/crashpad/client/settings.h"
+#include "third_party/zlib/google/compression_utils.h"
+
+namespace tangent::presentation_test {
+namespace {
+
+using control_test::ChromeControl;
+using control_test::Feedback;
+using control_test::Find;
+using control_test::Frames;
+using crash::MadeUpCrash;
+using crashpad::CrashReportDatabase;
+
+NSString* const kSend = @"Send Report";
+NSString* const kAlways = @"Always Send";
+NSString* const kNotNow = @"Not Now";
+NSString* const kSwitch = @"Send Crash Reports";
+NSString* const kFailed = @"Tangent couldn’t do that. Try again.";
+
+constexpr char kPath[] = "/v1/crashes";
+
+// The browser with Crashpad's own database in its folder and a receiver on
+// 127.0.0.1. The handler reads the database as the browser starts, so what a
+// person answered in one start arrives in the next (PRE_ tests).
+class TangentCrashReportsTestBase : public TangentWorkspacePresentationTest {
+ protected:
+  void SetUp() override {
+    receiver_.RegisterRequestHandler(base::BindRepeating(
+        &TangentCrashReportsTestBase::Receive, base::Unretained(this)));
+    ASSERT_TRUE(receiver_.InitializeAndListen());
+    TangentWorkspacePresentationTest::SetUp();
+  }
+
+  void SetUpCommandLine(base::CommandLine* command) override {
+    TangentWorkspacePresentationTest::SetUpCommandLine(command);
+    if (HasReceiver()) {
+      command->AppendSwitchASCII(crash::kUploadUrlSwitch,
+                                 receiver_.GetURL(kPath).spec());
+    }
+  }
+
+  bool SetUpUserDataDirectory() override {
+    database_ =
+        base::PathService::CheckedGet(chrome::DIR_USER_DATA).Append("Crashpad");
+    Seed();
+    return TangentWorkspacePresentationTest::SetUpUserDataDirectory();
+  }
+
+  void SetUpOnMainThread() override {
+    receiver_.StartAcceptingConnections();
+    TangentWorkspacePresentationTest::SetUpOnMainThread();
+    const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    Browser* host = AddBoundSpace(space);
+    ASSERT_TRUE(host);
+    const auto tab =
+        AddTab(host, true, GURL("data:text/html,<title>Page</title>"));
+    SelectSpace(space);
+    SelectTab(tab);
+    window_ = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+    // Take the first click while the test application is inactive.
+    level_ = window_.level;
+    window_.level = NSFloatingWindowLevel;
+    [window_ orderFront:nil];
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return Find(window_, @"Address") != nil; }));
+    if (HasReceiver()) {
+      ASSERT_TRUE(base::test::RunUntil(
+          [] { return crash::CurrentNotice().available; }));
+    }
+    Frames(400);
+  }
+
+  void TearDownOnMainThread() override {
+    if (view_->GetFocusManager()->GetFocusedView() == view_->chrome_pane()) {
+      EXPECT_TRUE(
+          chrome::ExecuteCommand(view_->browser(), IDC_FOCUS_NEXT_PANE));
+    }
+    window_.level = level_;
+    TangentWorkspacePresentationTest::TearDownOnMainThread();
+  }
+
+  // Before the browser starts, and so before its handler looks.
+  virtual void Seed() {}
+  virtual bool HasReceiver() const { return true; }
+
+  void Add(std::string_view name, MadeUpCrash kind) {
+    const crashpad::UUID uuid = crash::AddMadeUpCrash(database_, kind);
+    ASSERT_NE(uuid, crashpad::UUID());
+    ASSERT_TRUE(base::WriteFile(NamePath(name), uuid.ToString()));
+  }
+
+  crashpad::UUID Named(std::string_view name) {
+    base::ScopedAllowBlockingForTesting allow;
+    std::string text;
+    crashpad::UUID uuid;
+    EXPECT_TRUE(base::ReadFileToString(NamePath(name), &text));
+    EXPECT_TRUE(uuid.InitializeFromString(text));
+    return uuid;
+  }
+
+  std::optional<CrashReportDatabase::Report> Report(std::string_view name) {
+    base::ScopedAllowBlockingForTesting allow;
+    CrashReportDatabase::Report report;
+    const auto status = Database()->LookUpCrashReport(Named(name), &report);
+    if (status != CrashReportDatabase::kNoError) {
+      return std::nullopt;
+    }
+    return report;
+  }
+
+  bool Uploads() {
+    base::ScopedAllowBlockingForTesting allow;
+    bool on = false;
+    EXPECT_TRUE(Database()->GetSettings()->GetUploadsEnabled(&on));
+    return on;
+  }
+
+  // Until the handler has decided about every report it found.
+  void WaitForTheHandler() {
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      base::ScopedAllowBlockingForTesting allow;
+      std::vector<CrashReportDatabase::Report> pending;
+      return Database()->GetPendingReports(&pending) ==
+                 CrashReportDatabase::kNoError &&
+             pending.empty();
+    }));
+  }
+
+  size_t Received() {
+    base::AutoLock hold(lock_);
+    return bodies_.size();
+  }
+
+  // How many uploads carried this report.
+  int Arrived(std::string_view name) {
+    const std::string file = Named(name).ToString() + ".dmp";
+    base::AutoLock hold(lock_);
+    int count = 0;
+    for (const std::string& body : bodies_) {
+      count += body.find(file) != std::string::npos;
+    }
+    return count;
+  }
+
+  void WaitForArrival(std::string_view name) {
+    ASSERT_TRUE(base::test::RunUntil([&] { return Arrived(name) == 1; }));
+  }
+
+  ChromeControl Controls() {
+    return ChromeControl(
+        view_, NSProcessInfo.processInfo.environment[@"TANGENT_CRASH_CAPTURE"]);
+  }
+
+  bool CardShown(NSWindow* window) { return Find(window, kNotNow) != nil; }
+
+  NSWindow* OpenSecondWindow() {
+    TangentBrowserView* other = AddViewport();
+    NSWindow* second =
+        other->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+    EXPECT_TRUE(
+        base::test::RunUntil([&] { return Find(second, @"Address") != nil; }));
+    [window_ makeKeyWindow];
+    Frames(400);
+    EXPECT_TRUE(window_.isKeyWindow);
+    return second;
+  }
+
+  net::EmbeddedTestServer receiver_;
+  base::FilePath database_;
+  NSWindow* window_ = nil;
+
+ private:
+  base::FilePath NamePath(std::string_view name) const {
+    return database_.DirName().AppendASCII(base::StrCat({"crash-", name}));
+  }
+
+  std::unique_ptr<CrashReportDatabase> Database() {
+    return CrashReportDatabase::Initialize(database_);
+  }
+
+  // On the receiver's own thread.
+  std::unique_ptr<net::test_server::HttpResponse> Receive(
+      const net::test_server::HttpRequest& request) {
+    // The address says nothing about who sends.
+    EXPECT_EQ(request.relative_url, kPath);
+    EXPECT_EQ(request.method, net::test_server::METHOD_POST);
+    std::string body;
+    EXPECT_TRUE(compression::GzipUncompress(request.content, &body));
+    {
+      base::AutoLock hold(lock_);
+      bodies_.push_back(std::move(body));
+    }
+    auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+    response->set_code(net::HTTP_OK);
+    response->set_content("receipt");
+    return response;
+  }
+
+  NSWindowLevel level_ = NSNormalWindowLevel;
+  base::Lock lock_;
+  std::vector<std::string> bodies_ GUARDED_BY(lock_);
+};
+
+enum class Choice { kSend, kAlways, kNotNow, kNone };
+
+struct Journey {
+  std::string name;
+  Choice choice;
+  bool keyboard;
+};
+
+// First start: a crash of Tangent and one of a page are on this Mac, and the
+// card is answered. Second start: what was sent. Third start: nothing again.
+class TangentCrashCardTest : public TangentCrashReportsTestBase,
+                             public testing::WithParamInterface<Journey> {
+ protected:
+  void Seed() override {
+    if (GetTestPreCount() == 2) {
+      Add("tangent", MadeUpCrash::kBrowser);
+      Add("page", MadeUpCrash::kPage);
+    } else if (GetTestPreCount() == 1 && GetParam().choice == Choice::kAlways) {
+      Add("next", MadeUpCrash::kBrowser);
+    }
+  }
+
+  void Answer(NSString* label) {
+    if (GetParam().keyboard) {
+      ASSERT_TRUE(Controls().TabTo(label, @"focus"));
+      Controls().Key(ui::VKEY_RETURN);
+      Frames(400);
+    } else {
+      Controls().Click({.label = label, .shot = @"card"});
+    }
+  }
+};
+
+IN_PROC_BROWSER_TEST_P(TangentCrashCardTest, PRE_PRE_Answer) {
+  ASSERT_TRUE(base::test::RunUntil([&] { return CardShown(window_); }));
+  EXPECT_TRUE(Find(window_, @"Tangent quit unexpectedly"));
+  NSWindow* second = OpenSecondWindow();
+  ASSERT_TRUE(base::test::RunUntil([&] { return CardShown(second); }));
+
+  // The handler has looked by now, and nobody has said yes.
+  ASSERT_NO_FATAL_FAILURE(WaitForTheHandler());
+  EXPECT_EQ(Received(), 0u);
+
+  switch (GetParam().choice) {
+    case Choice::kSend:
+      ASSERT_NO_FATAL_FAILURE(Answer(kSend));
+      break;
+    case Choice::kAlways:
+      ASSERT_NO_FATAL_FAILURE(Answer(kAlways));
+      break;
+    case Choice::kNotNow:
+      if (GetParam().keyboard) {
+        // Escape is Not Now.
+        ASSERT_TRUE(Controls().TabTo(kSend, @"escape"));
+        Controls().Key(ui::VKEY_ESCAPE);
+        Frames(400);
+      } else {
+        ASSERT_NO_FATAL_FAILURE(Answer(kNotNow));
+      }
+      break;
+    case Choice::kNone:
+      EXPECT_TRUE(Report("tangent"));
+      EXPECT_FALSE(Uploads());
+      return;
+  }
+  // One answer is enough for every window.
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return !CardShown(window_) && !CardShown(second); }));
+
+  EXPECT_EQ(Uploads(), GetParam().choice == Choice::kAlways);
+  const auto report = Report("tangent");
+  if (GetParam().choice == Choice::kNotNow) {
+    EXPECT_FALSE(report);
+  } else {
+    ASSERT_TRUE(report);
+    EXPECT_TRUE(report->upload_explicitly_requested);
+  }
+  // Always Send is a yes to this crash and later ones, not to an older one
+  // that nobody was shown.
+  EXPECT_EQ(Report("page").has_value(), GetParam().choice != Choice::kAlways);
+}
+
+IN_PROC_BROWSER_TEST_P(TangentCrashCardTest, PRE_Answer) {
+  switch (GetParam().choice) {
+    case Choice::kSend:
+      ASSERT_NO_FATAL_FAILURE(WaitForArrival("tangent"));
+      EXPECT_FALSE(CardShown(window_));
+      break;
+    case Choice::kAlways: {
+      ASSERT_NO_FATAL_FAILURE(WaitForArrival("tangent"));
+      EXPECT_FALSE(CardShown(window_));
+      // The next crash is on its way without a question. Crashpad may leave
+      // it for its next look, when two come within the hour.
+      const auto next = Report("next");
+      ASSERT_TRUE(next);
+      EXPECT_TRUE(next->uploaded || next->upload_explicitly_requested);
+      break;
+    }
+    case Choice::kNotNow:
+      ASSERT_NO_FATAL_FAILURE(WaitForTheHandler());
+      EXPECT_EQ(Received(), 0u);
+      EXPECT_FALSE(CardShown(window_));
+      break;
+    case Choice::kNone:
+      // Nobody answered, so it asks again and sends nothing.
+      ASSERT_TRUE(base::test::RunUntil([&] { return CardShown(window_); }));
+      ASSERT_NO_FATAL_FAILURE(WaitForTheHandler());
+      EXPECT_EQ(Received(), 0u);
+      return;
+  }
+  if (GetParam().choice != Choice::kAlways) {
+    EXPECT_EQ(Arrived("page"), 0);
+    EXPECT_FALSE(Uploads());
+  }
+}
+
+IN_PROC_BROWSER_TEST_P(TangentCrashCardTest, Answer) {
+  ASSERT_NO_FATAL_FAILURE(WaitForTheHandler());
+  EXPECT_EQ(Arrived("tangent"), 0) << "Sent a second time";
+  if (GetParam().choice == Choice::kAlways) {
+    const auto next = Report("next");
+    ASSERT_TRUE(next);
+    EXPECT_TRUE(next->uploaded);
+  } else {
+    EXPECT_EQ(Received(), 0u);
+  }
+  EXPECT_EQ(CardShown(window_), GetParam().choice == Choice::kNone);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Tangent,
+    TangentCrashCardTest,
+    testing::Values(Journey{"Send", Choice::kSend, false},
+                    Journey{"SendByKeyboard", Choice::kSend, true},
+                    Journey{"Always", Choice::kAlways, false},
+                    Journey{"AlwaysByKeyboard", Choice::kAlways, true},
+                    Journey{"NotNow", Choice::kNotNow, false},
+                    Journey{"NotNowByEscape", Choice::kNotNow, true},
+                    Journey{"Unanswered", Choice::kNone, false}),
+    [](const testing::TestParamInfo<Journey>& info) {
+      return info.param.name;
+    });
+
+// An answer that can't be carried out says so and can be given again.
+class TangentCrashCardFailureTest : public TangentCrashReportsTestBase {
+ protected:
+  void Seed() override { Add("tangent", MadeUpCrash::kBrowser); }
+
+  void Protect(bool on) {
+    base::ScopedAllowBlockingForTesting allow;
+    ASSERT_EQ(
+        chmod(database_.Append("completed").value().c_str(), on ? 0500 : 0700),
+        0);
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentCrashCardFailureTest, SaysSoAndTriesAgain) {
+  ASSERT_TRUE(base::test::RunUntil([&] { return CardShown(window_); }));
+  ASSERT_NO_FATAL_FAILURE(WaitForTheHandler());
+  ASSERT_NO_FATAL_FAILURE(Protect(true));
+  base::ScopedClosureRunner restore(
+      base::BindLambdaForTesting([&] { Protect(false); }));
+  EXPECT_FALSE(Find(window_, kFailed));
+  ASSERT_NO_FATAL_FAILURE(
+      Controls().Click({.label = kNotNow, .shot = @"failure"}));
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return Find(window_, kFailed) != nil; }));
+  EXPECT_TRUE(CardShown(window_));
+  EXPECT_TRUE(Report("tangent"));
+
+  restore.RunAndReset();
+  Frames(400);
+  ASSERT_NO_FATAL_FAILURE(
+      Controls().Click({.label = kNotNow, .shot = @"again"}));
+  EXPECT_TRUE(base::test::RunUntil([&] { return !CardShown(window_); }));
+  EXPECT_FALSE(Report("tangent"));
+}
+
+class TangentCrashSettingsTest : public TangentCrashReportsTestBase {
+ protected:
+  void Seed() override { Add("page", MadeUpCrash::kPage); }
+
+  void OpenPrivacy() {
+    ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+    Frames(700);
+    ASSERT_NO_FATAL_FAILURE(
+        Controls().Click({.label = @"Privacy", .shot = @"section"}));
+    Frames(400);
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentCrashSettingsTest, TheSwitchIsTheSetting) {
+  // A page's crash has its own screen and never this card.
+  EXPECT_FALSE(CardShown(window_));
+  ASSERT_NO_FATAL_FAILURE(WaitForTheHandler());
+  ASSERT_NO_FATAL_FAILURE(OpenPrivacy());
+  ASSERT_TRUE(Find(window_, kSwitch));
+
+  // Tab brings the row into view. Then once by keyboard and once by pointer.
+  EXPECT_FALSE(Uploads());
+  bool reached = false;
+  for (int i = 0; i < 5 && !reached; ++i) {
+    reached = Controls().TabTo(kSwitch, @"switch");
+  }
+  ASSERT_TRUE(reached);
+  Controls().Key(ui::VKEY_SPACE);
+  EXPECT_TRUE(
+      base::test::RunUntil([] { return crash::CurrentNotice().always_send; }));
+  EXPECT_TRUE(Uploads());
+  EXPECT_FALSE(Report("page"));
+  Frames(400);
+
+  // Off: what hasn't left is deleted.
+  {
+    base::ScopedAllowBlockingForTesting allow;
+    Add("waiting", MadeUpCrash::kPage);
+  }
+  ASSERT_NO_FATAL_FAILURE(Controls().Click({.label = kSwitch, .shot = @"off"}));
+  EXPECT_TRUE(
+      base::test::RunUntil([] { return !crash::CurrentNotice().always_send; }));
+  EXPECT_FALSE(Uploads());
+  EXPECT_FALSE(Report("waiting"));
+  EXPECT_FALSE(crash::CurrentNotice().setting_failed);
+  EXPECT_EQ(Received(), 0u);
+}
+
+// A build without a receiver's address, as every release is until the receiver
+// is approved: nobody is asked, there is no switch, and nothing is sent, not
+// even with a yes left from a build that had one.
+class TangentCrashWithoutReceiverTest : public TangentCrashSettingsTest {
+ protected:
+  void Seed() override {
+    Add("tangent", MadeUpCrash::kBrowser);
+    bool on = false;
+    const auto database = CrashReportDatabase::Initialize(database_);
+    ASSERT_TRUE(database);
+    ASSERT_TRUE(database->GetSettings()->SetUploadsEnabled(true));
+    ASSERT_TRUE(database->GetSettings()->GetUploadsEnabled(&on) && on);
+  }
+  bool HasReceiver() const override { return false; }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentCrashWithoutReceiverTest, TheFeatureIsOff) {
+  EXPECT_TRUE(crash::UploadUrl().empty());
+  EXPECT_FALSE(crash::CurrentNotice().available);
+  EXPECT_FALSE(CardShown(window_));
+  EXPECT_FALSE(CardShown(OpenSecondWindow()));
+
+  ASSERT_NO_FATAL_FAILURE(OpenPrivacy());
+  EXPECT_TRUE(Find(window_, @"Settings sections"));
+  EXPECT_FALSE(Find(window_, kSwitch));
+
+  // What a card or a switch would send does nothing either.
+  crash::Answer(crash::CrashAnswer::kSend);
+  crash::SetAlwaysSend(true);
+  Frames(2000);
+
+  // With an address the handler decides about every report as it starts.
+  // Without one it has no upload thread, so the report lies there untouched.
+  const auto report = Report("tangent");
+  ASSERT_TRUE(report);
+  EXPECT_EQ(report->file_path.DirName().BaseName().value(), "pending");
+  EXPECT_FALSE(report->uploaded);
+  EXPECT_FALSE(report->upload_explicitly_requested);
+  EXPECT_EQ(report->upload_attempts, 0);
+  EXPECT_EQ(Received(), 0u);
+}
+
+}  // namespace
+}  // namespace tangent::presentation_test
