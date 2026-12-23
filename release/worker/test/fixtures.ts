@@ -119,7 +119,7 @@ export async function makeRelease(
       build,
       minimum_os: "14.0",
       created_at: "2026-12-15T00:00:00Z",
-      source: { tangent: "a".repeat(40), secant: "b".repeat(40), chromium: "160.0.8195.19" },
+      source: { tangent: "a".repeat(40), secant: "b".repeat(40), chromium: "160.0.8195.45" },
       artifact: {
         url: artifactUrl(channel, build, "arm64"),
         length: dmg.byteLength,
