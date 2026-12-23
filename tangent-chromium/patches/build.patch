@@ -71,7 +71,7 @@ diff --git a/chrome/test/BUILD.gn b/chrome/test/BUILD.gn
 index 6f6d03b..4001121 100644
 --- a/chrome/test/BUILD.gn
 +++ b/chrome/test/BUILD.gn
-@@ -1228,6 +1228,197 @@ if (is_android) {
+@@ -1228,6 +1228,198 @@ if (is_android) {
    }
  }
  
@@ -247,6 +247,7 @@ index 6f6d03b..4001121 100644
 +      "//chrome:packed_resources",
 +      "//chrome:resources",
 +      "//chrome:strings",
++      "//tangent/browser/crash:unit_tests",
 +      "//tangent/browser/extensions:unit_tests",
 +      "//tangent/browser/import:unit_tests",
 +      "//tangent/browser/privacy:unit_tests",
@@ -269,7 +270,7 @@ index 6f6d03b..4001121 100644
  if (!is_android) {
    test("browser_tests") {
      use_xvfb = use_xvfb_in_this_config
-@@ -3021,6 +3212,18 @@ test("unit_tests") {
+@@ -3021,6 +3213,18 @@ test("unit_tests") {
        "//chrome/browser/device_identity:unit_tests",
        "//chrome/browser/device_notifications:unit_tests",
        "//chrome/browser/diagnostics:unit_tests",

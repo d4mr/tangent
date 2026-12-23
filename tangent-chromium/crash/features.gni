@@ -1,17 +1,15 @@
-# Crashpad endpoint and consent gate.
+# Whether a release can send crash reports, and where to.
 #
 # Plain values, not build arguments: a changed argument recompiles all of
 # Chromium, where a change here recompiles the few files that use them.
 #
-# The URL is compiled into a release while uploads remain disabled. Enabling
-# is a separate D9 owner transition because Chromium's stock non-Google client
-# correctly returns false from GetCollectStatsConsent().
-if (is_official_build) {
-  tangent_crash_report_url = "https://crash.tangent.place/v1/crashes"
-} else {
-  tangent_crash_report_url = ""
-}
+# Turn it on only once the receiver answers (release/crash-worker/README.md,
+# step 9). While it is off a release has no address, so nobody is asked about
+# a crash, Settings has no switch, and no report can leave. On, it still sends
+# nothing before the person says yes (README.md).
 tangent_crash_reporting_enabled = false
 
-assert(!tangent_crash_reporting_enabled || is_official_build,
-       "D9: only a release sends crash reports")
+tangent_crash_report_url = ""
+if (tangent_crash_reporting_enabled && is_official_build) {
+  tangent_crash_report_url = "https://crash.tangent.place/v1/crashes"
+}

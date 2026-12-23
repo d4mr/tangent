@@ -47,6 +47,7 @@
 #include "components/universal_optout/prefs.h"
 #include "content/public/browser/host_zoom_map.h"
 #include "tangent/browser/archive/tab_archiver.h"
+#include "tangent/browser/crash/tangent_crash_reports.h"
 #include "tangent/browser/privacy/tangent_privacy_prefs.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
@@ -222,6 +223,8 @@ TangentSettingsController::TangentSettingsController(TangentBrowserView* view)
         base::BindRepeating(&TangentSettingsController::SyncSettings,
                             base::Unretained(this)));
   }
+  crash_reports_ = crash::ObserveNotice(base::BindRepeating(
+      &TangentSettingsController::SyncSettings, base::Unretained(this)));
 }
 
 TangentSettingsController::~TangentSettingsController() = default;
@@ -500,6 +503,17 @@ void TangentSettingsController::SyncSettings() {
            prefs ? prefs->GetBoolean(autofill::prefs::kAutofillCreditCardEnabled)
                  : true);
 
+  // --- Crash reports, for every profile alike ---
+  if (const crash::Notice& crashes = crash::CurrentNotice();
+      crashes.available) {
+    root.Set("crash_reports",
+             base::DictValue()
+                 .Set("always_send", crashes.always_send)
+                 .Set("unanswered", crashes.unanswered)
+                 .Set("answer_failed", crashes.answer_failed)
+                 .Set("setting_failed", crashes.setting_failed));
+  }
+
   // --- Bundled uBlock Origin ad blocker ---
   if (UBlockBridge* ublock = UBlockBridge::GetForProfile(profile)) {
     root.Set("adblock", SerializeUBlockSnapshot(ublock->snapshot()));
@@ -526,6 +540,18 @@ void TangentSettingsController::FinishSearchSetup(const std::string& id,
 
 void TangentSettingsController::HandleSettingAction(const std::string& key,
                                                     const std::string& value) {
+  if (key == "crash_answer") {
+    crash::CrashAnswer answer;
+    if (crash::AnswerFromString(value, answer)) {
+      crash::Answer(answer);
+    }
+    return;
+  }
+  if (key == "send_crash_reports") {
+    crash::SetAlwaysSend(ParseBoolValue(value));
+    return;
+  }
+
   Profile* profile = profile_ ? profile_.get() : view_->DisplayedProfile();
   if (!profile) {
     return;

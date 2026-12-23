@@ -39,9 +39,9 @@ use secant_kit::{Kit, Material, Themed};
 use super::secant_about::{Craft, Mark, ico, live_dot, mark, ph, raised, recessed, rule};
 use super::secant_catalog::CatalogPage;
 use super::secant_sidebar::{Host, RootRequest};
-use super::surfaces::{FeedbackAnswer, FeedbackCard, PROMPTS_LABEL, PromptFacts, action_label, card_column, chooser_answer, request_line};
+use super::surfaces::{CrashAnswer, FeedbackAnswer, FeedbackCard, PROMPTS_LABEL, PromptFacts, action_label, card_column, chooser_answer, request_line};
 use crate::extension_refusals::{AlertId, AlertPhase};
-use crate::state::WindowState;
+use crate::state::{CrashReports, WindowState};
 use crate::surfaces::{
     AdapterNote, ChipBubble, ChipChoice, ChipEntry, ChooserAdapter, ChooserOption, ContentChip, Credentials, DeviceChooser, DownloadWarning,
     ExtensionInstall, ExtensionPermission, Find, FindResult, HttpAuth, InfoBar, Pane, PasswordSave, PermissionKind, PermissionPrompt,
@@ -57,6 +57,9 @@ pub(crate) fn card_key(id: SurfaceId) -> String {
 fn feedback_key(alert: AlertId) -> String {
     format!("prompt-feedback-{alert}")
 }
+
+/// The key of the crash card's shell.
+const CRASH_KEY: &str = "prompt-crash";
 
 /// Every card field's key starts so: one focused holds the keyboard.
 pub(crate) const FIELD_PREFIX: &str = "prompt-field-";
@@ -83,8 +86,8 @@ pub(crate) struct PromptsModel {
     /// cards in the host's order.
     pub columns: Vec<((f32, f32, f32), Vec<Surface>)>,
     pub facts: PromptFacts,
-    /// The first column is the leading pane's, which carries the feedback
-    /// cards above its own.
+    /// The first column is the leading pane's, which carries Tangent's own
+    /// cards above the pane's.
     leading_first: bool,
 }
 
@@ -96,8 +99,8 @@ impl PromptsModel {
             .filter_map(|pane| {
                 let cards: Vec<Surface> = state.surfaces.iter().filter(|s| s.pane == pane).cloned().collect();
                 let column = card_column(pane, &panes);
-                let feedback = pane == Pane::Leading && !facts.feedback.is_empty();
-                ((!cards.is_empty() || feedback) && column.2 > 0.0).then_some((pane, column, cards))
+                let own = pane == Pane::Leading && (!facts.feedback.is_empty() || facts.crash.is_some());
+                ((!cards.is_empty() || own) && column.2 > 0.0).then_some((pane, column, cards))
             })
             .collect::<Vec<_>>();
         let leading_first = columns.first().is_some_and(|(pane, _, _)| *pane == Pane::Leading);
@@ -110,11 +113,17 @@ impl PromptsModel {
         !self.facts.feedback.is_empty() && self.leading_first
     }
 
+    /// The crash card the leading column carries, above everything else.
+    fn crash_shown(&self) -> Option<&CrashReports> {
+        self.facts.crash.as_ref().filter(|_| self.leading_first)
+    }
+
     /// The keys of the cards shown, whose rects are the window's input
     /// claims.
     pub(crate) fn keys(&self) -> Vec<String> {
         let feedback = self.facts.feedback.iter().filter(|_| self.feedback_shown()).map(|card| feedback_key(card.alert));
-        feedback.chain(self.columns.iter().flat_map(|(_, cards)| cards.iter().map(|card| card_key(card.id)))).collect()
+        let crash = self.crash_shown().map(|_| CRASH_KEY.to_string());
+        crash.into_iter().chain(feedback).chain(self.columns.iter().flat_map(|(_, cards)| cards.iter().map(|card| card_key(card.id)))).collect()
     }
 
     /// Each find card's focus requests so far.
@@ -1220,20 +1229,50 @@ fn feedback_card(cx: &mut Cx, wire: &Wire, feedback: &FeedbackCard) -> El {
             .child(well(&craft).child(column().fill_width().padding_xy(10.0, 8.0).child(text(feedback.context.clone()).font(Font::Mono).font_size(10.5).line_height(1.45).ink(Ink::Quiet).wrap()))),
     );
     if let AlertPhase::SaveFailed(error) = &feedback.phase {
-        let amber = caution(craft.dark);
-        form = form.child(
-            row()
-                .fill_width()
-                .gap(7.0)
-                .align(Align::Start)
-                .child(sign(Sign::Warning, 13.0, Paint::Raw(amber, 1.0)).margin_sides([0.0, 1.5, 0.0, 0.0]))
-                .child(body(error.clone()).grow()),
-        );
+        form = form.child(warning_line(&craft, error.clone()));
     }
     let answers = Some((trying, expected));
     let save = look_button(cx, FeedbackAnswer::Save.label(), Look::Filled, press(FeedbackAnswer::Save, answers));
     let cancel = look_button(cx, FeedbackAnswer::Cancel.label(), Look::Ghost, press(FeedbackAnswer::Cancel, answers));
     form.child(answer_stack(vec![save, cancel], Vec::new()))
+}
+
+/// Tangent quit unexpectedly: may its report be sent? One card for however
+/// many crashes are unanswered. Escape on it is Not Now.
+fn crash_card(cx: &mut Cx, wire: &Wire, reports: &CrashReports) -> El {
+    let craft = Craft::of(cx.theme());
+    let crashes = reports.unanswered;
+    let heading = match crashes {
+        0 | 1 => "Tangent quit unexpectedly".to_string(),
+        many => format!("Tangent quit unexpectedly {many} times"),
+    };
+    let lead = body(if crashes > 1 {
+        "Reports help us fix it. They can contain addresses and parts of open pages."
+    } else {
+        "A report helps us fix it. It can contain addresses and parts of open pages."
+    })
+    .margin_sides([0.0, 2.0, 0.0, 0.0]);
+    let press = |answer| ask(wire, RootRequest::AnswerCrash(answer));
+    let mut card = sheet(cx, CRASH_KEY.into(), &heading)
+        .shortcut("escape", press(CrashAnswer::NotNow))
+        .child(header(medallion(&craft, Sign::Report, Tone::Plain), title(heading.clone()), Some(lead), None));
+    if reports.answer_failed {
+        card = card.child(warning_line(&craft, "Tangent couldn’t do that. Try again."));
+    }
+    let button = |cx: &Cx, answer: CrashAnswer, look| look_button(cx, answer.label(crashes), look, press(answer));
+    let pair = vec![button(cx, CrashAnswer::Send, Look::Filled), button(cx, CrashAnswer::NotNow, Look::Ghost)];
+    let always = vec![button(cx, CrashAnswer::Always, Look::Quiet)];
+    card.child(answer_stack(pair, always))
+}
+
+/// What went wrong with a card's last answer, in amber's company.
+fn warning_line(craft: &Craft, words: impl Into<String>) -> El {
+    row()
+        .fill_width()
+        .gap(7.0)
+        .align(Align::Start)
+        .child(sign(Sign::Warning, 13.0, Paint::Raw(caution(craft.dark), 1.0)).margin_sides([0.0, 1.5, 0.0, 0.0]))
+        .child(body(words).grow())
 }
 
 fn card_element(cx: &mut Cx, wire: &Wire, surface: &Surface, facts: &PromptFacts) -> El {
@@ -1304,6 +1343,9 @@ pub(crate) fn element(cx: &mut Cx, model: &PromptsModel, host: &Rc<Host>) -> El 
     layer = layer.role(Role::Group).label(PROMPTS_LABEL);
     for (index, ((left, top, width), cards)) in model.columns.iter().enumerate() {
         let mut column = column().left(*left).top(*top).width(*width).gap(8.0);
+        if index == 0 {
+            column = column.children(model.crash_shown().map(|reports| crash_card(cx, &wire, reports)));
+        }
         if index == 0 && model.feedback_shown() {
             column = column.children(model.facts.feedback.iter().map(|card| feedback_card(cx, &wire, card)));
         }
@@ -1336,11 +1378,12 @@ const SAMPLE_IDS: u64 = 0x5A4D_504C_0000;
 const GALLERY_CARD: f32 = 320.0;
 const GALLERY_GAP: f32 = 28.0;
 
-/// One sample: a host surface, or Tangent's own feedback card.
+/// One sample: a host surface, or one of Tangent's own cards.
 #[derive(Clone, Debug, PartialEq)]
 enum Sample {
     Card(Surface),
     Feedback(FeedbackCard),
+    Crash(CrashReports),
 }
 
 /// The gallery's pages, one per entry in its rail. Only the page shown is
@@ -1428,6 +1471,7 @@ impl GalleryPage {
     fn of(sample: &Sample) -> Self {
         match sample {
             Sample::Feedback(_) => Self::Downloads,
+            Sample::Crash(_) => Self::PageBars,
             Sample::Card(surface) => match &surface.facts {
                 SurfaceFacts::Permission(_) => Self::Permissions,
                 SurfaceFacts::AddressSave(_) | SurfaceFacts::PasswordSave(_) | SurfaceFacts::HttpAuth(_) => Self::Passwords,
@@ -1593,6 +1637,8 @@ fn samples() -> Vec<(&'static str, Sample)> {
                 phase: AlertPhase::Form,
             }),
         ),
+        ("Crash Report", Sample::Crash(CrashReports { unanswered: 1, ..CrashReports::default() })),
+        ("Crash Report · Several, Failed", Sample::Crash(CrashReports { unanswered: 3, answer_failed: true, ..CrashReports::default() })),
         card("Content Chip", SurfaceFacts::ContentChip(ContentChip { tooltip: "Pop-ups blocked".into(), bubble: Some(sample_bubble(false)) })),
         card(
             "Password Update",
@@ -1697,6 +1743,9 @@ pub(crate) fn sample_gallery_cards() -> (Vec<Surface>, Vec<FeedbackCard>, Prompt
         match sample {
             Sample::Card(surface) => cards.push(surface),
             Sample::Feedback(card) => feedback.push(card),
+            // Its facts are the window's (`PromptFacts::crash`), which the
+            // gallery's stand-ins leave without one.
+            Sample::Crash(_) => {}
         }
     }
     (cards, feedback, gallery.facts)
@@ -1723,7 +1772,7 @@ impl Gallery {
             })
             .into_iter()
             .collect();
-        Gallery { samples, facts: PromptFacts { expanded: Vec::new(), selected, feedback }, said: None }
+        Gallery { samples, facts: PromptFacts { expanded: Vec::new(), selected, feedback, crash: None }, said: None }
     }
 
     fn facts_of(&mut self, id: SurfaceId) -> Option<&mut SurfaceFacts> {
@@ -1802,6 +1851,7 @@ impl Gallery {
                     }
                 }
             }
+            RootRequest::AnswerCrash(answer) => self.said = Some(answer.label(1).into()),
             RootRequest::SignIn { .. } => self.said = Some(action_label(SurfaceAction::SignIn).into()),
             RootRequest::AnswerFeedback { alert, answer, .. } => {
                 self.said = Some(answer.label().to_string());
@@ -1833,6 +1883,7 @@ fn sample_height(sample: &Sample, facts: &PromptFacts) -> f32 {
                 130.0
             }
         }
+        Sample::Crash(reports) => 160.0 + if reports.answer_failed { 30.0 } else { 0.0 },
         Sample::Card(surface) => match &surface.facts {
             SurfaceFacts::Permission(prompt) if prompt.quiet && !facts.expanded(surface.id) => 36.0,
             SurfaceFacts::Permission(prompt) => 150.0 + 34.0 * prompt.requests.len() as f32,
@@ -1951,6 +2002,7 @@ pub(crate) fn preview_gallery_in_pane(cx: &mut Cx, _host: &Rc<Host>, rect: [f32;
                         let card = match sample {
                             Sample::Card(surface) => card_element(cx, &wire, surface, &gallery.facts),
                             Sample::Feedback(card) => feedback_card(cx, &wire, card),
+                            Sample::Crash(reports) => crash_card(cx, &wire, reports),
                         };
                         (sample_height(sample, &gallery.facts), cell(name, card).fill_width())
                     })
@@ -2189,6 +2241,7 @@ mod tests {
         assert!(has(|f| matches!(f, SurfaceFacts::ContentChip(_))));
         assert_eq!(feedback.len(), 1);
         assert_eq!(facts.feedback, feedback);
+        assert!(samples().iter().any(|(_, sample)| matches!(sample, Sample::Crash(reports) if reports.asks())));
         let mut ids: Vec<u64> = cards.iter().map(|card| card.id.0).collect();
         ids.dedup();
         assert_eq!(ids.len(), cards.len(), "each sample has its own id");
@@ -2392,6 +2445,92 @@ mod tests {
                 RootRequest::AnswerSurface { id, action: SurfaceAction::Dismiss, choices: Vec::new() },
             ]
         );
+    }
+
+    const CRASH_PAGE: f32 = 320.0;
+
+    /// The crash card as a window draws it, over a page of `width`.
+    fn crash_card_in(spec: ThemeSpec, reports: CrashReports, width: f32) -> (Ui, Rc<Host>) {
+        let host = host();
+        let view_host = host.clone();
+        let facts = PromptFacts { crash: Some(reports), ..PromptFacts::default() };
+        let column = GALLERY_CARD.min(width - 24.0);
+        let model = PromptsModel { columns: vec![((12.0, 12.0, column), Vec::new())], facts, leading_first: true };
+        assert_eq!(model.keys(), [CRASH_KEY], "the card claims its own rect");
+        let mut ui = Ui::new(spec, move |cx| {
+            let page = el().inset(0.0).fill(page_plate(&*cx)).pass_through();
+            stack().fill_width().fill_height().child(page).child(element(cx, &model, &view_host))
+        });
+        ui.frame_at(width, CRASH_PAGE, 10.0);
+        ui.settle(width, CRASH_PAGE, 1.0 / 60.0, 30);
+        (ui, host)
+    }
+
+    const ONE_CRASH: CrashReports = CrashReports { always_send: false, unanswered: 1, answer_failed: false, setting_failed: false };
+
+    #[test]
+    fn each_button_of_the_crash_card_asks_for_its_own_answer() {
+        for (crashes, send) in [(1, "Send Report"), (4, "Send Reports")] {
+            let window = (400.0, CRASH_PAGE);
+            let (mut ui, host) = crash_card_in(PALETTES[0].spec(Appearance::Dark), CrashReports { unanswered: crashes, ..ONE_CRASH }, window.0);
+            assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
+            for (label, answer) in [(send, CrashAnswer::Send), ("Not Now", CrashAnswer::NotNow), ("Always Send", CrashAnswer::Always)] {
+                press(&mut ui, window, label);
+                assert_eq!(host.take_requests(), [RootRequest::AnswerCrash(answer)], "{label}");
+            }
+        }
+    }
+
+    /// Tab goes through the buttons in the order they are read; Return and
+    /// Space press the one it is on, and Escape there is Not Now.
+    #[test]
+    fn the_crash_card_answers_to_the_keyboard() {
+        let (mut ui, host) = crash_card_in(PALETTES[0].spec(Appearance::Dark), ONE_CRASH, 400.0);
+        let key = |ui: &mut Ui, key: Key| {
+            ui.input(Input::KeyDown { key, modifiers: Modifiers::NONE, repeat: false });
+            ui.input(Input::KeyUp { key, modifiers: Modifiers::NONE });
+            ui.settle(400.0, CRASH_PAGE, 1.0 / 60.0, 30);
+        };
+        for (press, answer) in [(Key::Enter, CrashAnswer::NotNow), (Key::Char(' '), CrashAnswer::Send), (Key::Enter, CrashAnswer::Always)] {
+            key(&mut ui, Key::Tab);
+            assert!(host.take_requests().is_empty(), "moving asks nothing");
+            key(&mut ui, press);
+            assert_eq!(host.take_requests(), [RootRequest::AnswerCrash(answer)]);
+        }
+        key(&mut ui, Key::Escape);
+        assert_eq!(host.take_requests(), [RootRequest::AnswerCrash(CrashAnswer::NotNow)]);
+    }
+
+    #[test]
+    fn the_crash_card_fits_a_narrow_page_and_says_when_an_answer_failed() {
+        for reports in [ONE_CRASH, CrashReports { unanswered: 12, answer_failed: true, ..ONE_CRASH }] {
+            for (_, spec) in themes() {
+                for width in [220.0, 400.0] {
+                    let (ui, _) = crash_card_in(spec, reports, width);
+                    assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
+                    let [x, _, wide, tall] = ui.rect_of_key(CRASH_KEY).expect("the crash card");
+                    assert!(x + wide <= width && tall < CRASH_PAGE - 24.0, "{wide} by {tall} at {width}");
+                    assert_eq!(labelled(&ui, "Tangent couldn’t do that. Try again."), reports.answer_failed);
+                }
+            }
+        }
+    }
+
+    /// The crash card alone, light and dark, to PNG.
+    #[test]
+    #[ignore = "writes PNGs; run on demand"]
+    fn crash_card_pngs() {
+        let mut gpu = secant::gpu::Headless::new().expect("a GPU");
+        for (name, spec) in themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str())) {
+            for (state, reports, width) in [
+                ("one", ONE_CRASH, 400.0),
+                ("several-failed", CrashReports { unanswered: 3, answer_failed: true, ..ONE_CRASH }, 400.0),
+                ("narrow", ONE_CRASH, 220.0),
+            ] {
+                let (ui, _) = crash_card_in(spec, reports, width);
+                snapshot(&mut gpu, &ui, (width, CRASH_PAGE), &format!("crash-card-{state}-{name}"));
+            }
+        }
     }
 
     /// The whole gallery, and each sample alone at twice the size, to PNG:

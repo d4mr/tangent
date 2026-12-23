@@ -197,6 +197,8 @@ pub(crate) enum RootRequest {
         answer: super::surfaces::FeedbackAnswer,
         answers: Option<(String, String)>,
     },
+    /// The crash card's button.
+    AnswerCrash(super::surfaces::CrashAnswer),
     /// Whether a card's field holds keyboard focus now.
     CardFieldFocused(bool),
     FolderSearchFocused(bool),

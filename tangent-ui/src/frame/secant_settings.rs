@@ -3633,6 +3633,19 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         .key("settings-privacy-open-adblocker"),
     );
 
+    let crash_reports = bs.crash_reports.map(|reports| {
+        let detail = if reports.setting_failed {
+            "Tangent couldn’t change this. Try again."
+        } else {
+            "Sends Veloccy, the maker of Tangent, a report when Tangent or a page crashes. It can contain addresses and parts of pages you had open."
+        };
+        group(
+            Some("Crash Reports"),
+            rows(&craft, 14.0, [bool_setting_row(&craft, "Send Crash Reports", detail, reports.always_send, "send_crash_reports", host)]),
+            Some("Applies to every profile. Reports are deleted after 90 days."),
+        )
+    });
+
     let page = |icon: &str, title: &str, detail: &str, url: &'static str| {
         let open = host.clone();
         surface_card(&craft, icon, title, detail, move |_| open.request(RootRequest::NavigateChromeUrl(url.to_string())))
@@ -3653,6 +3666,7 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
             ),
             group(Some("Autofill"), autofill, None),
         ))
+        .children(crash_reports)
         .child(group(
             Some("On-Device Translation"),
             rows(&craft, 14., [setting_row("Translate Page",
@@ -4018,6 +4032,7 @@ mod tests {
 
     use super::super::secant_about::tests::{host, snapshot, themes};
     use super::*;
+    use crate::state::CrashReports;
 
     /// A laptop's window with the sidebar pinned at its usual width, and a
     /// small one.
@@ -4908,6 +4923,54 @@ mod tests {
                 value: "https://dns.quad9.net/dns-query".into(),
             }]
         );
+    }
+
+    #[test]
+    fn crash_reports_have_a_switch_only_where_they_can_be_sent() {
+        let shown = |reports: Option<CrashReports>| {
+            let mut model = model();
+            model.browser_settings.crash_reports = reports;
+            let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model);
+            open(&mut ui, SettingsSection::Privacy);
+            (ui, host)
+        };
+        const SWITCH: &str = "settings-toggle-send_crash_reports";
+        const FAILED: &str = "Tangent couldn’t change this. Try again.";
+        let (ui, _) = shown(None);
+        assert!(ui.rect_of_key(SWITCH).is_none(), "a build with nowhere to send them has no switch");
+        for (always_send, next) in [(false, "true"), (true, "false")] {
+            for setting_failed in [false, true] {
+                let (mut ui, host) = shown(Some(CrashReports { always_send, setting_failed, ..CrashReports::default() }));
+                let [_, y, _, _] = ui.rect_of_key(SWITCH).expect("the switch");
+                scroll_settings(&mut ui, 260.0 - y);
+                assert_eq!(ui.tree_json().to_string().contains(FAILED), setting_failed);
+                press_key(&mut ui, SWITCH);
+                assert_eq!(
+                    host.take_requests(),
+                    vec![RootRequest::BrowserSettingAction { key: "send_crash_reports".into(), value: next.into() }]
+                );
+            }
+        }
+    }
+
+    /// The Privacy page at its crash switch, light and dark, to PNG.
+    #[test]
+    #[ignore = "writes PNGs; run on demand"]
+    fn crash_switch_pngs() {
+        let mut gpu = secant::gpu::Headless::new().expect("a GPU");
+        for (name, spec) in themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str())) {
+            for (state, always_send) in [("off", false), ("on", true)] {
+                let mut model = model();
+                model.browser_settings.crash_reports = Some(CrashReports { always_send, ..CrashReports::default() });
+                let (mut ui, _) = page(spec, model);
+                open(&mut ui, SettingsSection::Privacy);
+                let [_, y, _, _] = ui.rect_of_key("settings-toggle-send_crash_reports").expect("the switch");
+                scroll_settings(&mut ui, 300.0 - y);
+                ui.input(Input::PointerLeave);
+                ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 120);
+                snapshot(&mut gpu, &ui, WINDOW, &format!("crash-switch-{state}-{name}"));
+            }
+        }
     }
 
     #[test]

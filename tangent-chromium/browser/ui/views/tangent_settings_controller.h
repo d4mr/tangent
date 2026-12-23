@@ -69,6 +69,7 @@ class TangentSettingsController : public TemplateURLServiceObserver,
   PrefChangeRegistrar pref_registrar_;
   // Browser-wide settings, so every window shows the same choice.
   PrefChangeRegistrar browser_registrar_;
+  base::CallbackListSubscription crash_reports_;
   base::WeakPtrFactory<TangentSettingsController> weak_factory_{this};
 };
 

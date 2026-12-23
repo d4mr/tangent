@@ -295,6 +295,7 @@ tangent_ui_deps = [
   "//tangent/browser/ui/views:gpui_boundary",
   "//tangent/browser/ui/views:history_pager",
   "//tangent/browser/ui/views:page_placements",
+  "//tangent/browser/crash",
   "//tangent/browser/import:onboarding",
   "//tangent/browser/import",
   "//components/history/core/browser",

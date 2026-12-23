@@ -24,10 +24,11 @@
 //! Escape, an outside click, or the card going away.
 //!
 //! App cards: the same layer also draws cards Tangent raises itself
-//! ([`CardId::Feedback`]), today an extension refusal's feedback form.
-//! They lead the leading pane's column and its keyboard order, share the
-//! cards' shell, arming and keyboard path, and answer into Rust state
-//! (`BROWSER`, the window's own state), never as a host event.
+//! ([`CardId::Feedback`], an extension refusal's feedback form, and
+//! [`CardId::Crash`]). They lead the leading pane's column and its keyboard
+//! order and share the cards' shell, arming and keyboard path. A feedback
+//! form answers into Rust state (`BROWSER`, the window's own state), never
+//! as a host event; the crash card's answer is the host's to carry out.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -37,6 +38,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::extension_refusals::{AlertId, AlertPhase};
 use crate::host_event::{DragZone, HostEvent};
+use crate::state::CrashReports;
 use crate::surfaces::{
     ChooserAdapter, Credentials, DeviceChooser, Pane,
     PermissionKind, PermissionRequest, Surface, SurfaceAction,
@@ -61,6 +63,40 @@ pub(super) enum CardId {
     Surface(SurfaceId),
     /// An extension refusal's feedback form.
     Feedback(AlertId),
+    /// Tangent quit unexpectedly: may the report be sent?
+    Crash,
+}
+
+/// The crash card's three answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CrashAnswer {
+    /// These reports and no later one.
+    Send,
+    /// These, and every later one without asking.
+    Always,
+    /// None of them, and they are deleted.
+    NotNow,
+}
+
+impl CrashAnswer {
+    const ALL: [Self; 3] = [Self::NotNow, Self::Send, Self::Always];
+
+    pub(crate) fn label(self, crashes: u32) -> &'static str {
+        match self {
+            Self::Send if crashes > 1 => "Send Reports",
+            Self::Send => "Send Report",
+            Self::Always => "Always Send",
+            Self::NotNow => "Not Now",
+        }
+    }
+
+    pub(crate) fn wire(self) -> &'static str {
+        match self {
+            Self::Send => "send",
+            Self::Always => "always",
+            Self::NotNow => "not_now",
+        }
+    }
 }
 
 impl From<SurfaceId> for CardId {
@@ -122,6 +158,8 @@ pub(crate) struct SurfacesUi {
     first_seen: HashMap<CardId, Instant>,
     /// This window's app cards, in render order; set every render.
     app_cards: Vec<FeedbackCard>,
+    /// The crash card, above them; set every render.
+    crash: Option<CrashReports>,
     /// The asking feedback cards, whose answer fields are keyboard stops.
     feedback_fields: HashSet<AlertId>,
     /// Quiet surfaces the user opened into full cards.
@@ -153,6 +191,7 @@ pub(crate) struct PromptFacts {
     pub expanded: Vec<SurfaceId>,
     pub selected: Vec<(SurfaceId, Vec<u64>)>,
     pub feedback: Vec<FeedbackCard>,
+    pub crash: Option<CrashReports>,
 }
 
 impl PromptFacts {
@@ -188,7 +227,7 @@ impl SurfacesUi {
         expanded.sort_by_key(|id| id.0);
         let mut selected: Vec<(SurfaceId, Vec<u64>)> = self.selected.iter().map(|(id, keys)| (*id, keys.clone())).collect();
         selected.sort_by_key(|(id, _)| id.0);
-        PromptFacts { expanded, selected, feedback: self.app_cards.clone() }
+        PromptFacts { expanded, selected, feedback: self.app_cards.clone(), crash: self.crash }
     }
 
     /// Opens a quiet card.
@@ -212,9 +251,11 @@ impl SurfacesUi {
     /// or feedback card's fields went away (focus may have gone with them).
     fn reconcile(&mut self, live: &[Surface], now: Instant) -> bool {
         let app_cards = &self.app_cards;
+        let crash = self.crash.is_some();
         let showing = |id: &CardId| match id {
             CardId::Surface(id) => live.iter().any(|s| s.id == *id),
             CardId::Feedback(alert) => app_cards.iter().any(|card| card.alert == *alert),
+            CardId::Crash => crash,
         };
         self.shown_at.retain(|id, _| showing(id));
         self.first_seen.retain(|id, _| showing(id));
@@ -243,6 +284,10 @@ impl SurfacesUi {
         }
         for card in &self.app_cards {
             self.first_seen.entry(card.key()).or_insert(now);
+        }
+        if crash {
+            self.shown_at.entry(CardId::Crash).or_insert(now);
+            self.first_seen.entry(CardId::Crash).or_insert(now);
         }
         let cursor_lost = self.revalidate_cursor(live);
         self.auth_fields.len() + self.feedback_fields.len() != fields_before || cursor_lost
@@ -409,6 +454,8 @@ enum KeyStop {
     FeedbackField(usize),
     /// A feedback card's button.
     Feedback(FeedbackAnswer),
+    /// The crash card's button.
+    Crash(CrashAnswer),
 }
 
 /// Where the keyboard cursor is: one stop of one card.
@@ -541,7 +588,13 @@ fn card_stops(id: CardId, live: &[Surface], ui: &SurfacesUi) -> Vec<KeyStop> {
             .find(|card| card.alert == alert)
             .map(|card| feedback_stops(card, ui))
             .unwrap_or_default(),
+        CardId::Crash => crash_stops(ui),
     }
+}
+
+/// The crash card's keyboard stops, in the order its buttons are read.
+fn crash_stops(ui: &SurfacesUi) -> Vec<KeyStop> {
+    ui.crash.iter().flat_map(|_| CrashAnswer::ALL.map(KeyStop::Crash)).collect()
 }
 
 /// Every keyboard stop of the window's cards, in the order they render: the
@@ -556,7 +609,8 @@ fn key_order(live: &[Surface], ui: &SurfacesUi) -> Vec<KeyCursor> {
         .flat_map(|surface| {
             key_stops(surface, ui).into_iter().map(|stop| KeyCursor { id: surface.id.into(), stop })
         });
-    app.chain(surfaces).collect()
+    let crash = crash_stops(ui).into_iter().map(|stop| KeyCursor { id: CardId::Crash, stop });
+    crash.chain(app).chain(surfaces).collect()
 }
 
 /// Where a pane's column of cards sits: `(left, top, width)` in window
@@ -590,6 +644,7 @@ impl BrowserFrame {
         let app_cards = self.feedback_cards();
         let mut ui = self.surfaces_ui.borrow_mut();
         ui.set_app_cards(app_cards.clone(), now);
+        ui.crash = self.state.borrow().browser_settings.crash_reports.filter(CrashReports::asks);
         let fields_dropped = ui.reconcile(&surfaces, now);
         ui.feedback_fields.extend(app_cards.iter().filter(|card| card.asking()).map(|card| card.alert));
         ui.auth_fields.extend(
@@ -689,6 +744,15 @@ impl BrowserFrame {
         let mut ui = self.surfaces_ui.borrow_mut();
         ui.field_focused = focused;
         ui.keys_claimed = focused;
+    }
+
+    /// The crash card's answer. The host carries it out and takes the card
+    /// from every window; only the host knows whether that worked.
+    pub(super) fn answer_crash(&mut self, answer: CrashAnswer) {
+        if !self.window_active || !self.surfaces_ui.borrow().armed(CardId::Crash, Instant::now()) {
+            return;
+        }
+        self.emit(HostEvent::BrowserSettingAction { key: "crash_answer".into(), value: answer.wire().into() });
     }
 
     /// This window's feedback cards: the refusal alerts it holds whose
@@ -1079,6 +1143,33 @@ mod tests {
         assert_eq!(ui.key_cursor, None);
         assert!(ui.shown_at.is_empty());
         assert!(ui.first_seen.is_empty());
+    }
+
+    #[test]
+    fn the_crash_card_leads_the_keyboard_and_arms_like_any_card() {
+        let mut ui = SurfacesUi::default();
+        let t0 = Instant::now();
+        let live = [prompt_surface(7, Pane::Leading, false)];
+        ui.crash = Some(CrashReports { unanswered: 2, ..CrashReports::default() });
+        ui.reconcile(&live, t0);
+        assert!(!ui.armed(CardId::Crash, t0));
+        assert!(ui.armed(CardId::Crash, t0 + ARM_DELAY));
+        let crash: Vec<_> = CrashAnswer::ALL.map(|answer| KeyCursor { id: CardId::Crash, stop: KeyStop::Crash(answer) }).into();
+        assert_eq!(key_order(&live, &ui)[..3], crash);
+        assert_eq!(ui.prompt_facts().crash, ui.crash);
+        ui.crash = None;
+        ui.reconcile(&live, t0 + ARM_DELAY);
+        assert!(!ui.armed(CardId::Crash, t0 + ARM_DELAY), "answered, it is gone");
+        assert!(key_order(&live, &ui).iter().all(|cursor| cursor.id != CardId::Crash));
+    }
+
+    /// "Always Send" leaves nothing to ask, whatever is unanswered.
+    #[test]
+    fn the_crash_card_asks_only_while_a_crash_is_unanswered() {
+        let reports = |always_send, unanswered| CrashReports { always_send, unanswered, ..CrashReports::default() };
+        assert!(reports(false, 1).asks());
+        assert!(!reports(false, 0).asks());
+        assert!(!reports(true, 3).asks());
     }
 
     #[test]

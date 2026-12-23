@@ -926,8 +926,32 @@ pub struct BrowserSettingsSnapshot {
     pub offer_save_passwords: bool,
     pub autofill_addresses: bool,
     pub autofill_payments: bool,
+    /// Crash reports, for every profile alike; `None` in a build that has
+    /// nowhere to send them.
+    pub crash_reports: Option<CrashReports>,
     #[serde(default)]
     pub adblock: AdblockSettingsSnapshot,
+}
+
+/// What Crashpad's database on this Mac says, as the host last read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(default)]
+pub struct CrashReports {
+    /// "Send crash reports": every report goes without a question.
+    pub always_send: bool,
+    /// Tangent's own crashes nobody has answered for.
+    pub unanswered: u32,
+    /// The last answer could not be carried out: the card says so and stays.
+    pub answer_failed: bool,
+    /// The last change of "Send crash reports" could not be written.
+    pub setting_failed: bool,
+}
+
+impl CrashReports {
+    /// Whether the card asks, in every window until one of them answers.
+    pub fn asks(&self) -> bool {
+        self.unanswered > 0 && !self.always_send
+    }
 }
 
 impl Default for BrowserSettingsSnapshot {
@@ -982,6 +1006,7 @@ impl Default for BrowserSettingsSnapshot {
             offer_save_passwords: true,
             autofill_addresses: true,
             autofill_payments: true,
+            crash_reports: None,
             adblock: AdblockSettingsSnapshot::default(),
         }
     }

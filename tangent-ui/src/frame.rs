@@ -575,6 +575,7 @@ impl BrowserFrame {
             } => {
                 self.settle_feedback(alert, answer, answers);
             }
+            secant_sidebar::RootRequest::AnswerCrash(answer) => self.answer_crash(answer),
             secant_sidebar::RootRequest::SiteMenu(press) => self.site_menu_from_chrome(press),
             secant_sidebar::RootRequest::Translation(action) => self.translation_action(action),
             secant_sidebar::RootRequest::FolderSearchFocused(focused) => self.folder_search_focused = focused,
