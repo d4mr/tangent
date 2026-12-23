@@ -9,6 +9,7 @@
 
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/ui/view_ids.h"
+#include "chrome/common/webui_url_constants.h"
 #include "content/public/common/content_switches.h"
 #include "tangent/browser/import/tangent_onboarding_service.h"
 #include "tangent/browser/tangent_headless_registry.h"
@@ -1248,6 +1249,38 @@ TangentBrowserView* TangentBrowserView::TangentCommandTarget() {
 
 bool TangentBrowserView::RunsTangentCommands() {
   return TangentCommandTarget() != nullptr;
+}
+
+bool TangentBrowserView::CommandActs(int command_id) {
+  TangentBrowserView* const target = TangentCommandTarget();
+  if (!target) {
+    return true;
+  }
+  if (target != this) {
+    return target->CommandActs(command_id);
+  }
+  switch (WindowCommandStateGpuiMac(gpui_handle_, command_id)) {
+    case TANGENT_COMMAND_STATE_IDLE:
+      return false;
+    case TANGENT_COMMAND_STATE_ACTS:
+      return true;
+    default:
+      break;
+  }
+  if (ShouldExecuteWithoutSelectedTab(command_id)) {
+    return true;
+  }
+  if (command_id == IDC_HOME) {
+    // Tangent has no New Tab page, which is Chromium's home until someone
+    // sets another.
+    Profile* const profile = DisplayedProfile();
+    const GURL home = profile ? profile->GetHomePage() : GURL();
+    if (!home.is_valid() || home == chrome::ChromeUINewTabURLAsGURL()) {
+      return false;
+    }
+  }
+  return CommandReachesPeek(command_id) ? EffectivePageWebContents() != nullptr
+                                        : EffectiveActiveWebContents() != nullptr;
 }
 
 bool TangentBrowserView::HandleBrowserCommand(int command_id) {

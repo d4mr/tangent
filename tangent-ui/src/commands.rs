@@ -72,6 +72,12 @@ const COMMAND_TANGENT_TOGGLE_URL_BAR: i32 = 56015;
 const COMMAND_TANGENT_ARCHIVED_HISTORY: i32 = 56016;
 const COMMAND_TANGENT_ARCHIVE_SETTING: i32 = 56017;
 const COMMAND_TANGENT_LAST: i32 = 56017;
+
+/// What a command would do in a window now (`tangent_gpui_window_command_state`):
+/// not this table's to say, nothing, or something.
+const COMMAND_STATE_UNCLAIMED: i32 = 0;
+const COMMAND_STATE_IDLE: i32 = 1;
+const COMMAND_STATE_ACTS: i32 = 2;
 const _: () = assert!(
     COMMAND_TANGENT_FIRST == COMMAND_TANGENT_TOGGLE_SIDEBAR
         && COMMAND_TANGENT_SELECT_SPACE_0 + 8 == COMMAND_TANGENT_SELECT_LAST_SPACE
@@ -863,6 +869,15 @@ pub fn claimed(id: i32) -> Option<Command> {
         .map(|row| row.command)
 }
 
+/// `COMMAND_STATE_*` for the host's `id`; `acts` answers for a claimed one.
+pub fn command_state(id: i32, acts: impl FnOnce(Command) -> bool) -> i32 {
+    match claimed(id) {
+        None => COMMAND_STATE_UNCLAIMED,
+        Some(command) if acts(command) => COMMAND_STATE_ACTS,
+        Some(_) => COMMAND_STATE_IDLE,
+    }
+}
+
 /// The palette's commands, in rank order. A sealed window offers none that
 /// writes a durable record.
 pub fn palette_commands(refuses_durable: bool) -> Vec<Command> {
@@ -982,6 +997,29 @@ impl Command {
                 | C::ActualSize
                 | C::DeveloperTools
         )
+    }
+
+    /// Whether running this command in a window that is as `state` says would
+    /// do anything. The command bar offers it and the menu bar lights it only
+    /// then.
+    pub fn acts_in(self, state: &crate::state::WindowState) -> bool {
+        use Command as C;
+        let in_split = || state.split_shown().is_some();
+        let pair = || in_split() && state.page_panes.count() == 2;
+        match self {
+            C::SelectTab(Ordinal::Nth(n)) => state.visible_tab_selection(i32::from(n)).is_some(),
+            C::SelectTab(Ordinal::Last) => state.visible_tab_selection(-1).is_some(),
+            C::NextTab => state.tab_cycle_selection(true).is_some(),
+            C::PreviousTab => state.tab_cycle_selection(false).is_some(),
+            C::AddSplitView => state.can_add_split(),
+            C::SeparateSplit | C::FocusOtherPane => in_split(),
+            C::SwapSplitSides => pair(),
+            // Only when the panes are not already equal (the host's ratio).
+            C::ResetSplitRatio => pair() && state.page_panes.split_ratio.is_some_and(|ratio| (ratio - 0.5).abs() > 0.005),
+            // A Peek is a page, but not a tab to save.
+            C::SaveTab => !state.empty_state,
+            _ => !self.needs_page() || !state.empty_state || state.peek.is_some(),
+        }
     }
 
     /// The query is one of this command's own [`PaletteEntry::names`], so
@@ -1210,6 +1248,16 @@ mod tests {
                 .all(|binding| binding.command != COMMAND_IDC_NEW_SPLIT_TAB || (binding.key.is_none() && binding.title.is_none())),
             "the id routes alone; Chromium's menu item and key stay"
         );
+    }
+
+    #[test]
+    fn the_menu_bar_hears_whether_a_claimed_command_acts() {
+        assert_eq!(command_state(COMMAND_IDC_COPY_URL, |command| command == Command::CopyCurrentUrl), COMMAND_STATE_ACTS);
+        assert_eq!(command_state(COMMAND_IDC_COPY_URL, |_| false), COMMAND_STATE_IDLE);
+        // Close Tab, Find and Reload run in the host, which answers for them.
+        for id in [COMMAND_IDC_CLOSE_TAB, COMMAND_IDC_FIND, COMMAND_IDC_RELOAD] {
+            assert_eq!(command_state(id, |_| unreachable!()), COMMAND_STATE_UNCLAIMED);
+        }
     }
 
     #[test]

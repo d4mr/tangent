@@ -3693,6 +3693,18 @@ pub unsafe extern "C" fn tangent_gpui_window_run_command(handle: *mut c_void, co
     })
 }
 
+/// What a Chromium or Tangent command id would do in this window now, for the
+/// menu bar: one of `COMMAND_STATE_*`. Asking changes nothing. A window that is
+/// busy drawing answers that the command acts, so nothing greys out for that.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_command_state(handle: *mut c_void, command: i32) -> i32 {
+    ffi_guard("tangent_gpui_window_command_state", || 0, || {
+        commands::command_state(command, |command| {
+            window_from(handle).is_some_and(|handle| handle.state.try_borrow().map_or(true, |state| command.acts_in(&state)))
+        })
+    })
+}
+
 /// Close the command palette.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) {
@@ -4255,8 +4267,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xbad0_3e29_c56c_c375,
     0xb02c_2265_9b4d_dfef,
-    0xbc02_5b09_b0cc_3c12,
-    0x2551_5e69_8b41_f126,
+    0xec1c_c7e8_f32f_0af9,
+    0x4d3d_93a3_6269_5d2f,
 ];
 
 #[cfg(test)]

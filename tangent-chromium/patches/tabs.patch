@@ -139,7 +139,7 @@ index 64257bf..eb29a87 100644
    // window's native widget. Destroying it mid-gesture would strand the drag, so
    // let TabDragController take ownership of closing this browser once the drag
 diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
-index d9c2776..865bd86 100644
+index d9c2776..0f1c8ee 100644
 --- a/chrome/browser/ui/browser_command_controller.cc
 +++ b/chrome/browser/ui/browser_command_controller.cc
 @@ -4,6 +4,9 @@
@@ -152,7 +152,7 @@ index d9c2776..865bd86 100644
  #include <algorithm>
  #include <string>
  #include <string_view>
-@@ -519,10 +522,42 @@ void BrowserCommandController::ShowCustomizeChromeSidePanel(
+@@ -519,10 +522,46 @@ void BrowserCommandController::ShowCustomizeChromeSidePanel(
  // BrowserCommandController, CommandUpdater implementation:
  
  bool BrowserCommandController::SupportsCommand(int id) const {
@@ -178,6 +178,10 @@ index d9c2776..865bd86 100644
  }
  
  bool BrowserCommandController::IsCommandEnabled(int id) const {
++  // A menu item is lit only where pressing it does something.
++  if (!tangent::CommandActs(tangent::BrowserForInterface(browser_), id)) {
++    return false;
++  }
 +  if (tangent::IsTangentOwnCommand(id)) {
 +    return tangent::RunsTangentCommands(
 +        tangent::BrowserForInterface(browser_));
@@ -195,7 +199,7 @@ index d9c2776..865bd86 100644
    return command_updater_->IsCommandEnabled(id);
  }
  
-@@ -531,6 +566,30 @@ bool BrowserCommandController::ExecuteCommandWithDispositionAndContext(
+@@ -531,6 +570,30 @@ bool BrowserCommandController::ExecuteCommandWithDispositionAndContext(
      ui::mojom::WindowOpenDisposition disposition,
      std::optional<actions::ActionInvocationContext> context,
      base::TimeTicks time_stamp) {
@@ -226,7 +230,7 @@ index d9c2776..865bd86 100644
    if (!SupportsCommand(id) || !IsCommandEnabled(id)) {
      return false;
    }
-@@ -542,7 +601,9 @@ bool BrowserCommandController::ExecuteCommandWithDispositionAndContext(
+@@ -542,7 +605,9 @@ bool BrowserCommandController::ExecuteCommandWithDispositionAndContext(
    // tab.  However, Ben says he tried removing this before and got lots of
    // crashes, e.g. from Windows sending WM_COMMANDs at random times during
    // window construction.  This probably could use closer examination someday.
@@ -237,7 +241,7 @@ index d9c2776..865bd86 100644
      return true;
    }
  
-@@ -800,7 +861,7 @@ void BrowserCommandController::InitCommandState() {
+@@ -800,7 +865,7 @@ void BrowserCommandController::InitCommandState() {
                                           CanOpenTaskManager());
    command_updater_->UpdateCommandEnabled(IDC_TASK_MANAGER_MAIN_MENU,
                                           CanOpenTaskManager());
@@ -246,7 +250,7 @@ index d9c2776..865bd86 100644
    command_updater_->UpdateCommandEnabled(
        IDC_SHOW_HISTORY, (!guest_session && !profile()->IsSystemProfile()));
    command_updater_->UpdateCommandEnabled(
-@@ -809,7 +870,7 @@ void BrowserCommandController::InitCommandState() {
+@@ -809,7 +874,7 @@ void BrowserCommandController::InitCommandState() {
    command_updater_->UpdateCommandEnabled(
        IDC_SHOW_TABS_FROM_OTHER_DEVICES_SIDE_PANEL,
        TabsFromOtherDevicesSidePanelCoordinator::IsSupported(profile()));
@@ -255,7 +259,7 @@ index d9c2776..865bd86 100644
    command_updater_->UpdateCommandEnabled(IDC_SHOW_COMMENTS_SIDE_PANEL, true);
    command_updater_->UpdateCommandEnabled(IDC_FIND_AND_EDIT_MENU, true);
    command_updater_->UpdateCommandEnabled(IDC_SAVE_AND_SHARE_MENU, true);
-@@ -829,12 +890,13 @@ void BrowserCommandController::InitCommandState() {
+@@ -829,12 +894,13 @@ void BrowserCommandController::InitCommandState() {
                                           !guest_session);
    command_updater_->UpdateCommandEnabled(IDC_SHOW_PAYMENT_METHODS,
                                           !guest_session);
@@ -274,7 +278,7 @@ index d9c2776..865bd86 100644
    command_updater_->UpdateCommandEnabled(IDC_SHOW_CONTACT_INFO, !guest_session);
    command_updater_->UpdateCommandEnabled(IDC_SHOW_IDENTITY_DOCS,
                                           !guest_session);
-@@ -860,11 +922,11 @@ void BrowserCommandController::InitCommandState() {
+@@ -860,11 +926,11 @@ void BrowserCommandController::InitCommandState() {
         !profile()->IsPrimaryOTRProfileWithRegularParent()));
  #if !BUILDFLAG(IS_CHROMEOS)
    command_updater_->UpdateCommandEnabled(IDC_CUSTOMIZE_CHROME, true);
@@ -290,7 +294,7 @@ index d9c2776..865bd86 100644
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
    if (profile()->IsIncognitoProfile()) {
-@@ -882,8 +944,7 @@ void BrowserCommandController::InitCommandState() {
+@@ -882,8 +948,7 @@ void BrowserCommandController::InitCommandState() {
    command_updater_->UpdateCommandEnabled(
        IDC_SHOW_AVATAR_MENU, /*state=*/profile()->IsIncognitoProfile());
  #else
@@ -300,7 +304,7 @@ index d9c2776..865bd86 100644
  #endif
    command_updater_->UpdateCommandEnabled(IDC_CARET_BROWSING_TOGGLE, true);
    // Navigation commands
-@@ -970,7 +1031,7 @@ void BrowserCommandController::InitCommandState() {
+@@ -970,7 +1035,7 @@ void BrowserCommandController::InitCommandState() {
                                             true);
    }
  
@@ -309,7 +313,7 @@ index d9c2776..865bd86 100644
  
    if (browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL) {
      // Reading list commands.
-@@ -1028,9 +1089,8 @@ void BrowserCommandController::UpdateSharedCommandsForIncognitoAvailability(
+@@ -1028,9 +1093,8 @@ void BrowserCommandController::UpdateSharedCommandsForIncognitoAvailability(
        incognito_availability == policy::IncognitoModeAvailability::kForced;
    const bool is_guest = profile->IsGuestSession();
  
@@ -321,7 +325,7 @@ index d9c2776..865bd86 100644
    extensions::ExtensionRegistrar* extension_registrar =
        extensions::ExtensionRegistrar::Get(profile);
    const bool enable_extensions =
-@@ -1289,8 +1349,7 @@ void BrowserCommandController::UpdateCommandsForBookmarkEditing() {
+@@ -1289,8 +1353,7 @@ void BrowserCommandController::UpdateCommandsForBookmarkEditing() {
  
    command_updater_->UpdateCommandEnabled(IDC_BOOKMARK_THIS_TAB,
                                           CanBookmarkCurrentTab(browser_));
@@ -331,7 +335,7 @@ index d9c2776..865bd86 100644
  }
  
  #if BUILDFLAG(IS_LINUX)
-@@ -1313,9 +1372,7 @@ void BrowserCommandController::UpdateCommandsForBookmarkBar() {
+@@ -1313,9 +1376,7 @@ void BrowserCommandController::UpdateCommandsForBookmarkBar() {
      return;
    }
  

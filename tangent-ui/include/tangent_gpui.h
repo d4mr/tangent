@@ -1367,6 +1367,13 @@ bool tangent_gpui_command_binding_at(uint32_t index,
  * unknown window. The work itself is deferred to the chrome's next turn. */
 bool tangent_gpui_window_run_command(void* window, int32_t command);
 
+/* What `command` would do in this window now: TANGENT_COMMAND_STATE_*.
+ * UNCLAIMED leaves the answer to the host. Asking changes nothing. */
+#define TANGENT_COMMAND_STATE_UNCLAIMED 0
+#define TANGENT_COMMAND_STATE_IDLE 1
+#define TANGENT_COMMAND_STATE_ACTS 2
+int32_t tangent_gpui_window_command_state(void* window, int32_t command);
+
 /* Admit the first-run overlay to a live window's frame queue. */
 bool tangent_gpui_window_start_onboarding(void* window);
 /* Metadata and receipts only. Source paths and imported data stay native. */
@@ -1657,6 +1664,7 @@ bool tangent_gpui_window_points_at_control(void* window, double x, double y);
   X(window_onboarding_update) \
   X(window_start_onboarding) \
   X(window_run_command) \
+  X(window_command_state) \
   X(window_set_extension_popup) \
   X(window_set_extension_side_panel) \
   X(window_set_remote_active) \

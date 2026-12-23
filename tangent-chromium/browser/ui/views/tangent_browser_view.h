@@ -369,6 +369,11 @@ class TangentBrowserView : public BrowserView,
   // enables Tangent's ids only where this holds.
   bool RunsTangentCommands();
 
+  // Whether `command_id` would do something in this window now. Rust's
+  // command table answers for its own; the rest need the page they act on
+  // (tangent::CommandActs).
+  bool CommandActs(int command_id);
+
   // Test-only: observes the type of every GPUI event a TangentBrowserView
   // dispatches to its handler, so a test can see a GPUI surface open.
   static void SetGpuiEventObserverForTesting(

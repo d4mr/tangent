@@ -45,6 +45,16 @@ bool IsTangentOwnCommand(int command_id);
 // enables them, so their menu items show disabled instead of doing nothing.
 bool RunsTangentCommands(Browser* browser);
 
+// Whether `command_id` would do anything in the window that fields
+// `browser`'s commands. Chromium's controller lights a menu item only where
+// this holds: its own answer is a state of the space's host, which knows
+// neither that no page is shown nor what Tangent's table does with the id.
+// True for a Browser without a GPUI chrome, which Chromium answers for.
+bool CommandActs(Browser* browser, int command_id);
+
+// True for a command that acts on the attached Peek while one is up.
+bool CommandReachesPeek(int command_id);
+
 // Test-only: observes the Browser every command enters
 // MaybeHandleBrowserCommand with, before any routing.
 void SetBrowserCommandEntryObserverForTesting(

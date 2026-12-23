@@ -832,6 +832,12 @@ bool WindowRunCommandGpuiMac(uintptr_t handle, int command_id) {
   return claimed;
 }
 
+int WindowCommandStateGpuiMac(uintptr_t handle, int command_id) {
+  return handle ? g_api.window_command_state(reinterpret_cast<void*>(handle),
+                                             static_cast<int32_t>(command_id))
+                : TANGENT_COMMAND_STATE_UNCLAIMED;
+}
+
 void WindowSetChromeKeyboardGpuiMac(uintptr_t handle, bool held) {
   CallWindow(handle, &TangentGpuiApi::window_set_chrome_keyboard, held);
 }

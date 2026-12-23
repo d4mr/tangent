@@ -180,6 +180,16 @@ bool RunsTangentCommands(Browser *browser) {
   return tangent_view && tangent_view->RunsTangentCommands();
 }
 
+bool CommandActs(Browser *browser, int command_id) {
+  TangentBrowserView *tangent_view = CommandViewFor(browser);
+  return !tangent_view || tangent_view->CommandActs(command_id);
+}
+
+bool CommandReachesPeek(int command_id) {
+  // Close Tab dismisses it.
+  return command_id == IDC_CLOSE_TAB || IsPeekPageCommand(command_id);
+}
+
 void SetBrowserCommandEntryObserverForTesting(
     base::RepeatingCallback<void(Browser *, int)> observer) {
   BrowserCommandEntryObserver() = std::move(observer);

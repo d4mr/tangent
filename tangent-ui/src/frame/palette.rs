@@ -351,18 +351,11 @@ enum Found {
 /// now: the command bar's and Landing's one search. A command is offered
 /// only where it would act.
 pub(super) fn found_commands(state: &WindowState, query: &str) -> crate::commands::Ranked {
-    let (can_split, in_split) = (state.can_add_split(), state.split_shown().is_some());
-    // Reset only when the panes are not already equal (the host's ratio).
-    let pair = in_split && state.page_panes.count() == 2;
-    let uneven = pair && state.page_panes.split_ratio.is_some_and(|ratio| (ratio - 0.5).abs() > 0.005);
     let starts = |prefixes: &[&str]| prefixes.iter().any(|prefix| query.starts_with(prefix));
     let offered = crate::commands::palette_commands(state.seal.refuses_durable())
         .into_iter()
+        .filter(|command| command.acts_in(state))
         .filter(|command| match command {
-            Command::AddSplitView => can_split,
-            Command::SeparateSplit | Command::FocusOtherPane => in_split,
-            Command::SwapSplitSides => pair,
-            Command::ResetSplitRatio => uneven,
             // Keep diagnostics out of general navigation and toggle results.
             Command::SurfaceGallery => starts(&["surf", "gall", "promp"]),
             Command::ToggleFrameRateMonitor => starts(&["fp", "fr", "mon", "perf", "toggle f"]),
@@ -615,5 +608,40 @@ impl PaletteState {
         if self.is_open() && arm > 0 {
             self.activate(arm);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A menu item that acts on a page must not stay lit in an empty space.
+    #[test]
+    fn a_command_acts_only_where_it_has_something_to_act_on() {
+        use crate::commands::Ordinal;
+        use crate::frame::{behaviour_gate::sidebar_seed, test_frame};
+        let (_frame, state) = test_frame::mount(sidebar_seed);
+        let check = |commands: &[Command], acts: bool| {
+            for command in commands {
+                assert_eq!(command.acts_in(&state.borrow()), acts, "{command:?}");
+            }
+        };
+        let page = [Command::CopyCurrentUrl, Command::FindInPage, Command::CloseTab, Command::SaveTab, Command::Print];
+        let tabs = [Command::SelectTab(Ordinal::Nth(0)), Command::NextTab, Command::AddSplitView];
+        let always = [Command::NewTab, Command::OpenLocation, Command::History, Command::Settings, Command::ToggleSidebar, Command::ReopenClosedTab];
+        state.borrow_mut().empty_state = false;
+        check(&page, true);
+        check(&tabs, true);
+        check(&always, true);
+        state.borrow_mut().empty_state = true;
+        check(&page, false);
+        state.borrow_mut().tabs.clear();
+        state.borrow_mut().saved_tabs.clear();
+        check(&page, false);
+        check(&tabs, false);
+        for forward in [true, false] {
+            assert!(state.borrow().tab_cycle_selection(forward).is_none(), "Control-Tab without a tab");
+        }
+        check(&always, true);
     }
 }

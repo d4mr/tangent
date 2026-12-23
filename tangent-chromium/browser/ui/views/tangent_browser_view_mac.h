@@ -1003,6 +1003,8 @@ gfx::NativeViewAccessible AttachGpuiAccessibilityMac(
 // Cmd+Y, Ctrl+Tab, Cmd/Ctrl+1..9, ...). False keeps Chromium's behaviour for
 // the id.
 bool WindowRunCommandGpuiMac(uintptr_t handle, int command_id);
+// What `command_id` would do in this window now: TANGENT_COMMAND_STATE_*.
+int WindowCommandStateGpuiMac(uintptr_t handle, int command_id);
 // Installs the command table's key equivalents and menu items into the main
 // menu, once per process. Retried by each new window until the bridge is
 // loaded and the main menu exists.
