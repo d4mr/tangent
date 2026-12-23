@@ -5,7 +5,6 @@
 #include <cmath>
 #include <optional>
 
-#include "base/base64url.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
@@ -16,59 +15,16 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
-#include "content/public/browser/favicon_status.h"
-#include "content/public/browser/navigation_controller.h"
-#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
-#include "skia/ext/image_operations.h"
 #include "tangent/browser/sync/observed_channel.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
-#include "ui/gfx/codec/png_codec.h"
 
 namespace tangent {
 namespace {
 
-using Icon = std::pair<gfx::Image, std::string>;
-
-void AddIcon(content::NavigationEntry& entry,
-             int count,
-             Icon& cached,
-             base::DictValue& row) {
-  const auto& icon = entry.GetFavicon();
-  if (!icon.valid || icon.image.IsEmpty()) {
-    cached = {};
-    return;
-  }
-  // Image equality checks shared backing storage. A title or selection
-  // change normally reuses every image in the strip.
-  if (cached.first == icon.image) {
-    row.Set("favicon", cached.second);
-    return;
-  }
-  SkBitmap bitmap = icon.image.AsBitmap();
-  if (bitmap.drawsNothing())
-    return;
-  // Bound the work sent to Rust even for a strip with hundreds of tabs.
-  int edge = count > 256 ? 8 : count > 64 ? 16 : 32;
-  while (edge >= 8) {
-    int size = std::min({edge, bitmap.width(), bitmap.height()});
-    auto scaled = skia::ImageOperations::Resize(
-        bitmap, skia::ImageOperations::RESIZE_BEST, size, size);
-    auto bytes = gfx::PNGCodec::EncodeBGRASkBitmap(scaled, false);
-    if (bytes && bytes->size() <= 4096) {
-      cached = {icon.image,
-                base::Base64UrlEncode(
-                    *bytes, base::Base64UrlEncodePolicy::OMIT_PADDING)};
-      row.Set("favicon", cached.second);
-      return;
-    }
-    edge /= 2;
-  }
-}
-
-std::optional<base::DictValue> Page(TabStripModel& strip,
-                                    int i,
-                                    std::vector<Icon>& icons) {
+// A site's icon isn't sent: it would be most of the report, and another device
+// can get it from the site.
+std::optional<base::DictValue> Page(TabStripModel& strip, int i) {
   auto* contents = strip.GetWebContentsAt(i);
   if (!contents || contents->GetBrowserContext() != strip.profile())
     return std::nullopt;
@@ -88,8 +44,6 @@ std::optional<base::DictValue> Page(TabStripModel& strip,
   auto label = TangentTabId::CustomTitle(contents);
   if (!label.empty())
     row.Set("label", base::UTF16ToUTF8(label));
-  if (auto* entry = contents->GetController().GetLastCommittedEntry())
-    AddIcon(*entry, strip.count(), icons[i], row);
   return row;
 }
 }  // namespace
@@ -172,22 +126,17 @@ void TabReporter::Report() {
       browser_shutdown::HasShutdownStarted() ||
       strip_->profile()->ShutdownStarted())
     return;
-  // Count determines the thumbnail size. Never reuse a different budget.
-  if (icons_.size() != static_cast<size_t>(strip_->count())) {
-    icons_.clear();
-    icons_.resize(strip_->count());
-  }
   base::ListValue rows;
   for (int i = 0; i < strip_->count();) {
     const auto split = strip_->GetSplitForTab(i);
     if (!split) {
-      if (auto page = Page(*strip_, i++, icons_))
+      if (auto page = Page(*strip_, i++))
         rows.Append(std::move(*page));
       continue;
     }
     base::ListValue members;
     while (i < strip_->count() && strip_->GetSplitForTab(i) == split) {
-      if (auto page = Page(*strip_, i++, icons_))
+      if (auto page = Page(*strip_, i++))
         members.Append(std::move(*page));
     }
     const auto* data = strip_->GetSplitData(*split);

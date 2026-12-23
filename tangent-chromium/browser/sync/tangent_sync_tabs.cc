@@ -256,7 +256,7 @@ class ReportTime final : public base::TaskObserver {
   base::TimeTicks start_;
 };
 
-TEST_F(TangentSyncTabs, RepeatedTitlesKeepIcons) {
+TEST_F(TangentSyncTabs, AChangedIconChangesNoReport) {
   TabReporter reporter(strip, "study", Capture());
   for (int i = 0; i < 100; ++i) {
     auto* page = Add("https://read.test/");
@@ -282,7 +282,7 @@ TEST_F(TangentSyncTabs, RepeatedTitlesKeepIcons) {
   const auto* pages = reports.back().FindList("tabs");
   ASSERT_EQ(pages->size(), 100u);
   for (const auto& row : *pages)
-    EXPECT_TRUE(row.GetDict().FindString("favicon"));
+    EXPECT_FALSE(row.GetDict().contains("favicon"));
 
   auto& first = strip.GetWebContentsAt(0)->GetController()
                     .GetLastCommittedEntry()->GetFavicon();
@@ -291,9 +291,7 @@ TEST_F(TangentSyncTabs, RepeatedTitlesKeepIcons) {
   tasks.RunUntilIdle();
   const auto& updated = *reports.back().FindList("tabs");
   const auto& previous = *reports[kReports].FindList("tabs");
-  EXPECT_NE(*updated[0].GetDict().FindString("favicon"),
-            *previous[0].GetDict().FindString("favicon"));
-  EXPECT_EQ(updated[1], previous[1]);
+  EXPECT_EQ(updated, previous);
 }
 
 TEST_F(TangentSyncTabs, SplitAndLabelAreOneReport) {
@@ -305,9 +303,6 @@ TEST_F(TangentSyncTabs, SplitAndLabelAreOneReport) {
   ASSERT_EQ(reports.size(), 1u);
   TangentTabId::GetOrCreate(page);
   ASSERT_TRUE(TangentTabId::SetCustomTitle(page, "Read later"));
-  auto& favicon = page->GetController().GetLastCommittedEntry()->GetFavicon();
-  favicon.valid = true;
-  favicon.image = gfx::test::CreateImage(64, 64);
   strip.AddToNewSplit({0},
                       split_tabs::SplitTabVisualData(
                           split_tabs::SplitTabLayout::kStacked, 0.375),
@@ -326,8 +321,6 @@ TEST_F(TangentSyncTabs, SplitAndLabelAreOneReport) {
   EXPECT_EQ(left.FindBool("active"), false);
   ASSERT_TRUE(left.FindString("label"));
   EXPECT_EQ(*left.FindString("label"), "Read later");
-  ASSERT_TRUE(left.FindString("favicon"));
-  EXPECT_TRUE(left.FindString("favicon")->starts_with("iVBOR"));
   EXPECT_EQ(members[1].GetDict().FindBool("active"), true);
 }
 }  // namespace

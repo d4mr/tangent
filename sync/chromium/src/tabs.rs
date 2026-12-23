@@ -12,31 +12,15 @@ pub fn shareable(url: &str) -> bool {
     })
 }
 
-// Keep the pages and the user's labels first. Reserve space for the record
-// envelope and padding. Normal profiles retain every icon. When even the
-// small thumbnails do not fit, keep them in strip order within the budget.
-fn fit(mut tabs: Vec<Value>) -> Result<Value, Error> {
-    let mut icons = Vec::new();
-    for tab in &mut tabs {
-        for page in pages_mut(tab) {
-            if !page["url"].as_str().is_some_and(shareable) {
-                return Err(Error::Broken("invalid open tab address"));
-            }
-            icons.push(page.as_object_mut().unwrap().remove("favicon"));
+/// A website's icon isn't part of the list: another device can get it from the site.
+fn checked(mut tabs: Vec<Value>) -> Result<Value, Error> {
+    for page in tabs.iter_mut().flat_map(pages_mut) {
+        if !page["url"].as_str().is_some_and(shareable) {
+            return Err(Error::Broken("invalid open tab address"));
         }
+        page.as_object_mut().unwrap().remove("favicon");
     }
-    let mut value = json!({"tabs": tabs});
-    let mut left = (248 * 1024usize).saturating_sub(value.to_string().len());
-    for (tab, icon) in value["tabs"].as_array_mut().unwrap().iter_mut().flat_map(pages_mut).zip(icons) {
-        if let Some(icon) = icon.and_then(|v| v.as_str().map(str::to_owned)) {
-            let size = icon.len() + r#","favicon":"""#.len();
-            if size <= left {
-                tab["favicon"] = Value::String(icon);
-                left -= size;
-            }
-        }
-    }
-    Ok(value)
+    Ok(json!({"tabs": tabs}))
 }
 
 fn pages_mut(tab: &mut Value) -> &mut [Value] {
@@ -66,7 +50,7 @@ pub fn report(engine: &mut Engine, bridge: &Bridge, local: &str, space: &str, ta
     let Some(record) = engine.get(&Key::new("space", "", &space))? else { return Ok(false) };
     if record.deleted { return Ok(true); }
     if record.value.is_none_or(|v| v["profile"] != profile) { return Ok(false); }
-    write(engine, &profile, &space, fit(tabs)?, now)?;
+    write(engine, &profile, &space, checked(tabs)?, now)?;
     Ok(true)
 }
 
@@ -88,17 +72,13 @@ mod tests {
     use tangent_sync::{Choice, Device, Session};
 
     #[test]
-    fn labels_and_split_views_survive_an_icon_budget() {
-        let page = json!({"url":"https://example.test/", "title":"One", "label":"Read", "favicon":"x".repeat(5462)});
-        let mut tabs = vec![page.clone(); 498];
-        tabs.push(json!({"split":"stacked","share":3250,"tabs":[page,page]}));
-        let value = fit(tabs).unwrap();
-        assert!(value.to_string().len() <= 248 * 1024);
-        assert!(value["tabs"][0]["favicon"].is_string());
-        assert_eq!(value["tabs"][498]["tabs"][1]["label"], "Read");
-        assert_eq!(value["tabs"][498]["share"], 3250);
+    fn a_list_holds_labels_and_split_views_and_no_icons() {
+        let page = json!({"url":"https://example.test/", "title":"One", "label":"Read", "favicon":"iVBORw0"});
+        let value = checked(vec![page.clone(), json!({"split":"stacked","share":3250,"tabs":[page,page]})]).unwrap();
+        let page = json!({"url":"https://example.test/", "title":"One", "label":"Read"});
+        assert_eq!(value, json!({"tabs":[page,{"split":"stacked","share":3250,"tabs":[page,page]}]}));
         for url in ["file:///x", "https://user:secret@example.test/", "https://u@example.test/", &format!("https://e.test/{}", "a".repeat(8200))] {
-            assert!(fit(vec![json!({"tabs":[{"url":url}]})]).is_err());
+            assert!(checked(vec![json!({"tabs":[{"url":url}]})]).is_err());
         }
     }
 
