@@ -14,9 +14,14 @@
 #include <vector>
 
 #include "base/files/file_util.h"
+#include "base/path_service.h"
 #include "base/strings/string_split.h"
 #include "base/synchronization/lock.h"
 #include "base/threading/thread_restrictions.h"
+#include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/ui/browser_commands.h"
+#include "chrome/common/chrome_paths.h"
+#include "components/crash/core/app/crashpad.h"
 #include "tangent/browser/crash/made_up_crash.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
@@ -43,9 +48,26 @@ NSString* const kFailed = @"Tangent couldn’t do that. Try again.";
 
 constexpr char kPath[] = "/v1/crashes";
 
-// The browser with Crashpad's own database in its folder and a receiver on
-// 127.0.0.1. The handler reads the database as the browser starts, so what a
-// person answered in one start arrives in the next (PRE_ tests).
+// macOS has a line of text as an element's value, not as its name.
+bool Says(id node, NSString* words) {
+  if (![node respondsToSelector:@selector(accessibilityChildren)]) {
+    return false;
+  }
+  if ([node respondsToSelector:@selector(accessibilityValue)] &&
+      [[node accessibilityValue] isEqual:words]) {
+    return true;
+  }
+  for (id child in [node accessibilityChildren]) {
+    if (Says(child, words)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The browser with a Crashpad database of its own and a receiver on 127.0.0.1.
+// The handler reads the database as the browser starts, so what a person
+// answered in one start arrives in the next (PRE_ tests).
 class TangentCrashReportsTestBase : public TangentWorkspacePresentationTest {
  protected:
   void SetUp() override {
@@ -64,22 +86,25 @@ class TangentCrashReportsTestBase : public TangentWorkspacePresentationTest {
   }
 
   bool SetUpUserDataDirectory() override {
-    database_ =
-        base::PathService::CheckedGet(chrome::DIR_USER_DATA).Append("Crashpad");
+    // Chromium keeps crashes in the default profile folder even when a test has
+    // a temporary one. These tests delete and send what they find, so they stay
+    // away from the crashes of this Mac.
+    if (!base::PathService::Override(
+            chrome::DIR_CRASH_DUMPS,
+            base::PathService::CheckedGet(chrome::DIR_USER_DATA)
+                .Append("Crashpad"))) {
+      return false;
+    }
+    database_ = base::PathService::CheckedGet(chrome::DIR_CRASH_DUMPS);
     Seed();
     return TangentWorkspacePresentationTest::SetUpUserDataDirectory();
   }
 
   void SetUpOnMainThread() override {
+    ASSERT_EQ(crash_reporter::GetCrashpadDatabasePath(), database_);
     receiver_.StartAcceptingConnections();
     TangentWorkspacePresentationTest::SetUpOnMainThread();
-    const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
-    Browser* host = AddBoundSpace(space);
-    ASSERT_TRUE(host);
-    const auto tab =
-        AddTab(host, true, GURL("data:text/html,<title>Page</title>"));
-    SelectSpace(space);
-    SelectTab(tab);
+    ASSERT_NO_FATAL_FAILURE(ShowPage(view_));
     window_ = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
     // Take the first click while the test application is inactive.
     level_ = window_.level;
@@ -177,8 +202,15 @@ class TangentCrashReportsTestBase : public TangentWorkspacePresentationTest {
 
   bool CardShown(NSWindow* window) { return Find(window, kNotNow) != nil; }
 
+  // A card's button answers as it is pressed, so the card may be gone, or
+  // have moved, before the release.
+  void ClickAnswer(NSString* label, NSString* shot) {
+    Controls().Click({.label = label, .shot = shot, .navigates = true});
+  }
+
   NSWindow* OpenSecondWindow() {
     TangentBrowserView* other = AddViewport();
+    ShowPage(other);
     NSWindow* second =
         other->GetWidget()->GetNativeWindow().GetNativeNSWindow();
     EXPECT_TRUE(
@@ -187,6 +219,22 @@ class TangentCrashReportsTestBase : public TangentWorkspacePresentationTest {
     Frames(400);
     EXPECT_TRUE(window_.isKeyWindow);
     return second;
+  }
+
+  // A space of its own with one page, in this window.
+  void ShowPage(TangentBrowserView* view) {
+    const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    Browser* host = AddBoundSpace(space);
+    ASSERT_TRUE(host);
+    const auto tab =
+        AddTab(host, true, GURL("data:text/html,<title>Page</title>"));
+    base::test::TestFuture<workspace::SelectionOutcome> entered;
+    service_->SelectSpace(view->viewport_id(), space, entered.GetCallback());
+    ASSERT_EQ(entered.Get(), workspace::SelectionOutcome::kCommitted);
+    base::test::TestFuture<workspace::TabSelectionOutcome> selected;
+    service_->SelectTab(view->viewport_id(), TabTarget(tab),
+                        selected.GetCallback());
+    ASSERT_EQ(selected.Get(), workspace::TabSelectionOutcome::kSelected);
   }
 
   net::EmbeddedTestServer receiver_;
@@ -253,7 +301,7 @@ class TangentCrashCardTest : public TangentCrashReportsTestBase,
       Controls().Key(ui::VKEY_RETURN);
       Frames(400);
     } else {
-      Controls().Click({.label = label, .shot = @"card"});
+      ClickAnswer(label, @"card");
     }
   }
 };
@@ -387,18 +435,15 @@ IN_PROC_BROWSER_TEST_F(TangentCrashCardFailureTest, SaysSoAndTriesAgain) {
   ASSERT_NO_FATAL_FAILURE(Protect(true));
   base::ScopedClosureRunner restore(
       base::BindLambdaForTesting([&] { Protect(false); }));
-  EXPECT_FALSE(Find(window_, kFailed));
-  ASSERT_NO_FATAL_FAILURE(
-      Controls().Click({.label = kNotNow, .shot = @"failure"}));
-  ASSERT_TRUE(
-      base::test::RunUntil([&] { return Find(window_, kFailed) != nil; }));
+  EXPECT_FALSE(Says(window_, kFailed));
+  ASSERT_NO_FATAL_FAILURE(ClickAnswer(kNotNow, @"failure"));
+  ASSERT_TRUE(base::test::RunUntil([&] { return Says(window_, kFailed); }));
   EXPECT_TRUE(CardShown(window_));
   EXPECT_TRUE(Report("tangent"));
 
   restore.RunAndReset();
   Frames(400);
-  ASSERT_NO_FATAL_FAILURE(
-      Controls().Click({.label = kNotNow, .shot = @"again"}));
+  ASSERT_NO_FATAL_FAILURE(ClickAnswer(kNotNow, @"again"));
   EXPECT_TRUE(base::test::RunUntil([&] { return !CardShown(window_); }));
   EXPECT_FALSE(Report("tangent"));
 }
@@ -414,6 +459,29 @@ class TangentCrashSettingsTest : public TangentCrashReportsTestBase {
         Controls().Click({.label = @"Privacy", .shot = @"section"}));
     Frames(400);
   }
+
+  // Goes down the page by Tab until macOS sees `label`: it is only told about
+  // rows in view. Says whether the switch came by on the way.
+  void TabDownTo(NSString* label, bool& switch_seen) {
+    if (!window_.isKeyWindow) {
+      [window_ makeKeyWindow];
+      Frames(100);
+    }
+    view_->GetFocusManager()->SetKeyboardAccessible(true);
+    if (view_->GetFocusManager()->GetFocusedView() != view_->chrome_pane()) {
+      ASSERT_TRUE(
+          chrome::ExecuteCommand(view_->browser(), IDC_FOCUS_NEXT_PANE));
+      Frames(100);
+    }
+    for (int i = 0; i < 80 && !Find(window_, label); ++i) {
+      Controls().Key(ui::VKEY_TAB);
+      Frames(100);
+      switch_seen |= Find(window_, kSwitch) != nil;
+    }
+    ASSERT_TRUE(Find(window_, label));
+    switch_seen |= Find(window_, kSwitch) != nil;
+    Frames(400);
+  }
 };
 
 IN_PROC_BROWSER_TEST_F(TangentCrashSettingsTest, TheSwitchIsTheSetting) {
@@ -421,15 +489,12 @@ IN_PROC_BROWSER_TEST_F(TangentCrashSettingsTest, TheSwitchIsTheSetting) {
   EXPECT_FALSE(CardShown(window_));
   ASSERT_NO_FATAL_FAILURE(WaitForTheHandler());
   ASSERT_NO_FATAL_FAILURE(OpenPrivacy());
-  ASSERT_TRUE(Find(window_, kSwitch));
+  bool seen = false;
+  ASSERT_NO_FATAL_FAILURE(TabDownTo(kSwitch, seen));
 
-  // Tab brings the row into view. Then once by keyboard and once by pointer.
+  // Once by keyboard and once by pointer.
   EXPECT_FALSE(Uploads());
-  bool reached = false;
-  for (int i = 0; i < 5 && !reached; ++i) {
-    reached = Controls().TabTo(kSwitch, @"switch");
-  }
-  ASSERT_TRUE(reached);
+  ASSERT_TRUE(Controls().TabTo(kSwitch, @"switch"));
   Controls().Key(ui::VKEY_SPACE);
   EXPECT_TRUE(
       base::test::RunUntil([] { return crash::CurrentNotice().always_send; }));
@@ -474,8 +539,11 @@ IN_PROC_BROWSER_TEST_F(TangentCrashWithoutReceiverTest, TheFeatureIsOff) {
   EXPECT_FALSE(CardShown(OpenSecondWindow()));
 
   ASSERT_NO_FATAL_FAILURE(OpenPrivacy());
-  EXPECT_TRUE(Find(window_, @"Settings sections"));
-  EXPECT_FALSE(Find(window_, kSwitch));
+  // Past where the switch would be.
+  bool seen = false;
+  ASSERT_NO_FATAL_FAILURE(TabDownTo(@"Clear Browsing Data", seen));
+  EXPECT_FALSE(seen);
+  EXPECT_TRUE(Controls().Save(@"without"));
 
   // What a card or a switch would send does nothing either.
   crash::Answer(crash::CrashAnswer::kSend);
