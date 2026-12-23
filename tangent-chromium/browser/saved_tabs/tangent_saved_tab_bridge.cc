@@ -352,14 +352,18 @@ bool TangentSavedTabBridge::ChangeFolderDisclosure(
     return false;
   const auto* root = LookupSpaceFolder(space_id).node.get();
   const bool open = action == Disclosure::kReveal || !IsFolderOpen(folder);
+  const bool split = GetSavedSplit(space_id, folder).has_value();
   std::vector<std::string> changes;
   if (IsFolderOpen(folder) != open)
     changes.push_back(folder.AsLowercaseString());
   for (node = node->parent(); node && node != root; node = node->parent()) {
     if (IsFolderOpen(node->uuid()))
       continue;
-    if (action == Disclosure::kToggle)
+    if (action == Disclosure::kToggle) {
+      if (split)
+        continue;
       return false;
+    }
     changes.push_back(node->uuid().AsLowercaseString());
   }
   if (!root || node != root)

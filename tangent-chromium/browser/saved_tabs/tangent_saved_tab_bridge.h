@@ -188,8 +188,9 @@ class TangentSavedTabBridge final
 
   bool ready() const { return state_ == State::kReady; }
 
-  // Local profile preference. Reveal also opens the path to a newly made
-  // folder. Toggle requires a visible header and reads the current preference.
+  // Local profile preference. Reveal also opens every folder around this one.
+  // Toggle reads the current preference and requires open folders around it,
+  // except for a saved split, whose tile shows its own state in a closed one.
   enum class Disclosure { kToggle, kReveal };
   bool IsFolderOpen(const base::Uuid& folder) const;
   bool ChangeFolderDisclosure(const base::Uuid& space_id,

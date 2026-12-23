@@ -493,6 +493,186 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   SetSavedTabsPushCallbackForTesting({});
 }
 
+// An open saved tab three folders deep stays on screen as its folders and the
+// whole section are closed with real presses, and it still takes them. With
+// TANGENT_OPEN_IN_CLOSED_PICTURES each state is written there as PNG.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       OpenSavedTabShowsInClosedFolders) {
+  const auto space = base::Uuid::GenerateRandomV4();
+  const std::string id = space.AsLowercaseString();
+  Browser *host = AddBoundSpace(id);
+  ASSERT_NE(host, nullptr);
+  const std::string deep = AddTab(
+      host, true, GURL("data:text/html,<title>Moodboard</title>Moodboard"));
+  const std::string today = AddTab(
+      host, true, GURL("data:text/html,<title>Weather</title>Weather"));
+  SelectSpace(id);
+  SelectTab(today);
+  auto *bridge = TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_TRUE(base::test::RunUntil([&] { return bridge->ready(); }));
+  const auto outer = bridge->CreateFolder(space, "Test", u"Research");
+  ASSERT_TRUE(outer);
+  const auto middle = bridge->CreateNestedFolder(space, *outer, u"Client work");
+  ASSERT_TRUE(middle);
+  const auto inner = bridge->CreateNestedFolder(space, *middle, u"Harbour");
+  ASSERT_TRUE(inner);
+  const auto row = [&](const std::u16string &title,
+                       std::optional<base::Uuid> folder, const std::string &tab) {
+    const auto saved = bridge->AddRow(
+        space, "Test", GURL("https://saved.example/"), title, std::nullopt,
+        tab.empty() ? base::Uuid::GenerateRandomV4()
+                    : base::Uuid::ParseLowercase(tab));
+    ASSERT_TRUE(saved);
+    if (folder) {
+      ASSERT_TRUE(bridge->MoveRow(space, *saved, folder, std::nullopt));
+    }
+  };
+  row(u"Reading notes", *outer, "");
+  row(u"Brief", *inner, "");
+  row(u"Mood", *inner, deep);
+  row(u"Train times", std::nullopt, "");
+  auto *other = AddViewport();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(other->viewport_id(), id, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+
+  NSWindow *window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  NSWindow *second = other->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  window.level = NSFloatingWindowLevel;
+  [window orderFront:nil];
+  [window makeKeyWindow];
+  control_test::ChromeControl controls(
+      view_, NSProcessInfo.processInfo
+                 .environment[@"TANGENT_OPEN_IN_CLOSED_PICTURES"]);
+  control_test::Frames(500);
+  // The names on screen, of those this test makes, top to bottom.
+  const auto shown = [](NSWindow *in) {
+    std::vector<std::pair<double, std::string>> found;
+    for (NSString *label in @[
+           @"Research", @"Reading notes", @"Client work", @"Harbour", @"Brief",
+           @"Mood", @"Train times"
+         ]) {
+      if (id item = control_test::Find(in, label))
+        found.emplace_back(-NSMidY([item accessibilityFrame]),
+                           base::SysNSStringToUTF8(label));
+    }
+    std::ranges::sort(found);
+    std::vector<std::string> names;
+    for (auto &[y, name] : found)
+      names.push_back(name);
+    return names;
+  };
+  const auto shows = [&](NSWindow *in, std::vector<std::string> names) {
+    const bool found =
+        base::test::RunUntil([&] { return shown(in) == names; });
+    EXPECT_EQ(shown(in), names);
+    return found;
+  };
+  const auto middle_of = [&](NSString *label) {
+    const NSRect r = [control_test::Find(window, label) accessibilityFrame];
+    return NSMakePoint(NSMidX(r), NSMidY(r));
+  };
+  const auto press = [&](NSPoint at) {
+    controls.Drag(at, at, 1, [](int) {});
+    control_test::Frames(500);
+  };
+  const auto expanded = [&](NSString *label) {
+    return [control_test::Find(window, label) isAccessibilityExpanded];
+  };
+  const std::vector<std::string> kept = {"Research", "Client work", "Harbour",
+                                         "Mood", "Train times"};
+  const std::vector<std::string> all = {"Research",    "Client work", "Harbour",
+                                        "Brief",       "Mood",
+                                        "Reading notes", "Train times"};
+
+  // Every folder starts closed.
+  ASSERT_TRUE(shows(window, kept));
+  EXPECT_FALSE(expanded(@"Research"));
+  EXPECT_FALSE(expanded(@"Harbour"));
+  controls.Save(@"folder-closed");
+
+  // The innermost folder's press opens it and the two around it.
+  press(middle_of(@"Harbour"));
+  ASSERT_TRUE(shows(window, all));
+  EXPECT_TRUE(expanded(@"Research") && expanded(@"Harbour"));
+  for (const auto &folder : {*outer, *middle, *inner})
+    EXPECT_TRUE(bridge->IsFolderOpen(folder));
+  controls.Save(@"folder-open");
+
+  // The outer one's closes it, and it stays closed as the tab is shown.
+  press(middle_of(@"Research"));
+  ASSERT_TRUE(shows(window, kept));
+  EXPECT_FALSE(bridge->IsFolderOpen(*outer));
+  EXPECT_TRUE(bridge->IsFolderOpen(*inner));
+  press(middle_of(@"Mood"));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    auto *page = view_->EffectiveActiveWebContents();
+    return page && page->GetTitle() == u"Moodboard";
+  }));
+  EXPECT_FALSE(bridge->IsFolderOpen(*outer));
+  ASSERT_TRUE(shows(window, kept));
+  controls.Save(@"tab-active");
+
+  // The section's header, right above its first row. The other window keeps
+  // its own section open.
+  const NSRect first =
+      [control_test::Find(window, @"Research") accessibilityFrame];
+  const NSPoint header =
+      NSMakePoint(NSMinX(first) + 60, NSMaxY(first) + NSHeight(first) / 2 + 4);
+  press(header);
+  ASSERT_TRUE(shows(window, {"Research", "Client work", "Harbour", "Mood"}));
+  EXPECT_TRUE(shows(second, kept));
+  controls.Save(@"section-closed");
+  service_->SetSpaceTheme(id, {"#b2bef5"}, 0, /*appearance=*/1, 0,
+                          base::DoNothing());
+  control_test::Frames(700);
+  controls.Save(@"section-closed-light");
+
+  // Closed from its own button, the tab leaves with the folders to it.
+  controls.Move(middle_of(@"Mood"));
+  id unload = control_test::Find(window, @"Unload Mood");
+  ASSERT_TRUE(unload);
+  const NSRect r = [unload accessibilityFrame];
+  press(NSMakePoint(NSMidX(r), NSMidY(r)));
+  EXPECT_TRUE(shows(window, {}));
+  EXPECT_TRUE(shows(second, {"Research", "Train times"}));
+  press(header);
+  EXPECT_TRUE(shows(window, {"Research", "Train times"}));
+}
+
+// A split's tile in a closed folder has a disclosure of its own; an ordinary
+// folder there is only revealed.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SavedSplitTogglesInClosedFolder) {
+  const auto space = base::Uuid::GenerateRandomV4();
+  ASSERT_NE(AddBoundSpace(space.AsLowercaseString()), nullptr);
+  auto *bridge = TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_TRUE(base::test::RunUntil([&] { return bridge->ready(); }));
+  using Disclosure = TangentSavedTabBridge::Disclosure;
+  const auto outer = bridge->CreateFolder(space, "Test", u"Outer");
+  ASSERT_TRUE(outer);
+  const auto nested = bridge->CreateNestedFolder(space, *outer, u"Nested");
+  ASSERT_TRUE(nested);
+  std::vector<TangentSavedTabBridge::SavedSplitPane> panes(2);
+  for (auto &pane : panes) {
+    pane.url = GURL("https://pane.example/");
+    pane.title = u"Pane";
+    pane.tab_id = base::Uuid::GenerateRandomV4();
+  }
+  const auto split = bridge->CreateSavedSplit(
+      space, "Test", panes, SavedSplitLayout::kSideBySide, 0.5, std::nullopt);
+  ASSERT_TRUE(split);
+  ASSERT_TRUE(bridge->MoveRow(space, *split, *outer, std::nullopt));
+  for (bool open : {true, false}) {
+    EXPECT_TRUE(bridge->ChangeFolderDisclosure(space, *split, Disclosure::kToggle));
+    EXPECT_EQ(bridge->IsFolderOpen(*split), open);
+    EXPECT_FALSE(bridge->IsFolderOpen(*outer));
+  }
+  EXPECT_FALSE(bridge->ChangeFolderDisclosure(space, *nested, Disclosure::kToggle));
+  EXPECT_TRUE(bridge->ChangeFolderDisclosure(space, *nested, Disclosure::kReveal));
+  EXPECT_TRUE(bridge->IsFolderOpen(*outer) && bridge->IsFolderOpen(*nested));
+}
+
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SavedTabRenameCommitsExactBookmarkRow) {
   const std::string space_id =

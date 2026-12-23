@@ -584,15 +584,19 @@ pub struct PeekSnapshot {
 /// tree facts renders and the drag machine both need. Produced by
 /// [`WindowState::visible_saved_rows`] — the ONE place the flat depth-first
 /// projection is turned into the on-screen row list, so the sidebar's rows
-/// and insertion slots can never disagree.
+/// and the keyboard's order can never disagree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VisibleSavedRow {
     /// Index into `WindowState::saved_tabs`.
     pub index: usize,
     pub depth: u8,
     pub is_folder: bool,
-    /// Folder rows only: this folder is collapsed in this window.
+    /// Folder rows only: this folder reads closed. Its own disclosure is
+    /// closed, or (a split tile excepted) it stands inside something closed.
     pub collapsed: bool,
+    /// It stands inside a closed folder or the closed section, and shows
+    /// only because it is an open tab or leads to one.
+    pub in_closed: bool,
     /// Folder rows only: descendant URL-row count (the count badge).
     pub child_count: usize,
     /// A well-formed saved split: a folder
@@ -608,6 +612,21 @@ pub struct VisibleSavedRow {
 pub struct SavedSplitRows {
     pub layout: SplitLayout,
     pub panes: Vec<usize>,
+}
+
+/// A place between the Saved rows, named by a row on screen. A closed folder
+/// or section shows only some of its rows, so a place is never an index: the
+/// drop is resolved against the whole tree ([`WindowState::saved_slot_target`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SavedSlot {
+    /// In front of everything in the space.
+    Top,
+    /// Directly in front of this row, in its folder.
+    Before(SavedKey),
+    /// Directly behind this row, in its folder.
+    After(SavedKey),
+    /// Behind everything in the space.
+    End,
 }
 
 /// Where a Saved-section drop lands: a BookmarkModel parent (None = the space
@@ -2454,37 +2473,60 @@ impl WindowState {
     }
 
     /// The Saved section's on-screen rows for space `id`: the space's
-    /// non-favorite rows in the host's flat depth-first order, with every
-    /// collapsed folder's subtree elided. The sidebar renders exactly this
-    /// list and the drag machine slot-indexes into it — one walk, two
-    /// consumers.
+    /// non-favorite rows in the host's flat depth-first order. A closed
+    /// folder, or the closed section, keeps only its open tabs and the
+    /// folders on the way to them. The sidebar, the keyboard's order and the
+    /// drag machine all read this list.
     pub fn visible_saved_rows(&self, id: Uuid) -> Vec<VisibleSavedRow> {
-        visible_saved_rows(&self.saved_tabs, id)
+        visible_saved_rows(&self.saved_tabs, id, self.saved_section_collapsed, |row| self.saved_is_loaded(row))
+    }
+
+    /// The same rows with the section itself taken as open: what the Library
+    /// lists, and what opening the section would show.
+    pub fn unfolded_saved_rows(&self, id: Uuid) -> Vec<VisibleSavedRow> {
+        visible_saved_rows(&self.saved_tabs, id, false, |row| self.saved_is_loaded(row))
     }
 
     /// Only an on-screen header or standalone URL can host an inline editor.
     pub(crate) fn visible_saved_row(&self, key: &SavedKey) -> Option<&SavedTab> {
+        self.shown_saved_row(key).map(|row| &self.saved_tabs[row.index])
+    }
+
+    fn shown_saved_row(&self, key: &SavedKey) -> Option<VisibleSavedRow> {
         let space = self.active_space_id?;
-        if self.seal.refuses_durable() || self.saved_section_collapsed {
+        if self.seal.refuses_durable() {
             return None;
         }
-        self.visible_saved_rows(space).into_iter()
-            .map(|row| &self.saved_tabs[row.index])
-            .find(|row| row.target.matches_key(key))
+        self.visible_saved_rows(space).into_iter().find(|row| self.saved_tabs[row.index].target.matches_key(key))
+    }
+
+    /// What a press on folder row `key` asks for: its target, and whether to
+    /// reveal it (open it and all that is closed around it) or to toggle its
+    /// own disclosure. A folder inside a closed one reads closed whatever its
+    /// own disclosure says, so toggling that would show nothing. A split tile
+    /// has a disclosure of its own that shows everywhere.
+    pub(crate) fn saved_folder_press(&self, key: &SavedKey) -> Option<(SavedTarget, bool)> {
+        let row = self.shown_saved_row(key).filter(|row| row.is_folder)?;
+        Some((self.saved_tabs[row.index].target(), row.in_closed && row.split.is_none()))
     }
 
     /// A new folder can arrive while the whole section is folded. Reveal
-    /// the section only for a row shown by the current folder projection.
+    /// the section only for a row that opening it would show, and that isn't
+    /// on screen already.
     pub(crate) fn begin_saved_rename(&mut self, target: SavedTarget, is_folder: bool) -> bool {
         if self.seal.refuses_durable() || self.active_space_id != Some(target.space_uuid()) {
             return false;
         }
-        let Some(row) = self.visible_saved_rows(target.space_uuid()).into_iter()
-            .map(|row| &self.saved_tabs[row.index])
-            .find(|row| row.target == target && row.is_folder == is_folder)
-        else { return false };
+        let find = |rows: Vec<VisibleSavedRow>| {
+            rows.into_iter().map(|row| &self.saved_tabs[row.index]).find(|row| row.target == target && row.is_folder == is_folder)
+        };
+        let shown = find(self.visible_saved_rows(target.space_uuid()));
+        let reveal = shown.is_none();
+        let Some(row) = shown.or_else(|| find(self.unfolded_saved_rows(target.space_uuid()))) else { return false };
         let seed = row.title.clone();
-        self.saved_section_collapsed = false;
+        if reveal {
+            self.saved_section_collapsed = false;
+        }
         self.begin_rename(Rename { target: RenameTarget::Saved { target, is_folder }, seed });
         true
     }
@@ -2527,11 +2569,9 @@ impl WindowState {
         Some(self.saved_subtree(folder, index).filter(|row| !row.is_folder))
     }
 
-    /// Resolve a Saved-section insertion slot (0..=visible rows len, from
-    /// the drag machine's row math) to its BookmarkModel drop target. `None`
-    /// only when the space has no saved rows AND `slot` is 0 — that maps to
-    /// an append at the space root.
-    pub fn saved_slot_target(&self, id: Uuid, slot: usize) -> SavedDropTarget {
+    /// Resolve a place between the Saved rows to its BookmarkModel drop
+    /// target. A row that is gone by then appends at the space root.
+    pub fn saved_slot_target(&self, id: Uuid, slot: &SavedSlot) -> SavedDropTarget {
         saved_slot_target(&self.saved_tabs, id, slot)
     }
 
@@ -2598,7 +2638,7 @@ impl WindowState {
     /// Keyboard navigation and range selection address the same Saved rows.
     fn visible_saved_tabs(&self, space: Uuid) -> Vec<VisibleTab> {
         let mut rows = Vec::new();
-        if !self.seal.refuses_durable() && !self.saved_section_collapsed {
+        if !self.seal.refuses_durable() {
             for row in self.visible_saved_rows(space) {
                 if let Some(split) = row.split {
                     if !row.collapsed {
@@ -2788,11 +2828,9 @@ impl WindowState {
             .filter(|row| row.space_id() == space && row.is_favorite)
             .collect();
         rows.sort_by_key(|row| row.favorite_index);
-        if !self.saved_section_collapsed {
-            rows.extend(self.visible_saved_rows(space).into_iter()
-                .filter(|row| !row.is_folder && row.split.is_none())
-                .map(|row| &self.saved_tabs[row.index]));
-        }
+        rows.extend(self.visible_saved_rows(space).into_iter()
+            .filter(|row| !row.is_folder && row.split.is_none())
+            .map(|row| &self.saved_tabs[row.index]));
         rows.retain(|row| !self.saved_is_active(row));
         rows
     }
@@ -3965,26 +4003,37 @@ pub fn saved_row_is_active(row: &SavedTab, active_tab_id: Option<&TabKey>) -> bo
 }
 
 /// Pure core of [`WindowState::visible_saved_rows`] (unit-tested directly).
+/// `section_closed` closes the whole list; `is_open` is whether a row is an
+/// open tab.
 fn visible_saved_rows(
     saved: &[SavedTab],
     id: Uuid,
+    section_closed: bool,
+    is_open: impl Fn(&SavedTab) -> bool,
 ) -> Vec<VisibleSavedRow> {
     let flat: Vec<(usize, &SavedTab)> = space_saved_rows(saved, id).collect();
+    let leads = leads_to_open(&flat, is_open);
     let mut rows = Vec::with_capacity(flat.len());
-    // While Some(d): skip every row deeper than d (a collapsed folder at
-    // depth d hides its whole subtree).
-    let mut skip_below: Option<u8> = None;
+    // The depth of the outermost closed folder around this row.
+    let mut closed: Option<u8> = None;
+    // While Some(d): inside a split tile at depth d, which draws its panes.
+    let mut split_at: Option<u8> = None;
     for (flat_ix, (index, row)) in flat.iter().enumerate() {
-        if let Some(depth) = skip_below {
-            if row.depth > depth {
-                continue;
-            }
-            skip_below = None;
+        if split_at.is_some_and(|depth| row.depth > depth) {
+            continue;
+        }
+        split_at = None;
+        closed = closed.filter(|depth| row.depth > *depth);
+        let in_closed = section_closed || closed.is_some();
+        if in_closed && !leads[flat_ix] {
+            continue;
         }
         let split = saved_split_rows(&flat, flat_ix);
-        let is_collapsed = row.is_folder && !row.folder_open;
-        if is_collapsed || split.is_some() {
-            skip_below = Some(row.depth);
+        let shut = row.is_folder && !row.folder_open;
+        if split.is_some() {
+            split_at = Some(row.depth);
+        } else if shut && closed.is_none() {
+            closed = Some(row.depth);
         }
         let child_count = if row.is_folder {
             flat[flat_ix + 1..]
@@ -3999,12 +4048,38 @@ fn visible_saved_rows(
             index: *index,
             depth: row.depth,
             is_folder: row.is_folder,
-            collapsed: is_collapsed,
+            collapsed: shut || (row.is_folder && split.is_none() && in_closed),
+            in_closed,
             child_count,
             split,
         });
     }
     rows
+}
+
+/// For each row of `flat`: it is an open tab, or a folder with one in it at
+/// any depth.
+fn leads_to_open(flat: &[(usize, &SavedTab)], is_open: impl Fn(&SavedTab) -> bool) -> Vec<bool> {
+    let mut leads = vec![false; flat.len()];
+    // The folders around the current row, outermost first.
+    let mut around: Vec<usize> = Vec::new();
+    for (at, (_, row)) in flat.iter().enumerate() {
+        while around.last().is_some_and(|&folder| flat[folder].1.depth >= row.depth) {
+            around.pop();
+        }
+        if row.is_folder {
+            around.push(at);
+        } else if is_open(row) {
+            leads[at] = true;
+            // A marked folder's own folders are marked already.
+            for &folder in around.iter().rev() {
+                if std::mem::replace(&mut leads[folder], true) {
+                    break;
+                }
+            }
+        }
+    }
+    leads
 }
 
 /// Only direct URL children of a tagged folder form a split. Fall back to
@@ -4052,32 +4127,26 @@ fn saved_row_positions(saved: &[SavedTab], id: Uuid) -> Vec<(SavedKey, Option<Sa
     out
 }
 
-/// Pure core of [`WindowState::saved_slot_target`]: anchor the insertion on
-/// the visible row the slot precedes — the drop lands as that row's new
-/// preceding sibling (which also means "first child" when the slot sits
-/// directly under an expanded folder header). A slot past the last visible
-/// row appends at the space root.
-fn saved_slot_target(
-    saved: &[SavedTab],
-    id: Uuid,
-    slot: usize,
-) -> SavedDropTarget {
+/// Pure core of [`WindowState::saved_slot_target`]. The anchor is always the
+/// row's next neighbour in the whole tree, on screen or not.
+fn saved_slot_target(saved: &[SavedTab], id: Uuid, slot: &SavedSlot) -> SavedDropTarget {
     let append = SavedDropTarget {
         parent_folder: None,
         before: None,
     };
-    let visible = visible_saved_rows(saved, id);
-    let Some(next) = visible.get(slot) else {
-        return append;
-    };
-    let next_id = saved[next.index].key().clone();
     let positions = saved_row_positions(saved, id);
-    let Some((_, parent, _)) = positions.into_iter().find(|(row, _, _)| *row == next_id) else {
-        return append;
-    };
-    SavedDropTarget {
-        parent_folder: parent,
-        before: Some(next_id),
+    let find = |key: &SavedKey| positions.iter().find(|(row, _, _)| row == key);
+    match slot {
+        SavedSlot::End => append,
+        SavedSlot::Top => SavedDropTarget { before: positions.first().map(|(row, _, _)| row.clone()), ..append },
+        SavedSlot::Before(key) => find(key).map_or(append, |(row, parent, _)| SavedDropTarget {
+            parent_folder: parent.clone(),
+            before: Some(row.clone()),
+        }),
+        SavedSlot::After(key) => find(key).map_or(append, |(_, parent, ix)| SavedDropTarget {
+            parent_folder: parent.clone(),
+            before: positions.iter().find(|(_, other, at)| other == parent && *at == ix + 1).map(|(row, _, _)| row.clone()),
+        }),
     }
 }
 
@@ -4150,13 +4219,13 @@ mod saved_tree_tests {
         let mut saved = fixture(space);
         saved[1].folder_open = true;
         saved[3].folder_open = true;
-        let all = visible_saved_rows(&saved, space);
+        let all = visible_saved_rows(&saved, space, false, |_| false);
         assert_eq!(all.len(), 6);
         assert_eq!(all[1].child_count, 2, "folder 2 counts url rows 3 and 5");
         assert_eq!(all[3].child_count, 1);
 
         saved[1].folder_open = false;
-        let vis = visible_saved_rows(&saved, space);
+        let vis = visible_saved_rows(&saved, space, false, |_| false);
         let ids: Vec<u128> = vis
             .iter()
             .map(|r| saved[r.index].key().uuid().as_u128())
@@ -4186,54 +4255,95 @@ mod saved_tree_tests {
     }
 
     #[test]
-    fn slot_targets_anchor_on_the_next_visible_row() {
+    fn slots_anchor_on_the_neighbour_in_the_whole_tree() {
+        let space = Uuid::from_u128(99);
+        let saved = fixture(space);
+        let key = |id: u128| SavedKey::new(ProfileKey::new("tree-profile"), Uuid::from_u128(id));
+        let target = |slot: SavedSlot| {
+            let target = saved_slot_target(&saved, space, &slot);
+            let id = |key: Option<SavedKey>| key.map(|key| key.uuid().as_u128());
+            (id(target.parent_folder), id(target.before))
+        };
+        assert_eq!(target(SavedSlot::Top), (None, Some(1)));
+        assert_eq!(target(SavedSlot::Before(key(1))), (None, Some(1)));
+        assert_eq!(target(SavedSlot::Before(key(3))), (Some(2), Some(3)), "directly under folder 2's header");
+        assert_eq!(target(SavedSlot::Before(key(6))), (None, Some(6)), "after folder 2, at the root");
+        // Behind url 3 is in front of folder 4, which need not be on screen.
+        assert_eq!(target(SavedSlot::After(key(3))), (Some(2), Some(4)));
+        assert_eq!(target(SavedSlot::After(key(5))), (Some(4), None), "the last in its folder");
+        assert_eq!(target(SavedSlot::After(key(6))), (None, None));
+        assert_eq!(target(SavedSlot::End), (None, None));
+        assert_eq!(target(SavedSlot::Before(key(77))), (None, None), "a row that is gone");
+    }
+
+    /// The rows on screen, as (id, reads closed, stands in something closed).
+    fn shown(saved: &[SavedTab], section_closed: bool, open: &[u128]) -> Vec<(u128, bool, bool)> {
+        let id = |row: &SavedTab| row.key().uuid().as_u128();
+        visible_saved_rows(saved, Uuid::from_u128(99), section_closed, |row| open.contains(&id(row)))
+            .into_iter()
+            .map(|row| (id(&saved[row.index]), row.collapsed, row.in_closed))
+            .collect()
+    }
+
+    #[test]
+    fn a_closed_folder_shows_its_open_tab_in_its_place() {
+        let saved = fixture(Uuid::from_u128(99));
+        assert_eq!(shown(&saved, false, &[]), [(1, false, false), (2, true, false), (6, false, false)]);
+        assert_eq!(shown(&saved, false, &[3]), [(1, false, false), (2, true, false), (3, false, true), (6, false, false)]);
+        // Three levels: every folder on the way, no sibling.
+        assert_eq!(shown(&saved, false, &[5]), [(1, false, false), (2, true, false), (4, true, true), (5, false, true), (6, false, false)]);
+    }
+
+    #[test]
+    fn a_folder_left_open_in_a_closed_one_shows_only_the_open_tab() {
         let space = Uuid::from_u128(99);
         let mut saved = fixture(space);
-        saved[1].folder_open = true;
+        saved.insert(5, row(7, space, false, 2));
         saved[3].folder_open = true;
-        let key = |id: u128| SavedKey::new(ProfileKey::new("tree-profile"), Uuid::from_u128(id));
-        // Slot 0: in front of url 1, at the root.
-        assert_eq!(
-            saved_slot_target(&saved, space, 0),
-            SavedDropTarget {
-                parent_folder: None,
-                before: Some(key(1)),
-            }
-        );
-        // Slot 2: directly under folder 2's header — in front of its first
-        // child.
-        assert_eq!(
-            saved_slot_target(&saved, space, 2),
-            SavedDropTarget {
-                parent_folder: Some(key(2)),
-                before: Some(key(3)),
-            }
-        );
-        // Slot 5: in front of url 6 — root, after folder 2.
-        assert_eq!(
-            saved_slot_target(&saved, space, 5),
-            SavedDropTarget {
-                parent_folder: None,
-                before: Some(key(6)),
-            }
-        );
-        // Slot past the end: append at the space root.
-        assert_eq!(
-            saved_slot_target(&saved, space, 6),
-            SavedDropTarget {
-                parent_folder: None,
-                before: None,
-            }
-        );
-        // With folder 2 collapsed, slot 2 anchors on url 6.
-        saved[1].folder_open = false;
-        assert_eq!(
-            saved_slot_target(&saved, space, 2),
-            SavedDropTarget {
-                parent_folder: None,
-                before: Some(key(6)),
-            }
-        );
+        assert_eq!(shown(&saved, false, &[5]), [(1, false, false), (2, true, false), (4, true, true), (5, false, true), (6, false, false)]);
+        // Its parent open, it is an ordinary open folder.
+        saved[1].folder_open = true;
+        assert_eq!(shown(&saved, false, &[5]).iter().map(|row| row.0).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 7, 6]);
+        assert!(shown(&saved, false, &[5]).iter().all(|row| !row.1 && !row.2));
+    }
+
+    #[test]
+    fn open_tabs_in_different_branches_each_bring_their_folders() {
+        let space = Uuid::from_u128(99);
+        // 1 folder { 2 folder { 3, 4 }, 5 folder { 6 }, 7 folder { 8 folder { 9 } } }, 10
+        let saved: Vec<_> = [(1, true, 0), (2, true, 1), (3, false, 2), (4, false, 2), (5, true, 1), (6, false, 2), (7, true, 1), (8, true, 2), (9, false, 3), (10, false, 0)]
+            .map(|(id, folder, depth)| row(id, space, folder, depth))
+            .into();
+        let ids = |open: &[u128]| shown(&saved, false, open).iter().map(|row| row.0).collect::<Vec<_>>();
+        assert_eq!(ids(&[4, 9]), [1, 2, 4, 7, 8, 9, 10]);
+        assert_eq!(ids(&[9]), [1, 7, 8, 9, 10], "the other one closed");
+        assert_eq!(ids(&[]), [1, 10]);
+    }
+
+    #[test]
+    fn the_closed_section_shows_open_tabs_and_their_folders() {
+        let mut saved = fixture(Uuid::from_u128(99));
+        for row in &mut saved {
+            row.folder_open = row.is_folder;
+        }
+        assert_eq!(shown(&saved, true, &[]), []);
+        assert_eq!(shown(&saved, true, &[5, 6]), [(2, true, true), (4, true, true), (5, false, true), (6, false, true)]);
+    }
+
+    #[test]
+    fn a_split_with_a_live_pane_shows_as_one_tile_in_a_closed_folder() {
+        let mut saved = fixture(Uuid::from_u128(99));
+        saved[3].split_layout = Some(SplitLayout::SideBySide);
+        saved.insert(5, row(7, Uuid::from_u128(99), false, 2));
+        for pane in &mut saved[4..6] {
+            pane.url = "https://pane.example/".into();
+        }
+        let rows = shown(&saved, false, &[7]);
+        assert_eq!(rows.iter().map(|row| row.0).collect::<Vec<_>>(), [1, 2, 4, 6]);
+        assert!(rows[2].1, "its own disclosure is closed");
+        saved[3].folder_open = true;
+        assert!(!shown(&saved, false, &[7])[2].1, "and shows open where its folder is closed");
+        assert_eq!(shown(&saved, false, &[]).len(), 3);
     }
 
     #[test]

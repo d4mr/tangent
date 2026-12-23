@@ -155,7 +155,7 @@ fn unknown_saved_folders_hide_descendants_and_keep_root_slots() {
         let rows = state.visible_saved_rows(SPACE);
         assert_eq!(rows.iter().map(|r| r.index).collect::<Vec<_>>(), [0, 4]);
         assert_eq!(rows[0].child_count, 2);
-        assert_eq!(state.saved_slot_target(SPACE, 1).before, Some(state.saved_tabs[4].key()));
+        assert_eq!(state.saved_slot_target(SPACE, &crate::state::SavedSlot::After(state.saved_tabs[0].key())).before, Some(state.saved_tabs[4].key()));
         assert_eq!(state.visible_tabs(SPACE), [crate::state::VisibleTab::Saved(state.saved_tabs[4].key())]);
     });
 }

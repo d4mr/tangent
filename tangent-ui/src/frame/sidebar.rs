@@ -536,4 +536,7 @@ mod split_tests;
 mod folder_motion_tests;
 
 #[cfg(test)]
+mod open_in_closed_tests;
+
+#[cfg(test)]
 mod remembered_tests;

@@ -511,9 +511,13 @@ pub enum HostEvent {
     SavedFolderDeleteConfirmed {
         target: SavedTarget,
     },
-    /// The host toggles its current profile preference and republishes the rows.
+    /// The host toggles its current profile preference and republishes the
+    /// rows. With `reveal` it opens the folder and every folder around it
+    /// instead: the press was on a folder shown inside a closed one.
     SavedFolderToggled {
         target: SavedTarget,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        reveal: bool,
     },
     /// Commit of the inline saved-folder rename. The retained target carries
     /// the folder node UUID and its immutable profile/space authority scope.

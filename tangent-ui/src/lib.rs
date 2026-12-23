@@ -1651,6 +1651,8 @@ ffi_window_list_setter! {
                 return false;
             }
             state.tabs = next;
+            // A row in a closed folder is on screen while its tab is open.
+            state.prune_saved_rename();
             state.prune_tab_selection();
             true
         }

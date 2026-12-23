@@ -57,8 +57,8 @@ pub(crate) enum PeekBadge {
 pub(crate) struct SavedEntry {
     pub entry: Entry,
     pub depth: u8,
-    /// Folder rows: whether this window shows it collapsed, and how many
-    /// saved tabs it holds.
+    /// Folder rows: whether it reads closed (rows under it are then only its
+    /// open tabs and the folders to them), and how many saved tabs it holds.
     pub folder: Option<(bool, usize)>,
     /// A saved split's tile. `entry` is the
     /// folder: its id, the split's name, and the panes' joint facts (shown
@@ -111,8 +111,12 @@ pub(crate) struct SidebarModel {
     /// The space the sidebar shows.
     pub space: Option<Uuid>,
     pub favorites: Vec<Entry>,
-    /// Empty in a sealed (Incognito) window, which has no durable rows.
+    /// The rows on screen: of a closed folder or section, only its open tabs
+    /// and the folders to them. Empty in a sealed (Incognito) window, which
+    /// has no durable rows.
     pub saved: Vec<SavedEntry>,
+    /// The space has saved rows, on screen or not.
+    pub has_saved: bool,
     pub today: Vec<Entry>,
     /// The displayed tab order Cmd+1..9 address (`visible_tabs`).
     pub order: Vec<EntryId>,
@@ -263,7 +267,8 @@ impl SidebarModel {
         };
         let today = state.today_tabs(space).map(|tab| live(&tab.key)).collect();
         let order = state.visible_tabs(space);
-        Self { presence, spaces, space: Some(space), favorites, saved: saved_rows, today, order }
+        let has_saved = !state.seal.refuses_durable() && state.saved_tabs.iter().any(|row| row.space_id() == space && !row.is_favorite);
+        Self { presence, spaces, space: Some(space), favorites, saved: saved_rows, has_saved, today, order }
     }
 
     /// One line per fact, for logs and diffs: what changed between two

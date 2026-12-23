@@ -265,7 +265,7 @@ impl SpacesOverviewState {
                 if !state.seal.refuses_durable() {
                     rows.extend(
                         state
-                            .visible_saved_rows(space.id)
+                            .unfolded_saved_rows(space.id)
                             .into_iter()
                             .filter(|row| row.depth == 0)
                             .map(|row| match row.split {

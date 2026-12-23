@@ -34,7 +34,7 @@ use super::top_bar::{NavVerb, pane_nav_event};
 use crate::commands::Command;
 use super::drag::{favorite_drop_anchor, today_reorder_anchor};
 use crate::host_event::{HostEvent, InsertBefore};
-use crate::state::{SavedKey, SavedTarget, TabKey, WindowState};
+use crate::state::{SavedKey, SavedSlot, SavedTarget, TabKey, WindowState};
 
 /// Distinct from a header's EntryId, so a pane cannot accidentally invoke
 /// a whole-split move, save, or demotion.
@@ -47,7 +47,7 @@ enum PaneDrag {
 enum PaneDrop<'a> {
     Swap,
     Today(Option<&'a TabKey>),
-    Saved(usize),
+    Saved(SavedSlot),
 }
 
 impl PaneDrag {
@@ -80,7 +80,7 @@ impl PaneDrag {
                     PaneDrop::Saved(slot) => {
                         let state = host.state.borrow();
                         let Some(space) = state.active_space_id else { return };
-                        let dest = state.saved_slot_target(space, slot);
+                        let dest = state.saved_slot_target(space, &slot);
                         let anchor = if dest.before.as_ref() == Some(&folder) { Some(&peer) } else { dest.before.as_ref() };
                         (dest.parent_folder.map(|id| id.uuid().to_string()).unwrap_or_default(), InsertBefore::saved(anchor))
                     }
@@ -365,9 +365,14 @@ impl Host {
 
     /// Wait for the native preference projection before changing the drawer.
     fn toggle_saved_folder(&self, key: &SavedKey) {
-        let target = self.state.borrow().visible_saved_row(key).filter(|row| row.is_folder).map(|row| row.target());
-        if let Some(target) = target {
-            self.emit(HostEvent::SavedFolderToggled { target });
+        let press = self.state.borrow().saved_folder_press(key);
+        if let Some((target, reveal)) = press {
+            // Opening a folder shown in the closed section opens the section
+            // too: closed, it would go on showing only the open tabs.
+            if reveal && self.state.borrow().saved_section_collapsed {
+                self.request(RootRequest::ToggleSavedSection);
+            }
+            self.emit(HostEvent::SavedFolderToggled { target, reveal });
         }
     }
 
@@ -491,11 +496,11 @@ impl Host {
         }
     }
 
-    /// A row dropped on the Saved rows at visible slot `slot`: a Today tab is
+    /// A row dropped on the Saved rows at `slot`: a Today tab is
     /// saved in front of the target row (inside a folder when dropped there, or
     /// at root); a Favorite or Saved row moves to that folder/slot via
     /// `SavedTabMovedToFolder`.
-    fn saved_dropped(&self, dragged: &EntryId, slot: usize) {
+    fn saved_dropped(&self, dragged: &EntryId, slot: &SavedSlot) {
         match dragged {
             EntryId::Live(key) => {
                 let (folder_id, anchor, split) = {
@@ -2271,11 +2276,25 @@ impl RowWindow {
     }
 }
 
+/// The places in front of and behind a Saved row.
+fn slot_before(row: &SavedEntry) -> Option<SavedSlot> {
+    match &row.entry.id {
+        EntryId::Saved(key) => Some(SavedSlot::Before(key.clone())),
+        EntryId::Live(_) => None,
+    }
+}
+
+fn slot_after(row: &SavedEntry) -> Option<SavedSlot> {
+    match &row.entry.id {
+        EntryId::Saved(key) => Some(SavedSlot::After(key.clone())),
+        EntryId::Live(_) => None,
+    }
+}
+
 /// Consume one visible subtree. A folder owns only its immediate children:
 /// nested folders get their own header, disclosure state and drop targets.
 struct SavedTree<'a> {
-    rows: std::iter::Peekable<std::iter::Enumerate<std::slice::Iter<'a, SavedEntry>>>,
-    len: usize,
+    rows: std::iter::Peekable<std::slice::Iter<'a, SavedEntry>>,
     extras: &'a SidebarExtras,
     host: &'a Rc<Host>,
     space: &'a str,
@@ -2294,7 +2313,7 @@ impl<'a> SavedTree<'a> {
             if self.window.omit(top) {
                 let mut count = 1;
                 while self.window.omit(top + count as f32 * ROW_PITCH)
-                    && self.rows.next_if(|(_, next)| next.depth == row.depth && next.folder.is_none() && next.split.is_none()).is_some()
+                    && self.rows.next_if(|next| next.depth == row.depth && next.folder.is_none() && next.split.is_none()).is_some()
                 {
                     count += 1;
                 }
@@ -2318,6 +2337,8 @@ impl<'a> SavedTree<'a> {
             .key(row_key(&row.entry.id))
             .indent(row.depth)
             .folder_style(secant_kit::chrome::FolderStyle::Clean)
+            .keep_rows()
+            .window(self.window.0.as_ref().map(|range| (range.start, range.end)))
             .focusable(renaming.is_none())
             .renaming(renaming.is_some())
             .press_on(PressOn::Down)
@@ -2339,19 +2360,30 @@ impl<'a> SavedTree<'a> {
             let target = flyouts::Trigger::Folder(key.clone());
             folder = folder.on_header_hover(move |act, over| flyouts::hover(act, target.clone(), over));
         }
-        // Kit slots count children. The host indexes the entire visible
-        // depth-first list, including the rows inside each open child.
-        let mut starts = Vec::new();
-        let mut child_top = top + ROW_PITCH + 2.5;
-        while let Some((index, child)) = self.rows.next_if(|(_, child)| child.depth > row.depth) {
-            starts.push(index);
+        // Kit slots count children. Each is a place next to a row on screen,
+        // which the host finds again in the whole tree.
+        let mut slots = Vec::new();
+        let mut last = None;
+        let mut child_top = top + ROW_PITCH + if super::secant_feedback::is_after() && !collapsed { 2.5 } else { 0.0 };
+        while let Some(child) = self.rows.next_if(|child| child.depth > row.depth) {
+            slots.extend(slot_before(child));
+            last = Some(child);
             let (element, height) = self.render(cx, child, child_top);
             child_top += height + ROW_GAP;
             folder = folder.child_sized(element, height);
         }
-        let end = self.rows.peek().map_or(self.len, |(next, _)| *next);
+        let end = match last {
+            // Rows it doesn't show may follow the last one it does.
+            Some(last) if collapsed => slot_after(last),
+            _ => self.rows.peek().map_or(Some(SavedSlot::End), |next| slot_before(next)),
+        };
+        slots.extend(end);
         let folder = folder
-            .on_drop::<EntryId>(move |_, dragged, slot| drop.saved_dropped(&dragged, starts.get(slot).copied().unwrap_or(end)))
+            .on_drop::<EntryId>(move |_, dragged, slot| {
+                if let Some(slot) = slots.get(slot) {
+                    drop.saved_dropped(&dragged, slot);
+                }
+            })
             .on_drop_into::<EntryId>(move |_, dragged| {
                 if let EntryId::Saved(key) = &folder_id {
                     drop_into.saved_dropped_into_folder(&dragged, key);
@@ -2448,7 +2480,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
                 let drop = host.clone();
                 let top = extras.sheet_top() + SECTION_GAP + FAVORITES_CARD_HEIGHT + SECTION_GAP;
                 let header = el().key("space-header-catch").left(SIDEBAR_INSET).top(top).width(inner).height(ROW_HEIGHT);
-                catchers.push(secant_kit::chrome::header_drop::<EntryId>("Saved".to_string(), move |_, dragged| drop.saved_dropped(&dragged, 0))(header));
+                catchers.push(secant_kit::chrome::header_drop::<EntryId>("Saved".to_string(), move |_, dragged| drop.saved_dropped(&dragged, &SavedSlot::Top))(header));
             }
             return favorites_empty_card(cx, inner, host, takes);
         }
@@ -2466,7 +2498,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
             if model.spaces.iter().any(|space| Some(space.id) == model.space) {
                 let drop = host.clone();
                 let header = el().key("space-header-catch").left(SIDEBAR_INSET).top(boundary).width(inner).height(ROW_HEIGHT - empty_reach);
-                catchers.push(secant_kit::chrome::header_drop::<EntryId>("Saved".to_string(), move |_, dragged| drop.saved_dropped(&dragged, 0))(header));
+                catchers.push(secant_kit::chrome::header_drop::<EntryId>("Saved".to_string(), move |_, dragged| drop.saved_dropped(&dragged, &SavedSlot::Top))(header));
             }
         }
         grid.into()
@@ -2526,13 +2558,10 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
     let drag_on = live && !extras.sealed && steady && cx.drag_source().is_some();
     let space = model.space.map_or_else(String::new, |space| space.to_string());
     // Saved: rows, and folders holding the rows under them, in one list
-    // that takes Today rows. Its slots are the visible rows' (GPUI's
-    // insertion slots): a root item's is where it starts, a folder's own
-    // rows follow it.
+    // that takes Today rows. Folded by the space header, the list stays and
+    // holds only the open tabs and their folders.
     let mut saved = row_list(cx, "Saved");
-    // Folded by the space header, the list stays and holds no rows: a drop
-    // on it still saves at the top.
-    let shown_saved: &[super::sidebar_model::SavedEntry] = if extras.saved_collapsed { &[] } else { &model.saved };
+    let shown_saved: &[SavedEntry] = &model.saved;
     let scroll_key = format!("{SIDEBAR_BODY}-{}", extras.scroll_visit);
     // Drag slots and landing ghosts address the complete list. Keep all
     // keyboard stops available while focus is in chrome, and all names
@@ -2548,14 +2577,14 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
     let mut top = 0.0;
     let mut tree = SavedTree {
         window: &window,
-        rows: shown_saved.iter().enumerate().peekable(),
-        len: shown_saved.len(),
+        rows: shown_saved.iter().peekable(),
         extras,
         host,
         space: &space,
         steady,
     };
-    let mut starts: Vec<usize> = Vec::new();
+    let mut slots: Vec<SavedSlot> = Vec::new();
+    let mut last = None;
     let dragging = cx.dragging::<EntryId>();
     let single = |entry: &Entry| matches!(entry.id, EntryId::Live(_)) && entry.split_group == 0;
     let dragged = dragging.as_ref().and_then(|id| model.today.iter().position(|entry| &entry.id == id && single(entry)));
@@ -2565,8 +2594,10 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
     let from_grid = dragging.as_ref().is_some_and(|id| model.favorites.iter().any(|entry| &entry.id == id));
     let saved_dragged = from_grid || saved_source.is_some();
     let mut saved_onto: Vec<(usize, secant_kit::chrome::OntoSide, SavedKey)> = Vec::new();
-    while let Some((at, row)) = tree.rows.next() {
-        starts.push(at);
+    let position = |row: &SavedEntry| shown_saved.iter().position(|other| std::ptr::eq(other, row));
+    while let Some(row) = tree.rows.next() {
+        slots.extend(slot_before(row));
+        last = Some(row);
         if (dragged.is_some() || saved_dragged)
             && dragging.as_ref() != Some(&row.entry.id)
             && row.depth == 0
@@ -2574,32 +2605,43 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
             && row.split.is_none()
             && let EntryId::Saved(key) = &row.entry.id
         {
-            let side = if from_grid || saved_source.is_some_and(|from| from < at) {
+            let side = if from_grid || saved_source.is_some_and(|from| Some(from) < position(row)) {
                 secant_kit::chrome::OntoSide::Leading
             } else {
                 secant_kit::chrome::OntoSide::Trailing
             };
-            saved_onto.push((starts.len() - 1, side, key.clone()));
+            saved_onto.push((slots.len() - 1, side, key.clone()));
         }
         let (element, height) = tree.render(cx, row, top);
         top += height + ROW_GAP;
         saved = saved.child_sized(element, height);
     }
-    let saved_end = starts.len();
-    starts.push(shown_saved.len());
+    let saved_end = slots.len();
+    slots.push(match last {
+        // Closed, the section may hold rows behind the last one it shows,
+        // and with none on screen a drop on it saves at the top.
+        Some(last) if extras.saved_collapsed => slot_after(last).unwrap_or(SavedSlot::End),
+        None if extras.saved_collapsed => SavedSlot::Top,
+        _ => SavedSlot::End,
+    });
     let saved = {
         let (drop, onto) = (host.clone(), host.clone());
         let targets: Vec<_> = saved_onto.iter().map(|(item, side, _)| (*item, *side)).collect();
         if matches!(cx.dragging::<PaneDrag>(), Some(PaneDrag::Saved { .. })) {
             let host = host.clone();
-            let slots = starts.clone();
+            let slots = slots.clone();
             saved = saved.on_drop::<PaneDrag>(move |_, pane, slot| {
-                if let Some(&index) = slots.get(slot) {
-                    pane.commit(&host, PaneDrop::Saved(index));
+                if let Some(slot) = slots.get(slot) {
+                    pane.commit(&host, PaneDrop::Saved(slot.clone()));
                 }
             });
         }
-        saved.on_drop::<EntryId>(move |_, dragged, slot| drop.saved_dropped(&dragged, starts.get(slot).copied().unwrap_or(0))).on_drop_onto::<EntryId>(
+        saved.on_drop::<EntryId>(move |_, dragged, slot| {
+            if let Some(slot) = slots.get(slot) {
+                drop.saved_dropped(&dragged, slot);
+            }
+        })
+        .on_drop_onto::<EntryId>(
             targets,
             move |_, dragged, item, side| {
                 if let Some((_, _, key)) = saved_onto.iter().find(|(at, _, _)| *at == item) {
@@ -2774,7 +2816,7 @@ fn space_header(cx: &mut Cx, model: &SidebarModel, extras: &SidebarExtras, host:
     // The field takes the name's place while it is edited.
     let name = if renaming.is_some() { String::new() } else { space.name.clone() };
     let icon = SpaceIcon::parse(&space.icon).unwrap_or(SpaceIcon::Glyph(Glyph::Globe));
-    let mut pill = space_pill(cx, name).icon(icon).seed(space.seed).collapsed(extras.saved_collapsed, !model.saved.is_empty());
+    let mut pill = space_pill(cx, name).icon(icon).seed(space.seed).collapsed(extras.saved_collapsed, model.has_saved);
     let acts = live && !extras.sealed;
     if acts {
         let (toggle, menu, drop) = (host.clone(), host.clone(), host.clone());
@@ -2784,7 +2826,7 @@ fn space_header(cx: &mut Cx, model: &SidebarModel, extras: &SidebarExtras, host:
                 toggle.request(RootRequest::ToggleSavedSection);
             })
             .on_menu(move |_, _| menu.emit(HostEvent::SpaceMenuRequested { space_id: space_id.clone() }))
-            .on_drop::<EntryId>("Saved", move |_, dragged| drop.saved_dropped(&dragged, 0))
+            .on_drop::<EntryId>("Saved", move |_, dragged| drop.saved_dropped(&dragged, &SavedSlot::Top))
             .motion(cx);
     }
     let pill = El::from(pill).decorative();
@@ -3957,7 +3999,7 @@ mod drag_drop_tests {
         }
         host.toggle_saved_folder(&folder.key());
         host.saved_dropped_into_folder(&tile, &folder.key());
-        host.saved_dropped(&source, 0);
+        host.saved_dropped(&source, &SavedSlot::Top);
         host.favorite_dropped(&source, 0);
         host.today_dropped(&source, &[], &[], 0);
         assert_eq!(test_frame::take_events(), Vec::<String>::new());
@@ -3999,7 +4041,7 @@ mod drag_drop_tests {
         assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_removed""#)), "{events:?}");
 
         // Favorite -> Saved: emits saved_tab_moved_to_folder (C++ MoveFavoriteToFolder).
-        host.saved_dropped(&EntryId::Saved(k1.clone()), 0);
+        host.saved_dropped(&EntryId::Saved(k1.clone()), &SavedSlot::Top);
         let events = super::super::test_frame::take_events();
         assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_moved_to_folder""#)), "{events:?}");
 

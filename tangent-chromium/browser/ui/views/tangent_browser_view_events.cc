@@ -770,7 +770,9 @@ void TangentBrowserView::OnEventSavedFolderToggled(
     resolved.bridge->ChangeFolderDisclosure(
         base::Uuid::ParseLowercase(target->space_id.value()),
         base::Uuid::ParseLowercase(target->saved_id.value()),
-        TangentSavedTabBridge::Disclosure::kToggle);
+        event.FindBool("reveal").value_or(false)
+            ? TangentSavedTabBridge::Disclosure::kReveal
+            : TangentSavedTabBridge::Disclosure::kToggle);
   }
 }
 
