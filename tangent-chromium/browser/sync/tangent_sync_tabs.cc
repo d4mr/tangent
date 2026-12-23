@@ -294,6 +294,21 @@ TEST_F(TangentSyncTabs, AChangedIconChangesNoReport) {
   EXPECT_EQ(updated, previous);
 }
 
+TEST_F(TangentSyncTabs, SwitchingTabsChangesNoReport) {
+  Add("https://one.test/");
+  Add("https://two.test/");
+  TabReporter reporter(strip, "study", Capture());
+  reporter.Loaded();
+  tasks.RunUntilIdle();
+  const int before = strip.active_index();
+  strip.ActivateTabAt(1 - before);
+  ASSERT_NE(strip.active_index(), before);
+  reporter.Changed();
+  tasks.RunUntilIdle();
+  ASSERT_EQ(reports.size(), 2u);
+  EXPECT_EQ(reports[1], reports[0]);
+}
+
 TEST_F(TangentSyncTabs, SplitAndLabelAreOneReport) {
   auto* page = Add("https://left.test/");
   Add("https://right.test/");
@@ -318,10 +333,9 @@ TEST_F(TangentSyncTabs, SplitAndLabelAreOneReport) {
   const auto& members = *split.FindList("tabs");
   ASSERT_EQ(members.size(), 2u);
   const auto& left = members[0].GetDict();
-  EXPECT_EQ(left.FindBool("active"), false);
   ASSERT_TRUE(left.FindString("label"));
   EXPECT_EQ(*left.FindString("label"), "Read later");
-  EXPECT_EQ(members[1].GetDict().FindBool("active"), true);
+  EXPECT_EQ(*members[1].GetDict().FindString("url"), "https://right.test/");
 }
 }  // namespace
 }  // namespace tangent

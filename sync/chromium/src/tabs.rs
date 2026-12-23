@@ -12,13 +12,15 @@ pub fn shareable(url: &str) -> bool {
     })
 }
 
-/// A website's icon isn't part of the list: another device can get it from the site.
+/// Only what another device shows. It can get a website's icon from the site, and which tab is active changes all the time.
 fn checked(mut tabs: Vec<Value>) -> Result<Value, Error> {
     for page in tabs.iter_mut().flat_map(pages_mut) {
         if !page["url"].as_str().is_some_and(shareable) {
             return Err(Error::Broken("invalid open tab address"));
         }
-        page.as_object_mut().unwrap().remove("favicon");
+        let page = page.as_object_mut().unwrap();
+        page.remove("favicon");
+        page.remove("active");
     }
     Ok(json!({"tabs": tabs}))
 }
@@ -72,8 +74,8 @@ mod tests {
     use tangent_sync::{Choice, Device, Session};
 
     #[test]
-    fn a_list_holds_labels_and_split_views_and_no_icons() {
-        let page = json!({"url":"https://example.test/", "title":"One", "label":"Read", "favicon":"iVBORw0"});
+    fn a_list_holds_only_what_another_device_shows() {
+        let page = json!({"url":"https://example.test/", "title":"One", "label":"Read", "favicon":"iVBORw0", "active":true});
         let value = checked(vec![page.clone(), json!({"split":"stacked","share":3250,"tabs":[page,page]})]).unwrap();
         let page = json!({"url":"https://example.test/", "title":"One", "label":"Read"});
         assert_eq!(value, json!({"tabs":[page,{"split":"stacked","share":3250,"tabs":[page,page]}]}));

@@ -22,8 +22,8 @@
 namespace tangent {
 namespace {
 
-// A site's icon isn't sent: it would be most of the report, and another device
-// can get it from the site.
+// Only what another device shows. A site's icon would be most of the report, and
+// that device can get it from the site. Which tab is active changes all the time.
 std::optional<base::DictValue> Page(TabStripModel& strip, int i) {
   auto* contents = strip.GetWebContentsAt(i);
   if (!contents || contents->GetBrowserContext() != strip.profile())
@@ -40,7 +40,6 @@ std::optional<base::DictValue> Page(TabStripModel& strip, int i) {
   base::DictValue row;
   row.Set("url", url.spec());
   row.Set("title", base::UTF16ToUTF8(contents->GetTitle()));
-  row.Set("active", i == strip.active_index());
   auto label = TangentTabId::CustomTitle(contents);
   if (!label.empty())
     row.Set("label", base::UTF16ToUTF8(label));
