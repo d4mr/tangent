@@ -95,17 +95,15 @@ fn asker(craft: &Craft, facts: &SignIn) -> El {
             .radius(8.0)
             .squircle()
             .decorative(),
-        None => recessed(
-            row()
-                .size(28.0, 28.0)
-                .radius(8.0)
-                .squircle()
-                .align(Align::Center)
-                .justify(Justify::Center),
-            craft,
-        )
-        .child(line(Glyph::Globe, 15.0, Ink::Quiet))
-        .decorative(),
+        None => row()
+            .size(28.0, 28.0)
+            .radius(8.0)
+            .squircle()
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .fill(craft.tint)
+            .child(line(Glyph::Globe, 15.0, Ink::Primary))
+            .decorative(),
     };
     let Some(provider) = picture(facts.provider_icon.as_ref()) else {
         return site;
@@ -139,28 +137,23 @@ fn face(craft: &Craft, account: &SignInAccount) -> El {
         .into_iter()
         .flat_map(char::to_uppercase)
         .collect();
-    recessed(
-        row()
-            .size(32.0, 32.0)
-            .radius(16.0)
-            .align(Align::Center)
-            .justify(Justify::Center),
-        craft,
-    )
-    .child(text(letter).font_size(13.0).weight(600.0).ink(Ink::Quiet))
-    .decorative()
+    row()
+        .size(32.0, 32.0)
+        .radius(16.0)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .fill(craft.tint)
+        .child(text(letter).font_size(13.0).weight(600.0).ink(Ink::Primary))
+        .decorative()
 }
 
-fn last_used(theme: &Theme) -> El {
+fn last_used(craft: &Craft) -> El {
     row()
         .height(19.0)
         .padding_xy(7.5, 0.0)
         .radius(9.5)
         .align(Align::Center)
-        .fill(Paint::Raw(
-            theme.accent,
-            if theme.dark { 0.22 } else { 0.14 },
-        ))
+        .fill(craft.tint)
         .child(
             text("Last used")
                 .font_size(10.5)
@@ -211,7 +204,7 @@ fn account_row(cx: &Cx, wire: &Wire, id: SurfaceId, account: &SignInAccount, bus
         .child(face(&craft, account))
         .child(words)
         .children(busy.then(searching_mark))
-        .children(account.last_used.then(|| last_used(theme)));
+        .children(account.last_used.then(|| last_used(&craft)));
     if account.key == 0 {
         return row;
     }

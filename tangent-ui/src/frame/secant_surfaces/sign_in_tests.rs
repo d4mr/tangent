@@ -305,3 +305,46 @@ fn sign_in_pngs() {
         }
     }
 }
+
+/// The card beside a prompt built from the same parts, over a white page and
+/// a black one, in a deep blue Space: the two are the same material.
+#[test]
+#[ignore = "writes PNGs; run on demand"]
+fn sign_in_beside_a_prompt_pngs() {
+    let mut gpu = secant::gpu::Headless::new().expect("a GPU");
+    let blue = secant_kit::chrome::Palette {
+        name: "blue",
+        l: 0.42,
+        s: 0.75,
+        h: 268.0,
+    };
+    let spec = blue.spec(secant::theme::Appearance::Dark);
+    for (page, l) in [("white", 1.0), ("black", 0.16)] {
+        let host = host();
+        let wire = host.clone();
+        let facts = SignIn {
+            site_icon: None,
+            ..SignIn::sample()
+        };
+        let mut ui = Ui::new(spec.clone(), move |cx| {
+            let craft = Craft::of(cx.theme());
+            let prompt = shell(cx, SurfaceId(8), "prompt")
+                .child(header(
+                    medallion(&craft, Sign::Key, Tone::Plain),
+                    title("Sign in to example.com with google.com"),
+                    None,
+                    Some(dismiss(&craft, &Wire::Root(wire.clone()), SurfaceId(8))),
+                ))
+                .child(well(&craft).child(well_row().child(body("Choose an account"))));
+            let card = sign_in_card(cx, &Wire::Root(wire.clone()), SurfaceId(9), &facts);
+            stack()
+                .fill_width()
+                .fill_height()
+                .fill(Paint::Raw(Oklch::new(l, 0.0, 0.0), 1.0))
+                .child(column().left(20.0).top(20.0).width(GALLERY_CARD).child(prompt))
+                .child(column().left(360.0).top(20.0).width(GALLERY_CARD).child(card))
+        });
+        ui.settle(700.0, 280.0, 1.0 / 60.0, 90);
+        snapshot(&mut gpu, &ui, (700.0, 280.0), &format!("beside-{page}"));
+    }
+}

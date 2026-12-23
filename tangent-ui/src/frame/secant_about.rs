@@ -167,6 +167,10 @@ pub(super) struct Craft {
     pub plate: Paint,
     pub plate_hover: Paint,
     pub plate_press: Paint,
+    /// The theme's own colour, mildly see-through: a flat ground for a sign
+    /// or a letter on a floating card. A card is the raised layer already,
+    /// so nothing raised rests on it.
+    pub tint: Paint,
 }
 
 impl Craft {
@@ -184,6 +188,7 @@ impl Craft {
             plate: pick(Paint::white(0.115), Paint::white(0.96)),
             plate_hover: pick(Paint::white(0.15), Paint::white(1.0)),
             plate_press: pick(Paint::white(0.09), Paint::black(0.04)),
+            tint: Paint::Raw(theme.accent, if dark { 0.22 } else { 0.14 }),
         }
     }
 

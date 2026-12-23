@@ -291,7 +291,7 @@ fn shell(cx: &Cx, id: SurfaceId, label: &str) -> El {
     sheet(cx, card_key(id), label)
 }
 
-/// How a header's sign is set: on a neutral plate, or in amber where the
+/// How a header's sign is set: on the theme's tint, or in amber where the
 /// card warns.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tone {
@@ -303,7 +303,7 @@ enum Tone {
 fn medallion(craft: &Craft, which: Sign, tone: Tone) -> El {
     let plate = row().size(28.0, 28.0).radius(8.0).squircle().align(Align::Center).justify(Justify::Center).decorative();
     match tone {
-        Tone::Plain => raised(plate, craft).child(sign(which, 15.0, Ink::Primary)),
+        Tone::Plain => plate.fill(craft.tint).child(sign(which, 15.0, Ink::Primary)),
         Tone::Caution => {
             let amber = caution(craft.dark);
             plate
