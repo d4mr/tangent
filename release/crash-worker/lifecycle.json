@@ -1,0 +1,10 @@
+{
+  "rules": [
+    {
+      "id": "delete-minidumps",
+      "enabled": true,
+      "conditions": { "prefix": "minidumps/" },
+      "deleteObjectsTransition": { "condition": { "type": "Age", "maxAge": 7776000 } }
+    }
+  ]
+}

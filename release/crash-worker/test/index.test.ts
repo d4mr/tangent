@@ -8,6 +8,7 @@ import { URL as NodeURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  DAILY_LIMIT,
   type Env,
   handleRequest,
   handleScheduled,
@@ -30,6 +31,7 @@ type Row = Record<string, unknown> & {
 const MIGRATION = [
   "0001_crash_index.sql",
   "0002_maintenance_cursors.sql",
+  "0003_daily_intake.sql",
 ].map((name) =>
   readFileSync(new NodeURL(`../migrations/${name}`, import.meta.url), "utf8")
 ).join("\n");
@@ -84,6 +86,13 @@ class SqliteD1 {
     return this.database.prepare(
       "SELECT * FROM crash_reports ORDER BY report_id",
     ).all() as Row[];
+  }
+
+  /** Fills today's intake to `reports` and `bytes`. */
+  fillToday(reports: number, bytes: number): void {
+    this.database.prepare(
+      "INSERT OR REPLACE INTO crash_intake (day, reports, bytes) VALUES (?, ?, ?)",
+    ).run(new Date().toISOString().slice(0, 10), reports, bytes);
   }
 
   one(): Row {
@@ -193,6 +202,8 @@ class FakeR2 {
   onPut: ((key: string) => Promise<void>) | null = null;
   onHead: ((key: string) => Promise<void>) | null = null;
   onDelete: ((key: string) => Promise<void>) | null = null;
+  /** Keys that R2 refuses to delete. */
+  stuck = new Set<string>();
 
   async put(
     key: string,
@@ -230,6 +241,7 @@ class FakeR2 {
   }
 
   async delete(key: string): Promise<void> {
+    if (this.stuck.has(key)) throw new Error("injected delete failure");
     this.objects.delete(key);
     if (this.onDelete !== null) await this.onDelete(key);
   }
@@ -246,14 +258,27 @@ function deferred(): {
   return { promise, resolve };
 }
 
+/** Lets `allowed` uploads of each sender through. */
+class FakeLimit {
+  readonly seen = new Map<string, number>();
+  constructor(private readonly allowed = Number.POSITIVE_INFINITY) {}
+
+  async limit({ key }: { key: string }): Promise<{ success: boolean }> {
+    const count = (this.seen.get(key) ?? 0) + 1;
+    this.seen.set(key, count);
+    return { success: count <= this.allowed };
+  }
+}
+
 function env(overrides: Partial<Env> = {}): Env {
   return {
     MINIDUMPS: new FakeR2() as unknown as R2Bucket,
     CRASH_INDEX: new SqliteD1() as unknown as D1Database,
+    UPLOAD_LIMIT: new FakeLimit() as unknown as RateLimit,
     CRASH_REPORTING_ENABLED: "true",
     PRIVACY_POLICY_VERSION: "2026-07-30",
     RETENTION_DAYS: "30",
-    MINIDUMP_DATA_LOCATION: "EU",
+    MINIDUMP_DATA_LOCATION: "eu",
     ABUSE_CONTROLS_ACKNOWLEDGED: "true",
     ...overrides,
   };
@@ -361,6 +386,137 @@ describe("Crashpad ingestion gateway", () => {
     expect(
       (bindings.MINIDUMPS as unknown as FakeR2).objects.has(row.object_key),
     ).toBe(true);
+  });
+
+  it("takes a report with as many crash keys as the browser sends", async () => {
+    const bindings = env();
+    const form = multipart((data) => {
+      for (let index = 0; index < 300; index += 1) {
+        data.set(`switch-${index}`, "--some-switch=value");
+      }
+      data.set("variations", "x".repeat(20_000));
+    });
+    const response = await handleRequest(await request(form, true), bindings);
+    expect(response.status).toBe(200);
+    const row = (bindings.CRASH_INDEX as unknown as SqliteD1).one();
+    expect(JSON.stringify(row)).not.toContain("some-switch");
+  });
+
+  it("refuses to keep reports longer or elsewhere than promised", async () => {
+    for (
+      const [changes, error] of [
+        [{ RETENTION_DAYS: "91" }, "invalid_retention_policy"],
+        [{ RETENTION_DAYS: "0" }, "invalid_retention_policy"],
+        [{ MINIDUMP_DATA_LOCATION: "us" }, "invalid_data_location"],
+        [{ CRASH_REPORTING_ENABLED: "false" }, "crash_reporting_disabled"],
+        [{ ABUSE_CONTROLS_ACKNOWLEDGED: "no" }, "abuse_controls_not_acknowledged"],
+      ] as const
+    ) {
+      const bindings = env(changes);
+      const response = await handleRequest(await request(multipart()), bindings);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error });
+      expect((bindings.CRASH_INDEX as unknown as SqliteD1).size).toBe(0);
+    }
+  });
+
+  it("keeps each report for the days it says", async () => {
+    const bindings = env({ RETENTION_DAYS: "90" });
+    await handleRequest(await request(multipart()), bindings);
+    const row = (bindings.CRASH_INDEX as unknown as SqliteD1).one();
+    expect(Date.parse(row.expires_at) - Date.parse(row.received_at))
+      .toBe(90 * 86_400_000);
+  });
+
+  it("limits each sender without keeping who it was", async () => {
+    const limit = new FakeLimit(2);
+    const bindings = env({ UPLOAD_LIMIT: limit as unknown as RateLimit });
+    const send = async (address: string) => {
+      const upload = await request(multipart());
+      upload.headers.set("cf-connecting-ip", address);
+      return (await handleRequest(upload, bindings)).status;
+    };
+    expect(await send("192.0.2.1")).toBe(200);
+    expect(await send("192.0.2.1")).toBe(200);
+    expect(await send("192.0.2.1")).toBe(429);
+    expect(await send("192.0.2.2")).toBe(200);
+    expect([...limit.seen]).toEqual([["192.0.2.1", 3], ["192.0.2.2", 1]]);
+    const kept = JSON.stringify([
+      (bindings.CRASH_INDEX as unknown as SqliteD1).rows(),
+      [...(bindings.MINIDUMPS as unknown as FakeR2).objects.values()],
+    ]);
+    expect(kept).not.toContain("192.0.2");
+  });
+
+  it("stores nothing more once a day's intake is full", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (
+      const [reports, bytes, status] of [
+        [DAILY_LIMIT.reports - 1, 7, 200],
+        [DAILY_LIMIT.reports, 7, 429],
+        [1, DAILY_LIMIT.bytes - 7, 200],
+        [1, DAILY_LIMIT.bytes - 6, 429],
+      ]
+    ) {
+      const bindings = env();
+      const database = bindings.CRASH_INDEX as unknown as SqliteD1;
+      database.fillToday(reports, bytes);
+      const response = await handleRequest(await request(multipart()), bindings);
+      expect(response.status).toBe(status);
+      const stored = status === 200 ? 1 : 0;
+      expect(database.size).toBe(stored);
+      expect((bindings.MINIDUMPS as unknown as FakeR2).objects.size).toBe(stored);
+    }
+    errorLog.mockRestore();
+  });
+
+  it("goes on deleting after collection is switched off", async () => {
+    const bindings = env();
+    await handleRequest(await request(multipart()), bindings);
+    const database = bindings.CRASH_INDEX as unknown as SqliteD1;
+    database.update(database.one().report_id, {
+      expires_at: "2000-01-01T00:00:00.000Z",
+    });
+    bindings.CRASH_REPORTING_ENABLED = "false";
+    bindings.PRIVACY_POLICY_VERSION = "not-set";
+    await handleScheduled(bindings);
+    expect(database.size).toBe(0);
+    expect((bindings.MINIDUMPS as unknown as FakeR2).objects.size).toBe(0);
+  });
+
+  it("deletes the others when one report can't be deleted, and that one later", async () => {
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const bindings = env();
+    const database = bindings.CRASH_INDEX as unknown as SqliteD1;
+    const bucket = bindings.MINIDUMPS as unknown as FakeR2;
+    for (let index = 0; index < 20; index += 1) {
+      const hash = `expired-${String(index).padStart(2, "0")}`;
+      const key = `minidumps/${hash}.dmp`;
+      database.seed({
+        report_id: hash,
+        received_at: "1999-01-01T00:00:00.000Z",
+        last_received_at: "1999-01-01T00:00:00.000Z",
+        object_key: key,
+        state: "stored",
+        transition_generation: 0,
+        dump_size: 7,
+        dump_sha256: hash,
+        occurrence_count: 1,
+        expires_at: "2000-01-01T00:00:00.000Z",
+      });
+      bucket.objects.set(key, { bytes: new Uint8Array(7) });
+    }
+    bucket.stuck.add("minidumps/expired-00.dmp");
+    const scan = async () => {
+      while (!(await handleScheduled(bindings)).retention.complete);
+    };
+    await scan();
+    expect(database.rows().map((row) => row.report_id)).toEqual(["expired-00"]);
+    bucket.stuck.clear();
+    await scan();
+    expect(database.size).toBe(0);
+    expect(bucket.objects.size).toBe(0);
+    errorLog.mockRestore();
   });
 
   it("leaves a visible prepare and scheduled reconciliation repairs it", async () => {

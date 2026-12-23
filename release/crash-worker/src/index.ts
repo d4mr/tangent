@@ -6,7 +6,9 @@
  * URLs, form contents, tokens, document fragments, and other user data. That is
  * why this Worker does not turn on when bindings happen to exist. Five explicit
  * settings (collection enabled, published policy version, retention,
- * resource location, and abuse controls) are the activation gateway.
+ * resource location, and abuse controls) are the activation gateway. They gate
+ * taking reports in. Deleting them on time depends on none of them: switching
+ * collection off must never keep old reports.
  *
  * Authority and failure shape:
  *   - R2 owns bytes.
@@ -19,11 +21,17 @@
  * a recoverable prepared row; an identical Crashpad retry or the scheduled
  * reconciler verifies the object and finalizes it. The service never answers
  * 2xx until D1 says "stored", so partial success cannot look complete.
+ *
+ * Anyone can post here, so what they can cost is bounded twice: uploads per
+ * minute from one address (counted by Cloudflare, stored nowhere here), and
+ * reports and bytes per day from everyone (one D1 row a day, claimed before
+ * anything is stored).
  */
 
 export interface Env {
   MINIDUMPS: R2Bucket;
   CRASH_INDEX: D1Database;
+  UPLOAD_LIMIT: RateLimit;
   CRASH_REPORTING_ENABLED: string;
   PRIVACY_POLICY_VERSION: string;
   RETENTION_DAYS: string;
@@ -85,9 +93,16 @@ export interface MaintenanceResult {
 const MAX_WIRE_BYTES = 25 * 1024 * 1024;
 const MAX_DECOMPRESSED_BYTES = 21 * 1024 * 1024;
 const MAX_MINIDUMP_BYTES = 20 * 1024 * 1024;
-const MAX_FORM_FIELDS = 64;
-const MAX_FIELD_BYTES = 4096;
-const MAX_RETENTION_DAYS = 365;
+// Crashpad sends every crash key as a field of its own, and the browser
+// process has far more than a hundred. All but INDEX_FIELDS are dropped here.
+const MAX_FORM_FIELDS = 1024;
+const MAX_FIELD_BYTES = 64 * 1024;
+const MAX_METADATA_BYTES = 1024 * 1024;
+// What the app and the privacy page promise.
+const MAX_RETENTION_DAYS = 90;
+const DATA_LOCATION = "eu";
+/** What one day may bring in, from everyone together. */
+export const DAILY_LIMIT = { reports: 3_000, bytes: 3 * 1024 ** 3 } as const;
 // Worst case per scheduled invocation:
 //   retention:     5 cursor/page queries + 8 * 4 row queries = 37
 //   reconciliation: 5 cursor/page queries + 3 * 2 row queries = 11
@@ -114,6 +129,11 @@ const INDEX_FIELDS: Record<string, keyof Pick<
 };
 
 export const SQL = {
+  // Atomic: of two uploads racing for the last place, one changes no row.
+  admit: `INSERT INTO crash_intake (day, reports, bytes) VALUES (?1, 1, ?2)
+    ON CONFLICT (day) DO UPDATE
+    SET reports = reports + 1, bytes = bytes + ?2
+    WHERE reports < ?3 AND bytes + ?2 <= ?4`,
   prepare: `INSERT OR IGNORE INTO crash_reports (
     report_id, received_at, last_received_at, object_key, state, dump_size,
     dump_sha256, occurrence_count, product, version, process_type, platform,
@@ -256,6 +276,14 @@ function assertPrivacyConfig(env: Env): PrivacyConfig {
       503,
       "invalid_retention_policy",
       `RETENTION_DAYS must be an integer from 1 to ${MAX_RETENTION_DAYS}`,
+    );
+  }
+
+  if (dataLocation !== DATA_LOCATION) {
+    throw new HttpError(
+      503,
+      "invalid_data_location",
+      `MINIDUMP_DATA_LOCATION must be ${DATA_LOCATION}`,
     );
   }
 
@@ -410,7 +438,7 @@ async function parseCrashpad(request: Request): Promise<ParsedCrash> {
 
     const fieldBytes = new TextEncoder().encode(value).byteLength;
     metadataBytes += fieldBytes;
-    if (fieldBytes > MAX_FIELD_BYTES || metadataBytes > MAX_FIELD_BYTES * 8) {
+    if (fieldBytes > MAX_FIELD_BYTES || metadataBytes > MAX_METADATA_BYTES) {
       throw new HttpError(413, "metadata_too_large", "metadata is too large");
     }
     const indexKey = INDEX_FIELDS[name];
@@ -442,6 +470,28 @@ async function parseCrashpad(request: Request): Promise<ParsedCrash> {
   }
   const sha256Bytes = await crypto.subtle.digest("SHA-256", bytes);
   return { bytes, sha256: hex(sha256Bytes), sha256Bytes, metadata };
+}
+
+async function limitSender(request: Request, env: Env): Promise<void> {
+  const key = request.headers.get("cf-connecting-ip") ?? "unknown";
+  const { success } = await env.UPLOAD_LIMIT.limit({ key });
+  if (!success) {
+    throw new HttpError(429, "too_many_uploads", "one address sends too much");
+  }
+}
+
+/** Claims this report's place in today's intake, before anything is stored. */
+async function admit(env: Env, size: number): Promise<void> {
+  const day = new Date().toISOString().slice(0, 10);
+  const claimed = await env.CRASH_INDEX
+    .prepare(SQL.admit)
+    .bind(day, size, DAILY_LIMIT.reports, DAILY_LIMIT.bytes)
+    .run();
+  if (claimed.meta.changes !== 1) {
+    // Worth an alarm: either a very bad release or somebody's nonsense.
+    console.error("crash_daily_limit_reached");
+    throw new HttpError(429, "daily_limit_reached", "today's intake is full");
+  }
 }
 
 function objectMatches(row: CrashRow, object: R2Object | null): boolean {
@@ -581,7 +631,9 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
       return jsonError(405, "method_not_allowed");
     }
 
+    await limitSender(request, env);
     const parsed = await parseCrashpad(request);
+    await admit(env, parsed.bytes.byteLength);
     const reportId = await storeCrash(parsed, env, privacy);
     // Crashpad accepts the response body as the server report ID. It is a
     // content hash, contains no user metadata, and makes retries idempotent.
@@ -748,6 +800,58 @@ async function reconcilePreparedPage(
   );
 }
 
+async function retireRow(
+  env: Env,
+  cursor: MaintenanceCursor,
+  selected: CrashRow,
+): Promise<void> {
+  let row = selected;
+  if (row.state !== "retiring") {
+    const claimed = await env.CRASH_INDEX
+      .prepare(SQL.claimRetention)
+      .bind(
+        row.report_id,
+        row.state,
+        row.transition_generation,
+        cursor.eligible_before,
+        cursor.active_after,
+      )
+      .run();
+    if (claimed.meta.changes !== 1) {
+      return;
+    }
+    const receipt = await env.CRASH_INDEX
+      .prepare(SQL.select)
+      .bind(row.dump_sha256)
+      .first<CrashRow>();
+    if (receipt?.state !== "retiring") {
+      throw new Error("D1 did not receipt retention ownership");
+    }
+    row = receipt;
+  }
+
+  // D1 claims retirement before the R2 effect. Ingestion cannot write or
+  // answer 2xx through `retiring`. The D1 row remains until a HEAD receipt
+  // proves the private bytes are gone, so interruption stays recoverable.
+  await env.MINIDUMPS.delete(row.object_key);
+  if (await env.MINIDUMPS.head(row.object_key) !== null) {
+    throw new Error("R2 did not receipt minidump deletion");
+  }
+  const removed = await env.CRASH_INDEX
+    .prepare(SQL.removeRetiring)
+    .bind(row.report_id, row.transition_generation)
+    .run();
+  if (removed.meta.changes === 0) {
+    const receipt = await env.CRASH_INDEX
+      .prepare(SQL.select)
+      .bind(row.dump_sha256)
+      .first<CrashRow>();
+    if (receipt !== null) {
+      throw new Error("D1 retention receipt changed unexpectedly");
+    }
+  }
+}
+
 async function enforceRetentionPage(
   env: Env,
   now: string,
@@ -771,51 +875,13 @@ async function enforceRetentionPage(
     )
     .all<CrashRow>();
 
-  for (const selected of result.results) {
-    let row = selected;
-    if (row.state !== "retiring") {
-      const claimed = await env.CRASH_INDEX
-        .prepare(SQL.claimRetention)
-        .bind(
-          row.report_id,
-          row.state,
-          row.transition_generation,
-          cursor.eligible_before,
-          cursor.active_after,
-        )
-        .run();
-      if (claimed.meta.changes !== 1) {
-        continue;
-      }
-      const receipt = await env.CRASH_INDEX
-        .prepare(SQL.select)
-        .bind(row.dump_sha256)
-        .first<CrashRow>();
-      if (receipt?.state !== "retiring") {
-        throw new Error("D1 did not receipt retention ownership");
-      }
-      row = receipt;
-    }
-
-    // D1 claims retirement before the R2 effect. Ingestion cannot write or
-    // answer 2xx through `retiring`. The D1 row remains until a HEAD receipt
-    // proves the private bytes are gone, so interruption stays recoverable.
-    await env.MINIDUMPS.delete(row.object_key);
-    if (await env.MINIDUMPS.head(row.object_key) !== null) {
-      throw new Error("R2 did not receipt minidump deletion");
-    }
-    const removed = await env.CRASH_INDEX
-      .prepare(SQL.removeRetiring)
-      .bind(row.report_id, row.transition_generation)
-      .run();
-    if (removed.meta.changes === 0) {
-      const receipt = await env.CRASH_INDEX
-        .prepare(SQL.select)
-        .bind(row.dump_sha256)
-        .first<CrashRow>();
-      if (receipt !== null) {
-        throw new Error("D1 retention receipt changed unexpectedly");
-      }
+  for (const row of result.results) {
+    try {
+      await retireRow(env, cursor, row);
+    } catch {
+      // The row stays, so the next scan takes it up again. One that can't be
+      // deleted must not keep the ones behind it.
+      console.error("crash_retention_row_failed");
     }
   }
 
@@ -831,7 +897,6 @@ async function enforceRetentionPage(
 }
 
 export async function handleScheduled(env: Env): Promise<MaintenanceResult> {
-  assertPrivacyConfig(env);
   const now = new Date();
   const stalePrepare = new Date(now.getTime() - 60 * 60 * 1000).toISOString();
   const nowText = now.toISOString();
