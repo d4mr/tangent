@@ -40,6 +40,7 @@ source_set("browser_tests") {
     "tangent_downloads_browsertest.mm",
     "tangent_frame_clock_browsertest.mm",
     "tangent_frame_rate_browsertest.mm",
+    "tangent_glass_browsertest.mm",
     "tangent_print_browsertest.cc",
     "tangent_onboarding_browsertest.mm",
     "import_prompt_test.h",

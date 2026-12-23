@@ -1,0 +1,627 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+// The glass of the cards over a page, as the window server shows it
+// (docs/materials.md): it carries the page's colours and none of its shapes,
+// from the first frame on, over every kind of page.
+
+#import <AppKit/AppKit.h>
+
+#include <dlfcn.h>
+#include <libproc.h>
+#include <mach/mach_time.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "base/files/file_util.h"
+#include "base/functional/function_ref.h"
+#include "base/strings/stringprintf.h"
+#include "base/strings/sys_string_conversions.h"
+#include "base/threading/thread_restrictions.h"
+#include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/external_protocol/external_protocol_handler.h"
+#include "components/permissions/permission_request_manager.h"
+#include "components/permissions/request_type.h"
+#include "components/permissions/test/mock_permission_request.h"
+#include "components/variations/variations_switches.h"
+#include "content/public/browser/browser_child_process_host_iterator.h"
+#include "content/public/browser/child_process_data.h"
+#include "content/public/browser/render_process_host.h"
+#include "content/public/browser/weak_document_ptr.h"
+#include "content/public/common/process_type.h"
+#include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/test/chrome_control_test.h"
+#include "tangent/browser/test/workspace_presentation_test.h"
+
+namespace tangent::presentation_test {
+namespace {
+
+using control_test::Find;
+using control_test::Frames;
+using permissions::MockPermissionRequest;
+using permissions::RequestType;
+
+constexpr char kRiver[] =
+    "<p>The path follows the river for a while, then climbs past the old mill "
+    "and the orchard wall. From the top the whole valley is in sight.</p>";
+
+// A part of a window as it is on screen: rows of RGBA from the top.
+struct Picture {
+  std::vector<uint8_t> rgba;
+  int width = 0, height = 0;
+  double scale = 0;
+  double at = 0;
+
+  int Channel(int x, int y, int c) const {
+    return rgba[size_t(y) * width * 4 + x * 4 + c];
+  }
+};
+
+// The calmest place inside a card: how much a pattern of the page's stripes is
+// left in it, and its colour.
+struct Calm {
+  double stripes = 1e9;
+  double red = 0, green = 0, blue = 0;
+};
+
+CGImageRef Shoot(CGRect rect, CGWindowID window) {
+  using Capture = CGImageRef (*)(CGRect, CGWindowListOption, CGWindowID,
+                                 CGWindowImageOption);
+  static auto capture =
+      reinterpret_cast<Capture>(dlsym(RTLD_DEFAULT, "CGWindowListCreateImage"));
+  return capture ? capture(rect, kCGWindowListOptionIncludingWindow, window,
+                           kCGWindowImageBoundsIgnoreFraming)
+                 : nullptr;
+}
+
+Picture Read(CGImageRef image, CGRect rect) {
+  Picture out;
+  if (!image) {
+    return out;
+  }
+  out.width = CGImageGetWidth(image);
+  out.height = CGImageGetHeight(image);
+  out.scale = out.width / CGRectGetWidth(rect);
+  out.at = CACurrentMediaTime();
+  out.rgba.resize(size_t(out.width) * out.height * 4);
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = CGBitmapContextCreate(
+      out.rgba.data(), out.width, out.height, 8, size_t(out.width) * 4, space,
+      uint32_t(kCGImageAlphaPremultipliedLast) | kCGBitmapByteOrder32Big);
+  CGContextDrawImage(context, CGRectMake(0, 0, out.width, out.height), image);
+  CGContextRelease(context);
+  CGColorSpaceRelease(space);
+  return out;
+}
+
+void Write(const Picture& picture, NSString* path) {
+  uint8_t* planes[] = {const_cast<uint8_t*>(picture.rgba.data())};
+  NSBitmapImageRep* rep = [[NSBitmapImageRep alloc]
+      initWithBitmapDataPlanes:planes
+                    pixelsWide:picture.width
+                    pixelsHigh:picture.height
+                 bitsPerSample:8
+               samplesPerPixel:4
+                      hasAlpha:YES
+                      isPlanar:NO
+                colorSpaceName:NSDeviceRGBColorSpace
+                   bytesPerRow:picture.width * 4
+                  bitsPerPixel:32];
+  EXPECT_TRUE([[rep representationUsingType:NSBitmapImageFileTypePNG
+                                 properties:@{}] writeToFile:path
+                                                  atomically:YES]);
+}
+
+// `card` is in points from the picture's top left. The page's stripes are 8
+// points wide each and stand upright, so a column's mean over 24 points has no
+// grain left and still has the whole stripe. Words and buttons are somewhere
+// in a card, never everywhere: the calmest place shows the glass alone.
+Calm CalmestPlace(const Picture& picture, CGRect card) {
+  Calm best;
+  const double s = picture.scale;
+  const int wide = 20 * s, tall = 20 * s, step = 4 * s, bar = 8 * s;
+  // Inside the rim, where the glass bends what it shows.
+  const CGRect in = CGRectInset(card, 8, 8);
+  for (int top = CGRectGetMinY(in) * s; top + tall <= CGRectGetMaxY(in) * s;
+       top += step) {
+    for (int left = CGRectGetMinX(in) * s; left + wide <= CGRectGetMaxX(in) * s;
+         left += step) {
+      if (left < 0 || top < 0 || left + wide > picture.width ||
+          top + tall > picture.height) {
+        continue;
+      }
+      std::vector<double> columns(wide);
+      double sum[3] = {};
+      for (int x = 0; x < wide; ++x) {
+        for (int y = 0; y < tall; ++y) {
+          for (int c = 0; c < 3; ++c) {
+            const int v = picture.Channel(left + x, top + y, c);
+            sum[c] += v;
+            columns[x] += v;
+          }
+        }
+        columns[x] /= 3.0 * tall;
+      }
+      double most = 0;
+      for (int x = 0; x + bar < wide; ++x) {
+        most = std::max(most, std::abs(columns[x] - columns[x + bar]));
+      }
+      if (most < best.stripes) {
+        const double n = double(wide) * tall;
+        best = {most, sum[0] / n, sum[1] / n, sum[2] / n};
+      }
+    }
+  }
+  return best;
+}
+
+class TangentGlassTest : public TangentWorkspacePresentationTest {
+ protected:
+  void SetUpCommandLine(base::CommandLine* line) override {
+    TangentWorkspacePresentationTest::SetUpCommandLine(line);
+    // As the app is, not as Chromium's tests are.
+    line->AppendSwitch(variations::switches::kDisableFieldTrialTestingConfig);
+  }
+
+  void SetUpOnMainThread() override {
+    TangentWorkspacePresentationTest::SetUpOnMainThread();
+    embedded_test_server()->RegisterRequestHandler(
+        base::BindRepeating(&TangentGlassTest::Serve));
+    ASSERT_TRUE(embedded_test_server()->Start());
+    window_ = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+    window_.level = NSFloatingWindowLevel;
+  }
+
+  void TearDownOnMainThread() override {
+    page_ = nullptr;
+    controls_.reset();
+    TangentWorkspacePresentationTest::TearDownOnMainThread();
+  }
+
+  static std::unique_ptr<net::test_server::HttpResponse> Serve(
+      const net::test_server::HttpRequest& request) {
+    const std::string& url = request.relative_url;
+    auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+    if (url == "/picture") {
+      std::string bytes;
+      const char* path = getenv("TANGENT_GLASS_PICTURE");
+      base::ScopedAllowBlockingForTesting allow;
+      if (!path || !base::ReadFileToString(base::FilePath(path), &bytes)) {
+        response->set_code(net::HTTP_NOT_FOUND);
+        return response;
+      }
+      response->set_content_type("image/png");
+      response->set_content(bytes);
+      return response;
+    }
+    std::string style, body;
+    if (url == "/stripes") {
+      style =
+          "body{margin:0;height:300vh;background:repeating-linear-gradient("
+          "90deg,var(--a) 0 8px,var(--b) 8px 16px)}"
+          ":root{--a:#ff2020;--b:#400000}.blue{--a:#2040ff;--b:#000840}";
+    } else if (url == "/colour" || url == "/black") {
+      style = "body{margin:0;font:20px/1.5 system-ui;color:#fff;";
+      style += url == "/black"
+                   ? "background:#000}"
+                   : "background:#c33 url(/picture) center/cover fixed}";
+      style +=
+          "main{max-width:900px;margin:40px auto;padding:0 40px}"
+          "h1{font-size:56px;line-height:1.1}";
+      body = "<main><h1>Notes from the valley</h1>";
+      for (int i = 0; i < 24; ++i) {
+        body += kRiver;
+      }
+      body += "</main>";
+    } else if (url == "/moving") {
+      style =
+          "body{margin:0;background:#123;color:#fff;font:20px/1.5 system-ui}"
+          "main{will-change:transform;padding:40px}";
+      body = "<main id=m><h1>Notes from the valley</h1>";
+      for (int i = 0; i < 80; ++i) {
+        body += kRiver;
+      }
+      body +=
+          "</main><script>let n=0;(function f(){++n;m.style.transform="
+          "`translateY(${-(n*4%2400)}px)`;requestAnimationFrame(f)})()"
+          "</script>";
+    } else {
+      return nullptr;
+    }
+    response->set_content_type("text/html");
+    response->set_content("<!doctype html><meta charset=utf-8><title>Valley"
+                          "</title><style>" +
+                          style + "</style>" + body);
+    return response;
+  }
+
+  // A space of its own, dark or light, showing `path`, with a folder of links.
+  void Show(const std::string& path, bool light) {
+    const std::string space =
+        base::Uuid::GenerateRandomV4().AsLowercaseString();
+    base::test::TestFuture<Status> added;
+    service_->AddSpaceForTesting(space, profile_key_, "Valley", "",
+                                 {light ? "#d8c7f0" : "#3b2a5c"}, 0.1,
+                                 light ? 1 : 0, 0.0, added.GetCallback());
+    ASSERT_EQ(added.Get(), Status::kOk);
+    auto host = TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
+        space, browser()->GetProfile());
+    ASSERT_TRUE(host);
+    base::test::TestFuture<Status> bound;
+    service_->BindHost(space, profile_key_, host->handle, bound.GetCallback());
+    ASSERT_EQ(bound.Get(), Status::kOk);
+    const GURL url = path.starts_with("/")
+                         ? embedded_test_server()->GetURL("127.0.0.1", path)
+                         : GURL(path);
+    const std::string tab = AddTab(host->browser.get(), true, url);
+    SelectSpace(space);
+    SelectTab(tab);
+    page_ = service_->DisplayedContents(view_->viewport_id());
+    ASSERT_TRUE(page_);
+    ASSERT_TRUE(content::WaitForLoadStop(page_));
+
+    auto* bridge =
+        TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+    ASSERT_TRUE(bridge);
+    std::vector<TangentSavedTabBridge::FolderTab> links;
+    for (const char16_t* title :
+         {u"Old mill", u"Orchard wall", u"River path", u"Valley view"}) {
+      links.push_back(TangentSavedTabBridge::NewFolderTab{
+          GURL("https://example.test/" + base::UTF16ToUTF8(title)), title,
+          base::Uuid::GenerateRandomV4()});
+    }
+    const auto uuid = base::Uuid::ParseLowercase(space);
+    auto folder = bridge->GroupTabsInNewFolder(uuid, "Valley", links);
+    ASSERT_TRUE(folder);
+    ASSERT_TRUE(bridge->RenameNode(uuid, *folder, u"Walks", true));
+
+    [window_ orderFront:nil];
+    [window_ makeKeyWindow];
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return Find(window_, @"Walks") != nil; }));
+    Rest();
+    Frames(700);
+  }
+
+  // ---- The cards ----
+
+  // Where the pointer opens nothing.
+  void Rest() {
+    const NSRect frame = window_.frame;
+    controls_ = std::make_unique<control_test::ChromeControl>(view_, nil);
+    controls_->Move(NSMakePoint(NSMaxX(frame) - 40, NSMinY(frame) + 40), 32);
+  }
+  void PointAtFolder() {
+    id row = Find(window_, @"Walks");
+    ASSERT_TRUE(row);
+    const NSRect at = [row accessibilityFrame];
+    controls_->Move(NSMakePoint(NSMidX(at), NSMidY(at)), 0);
+  }
+  void Allow(RequestType type) {
+    permissions::PermissionRequestManager::FromWebContents(page_)->AddRequest(
+        page_->GetPrimaryMainFrame(),
+        std::make_unique<MockPermissionRequest>(
+            page_->GetLastCommittedURL(), type));
+  }
+  void AskForApp() {
+    ExternalProtocolHandler::RunExternalProtocolDialog(
+        GURL("tangent-test-app://open"), page_, ui::PAGE_TRANSITION_LINK,
+        /*has_user_gesture=*/true, /*is_in_fenced_frame_tree=*/false,
+        url::Origin::Create(page_->GetLastCommittedURL()),
+        content::WeakDocumentPtr(), u"Maps");
+  }
+  void Notice(const std::string& words) {
+    SetNoticeGpuiMac(view_->gpui_handle(), words);
+  }
+
+  // Where the front card of the page is, on screen.
+  NSRect PromptRect() {
+    id group = Find(window_, @"Page prompts");
+    for (id card in group ? [group accessibilityChildren] : @[]) {
+      const NSRect rect = [card accessibilityFrame];
+      if (!NSIsEmptyRect(rect)) {
+        return rect;
+      }
+    }
+    return NSZeroRect;
+  }
+  NSRect FolderRect() {
+    id card = Find(window_, @"Folder search");
+    return card ? [card accessibilityFrame] : NSZeroRect;
+  }
+  NSRect Await(base::FunctionRef<NSRect()> card) {
+    EXPECT_TRUE(
+        base::test::RunUntil([&] { return !NSIsEmptyRect(card()); }));
+    Frames(900);
+    return card();
+  }
+
+  // ---- What is on screen ----
+
+  // AppKit's screen points as the window server counts them, from the top of
+  // the first display.
+  static CGRect FromTop(NSRect rect) {
+    return CGRectMake(NSMinX(rect),
+                      NSMaxY(NSScreen.screens.firstObject.frame) -
+                          NSMaxY(rect),
+                      NSWidth(rect), NSHeight(rect));
+  }
+  Picture Take(NSRect part) {
+    const CGRect rect = FromTop(part);
+    CGImageRef image = Shoot(rect, window_.windowNumber);
+    Picture picture = Read(image, rect);
+    CGImageRelease(image);
+    EXPECT_GT(picture.width, 0);
+    return picture;
+  }
+  Calm Look(NSRect card) {
+    return CalmestPlace(Take(card),
+                        CGRectMake(0, 0, NSWidth(card), NSHeight(card)));
+  }
+
+  // Every picture the window server gives of `part` while `act` runs and for
+  // `ms` after it, one as soon as the one before it is done.
+  std::vector<Picture> Record(NSRect part, int ms, base::FunctionRef<void()> act) {
+    const CGRect rect = FromTop(part);
+    const CGWindowID number = window_.windowNumber;
+    auto stop = std::make_shared<std::atomic<bool>>(false);
+    auto taken = std::make_shared<std::vector<Picture>>();
+    dispatch_group_t group = dispatch_group_create();
+    dispatch_group_async(
+        group, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+          while (!*stop) {
+            CGImageRef image = Shoot(rect, number);
+            Picture picture = Read(image, rect);
+            CGImageRelease(image);
+            if (picture.width &&
+                (taken->empty() || taken->back().rgba != picture.rgba)) {
+              taken->push_back(std::move(picture));
+            }
+          }
+        });
+    Frames(100);
+    act();
+    Frames(ms);
+    *stop = true;
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    return std::move(*taken);
+  }
+
+  NSString* PathFor(NSString* name) {
+    NSString* prefix =
+        NSProcessInfo.processInfo.environment[@"TANGENT_GLASS_CAPTURE"];
+    return prefix ? [NSString stringWithFormat:@"%@-%@.png", prefix, name] : nil;
+  }
+  void Save(NSString* name) {
+    if (NSString* path = PathFor(name)) {
+      Write(Take(window_.frame), path);
+    }
+  }
+
+  NSWindow* __strong window_ = nil;
+  raw_ptr<content::WebContents> page_ = nullptr;
+  std::unique_ptr<control_test::ChromeControl> controls_;
+};
+
+// The page changes its colour under an open card and the card follows, while
+// the page's stripes, sharp beside the card, are nowhere in it.
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, ACardCarriesThePagesColourAndNoShape) {
+  for (bool light : {false, true}) {
+    SCOPED_TRACE(light ? "light" : "dark");
+    ASSERT_NO_FATAL_FAILURE(Show("/stripes", light));
+    const auto check = [&](NSString* name, NSRect card) {
+      SCOPED_TRACE(base::SysNSStringToUTF8(name));
+      ASSERT_FALSE(NSIsEmptyRect(card));
+      ASSERT_TRUE(page_->IsBeingVisiblyCaptured());
+      const NSRect beside =
+          NSMakeRect(NSMidX(window_.frame), NSMinY(window_.frame) + 60, 120, 60);
+      EXPECT_GT(Look(beside).stripes, 40) << "the page itself is sharp";
+      const Calm red = Look(card);
+      ASSERT_TRUE(content::ExecJs(
+          page_, "document.documentElement.className = 'blue'"));
+      Frames(500);
+      const Calm blue = Look(card);
+      Save([name stringByAppendingString:light ? @"-light" : @"-dark"]);
+      ASSERT_TRUE(
+          content::ExecJs(page_, "document.documentElement.className = ''"));
+      Frames(200);
+      LOG(INFO) << base::StringPrintf(
+          "Glass %s %s stripes %.1f %.1f red %.0f,%.0f,%.0f blue %.0f,%.0f,%.0f",
+          base::SysNSStringToUTF8(name).c_str(), light ? "light" : "dark",
+          red.stripes, blue.stripes, red.red, red.green, red.blue, blue.red,
+          blue.green, blue.blue);
+      EXPECT_LT(red.stripes, 4);
+      EXPECT_LT(blue.stripes, 4);
+      EXPECT_GT((red.red - red.blue) - (blue.red - blue.blue), 20)
+          << "the glass doesn't carry the page's colour";
+    };
+    PointAtFolder();
+    check(@"stripes-folder", Await([&] { return FolderRect(); }));
+    Rest();
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return NSIsEmptyRect(FolderRect()); }));
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return !page_->IsBeingVisiblyCaptured(); }))
+        << "a page is captured with no card over it";
+    AskForApp();
+    check(@"stripes-alert", Await([&] { return PromptRect(); }));
+  }
+}
+
+// A card opens over a page with its glass closed, and the page's colour comes
+// into it. Its shapes never do, also where no picture of the page ever comes.
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, ACardIsClosedFromItsFirstFrame) {
+  for (bool light : {false, true}) {
+    SCOPED_TRACE(light ? "light" : "dark");
+    ASSERT_NO_FATAL_FAILURE(Show("/stripes", light));
+    // Once to see where it opens, and then the opening that is recorded.
+    PointAtFolder();
+    const NSRect card = Await([&] { return FolderRect(); });
+    Rest();
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return !page_->IsBeingVisiblyCaptured(); }));
+    Frames(300);
+    const NSRect part = NSInsetRect(card, -24, -24);
+    const auto shots = Record(part, 900, [&] { PointAtFolder(); });
+    const CGRect inside = CGRectMake(24, 24, NSWidth(card), NSHeight(card));
+    ASSERT_GT(shots.size(), 5u);
+    double least = 1e9;
+    for (size_t i = 0; i < shots.size(); ++i) {
+      const Calm calm = CalmestPlace(shots[i], inside);
+      LOG(INFO) << base::StringPrintf(
+          "GlassFrame %s %zu ms=%.0f stripes=%.1f rgb=%.0f,%.0f,%.0f",
+          light ? "light" : "dark", i, (shots[i].at - shots[0].at) * 1000,
+          calm.stripes, calm.red, calm.green, calm.blue);
+      EXPECT_LT(calm.stripes, least + 4)
+          << "the page came back sharp in frame " << i;
+      least = std::min(least, calm.stripes);
+      NSString* path = PathFor([NSString
+          stringWithFormat:@"frame-%@-%02zu", light ? @"light" : @"dark", i]);
+      if (path && i < 24) {
+        Write(shots[i], path);
+      }
+    }
+    EXPECT_LT(least, 4);
+  }
+}
+
+// What an idle or crashed tab, or a page of Tangent's own, leaves under the
+// glass. Run it for its pictures.
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_NoPictureOfThePage) {
+  for (bool light : {false, true}) {
+    for (NSString* what in @[ @"blank", @"crashed", @"settings" ]) {
+      NSString* name = [NSString
+          stringWithFormat:@"%@-%@", what, light ? @"light" : @"dark"];
+      SCOPED_TRACE(base::SysNSStringToUTF8(name));
+      const bool crash = [what isEqual:@"crashed"];
+      ASSERT_NO_FATAL_FAILURE(Show(crash ? "/colour" : "about:blank", light));
+      if (crash) {
+        content::CrashTab(page_);
+      } else if ([what isEqual:@"settings"]) {
+        ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+      }
+      Frames(900);
+      const NSRect all = window_.frame;
+      const auto shots = Record(all, 500, [&] { Notice("Link copied"); });
+      for (size_t i = 0; i < std::min<size_t>(shots.size(), 10); ++i) {
+        if (NSString* path = PathFor(
+                [NSString stringWithFormat:@"%@-notice-%02zu", name, i])) {
+          Write(shots[i], path);
+        }
+      }
+      Notice("");
+      if (Find(window_, @"Walks")) {
+        PointAtFolder();
+        Frames(1500);
+        Save([name stringByAppendingString:@"-folder"]);
+      }
+      if ([what isEqual:@"settings"]) {
+        controls_->Key(ui::VKEY_ESCAPE);
+        Frames(400);
+      }
+    }
+  }
+}
+
+// The cards over a page of many colours and a black one, for a person to look
+// at. TANGENT_GLASS_PICTURE is a PNG for the first, TANGENT_GLASS_CAPTURE the
+// start of the files' names.
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Pictures) {
+  for (bool light : {false, true}) {
+    for (NSString* ground in @[ @"colour", @"black" ]) {
+      const auto save = [&](NSString* what) {
+        Save([NSString stringWithFormat:@"%@-%@-%@", what,
+                                        light ? @"light" : @"dark", ground]);
+      };
+      const std::string path = "/" + base::SysNSStringToUTF8(ground);
+      ASSERT_NO_FATAL_FAILURE(Show(path, light));
+      PointAtFolder();
+      Await([&] { return FolderRect(); });
+      save(@"folder");
+      Allow(RequestType::kGeolocation);
+      Await([&] { return PromptRect(); });
+      save(@"folder-and-permission");
+      Rest();
+      Frames(700);
+      save(@"permission");
+
+      ASSERT_NO_FATAL_FAILURE(Show(path, light));
+      AskForApp();
+      Await([&] { return PromptRect(); });
+      save(@"alert");
+      Allow(RequestType::kNotifications);
+      Frames(900);
+      save(@"alert-and-permission");
+
+      ASSERT_NO_FATAL_FAILURE(Show(path, light));
+      Notice("Link copied");
+      Frames(500);
+      save(@"notice");
+      Notice("");
+      ASSERT_TRUE(view_->HandleBrowserCommand(IDC_FIND));
+      Frames(900);
+      save(@"find");
+    }
+  }
+}
+
+// CPU time a process has used so far, in seconds, from the kernel's counters.
+double CpuSeconds(pid_t pid) {
+  rusage_info_v4 usage = {};
+  if (proc_pid_rusage(pid, RUSAGE_INFO_V4,
+                      reinterpret_cast<rusage_info_t*>(&usage)) != 0) {
+    return 0;
+  }
+  static const double tick = [] {
+    mach_timebase_info_data_t base;
+    mach_timebase_info(&base);
+    return double(base.numer) / base.denom / 1e9;
+  }();
+  return (usage.ri_user_time + usage.ri_system_time) * tick;
+}
+
+// What a card that stays costs over a page that moves on every frame, against
+// the same page with none.
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Cost) {
+  ASSERT_NO_FATAL_FAILURE(Show("/moving", false));
+  pid_t gpu = 0;
+  for (content::BrowserChildProcessHostIterator it(content::PROCESS_TYPE_GPU);
+       !it.Done(); ++it) {
+    gpu = it.GetData().GetProcess().Pid();
+  }
+  const pid_t page = page_->GetPrimaryMainFrame()->GetProcess()->GetProcess().Pid();
+  const auto measure = [&](const char* name) {
+    Frames(2000);
+    const double own = CpuSeconds(getpid()), its = CpuSeconds(gpu),
+                 its_page = CpuSeconds(page), from = CACurrentMediaTime();
+    const int frames = content::EvalJs(page_, "n").ExtractInt();
+    Frames(10000);
+    const double time = CACurrentMediaTime() - from;
+    LOG(INFO) << base::StringPrintf(
+        "GlassCost %s hz=%ld page=%.1f/s browser=%.1f%% gpu=%.1f%% "
+        "renderer=%.1f%% captured=%d",
+        name, long(window_.screen.maximumFramesPerSecond),
+        (content::EvalJs(page_, "n").ExtractInt() - frames) / time,
+        (CpuSeconds(getpid()) - own) / time * 100,
+        (CpuSeconds(gpu) - its) / time * 100,
+        (CpuSeconds(page) - its_page) / time * 100,
+        page_->IsBeingVisiblyCaptured());
+  };
+  measure("none");
+  ASSERT_TRUE(view_->HandleBrowserCommand(IDC_FIND));
+  measure("find");
+  controls_->Key(ui::VKEY_ESCAPE);
+  measure("none-again");
+  Allow(RequestType::kGeolocation);
+  measure("permission");
+}
+
+}  // namespace
+}  // namespace tangent::presentation_test
