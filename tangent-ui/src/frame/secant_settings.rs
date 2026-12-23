@@ -4061,7 +4061,17 @@ fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: Settings
         item.children(plate).child(face)
     };
 
-    let mut nav = column().fill_width().role(Role::TabList).label("Settings sections");
+    // A low window cuts the list off, so it scrolls.
+    let side = if compact { 8.0 } else { 12.0 };
+    let mut nav = column()
+        .key("settings-rail-scroll")
+        .fill_width()
+        .grow()
+        .min_height(0.0)
+        .padding_sides([side, 0.0, side, 12.0])
+        .scroll()
+        .role(Role::TabList)
+        .label("Settings sections");
     for (index, (heading, sections)) in SettingsSection::GROUPS.into_iter().enumerate() {
         if compact {
             // No room for a heading: a rule parts the groups instead.
@@ -4076,7 +4086,7 @@ fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: Settings
                     .child(text(heading).font_size(11.0).weight(600.0).letter_spacing(0.3).ink(Ink::Faint)),
             );
         }
-        nav = nav.child(column().fill_width().gap(2.0).children(sections.iter().map(|&which| item(which))));
+        nav = nav.child(column().fill_width().shrink(0.0).gap(2.0).children(sections.iter().map(|&which| item(which))));
     }
 
     // A shade of the plate, not a colour of its own: the space's gradient
@@ -4085,11 +4095,11 @@ fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: Settings
         .key("settings-rail")
         .width(plan.rail())
         .fill_height()
-        .padding_sides(if compact { [8.0, RAIL_TOP, 8.0, 12.0] } else { [12.0, RAIL_TOP, 12.0, 12.0] })
+        .padding_sides([0.0, RAIL_TOP, 0.0, 0.0])
         .gap(if compact { 8.0 } else { 10.0 })
         .fill(rail_tint(c.dark))
         .hairline_sides([false, true, false, false], c.rule())
-        .child(rail_head(cx, plan, has_top_bar))
+        .child(row().fill_width().padding_xy(side, 0.0).child(rail_head(cx, plan, has_top_bar)))
         .child(nav)
 }
 
@@ -4703,6 +4713,31 @@ mod tests {
             }
         }
         assert!(squeezed.is_empty(), "{}", squeezed.join("\n"));
+    /// A low window scrolls to its last sections.
+    #[test]
+    fn every_section_can_be_reached_in_a_low_window() {
+        for window in [LEAST, (1200.0, 400.0)] {
+            let place = island(window, SIDEBAR);
+            let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), SettingsModel { island: place, ..model() }, window);
+            let foot = place[1] + place[3];
+            let inside = |ui: &Ui| {
+                let [_, y, _, height] = rect(ui, "settings-nav-about");
+                y >= place[1] && y + height <= foot
+            };
+            assert!(!inside(&ui), "{window:?} is low enough to try it");
+            let [x, y, ..] = rect(&ui, "settings-nav-general");
+            for _ in 0..10 {
+                ui.input(Input::Scroll { x: x + 10.0, y: y + 10.0, dx: 0.0, dy: -1.0, precise: false, phase: ScrollPhase::Wheel });
+                ui.settle(window.0, window.1, 1.0 / 60.0, 30);
+            }
+            assert!(inside(&ui), "{window:?}: {:?}", rect(&ui, "settings-nav-about"));
+            press_key_in(&mut ui, window, "settings-nav-about");
+            assert_eq!(*ui.read::<SettingsSection>(), SettingsSection::About);
+            assert_eq!(rect(&ui, "settings-rail-head")[1], place[1] + RAIL_TOP, "the emblem stays");
+        }
+        // With room for all of them it holds still.
+        let (ui, _) = page(PALETTES[0].spec(Appearance::Dark), model());
+        assert_eq!(ui.scroll_state("settings-rail-scroll").unwrap().max, 0.0);
     }
 
     /// Chromium hands the keyboard over only to a field whose key says it is
