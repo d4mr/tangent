@@ -499,14 +499,14 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        OpenSavedTabShowsInClosedFolders) {
   const auto space = base::Uuid::GenerateRandomV4();
-  const std::string id = space.AsLowercaseString();
-  Browser *host = AddBoundSpace(id);
+  const std::string space_id = space.AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
   ASSERT_NE(host, nullptr);
   const std::string deep = AddTab(
       host, true, GURL("data:text/html,<title>Moodboard</title>Moodboard"));
   const std::string today = AddTab(
       host, true, GURL("data:text/html,<title>Weather</title>Weather"));
-  SelectSpace(id);
+  SelectSpace(space_id);
   SelectTab(today);
   auto *bridge = TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
   ASSERT_TRUE(base::test::RunUntil([&] { return bridge->ready(); }));
@@ -533,7 +533,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   row(u"Train times", std::nullopt, "");
   auto *other = AddViewport();
   base::test::TestFuture<SelectionOutcome> selected;
-  service_->SelectSpace(other->viewport_id(), id, selected.GetCallback());
+  service_->SelectSpace(other->viewport_id(), space_id, selected.GetCallback());
   ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
 
   NSWindow *window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
@@ -623,7 +623,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(shows(window, {"Research", "Client work", "Harbour", "Mood"}));
   EXPECT_TRUE(shows(second, kept));
   controls.Save(@"section-closed");
-  service_->SetSpaceTheme(id, {"#b2bef5"}, 0, /*appearance=*/1, 0,
+  service_->SetSpaceTheme(space_id, {"#b2bef5"}, 0, /*appearance=*/1, 0,
                           base::DoNothing());
   control_test::Frames(700);
   controls.Save(@"section-closed-light");
