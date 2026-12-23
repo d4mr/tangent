@@ -262,7 +262,6 @@ TabStripModel::MoveTabForSplit -> TabStripSelectionChange::new_contents
 TabStripModel::MoveTabForSplit -> TabStripSelectionChange::new_tab
 tangent::TangentBrowserView::OnTabStripModelChanged -> TabStripSelectionChange::active_tab_changed
 tangent::production::ProductionPresentationBackend::PresentSavedSplit -> TabStripModel::GetActiveWebContents
-tangent::Page -> TabStripModel::active_index
 # Profile-level confirmations have no initiating tab.
 tangent::WorkspaceHost::Ask -> tangent::surfaces::WindowConfirmation::WindowToAskIn
 presentItself -> tangent::surfaces::WindowConfirmation::WindowToAskIn
@@ -296,6 +295,8 @@ tangent::QualifyAnchor -> tabs::TabInterface::GetBrowserWindowInterface
 tangent::SelectedTab -> extensions::WindowController::GetBrowserWindowInterface
 tangent::ShouldUseCloseTabAccelerator -> BrowserCollection::FindBrowserWithWindow
 tangent::SpaceHostModelOf -> tabs::TabInterface::GetBrowserWindowInterface
+# Reads the role of the host that keeps a tab out of sight: favorites and Peeks don't sleep.
+tangent::StaysAwake -> tabs::TabInterface::GetBrowserWindowInterface
 tangent::TabUpdate -> extensions::WindowController::GetActiveTab
 tangent::TangentBrowserView::ConfirmBrowserCloseWithPendingDownloads -> tangent::surfaces::WindowConfirmation::WindowToAskIn
 tangent::TangentBrowserView::EffectiveActiveWebContents -> BrowserView::GetActiveWebContents
