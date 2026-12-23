@@ -4,9 +4,12 @@
 // The width somebody drags the sidebar to stays: in windows opened later and
 // after a restart (browser/ui/sidebar_width.h).
 
+#include "base/test/run_until.h"
+#include "base/test/scoped_run_loop_timeout.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
 #include "tangent/browser/ui/sidebar_width.h"
+#include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 
 namespace tangent::presentation_test {
@@ -23,34 +26,50 @@ class TangentSidebarWidthTest : public TangentWorkspacePresentationTest {
     return view->GetGpuiContentBounds().x();
   }
 
-  // Presses the sidebar's edge and lets go of it at `to`, as a mouse does.
-  static void DragEdge(TangentBrowserView* view, int from, int to) {
+  // The mouse at `x`, as the window's chrome gets it.
+  static void Mouse(TangentBrowserView* view, NSEventType type, int x) {
     NSWindow* window =
         view->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-    [window makeKeyWindow];
     NSView* host = static_cast<NSView*>(
         gpui_bridge_internal::HostViewFor(view->gpui_handle()));
     ASSERT_TRUE(host);
-    auto mouse = [&](NSEventType type, int x) {
-      return [NSEvent
-          mouseEventWithType:type
-                    location:NSMakePoint(
-                                 x, NSHeight(window.contentView.bounds) - 500)
-               modifierFlags:0
-                   timestamp:NSProcessInfo.processInfo.systemUptime
-                windowNumber:window.windowNumber
-                     context:nil
-                 eventNumber:1
-                  clickCount:type == NSEventTypeMouseMoved ? 0 : 1
-                    pressure:1];
-    };
-    [host mouseMoved:mouse(NSEventTypeMouseMoved, from)];
-    [host mouseDown:mouse(NSEventTypeLeftMouseDown, from)];
+    NSEvent* event = [NSEvent
+        mouseEventWithType:type
+                  location:NSMakePoint(
+                               x, NSHeight(window.contentView.bounds) - 500)
+             modifierFlags:0
+                 timestamp:NSProcessInfo.processInfo.systemUptime
+              windowNumber:window.windowNumber
+                   context:nil
+               eventNumber:1
+                clickCount:type == NSEventTypeMouseMoved ? 0 : 1
+                  pressure:1];
+    switch (type) {
+      case NSEventTypeLeftMouseDown:
+        return [host mouseDown:event];
+      case NSEventTypeLeftMouseDragged:
+        return [host mouseDragged:event];
+      case NSEventTypeLeftMouseUp:
+        return [host mouseUp:event];
+      default:
+        return [host mouseMoved:event];
+    }
+  }
+
+  static void PressEdge(TangentBrowserView* view, int at) {
+    [view->GetWidget()->GetNativeWindow().GetNativeNSWindow() makeKeyWindow];
+    Mouse(view, NSEventTypeMouseMoved, at);
+    Mouse(view, NSEventTypeLeftMouseDown, at);
     Frames(60);
-    [host mouseDragged:mouse(NSEventTypeLeftMouseDragged, (from + to) / 2)];
+  }
+
+  // Presses the sidebar's edge and lets go of it at `to`, as a mouse does.
+  static void DragEdge(TangentBrowserView* view, int from, int to) {
+    PressEdge(view, from);
+    Mouse(view, NSEventTypeLeftMouseDragged, (from + to) / 2);
     Frames(60);
-    [host mouseDragged:mouse(NSEventTypeLeftMouseDragged, to)];
-    [host mouseUp:mouse(NSEventTypeLeftMouseUp, to)];
+    Mouse(view, NSEventTypeLeftMouseDragged, to);
+    Mouse(view, NSEventTypeLeftMouseUp, to);
   }
 };
 
@@ -87,6 +106,43 @@ IN_PROC_BROWSER_TEST_F(TangentSidebarWidthTest, ADraggedWidthStays) {
   ASSERT_NO_FATAL_FAILURE(DragEdge(view_, kDragged, kDefault));
   EXPECT_EQ(PageLeft(view_), left - kDragged + kDefault);
   EXPECT_EQ(RememberedSidebarWidth(), kDefault);
+}
+
+// While the button is down the page is laid out again and again, however the
+// edge moves. A page put back where the screen shows it changes nothing, so
+// the compositor draws no frame and says nothing about one. Waiting for that
+// left the page standing until the button came up.
+IN_PROC_BROWSER_TEST_F(TangentSidebarWidthTest, ThePageFollowsTheWholeDrag) {
+  Frames(400);
+  const auto follows = [&] {
+    return base::test::RunUntil([&] {
+      return view_->transplant_controller()->pane_host_view(0)->bounds().x() ==
+             view_->GetGpuiContentBounds().x();
+    });
+  };
+  const base::test::ScopedRunLoopTimeout soon(FROM_HERE, base::Seconds(2));
+  // Taken hold of beside the edge, it doesn't jump to the pointer.
+  const int before = view_->GetGpuiContentBounds().x();
+  ASSERT_NO_FATAL_FAILURE(PressEdge(view_, kDefault + 4));
+  Mouse(view_, NSEventTypeLeftMouseDragged, kDefault + 5);
+  EXPECT_EQ(view_->GetGpuiContentBounds().x(), before + 1);
+  for (int turn = 0; turn < 6; ++turn) {
+    SCOPED_TRACE(turn);
+    const int at = kDefault + 60 + 10 * turn;
+    Mouse(view_, NSEventTypeLeftMouseDragged, at);
+    ASSERT_TRUE(follows());
+    Frames(100);
+    // There and back before the page's next turn.
+    Mouse(view_, NSEventTypeLeftMouseDragged, at + 8);
+    Mouse(view_, NSEventTypeLeftMouseDragged, at);
+    Frames(100);
+    Mouse(view_, NSEventTypeLeftMouseDragged, at - 40);
+    ASSERT_TRUE(follows()) << "the page gave up";
+  }
+  Mouse(view_, NSEventTypeLeftMouseUp, kDefault + 70);
+  Frames(200);
+  EXPECT_TRUE(follows());
+  ExpectSystemInvariants();
 }
 
 }  // namespace

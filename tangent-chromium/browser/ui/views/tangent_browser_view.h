@@ -412,9 +412,8 @@ class TangentBrowserView : public BrowserView,
   // nothing.
   void NoteCoreAnimationMutated() { core_animation_mutated_ = true; }
   bool is_sidebar_resizing() const { return sidebar_resizing_; }
-  std::optional<int> sidebar_resize_anchor_x() const {
-    return sidebar_resize_anchor_x_;
-  }
+  // The screen shows the pages where the layout last put them.
+  void OnPagesSettled();
   void ClearGhostMode();
   // Post-commit presentation focus gateway (called by PresentationBackend):
   // gives focus to the presented page unless chrome owns the keyboard or the
@@ -1100,17 +1099,15 @@ class TangentBrowserView : public BrowserView,
   // While the sidebar resize handle is being dragged (GPUI emits
   // sidebar_resize_started/_ended), mouse events are forwarded to GPUI even
   // inside the content bounds so the drag keeps tracking over web content.
-  // Between live reflows, the compositor sublayer glides and crops at 120fps
-  // relative to `sidebar_resize_anchor_x_`. Best-effort paced live reflows
-  // (single in-flight backpressure, capped to ~30Hz) update the page without
-  // starving the 120Hz frame clock; on drag end one final layout runs and
-  // `sidebar_resize_anchor_x_` clears once Chromium presents the final frame.
+  // The island's clip follows every tick. The page is laid out for the newest
+  // width when the screen shows its last one (the layout's pages_settled(),
+  // the only word on that), at most every 16 ms, so a heavy page falls behind
+  // without holding up the clock. The drag's end runs one full layout.
   void MaybeScheduleLiveSidebarResize();
   void RunLiveSidebarResizeStep();
   bool sidebar_resizing_ = false;
-  bool sidebar_resize_commit_in_flight_ = false;
-  std::optional<int> sidebar_resize_anchor_x_;
-  uint64_t sidebar_resize_epoch_ = 0;
+  // Where the drag last placed the page's left edge.
+  std::optional<int> sidebar_resize_placed_x_;
   int gpui_corner_radius_ = 10;
   base::TimeTicks sidebar_resize_last_commit_time_;
   base::OneShotTimer sidebar_resize_live_timer_;

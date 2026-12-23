@@ -14,7 +14,6 @@
 #include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profiles_state.h"
-#include "components/viz/common/frame_timing_details.h"
 #include "tangent/browser/ui/sidebar_width.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
@@ -26,7 +25,6 @@
 #include "tangent/browser/ui/views/tangent_saved_tabs_controller.h"
 #include "tangent/browser/ui/views/tangent_settings_controller.h"
 #include "tangent/browser/ui/views/tangent_tabs_projection.h"
-#include "ui/compositor/compositor.h"
 
 namespace tangent {
 
@@ -940,25 +938,18 @@ void TangentBrowserView::OnEventSpaceIconChanged(const base::DictValue& event) {
 
 void TangentBrowserView::OnEventSidebarResizeStarted(const base::DictValue&) {
   sidebar_resizing_ = true;
-  ++sidebar_resize_epoch_;
-  sidebar_resize_commit_in_flight_ = false;
   sidebar_resize_live_timer_.Stop();
-  sidebar_resize_anchor_x_.reset();
+  sidebar_resize_placed_x_.reset();
   UpdateGpuiMouseIntercept();
 }
 
 void TangentBrowserView::MaybeScheduleLiveSidebarResize() {
-  if (!sidebar_resizing_ || sidebar_resize_commit_in_flight_ ||
-      sidebar_resize_live_timer_.IsRunning() || !tangent_layout_) {
+  if (!sidebar_resizing_ || sidebar_resize_live_timer_.IsRunning() ||
+      !tangent_layout_ || !tangent_layout_->pages_settled() ||
+      gpui_content_bounds_.IsEmpty() ||
+      sidebar_resize_placed_x_ == gpui_content_bounds_.x()) {
     return;
   }
-  if (gpui_content_bounds_.IsEmpty()) {
-    return;
-  }
-  // Best-effort live reflow paced to display cadence (~60Hz max) with single-
-  // in-flight backpressure: avoids piling up Blink reflows while never shifting
-  // the compositor layer against a stale anchor (which caused a 1–2 frame
-  // forward-then-snap-back bounce on every step).
   constexpr base::TimeDelta kMinInterval = base::Milliseconds(16);
   const base::TimeDelta elapsed =
       base::TimeTicks::Now() - sidebar_resize_last_commit_time_;
@@ -971,40 +962,21 @@ void TangentBrowserView::MaybeScheduleLiveSidebarResize() {
 }
 
 void TangentBrowserView::RunLiveSidebarResizeStep() {
-  if (!sidebar_resizing_ || sidebar_resize_commit_in_flight_ ||
-      !tangent_layout_ || gpui_content_bounds_.IsEmpty()) {
+  if (!sidebar_resizing_ || !tangent_layout_ ||
+      gpui_content_bounds_.IsEmpty()) {
     return;
   }
-  sidebar_resize_commit_in_flight_ = true;
   sidebar_resize_last_commit_time_ = base::TimeTicks::Now();
-  const int committed_x = gpui_content_bounds_.x();
-  const uint64_t epoch = sidebar_resize_epoch_;
-
+  sidebar_resize_placed_x_ = gpui_content_bounds_.x();
   // Lightweight pane-only placement (skips full BrowserView layout, recursive
-  // child zeroing, and AppKit cursor-rect invalidation).
+  // child zeroing, and AppKit cursor-rect invalidation). The layout asks the
+  // compositor when it is on screen, and asks again if the answer is lost;
+  // a page that is back where the screen shows it needs none.
   tangent_layout_->PlacePanes();
+}
 
-  if (views::Widget* widget = GetWidget()) {
-    if (ui::Compositor* compositor = widget->GetCompositor()) {
-      compositor->RequestSuccessfulPresentationTimeForNextFrame(base::BindOnce(
-          [](base::WeakPtr<TangentBrowserView> self, uint64_t expected_epoch,
-             int presented_x, const viz::FrameTimingDetails&) {
-            if (!self || self->sidebar_resize_epoch_ != expected_epoch) {
-              return;
-            }
-            self->sidebar_resize_commit_in_flight_ = false;
-            if (!self->sidebar_resizing_) {
-              return;
-            }
-            if (self->gpui_content_bounds_.x() != presented_x) {
-              self->MaybeScheduleLiveSidebarResize();
-            }
-          },
-          weak_factory_.GetWeakPtr(), epoch, committed_x));
-      return;
-    }
-  }
-  sidebar_resize_commit_in_flight_ = false;
+void TangentBrowserView::OnPagesSettled() {
+  MaybeScheduleLiveSidebarResize();
 }
 
 void TangentBrowserView::OnEventSidebarResizeEnded(
@@ -1014,9 +986,7 @@ void TangentBrowserView::OnEventSidebarResizeEnded(
   }
   sidebar_resizing_ = false;
   sidebar_resize_live_timer_.Stop();
-  sidebar_resize_commit_in_flight_ = false;
-  sidebar_resize_anchor_x_.reset();
-  ++sidebar_resize_epoch_;
+  sidebar_resize_placed_x_.reset();
   if (gpui_handle_) {
     gfx::Rect resize_zone;
     if (gpui_content_bounds_.x() > 8) {

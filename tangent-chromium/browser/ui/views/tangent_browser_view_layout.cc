@@ -490,6 +490,9 @@ void TangentBrowserViewLayout::OnPagesPresented(uint64_t number) {
     pages_overdue_.Stop();
   }
   SyncPageCards();
+  if (placements_.settled()) {
+    browser_view_->OnPagesSettled();
+  }
 }
 
 void TangentBrowserViewLayout::OnPagesOverdue() {
@@ -519,8 +522,8 @@ void TangentBrowserViewLayout::SetSplitPreview(int offset) {
 
 void TangentBrowserViewLayout::ApplyPageClip() {
   gfx::Rect clip = page_clip_;
-  auto anchor = browser_view_->sidebar_resize_anchor_x();
-  if (preview_offset_ && !anchor && !clip.IsEmpty()) {
+  std::optional<int> anchor;
+  if (preview_offset_ && !clip.IsEmpty()) {
     // Leave the compositor surface and Blink viewport at their original size.
     // Pin the content's leading edge to the moving clip, cropping the trailing edge.
     const int limit = std::min(clip.width() - 1, clip.width() / 2 + 5);
