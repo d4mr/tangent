@@ -187,6 +187,27 @@ class FoldersTest(unittest.TestCase):
                     db.execute("ALTER TABLE forms ADD COLUMN extra DEFAULT 7")
         self.assertTrue(self.outcome(damage=column)[0])
 
+    def test_only_a_version_may_change(self):
+        with self.browser(), patch.object(upgrade.build_snapshot, "read_manifest",
+                                          return_value={"inputs": {"chromium": "1.19"}}):
+            self.folders.write(Path("old"))
+        with patch.object(upgrade.build_snapshot, "read_manifest",
+                          return_value={"inputs": {"chromium": "1.45"}}):
+            for change, right in ((("1.19-x", "1.45-x"), True), (("1.19", "1.46"), False),
+                                  (("a", "a b"), False), (("1.19", None), False)):
+                self.assertEqual(self.folders.version_only(change, Path("new")), right)
+
+    def test_visits_of_the_comparison_itself_do_not_count(self):
+        with self.browser():
+            self.folders.kept.mkdir(parents=True)
+        (self.folders.kept / "home").mkdir()
+        with closing(sqlite3.connect(self.folders.kept / "home/History")) as db:
+            db.execute("CREATE TABLE visits (visit_time)")
+            db.execute("INSERT INTO visits VALUES (5)")
+            db.commit()
+        report = {"data": {"home": {"history": ["b 6 later", "a 5 last"]}, "other": {"history": []}}}
+        self.assertEqual(self.folders.written_visits(report)["data"]["home"]["history"], ["a 5 last"])
+
     def test_a_refusal_is_said_and_the_rest_goes_on(self):
         good, faults = self.outcome(refuse=("back", "killed-1-after"))
         self.assertFalse(good)
@@ -201,7 +222,8 @@ class FoldersTest(unittest.TestCase):
 
         def damage(home):
             (home / "Preferences").write_text("{}")
-        with self.browser(damage=damage), patch("builtins.print"):
+        with self.browser(damage=damage), patch("builtins.print"), patch.object(
+                upgrade.build_snapshot, "read_manifest", return_value={}):
             self.folders.check(Path("new"), None)
         self.assertEqual(upgrade.content(self.folders.kept), first)
         with self.assertRaisesRegex(RuntimeError, "filled already"):

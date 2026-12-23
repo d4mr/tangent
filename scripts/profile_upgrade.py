@@ -41,6 +41,8 @@ STEPS = "TangentProfileFoldersTest.DISABLED_"
 STARTED = "UPGRADE started"
 CACHES = {"Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "ShaderCache",
           "GrShaderCache", "GraphiteDawnCache"}
+# When something last happened, which any start may write again.
+CLOCKS = re.compile(r" > active_time$|/DIPS > config$")
 
 
 def pre(test: str) -> str:
@@ -284,6 +286,7 @@ class Folders:
         self.root = root.resolve()
         self.kept, self.profile = self.root / "kept", self.root / "profile"
         self.files, self.logs = self.root / "files", self.root / "logs"
+        self.other: Path | None = None  # the other build, which no clean-up may take meanwhile
 
     def start(self, snapshot: Path, step: str, name: str, kill=None) -> dict | None:
         """One start of a browser over `profile`. `kill`: seconds after it has started, or before that if negative."""
@@ -298,7 +301,8 @@ class Folders:
                 f"--gtest_output=xml:{result}", f"--tangent-upgrade-report={report}",
                 f"--tangent-upgrade-files={self.files}", "--test-launcher-timeout=900000",
                 "--ui-test-action-timeout=120000", "--ui-test-action-max-timeout=600000"]
-        env = dict(os.environ, **more, TANGENT_TEST_DISPLAY="offscreen", TANGENT_UPGRADE_FROM=str(snapshot))
+        env = dict(os.environ, **more, TANGENT_TEST_DISPLAY="offscreen", TANGENT_UPGRADE_TO=str(snapshot),
+                   TANGENT_UPGRADE_FROM=str(self.other or snapshot))
         opened = self.profile / "SingletonLock"
         with (self.logs / f"{name}.log").open("w") as log, subprocess.Popen(
                 args, env=env, start_new_session=True, stdout=subprocess.PIPE,
@@ -370,13 +374,24 @@ class Folders:
         self.start(old, "Read", "old-second")
         shutil.rmtree(self.profile)
 
+    def written_visits(self, report: dict) -> dict:
+        """The report without the visits that its own start made: tabs that come back load their pages."""
+        for profile, data in report["data"].items():
+            path = self.kept / profile / "History"
+            if path.exists():
+                with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+                    last, = db.execute("SELECT max(visit_time) FROM visits").fetchone()
+                data["history"] = [row for row in data["history"] if int(row.split(" ")[1]) <= (last or 0)]
+        return report
+
     def read(self, name: str):
         return json.loads((self.root / f"{name}.json").read_text())
 
 
     def check(self, new: Path, back: Path | None) -> bool:
         """True: nothing is lost, and nothing changes that a restart of the old build doesn't change too."""
-        before = self.read("old-first")
+        self.other = back
+        before = self.written_visits(self.read("old-first"))
         usual = set(difference(before, self.read("old-second")))
         closed = content(self.kept)
         usual_closed = json.loads((self.root / "old-closed.json").read_text())
@@ -395,7 +410,8 @@ class Folders:
         fresh()
         compare("first start", before, self.start(new, "Read", "new-first"))
         faults["closed"] = {k: v for k, v in changes(closed, content(self.profile)).items()
-                            if k not in usual_closed or rows(v) > 2 * rows(usual_closed[k]) + 5}
+                            if not CLOCKS.search(k) and not self.version_only(v, new)
+                            and (k not in usual_closed or rows(v) > 2 * rows(usual_closed[k]) + 5)}
         compare("second start", before, self.start(new, "Read", "new-second"))
         used = self.start(new, "Use", "new-used")
         # Something new is next to the old things, and at its place among them.
@@ -425,6 +441,13 @@ class Folders:
         (self.root / "faults.json").write_text(json.dumps(faults, indent=1, ensure_ascii=False))
         self.table(before, answers, faults)
         return not any(faults.values())
+
+    def version_only(self, change, new: Path) -> bool:
+        """A setting that names the version of the browser which wrote it."""
+        versions = [manifest.get("inputs", {}).get("chromium") for manifest in
+                    (self.read("from"), build_snapshot.read_manifest(new))]
+        return (all(versions) and isinstance(change, tuple)
+                and str(change[0]).replace(*versions) == str(change[1]) != str(change[0]))
 
     @staticmethod
     def table(before: dict, answers: dict, faults: dict) -> None:
