@@ -4,8 +4,10 @@
 #include "tangent/browser/session/tangent_session_restore_attempt.h"
 
 #include <memory>
+#include <string>
 
 #include "base/functional/bind.h"
+#include "base/uuid.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
@@ -26,15 +28,20 @@ class TangentSessionRestoreAttemptTest : public testing::Test {
         TestingBrowserProcess::GetGlobal());
     ASSERT_TRUE(profile_manager_->SetUp());
     first_ = std::make_unique<SessionService>(
-        profile_manager_->CreateTestingProfile("first"));
+        profile_manager_->CreateTestingProfile(NewProfileId()));
     second_ = std::make_unique<SessionService>(
-        profile_manager_->CreateTestingProfile("second"));
+        profile_manager_->CreateTestingProfile(NewProfileId()));
   }
 
   void TearDown() override {
     first_.reset();
     second_.reset();
     task_environment_.RunUntilIdle();
+  }
+
+  // Tangent opens only profile folders that are named with an ID.
+  static std::string NewProfileId() {
+    return base::Uuid::GenerateRandomV4().AsLowercaseString();
   }
 
   base::OnceClosure CountEnd() {

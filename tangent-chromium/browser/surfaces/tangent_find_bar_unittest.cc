@@ -4,6 +4,8 @@
 #include "tangent/browser/surfaces/tangent_find_bar.h"
 
 #include <memory>
+#include <optional>
+#include <string>
 #include <variant>
 #include <vector>
 
@@ -55,6 +57,11 @@ class TangentFindBarTest : public BrowserWithTestWindowTest {
       browser_.reset();
     }
     BrowserWithTestWindowTest::TearDown();
+  }
+
+  // Tangent opens only profile folders that are named with an ID.
+  std::optional<std::string> GetDefaultProfileName() override {
+    return "6f1c1a52-7d0b-4c7e-9a55-2f0f6c1f8a11";
   }
 
   BrowserWindowInterface* browser() { return browser_.get(); }
