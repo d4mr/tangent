@@ -600,9 +600,15 @@ IN_PROC_BROWSER_TEST_F(TangentSafeBrowsingTest, TheLinksOpenATab) {
 IN_PROC_BROWSER_TEST_F(TangentSafeBrowsingTest, FitsANarrowWindow) {
   ASSERT_NO_FATAL_FAILURE(Go(page_, At(kDeceptive)));
   ASSERT_TRUE(Warned(page_));
-  [window_ setFrame:NSMakeRect(NSMinX(window_.frame), NSMinY(window_.frame), 1,
-                               1)
+  // The smallest a person can make it (TangentBrowserViewLayout::GetMinimumSize);
+  // setFrame would go below that.
+  const int before = content::EvalJs(page_, "innerWidth").ExtractInt();
+  [window_ setFrame:NSMakeRect(NSMinX(window_.frame), NSMinY(window_.frame),
+                               600, 400)
             display:YES];
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(page_, "innerWidth").ExtractInt() < before;
+  }));
   Frames(500);
   ASSERT_NO_FATAL_FAILURE(Press(page_, "details-button"));
   EXPECT_TRUE(Js(page_, "document.scrollingElement.scrollWidth<=innerWidth"));
@@ -647,17 +653,12 @@ IN_PROC_BROWSER_TEST_F(TangentSafeBrowsingTest, TheSwitchTurnsItOff) {
   ASSERT_TRUE(::safe_browsing::IsSafeBrowsingEnabled(*prefs));
   ASSERT_NO_FATAL_FAILURE(OpenPrivacy());
   ChromeControl controls(view_, nil);
-  // The tab list and every section come before the row, so it takes several
-  // rounds, and the page moves with the focus.
-  bool reached = false, seen = false;
-  for (int i = 0; i < 6 && !reached; ++i) {
-    ASSERT_NO_FATAL_FAILURE(ScrollDownTo(kSwitch, seen));
-    reached = controls.TabTo(kSwitch, @"switch");
-  }
-  ASSERT_TRUE(reached);
+  bool seen = false;
+  ASSERT_NO_FATAL_FAILURE(ScrollDownTo(kSwitch, seen));
   Shot(@"settings");
-  // Off by keyboard, on again by pointer.
-  controls.Key(ui::VKEY_SPACE);
+  // Off by pointer, on again by keyboard: a focus ring left from the keyboard
+  // would dim with the hovered switch and count as paint beside it.
+  ASSERT_NO_FATAL_FAILURE(controls.Click({.label = kSwitch, .shot = @"off"}));
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return !::safe_browsing::IsSafeBrowsingEnabled(*prefs); }));
   Frames(500);
@@ -665,7 +666,15 @@ IN_PROC_BROWSER_TEST_F(TangentSafeBrowsingTest, TheSwitchTurnsItOff) {
   EXPECT_TRUE(Opened(page_));
   EXPECT_EQ(service_answers_.Searches(), 0);
 
-  ASSERT_NO_FATAL_FAILURE(controls.Click({.label = kSwitch, .shot = @"on"}));
+  // The tab list and every section can come before the row, so it takes several
+  // rounds, and the page moves with the focus.
+  bool reached = false;
+  for (int i = 0; i < 6 && !reached; ++i) {
+    ASSERT_NO_FATAL_FAILURE(ScrollDownTo(kSwitch, seen));
+    reached = controls.TabTo(kSwitch, @"switch");
+  }
+  ASSERT_TRUE(reached);
+  controls.Key(ui::VKEY_SPACE);
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return ::safe_browsing::IsSafeBrowsingEnabled(*prefs); }));
   Frames(500);
