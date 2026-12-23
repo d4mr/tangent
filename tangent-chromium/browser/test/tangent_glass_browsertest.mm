@@ -19,6 +19,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/files/file_util.h"
@@ -38,8 +39,11 @@
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/common/process_type.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
+#include "tangent/browser/webkit/tangent_content_engine.h"
+#include "tangent/browser/webkit/tangent_webkit_surface.h"
 
 namespace tangent::presentation_test {
 namespace {
@@ -166,9 +170,14 @@ Calm CalmestPlace(const Picture& picture, CGRect card) {
 class TangentGlassTest : public TangentWorkspacePresentationTest {
  protected:
   // A window's picture leaves out what another process draws into it. This way
-  // the page's surface is a layer of the window's own.
+  // the page's surface is a layer of the window's own. What the glass costs is
+  // measured as the app is.
   TangentGlassTest() {
-    features_.InitFromCommandLine("", "RemoteCoreAnimationAPI");
+    if (std::string_view(testing::UnitTest::GetInstance()
+                             ->current_test_info()
+                             ->name()) != "MANUAL_Cost") {
+      features_.InitFromCommandLine("", "RemoteCoreAnimationAPI");
+    }
   }
 
   void SetUpCommandLine(base::CommandLine* line) override {
@@ -478,6 +487,42 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, ACardCarriesThePagesColourAndNoShape) {
     AskForApp();
     check(@"stripes-alert", Await([&] { return PromptRect(); }));
   }
+}
+
+// A page of the other engine colours the glass the same way. (WebKit draws it
+// in a process of its own, so only the card is looked at.)
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, AWebKitPageColoursItsCard) {
+  using webkit::TangentWebKitSurface;
+  TangentWebKitSurface::SetAlertsSuppressedForTesting(true);
+  TangentWebKitSurface::SetTrustLoopbackCertsForTesting(true);
+  net::EmbeddedTestServer https(net::EmbeddedTestServer::TYPE_HTTPS);
+  https.RegisterRequestHandler(base::BindRepeating(&TangentGlassTest::Serve));
+  ASSERT_TRUE(https.Start());
+  for (const char* path : {"/stripes", "/colour"}) {
+    ASSERT_NO_FATAL_FAILURE(
+        Show(https.GetURL("127.0.0.1", path).spec(), false));
+    const base::Uuid id = *TangentTabId::Get(page_);
+    ASSERT_TRUE(webkit::TangentContentEngine::RequestWebKit(page_));
+    page_ = nullptr;
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      content::WebContents* live = TangentTabId::FindLive(profile_key_, id);
+      return live && webkit::TangentContentEngine::IsCarrier(live);
+    }));
+    Frames(2000);
+    PointAtFolder();
+    const NSRect card = Await([&] { return FolderRect(); });
+    const Calm calm = Look(card);
+    LOG(INFO) << base::StringPrintf("Glass webkit %s stripes %.1f %.0f,%.0f,%.0f",
+                                    path, calm.stripes, calm.red, calm.green,
+                                    calm.blue);
+    Save(path[1] == 's' ? @"webkit-stripes" : @"webkit-colour");
+    EXPECT_LT(calm.stripes, 4);
+    EXPECT_GT(calm.red, calm.blue + 15)
+        << "the glass doesn't carry the page's colour";
+    Rest();
+  }
+  TangentWebKitSurface::SetTrustLoopbackCertsForTesting(false);
+  TangentWebKitSurface::SetAlertsSuppressedForTesting(false);
 }
 
 // A card opens over a page with its glass closed, and the page's colour comes
