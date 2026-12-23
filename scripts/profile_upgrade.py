@@ -418,15 +418,14 @@ class Folders:
         faults["used"] = {path: pair for path, pair in difference(before, used).items()
                           if path not in usual and pair[1] is None}
         if back:
-            used_folder = self.root / "used"
-            clone(self.profile, used_folder)
+            # As the new build finds it itself: a page that isn't loaded again yet says less than one that is.
+            used = self.start(new, "Read", "new-settled")
             try:
                 compare("back", used, self.start(back, "Read", "back"))
                 # And forward again, as with the next update.
                 compare("forward again", used, self.start(new, "Read", "forward"))
             except (RuntimeError, subprocess.TimeoutExpired) as error:
                 faults["back"] = {"the old build": ("opens it", str(error))}
-            shutil.rmtree(used_folder)
 
         # Forced to quit as soon as it holds the folder, a little later, and when the windows are there.
         for number, kill in enumerate((-0.01, -0.4, -1.5, 0.01, 2)):

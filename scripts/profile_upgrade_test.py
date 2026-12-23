@@ -124,7 +124,7 @@ class FoldersTest(unittest.TestCase):
                     damage(home)
                 if change:
                     change(report)
-            if step == "Use" or name in ("back", "forward"):
+            if step == "Use" or name in ("new-settled", "back", "forward"):
                 report["data"]["home"]["cookies"].append("used")
             (folders.root / f"{name}.json").write_text(json.dumps(report))
             return report
