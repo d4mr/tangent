@@ -116,7 +116,7 @@ index 28e0843..6615325 100644
  - (TabMenuBridge*)tabMenuBridge;
  
 diff --git a/chrome/browser/app_controller_mac.mm b/chrome/browser/app_controller_mac.mm
-index 448c4bb..3567ddb 100644
+index 4772cd2..bb92fa6 100644
 --- a/chrome/browser/app_controller_mac.mm
 +++ b/chrome/browser/app_controller_mac.mm
 @@ -10,6 +10,7 @@
@@ -338,7 +338,18 @@ index 448c4bb..3567ddb 100644
  
    _lastActiveBrowser = browser->GetWeakPtr();
    [self setLastProfile:profile];
-@@ -1550,16 +1510,7 @@ - (void)profileWasRemoved:(const base::FilePath&)profilePath
+@@ -1205,9 +1165,7 @@ - (void)onVerticalTabStripModeChanged:
+     }
+   };
+ 
+-  // Process "New Tab to the Right" / "New Tab Below" items.
+-  updateMenuState(IDC_NEW_TAB_TO_RIGHT, enabled);
+-
++  // Tangent: the Tab menu has no "New Tab to the Right".
+   // Process "Close Tabs to the Right" / "Close Tabs Below" items.
+   updateMenuState(IDC_WINDOW_CLOSE_TABS_TO_RIGHT, enabled);
+ }
+@@ -1550,16 +1508,7 @@ - (void)profileWasRemoved:(const base::FilePath&)profilePath
      [self setLastProfile:last_used_profile];
    }
  
@@ -356,7 +367,7 @@ index 448c4bb..3567ddb 100644
  }
  
  // Returns true if there is a modal window (either window- or application-
-@@ -1864,6 +1815,10 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
+@@ -1864,6 +1813,10 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
    if (browser_shutdown::IsTryingToQuit())
      return NO;
  
@@ -367,7 +378,7 @@ index 448c4bb..3567ddb 100644
    // Bring all browser windows to the front. Specifically, this brings them in
    // front of any app windows. FocusWindowSet will also unminimize the most
    // recently minimized window if no windows in the set are visible.
-@@ -1878,11 +1833,9 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
+@@ -1878,11 +1831,9 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
      }
  
      if (ProfilePicker::IsOpen()) {
@@ -382,7 +393,7 @@ index 448c4bb..3567ddb 100644
      }
    }
  
-@@ -1890,55 +1843,27 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
+@@ -1890,55 +1841,27 @@ - (BOOL)applicationShouldHandleReopen:(NSApplication*)theApplication
    CHECK_NE(lastProfilePath, ProfileManager::GetSystemProfilePath(),
             base::NotFatalUntil::M163);
  
@@ -454,7 +465,7 @@ index 448c4bb..3567ddb 100644
    _menuState = std::make_unique<CommandUpdaterImpl>(nullptr);
    _menuState->UpdateCommandEnabled(IDC_NEW_TAB, true);
    _menuState->UpdateCommandEnabled(IDC_NEW_WINDOW, true);
-@@ -1949,9 +1874,9 @@ - (void)initMenuState {
+@@ -1949,9 +1872,9 @@ - (void)initMenuState {
    _menuState->UpdateCommandEnabled(IDC_RESTORE_TAB, false);
    _menuState->UpdateCommandEnabled(IDC_FOCUS_LOCATION, true);
    _menuState->UpdateCommandEnabled(IDC_FOCUS_SEARCH, true);
@@ -466,7 +477,7 @@ index 448c4bb..3567ddb 100644
    _menuState->UpdateCommandEnabled(IDC_MANAGE_EXTENSIONS, true);
    _menuState->UpdateCommandEnabled(IDC_HELP_PAGE_VIA_MENU, true);
    _menuState->UpdateCommandEnabled(IDC_IMPORT_SETTINGS, true);
-@@ -1964,23 +1889,7 @@ - (void)initMenuState {
+@@ -1964,23 +1887,7 @@ - (void)initMenuState {
    _menuState->UpdateCommandEnabled(IDC_EXIT, true);
  }
  
@@ -491,7 +502,7 @@ index 448c4bb..3567ddb 100644
  - (void)initShareMenu {
    _shareMenuController = [[ShareMenuController alloc] init];
    NSMenu* fileMenu = [self fileMenu];
-@@ -2109,8 +2018,13 @@ - (IBAction)showPreferencesForProfile:(Profile*)profile {
+@@ -2109,8 +2016,13 @@ - (IBAction)showPreferencesForProfile:(Profile*)profile {
      return;
    }
    // Re-use an existing browser, or create a new one.
@@ -506,7 +517,7 @@ index 448c4bb..3567ddb 100644
    } else {
      chrome::OpenOptionsWindow(profile);
    }
-@@ -2131,8 +2045,13 @@ - (IBAction)orderFrontStandardAboutPanelForProfile:(Profile*)profile {
+@@ -2131,8 +2043,13 @@ - (IBAction)orderFrontStandardAboutPanelForProfile:(Profile*)profile {
      return;
    }
    // Re-use an existing browser, or create a new one.
@@ -521,7 +532,7 @@ index 448c4bb..3567ddb 100644
    } else {
      chrome::OpenAboutWindow(profile);
    }
-@@ -2153,13 +2072,6 @@ - (void)commandFromDock:(id)sender {
+@@ -2153,13 +2070,6 @@ - (void)commandFromDock:(id)sender {
  - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
    NSMenu* dockMenu = [[NSMenu alloc] initWithTitle:@""];
  
@@ -535,7 +546,7 @@ index 448c4bb..3567ddb 100644
    NSString* titleStr = l10n_util::GetNSStringWithFixup(IDS_NEW_WINDOW_MAC);
    NSMenuItem* item =
        [[NSMenuItem alloc] initWithTitle:titleStr
-@@ -2207,9 +2119,7 @@ - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
+@@ -2207,9 +2117,7 @@ - (NSMenu*)applicationDockMenu:(NSApplication*)sender {
  }
  
  
@@ -546,7 +557,7 @@ index 448c4bb..3567ddb 100644
  
  - (HistoryMenuBridge*)historyMenuBridge {
    return _historyMenuBridge.get();
-@@ -2280,56 +2190,11 @@ - (void)setLastProfile:(Profile*)profile {
+@@ -2280,56 +2188,11 @@ - (void)setLastProfile:(Profile*)profile {
      }
    }
  
@@ -603,7 +614,7 @@ index 448c4bb..3567ddb 100644
    _historyMenuBridge = std::make_unique<HistoryMenuBridge>(_lastProfile);
    _historyMenuBridge->BuildMenu();
  
-@@ -2392,6 +2258,9 @@ - (NSWindow*)windowForPerformClose {
+@@ -2393,6 +2256,9 @@ - (NSWindow*)windowForPerformClose {
  }
  
  - (BOOL)windowHasBrowserTabs:(NSWindow*)window {
@@ -613,7 +624,7 @@ index 448c4bb..3567ddb 100644
    if (!window) {
      return NO;
    }
-@@ -2659,8 +2528,10 @@ void UpdateProfileInUse(Profile* profile) {
+@@ -2660,8 +2526,10 @@ void UpdateProfileInUse(Profile* profile) {
    [AppController.sharedController setLastProfile:profile];
  }
  
@@ -626,7 +637,7 @@ index 448c4bb..3567ddb 100644
    if (!profile)
      return;  // No suitable profile to open the URLs, do nothing.
    // Prefer a regular (non-incognito) profile
-@@ -2668,44 +2539,36 @@ void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
+@@ -2669,44 +2537,36 @@ void OpenStartupTabsInBrowserWithProfile(const StartupTabs& tabs,
      profile = ProfileManager::MaybeForceOffTheRecordMode(
          profile->GetOriginalProfile());
    }
@@ -701,7 +712,7 @@ index 448c4bb..3567ddb 100644
    }
  }
  
-@@ -2839,19 +2702,9 @@ void AllowApplicationToTerminate() {
+@@ -2840,19 +2700,9 @@ void AllowApplicationToTerminate() {
        BrowserWindowInterface::CreationStatus::kOk) {
      return;
    }
