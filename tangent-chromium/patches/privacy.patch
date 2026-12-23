@@ -198,6 +198,92 @@ index 19048e9..661e5cf 100644
          confirm-text="$i18n{safeBrowsingDisableDialogConfirm}"
          @close="${this.onDisableSafebrowsingDialogClose_}">
      </settings-simple-confirmation-dialog>
+diff --git a/chrome/browser/resources/settings/privacy_page/security/security_page.ts b/chrome/browser/resources/settings/privacy_page/security/security_page.ts
+index 11223c5..9853c35 100644
+--- a/chrome/browser/resources/settings/privacy_page/security/security_page.ts
++++ b/chrome/browser/resources/settings/privacy_page/security/security_page.ts
+@@ -132,7 +132,6 @@ export class SettingsSecurityPageElement extends
+       /** Whether the user is currently on the security page or not. */
+       isRouteSecurity_: {type: Boolean},
+ 
+-      safeBrowsingPref_: {type: Object},
+       httpsFirstModePref_: {type: Object},
+       passwordLeakDetectionPref_: {type: Object},
+       passwordManagerLeakDetectionPref_: {type: Object},
+@@ -158,8 +157,6 @@ export class SettingsSecurityPageElement extends
+   protected readonly enableSecurityKeysSubpage_: boolean =
+       loadTimeData.getBoolean('enableSecurityKeysSubpage');
+   protected accessor showDisableSafebrowsingDialog_: boolean = false;
+-  private readonly enableHashPrefixRealTimeLookups_: boolean =
+-      loadTimeData.getBoolean('enableHashPrefixRealTimeLookups');
+   protected accessor httpsFirstModeUncheckedValues_: HttpsFirstModeSetting[] =
+       [HttpsFirstModeSetting.DISABLED];
+   protected readonly enableHttpsFirstModeNewSettings_: boolean =
+@@ -173,11 +170,6 @@ export class SettingsSecurityPageElement extends
+       SafeBrowsingSetting.STANDARD;
+   private accessor isRouteSecurity_: boolean = true;
+   private eventTracker_: EventTracker = new EventTracker();
+-  protected readonly hideExtendedReportingRadioButton_: boolean =
+-      loadTimeData.getBoolean('extendedReportingRemovePrefDependency') &&
+-      loadTimeData.getBoolean('hashPrefixRealTimeLookupsSamplePing');
+-  private accessor safeBrowsingPref_:
+-      chrome.settingsPrivate.PrefObject<SafeBrowsingSetting>|undefined;
+   private accessor httpsFirstModePref_:
+       chrome.settingsPrivate.PrefObject<HttpsFirstModeSetting>|undefined;
+   private accessor passwordLeakDetectionPref_:
+@@ -194,7 +186,6 @@ export class SettingsSecurityPageElement extends
+     super.connectedCallback();
+ 
+     this.mirrorPrefs({
+-      'generated.safe_browsing': 'safeBrowsingPref_',
+       'generated.https_first_mode_enabled': 'httpsFirstModePref_',
+       'generated.password_leak_detection': 'passwordLeakDetectionPref_',
+       'profile.password_manager_leak_detection':
+@@ -373,17 +364,6 @@ export class SettingsSecurityPageElement extends
+     this.lastInteraction_ = securityPageInteraction;
+   }
+ 
+-  protected getDisabledExtendedSafeBrowsing_(): boolean {
+-    return this.safeBrowsingPref_?.value !== SafeBrowsingSetting.STANDARD;
+-  }
+-
+-  protected getSafeBrowsingStandardSubLabel_(): string {
+-    return this.i18n(
+-        this.enableHashPrefixRealTimeLookups_ ?
+-            'safeBrowsingStandardDescProxy' :
+-            'safeBrowsingStandardDesc');
+-  }
+-
+   protected getPasswordsLeakToggleSubLabel_(): string {
+     let subLabel = this.i18n('passwordsLeakDetectionGeneralDescription');
+     // If the backing password leak detection preference is enabled, but the
+@@ -471,11 +451,6 @@ export class SettingsSecurityPageElement extends
+     }
+   }
+ 
+-  protected onSafeBrowsingExtendedReportingChange_() {
+-    this.metricsBrowserProxy_.recordSettingsPageHistogram(
+-        PrivacyElementInteractions.IMPROVE_SECURITY);
+-  }
+-
+   /**
+    * Handles the closure of the disable safebrowsing dialog, reselects the
+    * appropriate radio button if the user cancels the dialog, and puts focus on
+@@ -511,14 +486,6 @@ export class SettingsSecurityPageElement extends
+         SecurityPageInteraction.EXPAND_BUTTON_ENHANCED_CLICK);
+   }
+ 
+-  protected onStandardProtectionExpandClicked_() {
+-    this.recordInteractionHistogramOnExpandButtonClicked_(
+-        SafeBrowsingSetting.STANDARD);
+-    this.recordActionOnExpandButtonClicked_(SafeBrowsingSetting.STANDARD);
+-    this.interactedWithPage_(
+-        SecurityPageInteraction.EXPAND_BUTTON_STANDARD_CLICK);
+-  }
+-
+   // <if expr="is_chromeos">
+   protected onOpenChromeOsSecureDnsSettingsClick_() {
+     const path =
 diff --git a/chrome/browser/safe_browsing/BUILD.gn b/chrome/browser/safe_browsing/BUILD.gn
 index 1105245..dcdfc0c 100644
 --- a/chrome/browser/safe_browsing/BUILD.gn
