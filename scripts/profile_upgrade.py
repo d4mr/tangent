@@ -39,6 +39,8 @@ DATA = "TangentProfileUpgradeTest.ProfileData"
 # What people have, in tangent_profile_upgrade_browsertest.mm.
 STEPS = "TangentProfileFoldersTest.DISABLED_"
 STARTED = "UPGRADE started"
+CACHES = {"Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "ShaderCache",
+          "GrShaderCache", "GraphiteDawnCache"}
 
 
 def pre(test: str) -> str:
@@ -186,6 +188,9 @@ def tables(folder: Path) -> dict:
         copy = Path(directory) / "copy"
         clone(folder, copy)
         for path in sorted(p for p in copy.rglob("*") if p.is_file() and not p.is_symlink()):
+            # A cache is filled again. Closing a database takes its journal away.
+            if CACHES.intersection(path.relative_to(copy).parts) or not path.exists():
+                continue
             with path.open("rb") as file:
                 if file.read(16) != b"SQLite format 3\0":
                     continue
@@ -229,6 +234,12 @@ def lost_rows(before: dict, after: dict) -> dict:
             lost[table] = (f"{missing} of {len(rows)} rows are gone or changed"
                            + (f", without the columns {', '.join(gone)}" if gone else ""))
     return lost
+
+
+def rows(change) -> int:
+    """The number that a line of lost_rows starts with."""
+    found = re.match(r"\d+", change) if isinstance(change, str) else None
+    return int(found[0]) if found else 0
 
 
 def settings(folder: Path) -> dict:
@@ -347,13 +358,17 @@ class Folders:
         self.profile.mkdir()
         self.start(old, "Write", "written")
         clone(self.profile, self.kept)
-        # What a restart changes by itself, without any update.
+        (self.root / "from.json").write_text(json.dumps(build_snapshot.read_manifest(old), indent=1))
+        self.restart(old)
+
+    def restart(self, old: Path) -> None:
+        """What a restart changes by itself, without any update."""
+        clone(self.kept, self.profile)
         self.start(old, "Read", "old-first")
         before = content(self.kept)
         (self.root / "old-closed.json").write_text(json.dumps(changes(before, content(self.profile)), indent=1))
         self.start(old, "Read", "old-second")
         shutil.rmtree(self.profile)
-        (self.root / "from.json").write_text(json.dumps(build_snapshot.read_manifest(old), indent=1))
 
     def read(self, name: str):
         return json.loads((self.root / f"{name}.json").read_text())
@@ -364,13 +379,15 @@ class Folders:
         before = self.read("old-first")
         usual = set(difference(before, self.read("old-second")))
         closed = content(self.kept)
-        usual_closed = set(json.loads((self.root / "old-closed.json").read_text()))
+        usual_closed = json.loads((self.root / "old-closed.json").read_text())
         faults, answers = {}, {}
 
-        def compare(name: str, expected: dict, got: dict, added=False) -> None:
+        def compare(name: str, expected: dict, got: dict) -> None:
             answers[name] = got
             faults[name] = {path: pair for path, pair in difference(expected, got).items()
-                            if path not in usual and not (added and pair[0] is None)}
+                            if path not in usual
+                            # A tab that comes back loads its page, which is one more visit.
+                            and not (pair[0] is None and " > history > https://tabs.test/" in path)}
 
         def fresh() -> None:
             clone(self.kept, self.profile)
@@ -378,7 +395,7 @@ class Folders:
         fresh()
         compare("first start", before, self.start(new, "Read", "new-first"))
         faults["closed"] = {k: v for k, v in changes(closed, content(self.profile)).items()
-                            if k not in usual_closed}
+                            if k not in usual_closed or rows(v) > 2 * rows(usual_closed[k]) + 5}
         compare("second start", before, self.start(new, "Read", "new-second"))
         used = self.start(new, "Use", "new-used")
         # Something new is next to the old things, and at its place among them.

@@ -2631,6 +2631,10 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_UpgradeReturn) {
       kExtension);
   if (!extension_)
     ASSERT_NO_FATAL_FAILURE(InstallExtension());
+  // The other profile loads when one of its spaces is wanted.
+  base::test::TestFuture<Status> wanted;
+  service_->EnsureSpaceHost(kOffice, wanted.GetCallback());
+  EXPECT_EQ(wanted.Get(), Status::kOk);
   EXPECT_TRUE(Until([&] { return Everything() == before; }))
       << "Before it's connected:\n"
       << Everything() << "\ninstead of\n"
