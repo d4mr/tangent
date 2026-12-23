@@ -812,6 +812,20 @@ impl Host {
         }
     }
 
+    /// A press on a page Tangent draws in the inactive half of a split makes
+    /// that half the active one, as a press on a web page there does. The
+    /// selection is the one its tab row asks for. The page, if it was so.
+    pub(crate) fn press_drawn_half(&self, is_page: fn(&str) -> bool) -> Option<super::secant_overlay::DrawnPage> {
+        let (target, page) = {
+            let state = self.state.borrow();
+            // Under an attached Peek a press only closes the Peek.
+            let tab = state.inactive_native_half(is_page).filter(|_| state.peek.is_none())?;
+            (tab.key.clone(), super::secant_overlay::DrawnPage::at(&tab.url))
+        };
+        self.emit(HostEvent::TabSelected { target });
+        page
+    }
+
     pub(crate) fn has_requests(&self) -> bool {
         !self.requests.borrow().is_empty()
     }

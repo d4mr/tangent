@@ -1,3 +1,5 @@
+//! Browser state.
+//!
 //! Spaces are process-global projections; tabs are per-window profile unions. A
 //! window is a viewport with its own active tab, palette, and geometry. All
 //! state lives in thread-locals because the FFI surface and the chrome run on
@@ -3387,29 +3389,37 @@ impl WindowState {
         self.secant_native_pane(|url| saved_data_for_url(url).is_some())
     }
 
+    /// The pane of the shown split that such a page is drawn in, with its
+    /// rect: the active one if it shows one, else the first that does.
+    fn secant_native_half(&self, matches_url: fn(&str) -> bool) -> Option<(&Tab, [f32; 4])> {
+        if self.empty_state || self.fullscreen || self.space_draft_layout_active() {
+            return None;
+        }
+        let panes = self.split_panes()?;
+        let active_idx = panes.iter().position(|pane| Some(&pane.key) == self.active_tab_id.as_ref())?;
+        let layouts = self.page_layout();
+        std::iter::once(active_idx).chain((0..panes.len()).filter(|&i| i != active_idx)).find_map(|idx| {
+            let layout = layouts[idx];
+            (matches_url(&panes[idx].url) && layout.page_w > 0 && layout.page_h > 0).then_some((
+                panes[idx],
+                [layout.page_x as f32, layout.page_y as f32, layout.page_w as f32, layout.page_h as f32],
+            ))
+        })
+    }
+
+    /// The tab a press on such a page selects: its pane's, when another pane
+    /// of the split is the active one.
+    pub(crate) fn inactive_native_half(&self, matches_url: fn(&str) -> bool) -> Option<&Tab> {
+        let (pane, _) = self.secant_native_half(matches_url)?;
+        (Some(&pane.key) != self.active_tab_id.as_ref()).then_some(pane)
+    }
+
     fn secant_native_pane(&self, matches_url: fn(&str) -> bool) -> Option<([f32; 4], bool)> {
         if self.empty_state || self.fullscreen || self.space_draft_layout_active() {
             return None;
         }
-        if let Some(panes) = self.split_panes() {
-            let active_idx = panes.iter().position(|pane| Some(&pane.key) == self.active_tab_id.as_ref())?;
-            for idx in std::iter::once(active_idx).chain((0..panes.len()).filter(|&i| i != active_idx)) {
-                if matches_url(&panes[idx].url) {
-                    let layout = self.page_layout()[idx];
-                    if layout.page_w > 0 && layout.page_h > 0 {
-                        return Some((
-                            [
-                                layout.page_x as f32,
-                                layout.page_y as f32,
-                                layout.page_w as f32,
-                                layout.page_h as f32,
-                            ],
-                            true,
-                        ));
-                    }
-                }
-            }
-            return None;
+        if self.split_panes().is_some() {
+            return self.secant_native_half(matches_url).map(|(_, rect)| (rect, true));
         }
         let active_matches = self
             .active_tab_id
@@ -4738,6 +4748,11 @@ pub(crate) fn is_secant_native_page_url(url: &str) -> bool {
         || is_tangent_dev_url(url)
 }
 
+/// The frame gutter around the island, in logical px. Shared with
+/// `FrameMetrics::edge_padding` for the same one-source reason as
+/// [`TOP_BAR_HEIGHT`]: [`island_edges`] (the underlay's plate, the reported
+/// placement, the Peek card) and the WINDOW bar's box (`EDGE_PADDING +
+/// TOP_BAR_HEIGHT`, gutter + strip; the Peek bar has no gutter).
 pub(crate) const EDGE_PADDING: f32 = 8.0;
 
 /// The island's corner, in logical px: the page's native corner the host

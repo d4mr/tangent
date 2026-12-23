@@ -3458,6 +3458,51 @@ IN_PROC_BROWSER_TEST_F(TangentDrawnPageKeyboardTest,
   EXPECT_EQ(content::EvalJs(page, "keys"), 1);
 }
 
+// As in a web page: one click in the inactive half does what it says there and
+// makes the half the active one, and the keyboard goes along.
+IN_PROC_BROWSER_TEST_F(TangentDrawnPageKeyboardTest,
+                       APressInTheInactiveHalfActsAndSelectsItsTab) {
+  Browser *host = ShowEmptySpace(browser()->GetProfile());
+  ASSERT_TRUE(host);
+  ASSERT_TRUE(MakeKey(view_));
+  const std::string settings =
+      AddTab(host, true, GURL("about:blank#tangent-settings"));
+  const std::string web = AddTab(host, false, CountingPage());
+  SelectTab(settings);
+  content::WebContents *page = Page(host, web);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  base::test::TestFuture<TabSelectionOutcome> split;
+  service_->CreateSplit(view_->viewport_id(), TabTarget(web),
+                        split.GetCallback());
+  ASSERT_EQ(split.Get(), TabSelectionOutcome::kSelected);
+  SelectTab(web);
+  ASSERT_TRUE(TakesKeys(view_, page));
+  const auto displayed = [&] {
+    return service_->DisplayedContents(view_->viewport_id());
+  };
+  ASSERT_EQ(displayed(), page);
+  NSWindow *window = WindowOf(view_);
+  ASSERT_FALSE(control_test::Find(window, @"Add custom search engine"));
+
+  // The mark of the active half moves as well, so not only the control changes.
+  control_test::ChromeControl controls = SettingsControls(view_);
+  ASSERT_NO_FATAL_FAILURE(controls.Click(
+      {.label = @"Search", .shot = @"half-search", .navigates = true}));
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return displayed() == Page(host, settings); }));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return control_test::Find(window, @"Add custom search engine") != nil;
+  }));
+  ASSERT_TRUE(Reaches(view_, "Search"));
+  Tab(window);
+  ASSERT_TRUE(Reaches(view_, "Spaces"));
+  EXPECT_EQ(content::EvalJs(page, "keys"), 1);
+
+  // And back, by a click in the web page's half.
+  SelectTab(web);
+  EXPECT_TRUE(TakesKeys(view_, page));
+}
+
 // AppKit puts the buttons back whenever the window's title changes, and
 // ignores a move made while it does so: they sat 5 points too high after every
 // page load.

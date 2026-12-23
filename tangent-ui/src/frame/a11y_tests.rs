@@ -605,6 +605,99 @@ fn the_active_pane_of_a_split_has_the_keyboard() {
     assert_eq!(focused_label(&mut cx), "Extensions");
 }
 
+/// A web page (tab 1, the active one) beside Settings (tab 2).
+fn beside_settings() -> SecantDriver {
+    let mut cx = SecantDriver::mount_product(|state| {
+        settings_seed(state);
+        for tab in &mut state.tabs[..2] {
+            tab.split_group = 1;
+        }
+        state.active_tab_id = Some(tab_key(1));
+        state.page_panes = crate::devtools_dock::PaneFacts { split_ratio: Some(0.5), pane_count: 2, ..Default::default() };
+    });
+    cx.host(|_| {});
+    take_events();
+    cx
+}
+
+fn press_at(cx: &mut SecantDriver, kinds: &[u32], x: f32, y: f32, button: u32) -> usize {
+    for &kind in kinds {
+        cx.mouse(kind, x, y, button, 0, 1);
+    }
+    take_events().iter().filter(|event| event.contains("\"tab_selected\"")).count()
+}
+
+fn middle(cx: &mut SecantDriver, key: &str) -> (f32, f32) {
+    let [x, y, w, h] = cx.rect_of_key(key).unwrap_or_else(|| panic!("no {key}"));
+    (x + w / 2., y + h / 2.)
+}
+
+/// One click in the inactive half shows the section and makes the half the
+/// active one, and the keyboard is on what was pressed.
+#[test]
+fn a_press_in_the_inactive_half_acts_and_selects_its_tab() {
+    let mut cx = beside_settings();
+    let (x, y) = middle(&mut cx, "settings-nav-search");
+    cx.mouse(2, x, y, 0, 0, 0);
+    assert_eq!(take_events().iter().filter(|event| event.contains("tab_selected")).count(), 0, "the pointer over it selects nothing");
+    cx.mouse(0, x, y, 0, 0, 1);
+    let events = take_events();
+    let selected: Vec<_> = events.iter().filter(|event| event.contains("\"tab_selected\"")).collect();
+    assert_eq!(selected.len(), 1, "{events:?}");
+    assert!(selected[0].contains(&Uuid::from_u128(2).to_string()), "{selected:?}");
+    // The host selects the tab while the button is still down.
+    cx.host(|state| state.active_tab_id = Some(tab_key(2)));
+    cx.page_keyboard(true);
+    assert_eq!(press_at(&mut cx, &[1], x, y, 0), 0);
+    assert!(cx.rect_of_key("settings-scroll-search").is_some(), "the press did what it says");
+    assert_eq!(focused_label(&mut cx), "Search");
+    // The active half has nothing to select.
+    let (x, y) = middle(&mut cx, "settings-nav-spaces");
+    assert_eq!(press_at(&mut cx, &[2, 0, 1], x, y, 0), 0);
+    assert!(cx.rect_of_key("settings-scroll-spaces").is_some());
+}
+
+/// Any part of the page and any button; not the other half, the wheel, or a
+/// surface drawn over the page. The keyboard goes to the page's start.
+#[test]
+fn only_a_press_on_the_inactive_half_itself_selects_it() {
+    let mut cx = beside_settings();
+    let page = |cx: &mut SecantDriver| cx.rect_of_key(super::secant_settings::PANEL).unwrap();
+    for button in [0, 1, 2] {
+        for (across, down) in [(0.02, 0.98), (0.5, 0.5), (0.98, 0.5), (0.5, 0.98), (0.98, 0.02), (0.02, 0.02)] {
+            // A press can land on a setting that moves the page.
+            let [x, y, w, h] = page(&mut cx);
+            assert_eq!(press_at(&mut cx, &[2, 0, 1], x + w * across, y + h * down, button), 1, "button {button} at {across}, {down}");
+        }
+    }
+    let [x, y, w, h] = page(&mut cx);
+    for (kind, dy) in [(5, 0.), (3, -40.), (6, 0.)] {
+        cx.scroll(kind, x + w / 2., y + h / 2., 0., dy);
+    }
+    assert_eq!(press_at(&mut cx, &[2, 4], x + w / 2., y + h / 2., 0), 0, "the wheel and the pointer");
+    assert_eq!(press_at(&mut cx, &[2, 0, 1], x - w / 2., y + h / 2., 0), 0, "the web page's half");
+    cx.push_frame(|frame| frame.open_palette(PaletteMode::Navigate));
+    let (px, py) = middle(&mut cx, "palette");
+    assert!(px > x - w, "the command bar is over the pages");
+    assert_eq!(press_at(&mut cx, &[2, 0, 1], px.max(x + 4.), py, 0), 0, "the command bar over it");
+}
+
+/// Each window's press is its own: the other's split stays as it is.
+#[test]
+fn a_press_in_one_windows_half_leaves_the_other_window() {
+    let (mut one, mut two) = (beside_settings(), beside_settings());
+    let (x, y) = middle(&mut one, "settings-nav-search");
+    assert_eq!(press_at(&mut one, &[2, 0], x, y, 0), 1);
+    one.host(|state| state.active_tab_id = Some(tab_key(2)));
+    one.page_keyboard(true);
+    press_at(&mut one, &[1], x, y, 0);
+    assert!(one.rect_of_key("settings-scroll-search").is_some());
+    assert!(two.rect_of_key("settings-scroll-search").is_none());
+    assert!(two.read(|state| state.active_tab_id == Some(tab_key(1))));
+    assert_eq!(press_at(&mut two, &[2, 0, 1], x, y, 0), 1, "it still has its own inactive half");
+    assert_eq!(press_at(&mut one, &[2, 0, 1], x, y, 0), 0);
+}
+
 /// uBlock Origin fetches filter lists by itself and tells nobody, so the host
 /// is asked for them each time Settings begins to show them.
 #[test]

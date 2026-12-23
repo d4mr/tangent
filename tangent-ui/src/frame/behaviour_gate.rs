@@ -610,7 +610,7 @@ impl SecantDriver {
     }
 
     /// A scroll event at a point; whether the chrome took it.
-    fn scroll(&mut self, kind: u32, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+    pub(super) fn scroll(&mut self, kind: u32, x: f32, y: f32, dx: f32, dy: f32) -> bool {
         let took = secant_overlay::dispatch(&self.root, |root| root.handle_mouse(kind, x as f64, y as f64, 0, 0, 0, dx as f64, dy as f64));
         self.settle();
         took

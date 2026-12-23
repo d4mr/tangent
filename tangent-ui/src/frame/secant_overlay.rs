@@ -215,9 +215,13 @@ impl DrawnPage {
 
     /// The active tab's.
     fn active(state: &WindowState) -> Option<Self> {
-        use crate::commands::SavedData;
         let active = state.active_tab_id.as_ref().filter(|_| !state.empty_state)?;
-        let url = &state.tabs.iter().find(|tab| &tab.key == active)?.url;
+        Self::at(&state.tabs.iter().find(|tab| &tab.key == active)?.url)
+    }
+
+    /// The one at this address.
+    pub(super) fn at(url: &str) -> Option<Self> {
+        use crate::commands::SavedData;
         Some(match crate::state::saved_data_for_url(url) {
             Some(SavedData::Passwords) => Self("Passwords"),
             Some(SavedData::Addresses) => Self("Addresses"),
@@ -234,6 +238,15 @@ impl DrawnPage {
         ![Self::SETTINGS, Self::EXTENSIONS, Self::DEVELOPER, Self::SURFACES].contains(&self)
     }
 }
+
+/// Each page Tangent draws: its element, and the addresses it answers.
+const DRAWN_PAGES: [(&str, fn(&str) -> bool); 5] = [
+    (super::secant_settings::PANEL, crate::state::is_tangent_settings_url),
+    (super::secant_extensions::PANEL, crate::state::is_tangent_extensions_url),
+    (super::secant_saved_data::PANEL, |url| crate::state::saved_data_for_url(url).is_some()),
+    (super::secant_dev::PANEL, crate::state::is_tangent_dev_url),
+    (super::secant_surfaces::GALLERY_PANEL, crate::state::is_tangent_surfaces_url),
+];
 
 /// Where the keyboard is when a drawn page takes it: before the page's first
 /// control, so Tab goes on into the page. Nothing shows there.
@@ -1043,6 +1056,9 @@ pub(crate) struct OverlayRoot {
     /// to give it back to, as a web page keeps its own focus.
     page_place: Option<(DrawnPage, String)>,
     page_resume: Option<(DrawnPage, String)>,
+    /// A press is making this page's half the active one: what it put the
+    /// focus on keeps it when the page gets the keyboard.
+    half_pressed: Option<DrawnPage>,
     /// Where the shown extension popup's place goes, once this root is the
     /// overlay; its page's and its panel's corner radius.
     popup: Option<(super::extension_popup::PopupPlaced, HostBridge)>,
@@ -1164,7 +1180,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, page_area: [0.0; 4], solid_glass: false, focus_seen: None, key_fonts: false, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, half_pressed: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, page_area: [0.0; 4], solid_glass: false, focus_seen: None, key_fonts: false, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -1443,6 +1459,12 @@ impl OverlayRoot {
         let Some(page) = page.filter(|_| self.page_keyboard) else {
             return;
         };
+        if self.half_pressed == Some(page) {
+            self.half_pressed = None;
+            if self.ui.has_focus() {
+                self.page_started = Some(page);
+            }
+        }
         if self.page_started.is_none() || !self.ui.has_focus() {
             let resume = self.page_resume.take().filter(|(of, _)| *of == page);
             if resume.is_some_and(|(_, key)| self.ui.focus_key(&key)) || self.ui.focus_key_quietly(PAGE_START) {
@@ -1961,6 +1983,9 @@ impl OverlayRoot {
             && self.ui.rect_of_key(super::secant_rename::FIELD).is_some()
             && !self.point_in_key(super::secant_rename::FIELD, px, py);
         let handled = self.ui.input(input).yes();
+        if kind == 0 {
+            self.press_drawn_page(px, py);
+        }
         let handled = handled && !(kind == 1 && std::mem::take(&mut self.overview_pressed));
         // A window-level drag's moves leave the pointer to the host too.
         let handled = handled && !(kind == 2 && self.sidebar.as_ref().is_some_and(|host| host.chrome_drag_live()));
@@ -1991,6 +2016,18 @@ impl OverlayRoot {
             }
         }
         self.settle(handled)
+    }
+
+    /// The button went down here: on a page this root draws, in the inactive
+    /// half of a split, it makes that half the active one. The keyboard then
+    /// goes to what was pressed, not to where it was before.
+    fn press_drawn_page(&mut self, x: f32, y: f32) {
+        let pressed = DRAWN_PAGES.into_iter().find(|(panel, _)| self.ui.key_is_at(panel, x, y));
+        self.half_pressed = pressed.and_then(|(_, is_page)| self.sidebar.as_ref()?.press_drawn_half(is_page));
+        if self.half_pressed.is_some() {
+            self.page_place = None;
+            self.page_resume = None;
+        }
     }
 
     fn outside_picker(&self, x: f32, y: f32) -> bool {
