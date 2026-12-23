@@ -178,8 +178,9 @@ impl SettingsSection {
         }
     }
 
-    fn subtitle(self) -> &'static str {
+    fn subtitle(self, private: bool) -> &'static str {
         match self {
+            Self::Spaces if private => "An Incognito window has one space of its own.",
             Self::General => "Sidebar, URL bar, startup, import, downloads, zoom and default browser.",
             Self::Search => "Default search engine, custom search providers and live completions.",
             Self::Spaces => "Switch spaces, start a new one, or change how this one looks.",
@@ -231,6 +232,7 @@ pub(crate) struct SettingsProfile {
     pub name: String,
     pub is_default: bool,
     pub active: bool,
+    /// Every space assigned to it, whether or not this window can show it.
     pub space_ids: Vec<Uuid>,
 }
 
@@ -310,24 +312,26 @@ impl SettingsModel {
             ([left, top, (right - left).max(0.0), (bottom - top).max(0.0)], false)
         });
         let active_space_id = state.active_space_id;
+        let private = state.seal.refuses_durable();
+        // The spaces this window can show: an Incognito window has its own
+        // one, which belongs to no profile in the catalog. Its settings are
+        // the regular profile's, which the host names with them.
+        let shown = state.presented_spaces();
+        let profile_of = |sp: &crate::state::Space| if private { state.browser_settings.profile_key.clone() } else { sp.profile_id.clone() };
         let (spaces, profiles): (Vec<SettingsSpace>, Vec<SettingsProfile>) = BROWSER.with(|b| {
             let browser = b.borrow();
-            let active_profile_key = browser
-                .spaces
-                .iter()
-                .find(|sp| Some(sp.id) == active_space_id)
-                .map(|sp| sp.profile_id.clone());
-            let spaces: Vec<SettingsSpace> = browser
-                .spaces
+            let active_profile_key = shown.iter().find(|sp| Some(sp.id) == active_space_id).map(profile_of);
+            let spaces: Vec<SettingsSpace> = shown
                 .iter()
                 .map(|sp| {
-                    let profile_name = super::space_ftux::profile_display_name(&browser.profiles, &sp.profile_id);
+                    let profile_key = profile_of(sp);
+                    let profile_name = super::space_ftux::profile_display_name(&browser.profiles, &profile_key);
                     let tab_count = state.tabs.iter().filter(|t| t.space_id == sp.id).count();
                     SettingsSpace {
                         id: sp.id,
                         name: sp.name.clone(),
                         icon: sp.icon.clone(),
-                        profile_key: sp.profile_id.clone(),
+                        profile_key,
                         profile_name,
                         active: Some(sp.id) == active_space_id,
                         tab_count,
@@ -381,7 +385,7 @@ impl SettingsModel {
             front: front_tab(state),
             page_engine: state.page_engine,
             saved_tabs: state.saved_tabs.iter().filter(|s| !s.is_folder).count(),
-            private: state.seal.refuses_durable(),
+            private,
             browser_settings: state.browser_settings.clone(),
             about: AboutModel::capture(state),
             update: state.update_notice.clone(),
@@ -1492,20 +1496,23 @@ fn space_card(cx: &Cx, craft: &Craft, space: &SettingsSpace, host: &Rc<Host>) ->
         .align(Align::Center)
         .radius(14.0)
         .squircle();
+    // The space the window is showing has nowhere to switch to.
     let shell = if space.active {
-        raised(shell, craft)
+        raised(shell, craft).role(Role::Group).label(format!("{}, active", space.name))
     } else {
-        glass(shell, craft).hover(move |s| s.fill(pane_hover(&c))).press_scale(0.99).pressed(move |s| s.fill(pane_press(&c)))
+        glass(shell, craft)
+            .hover(move |s| s.fill(pane_hover(&c)))
+            .press_scale(0.99)
+            .pressed(move |s| s.fill(pane_press(&c)))
+            .cursor(Cursor::Pointer)
+            .role(Role::Button)
+            .label(format!("Switch to {}", space.name))
+            // The tab stays where it is, in its own space.
+            .on_press(move |_| switch_to.request(RootRequest::SwitchSpace(id)))
     };
     let trailing = if space.active { active_pill(cx.theme()) } else { mark(Mark::Caret, 13.0, Ink::Faint) };
     shell
         .animate_look(motion::SNAPPY)
-        .cursor(Cursor::Pointer)
-        .role(Role::Button)
-        .label(format!("Switch to {}", space.name))
-        .selected(space.active)
-        // The tab stays where it is, in its own space.
-        .on_press(move |_| switch_to.request(RootRequest::SwitchSpace(id)))
         .child(space_tile(craft, space, 48.0))
         .child(facts)
         .child(trailing)
@@ -1545,7 +1552,15 @@ fn spaces_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> 
         .fill_width()
         .gap(18.0)
         .child(actions)
-        .child(group(None, cards, Some("Choosing a space switches this window to it. Each space keeps its own tabs and theme, in the profile it names.")))
+        .child(group(
+            None,
+            cards,
+            Some(if model.private {
+                "An Incognito window stays in this space. Its tabs are gone when you close the window."
+            } else {
+                "Choosing a space switches this window to it. Each space keeps its own tabs and theme, in the profile it names."
+            }),
+        ))
 }
 
 // --- Profiles -------------------------------------------------------------
@@ -1682,7 +1697,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
         .min_width(0.0)
         .gap(2.0)
         .child(text(counted(model.profiles.len(), "Profile", "Profiles")).font_size(13.5).weight(600.0).ink(Ink::Primary))
-        .child(text(format!("This space uses “{}”.", model.active_profile_name)).font_size(12.0).ink(Ink::Faint).truncate());
+        .child(text(format!("{} uses “{}”.", if model.private { "This Incognito window" } else { "This space" }, model.active_profile_name)).font_size(12.0).ink(Ink::Faint).truncate());
 
     let actions = row()
         .key("settings-profiles-actions")
@@ -1786,7 +1801,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                 .filter_map(|sid| model.spaces.iter().find(|s| &s.id == sid))
                 .collect();
             let is_renaming = active_rename.as_deref() == Some(profile.key.as_str());
-            let can_delete = bound_spaces.is_empty() && model.profiles.len() > 1;
+            let can_delete = profile.space_ids.is_empty() && model.profiles.len() > 1;
 
             let header_row = if is_renaming {
                 let save_host = host.clone();
@@ -1873,10 +1888,10 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                 if profile.is_default {
                     badges = badges.child(flat_tag_pill("Default", c.dark));
                 }
-                let space_note = if bound_spaces.is_empty() {
+                let space_note = if profile.space_ids.is_empty() {
                     "No spaces assigned".to_string()
                 } else {
-                    counted(bound_spaces.len(), "space", "spaces")
+                    counted(profile.space_ids.len(), "space", "spaces")
                 };
                 let info = column()
                     .grow()
@@ -1941,7 +1956,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                 let space_chips = row().fill_width().wrap().gap(6.0).children(bound_spaces.into_iter().map(|sp| {
                     let switch_host = host.clone();
                     let sid = sp.id;
-                    row()
+                    let chip = row()
                         .key(format!("settings-profile-space-{}", sp.id))
                         .height(26.0)
                         .padding_sides([5.0, 0.0, 9.0, 0.0])
@@ -1949,15 +1964,20 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                         .radius(8.0)
                         .squircle()
                         .align(Align::Center)
-                        .fill(if c.dark { Paint::white(0.06) } else { Paint::black(0.05) })
-                        .hover(move |s| s.fill(if c.dark { Paint::white(0.11) } else { Paint::black(0.09) }))
-                        .press_scale(0.97).pressed(move |s| s.fill(if c.dark { Paint::white(0.15) } else { Paint::black(0.13) }))
-                        .animate_look(motion::SNAPPY)
-                        .cursor(Cursor::Pointer)
-                        .role(Role::Button)
-                        .label(format!("Switch to {}", sp.name))
-                        .on_press(move |_| switch_host.request(RootRequest::SwitchSpace(sid)))
-                        .child(space_tile(&craft, sp, 16.0))
+                        .fill(if c.dark { Paint::white(0.06) } else { Paint::black(0.05) });
+                    let chip = if sp.active {
+                        chip
+                    } else {
+                        chip.hover(move |s| s.fill(if c.dark { Paint::white(0.11) } else { Paint::black(0.09) }))
+                            .press_scale(0.97)
+                            .pressed(move |s| s.fill(if c.dark { Paint::white(0.15) } else { Paint::black(0.13) }))
+                            .animate_look(motion::SNAPPY)
+                            .cursor(Cursor::Pointer)
+                            .role(Role::Button)
+                            .label(format!("Switch to {}", sp.name))
+                            .on_press(move |_| switch_host.request(RootRequest::SwitchSpace(sid)))
+                    };
+                    chip.child(space_tile(&craft, sp, 16.0))
                         .child(text(sp.name.clone()).font_size(12.0).weight(500.0).ink(Ink::Primary))
                 }));
                 card = card
@@ -1979,7 +1999,8 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
         Some("Each profile keeps separate cookies, logins, bookmarks, history and extensions. You can delete a profile with no assigned spaces if you have another profile."),
     ));
 
-    if !model.spaces.is_empty() && model.profiles.len() > 1 {
+    // An Incognito window's own space goes with its profile for good.
+    if !model.private && !model.spaces.is_empty() && model.profiles.len() > 1 {
         let assignment_rows: Vec<El> = model
             .spaces
             .iter()
@@ -3698,7 +3719,11 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                     page(ph::ADVANCED, "Full Chromium Settings", "Everything else the engine lets you change.", CHROMIUM_SETTINGS),
                 ],
             ),
-            Some("Deep sub-pages open in a new tab for the profile backing your current space."),
+            Some(if model.private {
+                "These pages open in a regular window of the same profile."
+            } else {
+                "Deep sub-pages open in a new tab for the profile backing your current space."
+            }),
         ))
 }
 
@@ -3961,7 +3986,7 @@ pub(crate) fn element(cx: &mut Cx, model: &SettingsModel, host: &Rc<Host>, windo
                 .width(plan.measure)
                 .gap(5.0)
                 .child(text(active.title()).font_size(if roomy { 27.0 } else { 22.0 }).weight(660.0).letter_spacing(-0.4).ink(Ink::Primary))
-                .child(text(active.subtitle()).font_size(13.0).line_height(1.35).ink(Ink::Faint).wrap()),
+                .child(text(active.subtitle(model.private)).font_size(13.0).line_height(1.35).ink(Ink::Faint).wrap()),
         );
     // With no toolbar over it, the header's bare room moves the window too.
     let header = if model.has_top_bar { header } else { header.window_drag() };
@@ -4586,6 +4611,65 @@ mod tests {
             assert!(ui.rect_of_key("settings-open-theme").is_none());
         }
         assert!(labelled(&ui, "An Incognito window always has its own look."));
+    }
+
+    /// The catalog's spaces are listed for an Incognito window too, but it can
+    /// show only its own, so none of the others offers "Switch to".
+    #[test]
+    fn an_incognito_window_offers_its_own_space_and_every_profile() {
+        use crate::frame::{behaviour_gate::sidebar_seed, test_frame};
+        use crate::state::{BROWSER, ProfileOption};
+        let (_frame, state) = test_frame::mount(sidebar_seed);
+        BROWSER.with_borrow_mut(|browser| {
+            browser.profiles = [(WORK_KEY, "Studio"), (PERSONAL_KEY, "Personal"), (SANDBOX_KEY, "Sandbox")]
+                .map(|(key, name)| ProfileOption { key: key.into(), name: name.into() })
+                .into();
+            for space in &mut browser.spaces {
+                space.profile_id = WORK_KEY.into();
+            }
+            browser.spaces[0].profile_id = PERSONAL_KEY.into();
+        });
+        let everywhere = BROWSER.with_borrow(|browser| browser.spaces.len());
+        let regular = SettingsModel::capture(&state.borrow());
+        assert_eq!(regular.spaces.len(), everywhere);
+        assert!(!regular.private);
+
+        state.borrow_mut().install_incognito_seal(Uuid::from_u128(0xACE));
+        state.borrow_mut().browser_settings.profile_key = PERSONAL_KEY.into();
+        let private = SettingsModel::capture(&state.borrow());
+        assert!(private.private);
+        assert_eq!(private.about.space_count, 1);
+        assert!(matches!(&private.spaces[..], [space] if space.active && space.name == "Incognito" && space.profile_name == "Personal"));
+        assert_eq!((private.active_space_name.as_str(), private.active_profile_name.as_str()), ("Incognito", "Personal"));
+        let assigned = |model: &SettingsModel| model.profiles.iter().map(|profile| profile.space_ids.len()).collect::<Vec<_>>();
+        assert_eq!(assigned(&private), assigned(&regular));
+
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), SettingsModel { island: island(WINDOW, SIDEBAR), has_top_bar: false, ..private });
+        for section in [SettingsSection::Spaces, SettingsSection::Profiles] {
+            open(&mut ui, section);
+            let tree = ui.tree_json();
+            for node in tree["nodes"].as_array().unwrap() {
+                let label = node["label"].as_str().unwrap_or_default();
+                assert!(!label.starts_with("Switch to") && !label.starts_with("Assign"), "{label} is offered in {}", section.title());
+            }
+        }
+        // A profile with spaces isn't offered for deletion for want of them here.
+        assert!(labelled(&ui, "Delete Sandbox"));
+        assert!(!labelled(&ui, "Delete Studio") && !labelled(&ui, "Delete Personal"));
+        assert!(host.take_requests().is_empty());
+    }
+
+    #[test]
+    fn the_space_shown_is_no_button() {
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
+        for section in [SettingsSection::Spaces, SettingsSection::Profiles] {
+            open(&mut ui, section);
+            assert!(!labelled(&ui, "Switch to Work"));
+            assert!(labelled(&ui, "Switch to Personal"));
+        }
+        open(&mut ui, SettingsSection::Spaces);
+        press(&mut ui, "Work, active");
+        assert!(host.take_requests().is_empty());
     }
 
     #[test]

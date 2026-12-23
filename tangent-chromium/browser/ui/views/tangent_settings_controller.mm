@@ -229,7 +229,18 @@ TangentSettingsController::TangentSettingsController(TangentBrowserView* view)
 
 TangentSettingsController::~TangentSettingsController() = default;
 
+Profile* TangentSettingsController::SettingsProfile() {
+  if (profile_) {
+    return profile_;
+  }
+  Profile* const displayed = view_->DisplayedProfile();
+  return displayed ? displayed->GetOriginalProfile() : nullptr;
+}
+
 void TangentSettingsController::RebindProfile(Profile* profile) {
+  if (profile) {
+    profile = profile->GetOriginalProfile();
+  }
   if (profile_ != profile) {
     engines_.Reset();
     ublock_observation_.Reset();
@@ -290,7 +301,7 @@ void TangentSettingsController::SyncSettings() {
   if (!view_ || !view_->gpui_handle()) {
     return;
   }
-  Profile* profile = profile_ ? profile_.get() : view_->DisplayedProfile();
+  Profile* profile = SettingsProfile();
   if (!profile) {
     return;
   }
@@ -299,6 +310,7 @@ void TangentSettingsController::SyncSettings() {
       g_browser_process ? g_browser_process->local_state() : nullptr;
 
   base::DictValue root;
+  root.Set("profile_key", profile->GetBaseName().AsUTF8Unsafe());
 
   // --- Search engines (TemplateURLService) ---
   base::ListValue engines_list;
@@ -527,7 +539,8 @@ void TangentSettingsController::SyncSettings() {
 
 void TangentSettingsController::FinishSearchSetup(const std::string& id,
                                                    bool suggest) {
-  Profile* profile = view_->DisplayedProfile();
+  Profile* displayed = view_->DisplayedProfile();
+  Profile* profile = displayed ? displayed->GetOriginalProfile() : nullptr;
   if (!profile || profile != profile_ || !id.starts_with("curated:")) {
     return;
   }
@@ -552,7 +565,7 @@ void TangentSettingsController::HandleSettingAction(const std::string& key,
     return;
   }
 
-  Profile* profile = profile_ ? profile_.get() : view_->DisplayedProfile();
+  Profile* profile = SettingsProfile();
   if (!profile) {
     return;
   }
@@ -772,7 +785,7 @@ void TangentSettingsController::HandleSettingAction(const std::string& key,
 }
 
 void TangentSettingsController::ChooseDownloadDirectory() {
-  Profile* profile = profile_ ? profile_.get() : view_->DisplayedProfile();
+  Profile* profile = SettingsProfile();
   if (!profile || !view_ || !view_->GetWidget()) {
     return;
   }
@@ -805,9 +818,7 @@ void TangentSettingsController::ChooseDownloadDirectory() {
     if (path.empty()) {
       return;
     }
-    Profile* active_profile =
-        weak_self->profile_ ? weak_self->profile_.get()
-                            : weak_self->view_->DisplayedProfile();
+    Profile* active_profile = weak_self->SettingsProfile();
     if (!active_profile) {
       return;
     }

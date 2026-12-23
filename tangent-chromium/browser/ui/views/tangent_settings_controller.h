@@ -58,6 +58,9 @@ class TangentSettingsController : public TemplateURLServiceObserver,
   void OnTemplateURLServiceShuttingDown() override;
   void OnUBlockSnapshotChanged() override;
   void ChooseDownloadDirectory();
+  // The profile whose settings this window shows and changes: an Incognito
+  // window's are the regular profile's, or a change would be gone with it.
+  Profile* SettingsProfile();
 
   raw_ptr<TangentBrowserView> view_;
   raw_ptr<Profile> profile_ = nullptr;

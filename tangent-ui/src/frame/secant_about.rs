@@ -20,7 +20,7 @@ use secant_kit::chrome::{Glaze, Glyph, glaze, glyph, phosphor};
 use secant_kit::{Kit, Material, Wash, wash};
 
 use super::secant_sidebar::{Host, RootRequest};
-use crate::state::{BROWSER, WindowState};
+use crate::state::WindowState;
 
 /// Key for the full-window dimmed scrim behind the popup (claimed from the page).
 pub(crate) const BACKDROP: &str = "about-tangent-backdrop";
@@ -469,7 +469,7 @@ impl AboutModel {
                 other => other,
             },
             webkit_active: state.page_engine == crate::state::PageEngine::WebKit && !state.empty_state,
-            space_count: BROWSER.with(|b| b.borrow().spaces.len()),
+            space_count: state.presented_spaces().len(),
             tab_count: state.tabs.len(),
         }
     }

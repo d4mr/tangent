@@ -893,6 +893,9 @@ impl Default for AdblockSettingsSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(default)]
 pub struct BrowserSettingsSnapshot {
+    /// The profile these settings belong to. An Incognito window's are the
+    /// regular profile's.
+    pub profile_key: String,
     pub search_engines: Vec<SearchEngineOption>,
     pub default_search_engine_id: String,
     pub search_suggest_enabled: bool,
@@ -957,6 +960,7 @@ impl CrashReports {
 impl Default for BrowserSettingsSnapshot {
     fn default() -> Self {
         Self {
+            profile_key: String::new(),
             // Only the host knows this profile's engines. Never flash Google
             // as the default while a different profile is loading.
             #[cfg(not(test))]
