@@ -240,6 +240,13 @@ def symbolicate(report, symbols, stacks):
             if not re.match(r"0x[0-9a-f]+\b", line):
                 # The module stands in its own column already.
                 names[key] = re.sub(r" \(in [^)]*\)", "", line)
+    # atos leaves Rust's names as the compiler wrote them.
+    rust = [key for key, text in names.items() if text.startswith(("_R", "__R"))]
+    if rust:
+        plain = subprocess.run(["c++filt"], input="\n".join(names[key] for key in rust),
+                               capture_output=True, text=True, check=False).stdout.splitlines()
+        if len(plain) == len(rust):
+            names.update(zip(rust, plain))
     return names
 
 
