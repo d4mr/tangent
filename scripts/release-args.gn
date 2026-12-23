@@ -55,13 +55,8 @@ ffmpeg_branding = "Chrome"
 branding_path_component = "tangent"
 branding_file_path = "//chrome/app/theme/tangent/BRANDING"
 
-# The Crashpad handler knows the reviewed collection endpoint, but stock
-# non-Google Chromium remains non-uploading until D9 rules the public privacy
-# position and consent UX. See //tangent/crash/README.md.
-tangent_crash_report_url = "https://crash.tangent.place/v1/crashes"
-tangent_crash_reporting_enabled = false
-# The version isn't here: a changed argument recompiles all of Chromium, and
-# every release raises it. //tangent/crash reads TANGENT_VERSION itself.
+# The version and the crash report settings aren't here: a changed argument
+# recompiles all of Chromium. //tangent/crash has them.
 # NOTE — deliberately absent, and they must stay absent:
 #
 #   use_clang_modules = false

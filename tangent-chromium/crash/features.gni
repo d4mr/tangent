@@ -1,14 +1,17 @@
 # Crashpad endpoint and consent gate.
 #
-# The URL may be compiled into a build while uploads remain disabled. Enabling
+# Plain values, not build arguments: a changed argument recompiles all of
+# Chromium, where a change here recompiles the few files that use them.
+#
+# The URL is compiled into a release while uploads remain disabled. Enabling
 # is a separate D9 owner transition because Chromium's stock non-Google client
 # correctly returns false from GetCollectStatsConsent().
-declare_args() {
+if (is_official_build) {
+  tangent_crash_report_url = "https://crash.tangent.place/v1/crashes"
+} else {
   tangent_crash_report_url = ""
-  tangent_crash_reporting_enabled = false
 }
+tangent_crash_reporting_enabled = false
 
-assert(
-    !tangent_crash_reporting_enabled ||
-        tangent_crash_report_url == "https://crash.tangent.place/v1/crashes",
-    "D9: crash reporting may only be enabled for the reviewed Tangent endpoint")
+assert(!tangent_crash_reporting_enabled || is_official_build,
+       "D9: only a release sends crash reports")
