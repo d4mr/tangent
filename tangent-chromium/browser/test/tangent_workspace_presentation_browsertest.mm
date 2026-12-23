@@ -3,6 +3,8 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include "base/strings/sys_string_conversions.h"
+#include "base/test/scoped_feature_list.h"
 #include "components/javascript_dialogs/app_modal_dialog_queue.h"
 #include "components/tabs/public/split_tab_data.h"
 #include "content/public/browser/render_process_host.h"
@@ -973,6 +975,12 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 // 160.0.8195.45).
 class TangentPageCrashTest : public TangentWorkspacePresentationTest {
 protected:
+  TangentPageCrashTest() {
+    // Off on a Mac by default. It marks a hidden page for a reload when it's
+    // shown, the one way to get that mark without Tangent's own reload.
+    features_.InitFromCommandLine("ReloadHiddenTabsWithCrashedSubframes", "");
+  }
+
   void SetUpOnMainThread() override {
     TangentWorkspacePresentationTest::SetUpOnMainThread();
     host_resolver()->AddRule("*", "127.0.0.1");
@@ -1047,6 +1055,42 @@ protected:
     ExpectSystemInvariants();
   }
 
+  // Presses a control with the pointer, once it's drawn. `inside` names what
+  // it belongs to, when another control has the same label.
+  void Press(NSString *label, NSString *inside = nil) {
+    NSWindow *window =
+        view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+    const auto find = [&]() -> id {
+      return control_test::Find(
+          inside ? control_test::Find(window, inside) : window, label);
+    };
+    [window orderFront:nil];
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      const id control = find();
+      return control && !NSIsEmptyRect([control accessibilityFrame]);
+    }));
+    control_test::Frames(500);
+    const NSRect frame = [find() accessibilityFrame];
+    const NSPoint middle = NSMakePoint(NSMidX(frame), NSMidY(frame));
+    control_test::ChromeControl(view_, nil)
+        .Drag(middle, middle, /*steps=*/0, [](int) {});
+  }
+
+  // Shows a hidden tab by its row in the sidebar, or beside the shown one.
+  void Show(const std::string &tab_id, NSString *title, bool in_split) {
+    if (in_split) {
+      view_->HandleSplitCreateForTesting(TabTarget(tab_id));
+    } else {
+      Press(title);
+    }
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return service_->IsTabDisplayedInAnyViewport(
+          service_->Resolve(TabTarget(tab_id)).contents);
+    }));
+    EXPECT_EQ(view_->transplant_controller()->pane_count(), in_split ? 2u : 1u);
+  }
+
+  base::test::ScopedFeatureList features_;
   raw_ptr<Browser> host_ = nullptr;
   raw_ptr<content::WebContents> page_ = nullptr;
   std::optional<bool> second_answer_;
@@ -1080,7 +1124,7 @@ IN_PROC_BROWSER_TEST_F(TangentPageCrashTest, ACrashEndsAPagesLeaveQuestion) {
   ASSERT_TRUE(
       base::test::RunUntil([&] { return page_->NeedToFireBeforeUnload(); }));
   content::PrepContentsForBeforeUnloadTest(page_);
-  EXPECT_TRUE(view_->HandleBrowserCommand(IDC_RELOAD));
+  chrome::ExecuteCommand(browser(), IDC_RELOAD);
   auto *const question = ui_test_utils::WaitForAppModalDialog();
   ASSERT_TRUE(question && question->is_before_unload_dialog());
 
@@ -1145,27 +1189,8 @@ IN_PROC_BROWSER_TEST_F(TangentPageCrashTest,
     ASSERT_TRUE(page->GetController().NeedsReload());
 
     PageLoads loads(page);
-    if (in_split) {
-      view_->HandleSplitCreateForTesting(TabTarget(hidden));
-    } else {
-      // The tab's own row in the sidebar.
-      NSWindow *window =
-          view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-      [window orderFront:nil];
-      id row = nil;
-      ASSERT_TRUE(base::test::RunUntil([&] {
-        row = control_test::Find(window, @"iframe test");
-        return row && !NSIsEmptyRect([row accessibilityFrame]);
-      }));
-      control_test::Frames(500);
-      const NSRect frame = [row accessibilityFrame];
-      const NSPoint middle = NSMakePoint(NSMidX(frame), NSMidY(frame));
-      control_test::ChromeControl(view_, nil)
-          .Drag(middle, middle, /*steps=*/0, [](int) {});
-    }
-    ASSERT_TRUE(base::test::RunUntil([&] {
-      return service_->IsTabDisplayedInAnyViewport(page) && loads.count() > 0;
-    }));
+    Show(hidden, @"iframe test", in_split);
+    ASSERT_TRUE(base::test::RunUntil([&] { return loads.count() > 0; }));
     ASSERT_TRUE(content::WaitForLoadStop(page));
     base::RunLoop().RunUntilIdle();
     EXPECT_EQ(loads.count(), 1);
@@ -1173,7 +1198,50 @@ IN_PROC_BROWSER_TEST_F(TangentPageCrashTest,
     EXPECT_TRUE(content::ChildFrameAt(page->GetPrimaryMainFrame(), 0)
                     ->IsRenderFrameLive());
     EXPECT_TRUE(surfaces::TangentTabSurfaces::SurfacesOf(page).empty());
-    EXPECT_EQ(view_->transplant_controller()->pane_count(), in_split ? 2u : 1u);
+  }
+  ExpectSystemInvariants();
+}
+
+// A page that crashed while its tab was hidden keeps its card when it's shown,
+// and the card's Reload loads it once.
+IN_PROC_BROWSER_TEST_F(TangentPageCrashTest,
+                       AHiddenPageThatCrashedLoadsOnceFromItsCard) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string front = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+
+  for (const bool in_split : {false, true}) {
+    SCOPED_TRACE(in_split ? "in a split" : "alone");
+    SelectTab(front);
+    const std::string hidden =
+        AddTab(host, /*foreground=*/false,
+               embedded_test_server()->GetURL("a.test", "/title2.html"));
+    content::WebContents *page = service_->Resolve(TabTarget(hidden)).contents;
+    ASSERT_NE(page, nullptr);
+    ASSERT_TRUE(content::WaitForLoadStop(page));
+    ASSERT_EQ(page->GetVisibility(), content::Visibility::HIDDEN);
+    content::CrashTab(page);
+
+    PageLoads loads(page);
+    Show(hidden, @"Title Of Awesomeness", in_split);
+    base::RunLoop().RunUntilIdle();
+    EXPECT_EQ(loads.count(), 0);
+    const auto cards = surfaces::TangentTabSurfaces::SurfacesOf(page);
+    ASSERT_EQ(cards.size(), 1u);
+    const auto *card = std::get_if<surfaces::SadTabFacts>(&cards[0].facts);
+    ASSERT_NE(card, nullptr);
+    // The toolbar also has a Reload.
+    Press(base::SysUTF8ToNSString(card->button_label),
+          base::SysUTF8ToNSString(card->message));
+    ASSERT_TRUE(base::test::RunUntil([&] { return loads.count() > 0; }));
+    ASSERT_TRUE(content::WaitForLoadStop(page));
+    base::RunLoop().RunUntilIdle();
+    EXPECT_EQ(loads.count(), 1);
+    EXPECT_FALSE(page->IsCrashed());
+    EXPECT_TRUE(surfaces::TangentTabSurfaces::SurfacesOf(page).empty());
   }
   ExpectSystemInvariants();
 }
