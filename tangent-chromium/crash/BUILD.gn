@@ -14,7 +14,11 @@ config("client_config") {
   if (tangent_crash_reporting_enabled) {
     defines += [ "TANGENT_CRASH_REPORTING_ENABLED=1" ]
   }
-  if (tangent_release_version != "") {
-    defines += [ "TANGENT_RELEASE_VERSION=\"${tangent_release_version}\"" ]
+  if (is_official_build) {
+    # TANGENT_VERSION of this checkout, through a link beside this file. Not a
+    # build argument: every release raises the version, and a changed argument
+    # recompiles all of Chromium, where this recompiles one small target.
+    version = read_file("TANGENT_VERSION", "trim string")
+    defines += [ "TANGENT_RELEASE_VERSION=\"${version}\"" ]
   }
 }

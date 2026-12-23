@@ -60,8 +60,8 @@ branding_file_path = "//chrome/app/theme/tangent/BRANDING"
 # position and consent UX. See //tangent/crash/README.md.
 tangent_crash_report_url = "https://crash.tangent.place/v1/crashes"
 tangent_crash_reporting_enabled = false
-# tangent_release_version is appended by package-release.sh from the exact
-# tangent-version.py output; it has no authored value in this reusable file.
+# The version isn't here: a changed argument recompiles all of Chromium, and
+# every release raises it. //tangent/crash reads TANGENT_VERSION itself.
 # NOTE — deliberately absent, and they must stay absent:
 #
 #   use_clang_modules = false

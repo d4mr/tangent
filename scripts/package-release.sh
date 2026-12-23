@@ -922,10 +922,9 @@ release_test_receipt() {
 # compiled code is the same either way. Stable keeps warnings as errors, and
 # the candidate's receipt names which of the two applied.
 write_release_args() {
-    local source_root="$1" args_file="$2" gn_arch="$3" version="$4" channel="$5"
+    local source_root="$1" args_file="$2" gn_arch="$3" channel="$4"
     cp "$source_root/scripts/release-args.gn" "$args_file" || return 1
-    printf '\ntarget_cpu = "%s"\ntangent_release_version = "%s"\n' \
-        "$gn_arch" "$version" >>"$args_file" || return 1
+    printf '\ntarget_cpu = "%s"\n' "$gn_arch" >>"$args_file" || return 1
     if [ "$(release_warning_receipt "$channel")" = "printed" ]; then
         printf 'treat_warnings_as_errors = false\n' >>"$args_file" || return 1
     fi
@@ -1261,12 +1260,16 @@ SH
     local args_channel
     for args_channel in stable nightly; do
         write_release_args "$fake_source" "$test_root/args-$args_channel.gn" \
-            arm64 1.2.3 "$args_channel" \
+            arm64 "$args_channel" \
             || fail "self-test: build settings for $args_channel were not written"
         grep -Fx 'target_cpu = "arm64"' "$test_root/args-$args_channel.gn" >/dev/null \
-            && grep -Fx 'tangent_release_version = "1.2.3"' \
-                "$test_root/args-$args_channel.gn" >/dev/null \
-            || fail "self-test: build settings for $args_channel lack the architecture or version"
+            || fail "self-test: build settings for $args_channel lack the architecture"
+        # Every release raises the version, and a changed setting recompiles
+        # all of Chromium.
+        if grep '^tangent_release_version' "$test_root/args-$args_channel.gn" >/dev/null; then
+            fail "self-test: build settings for $args_channel hold a version"
+            return 1
+        fi
     done
     if grep -F "treat_warnings_as_errors" "$test_root/args-stable.gn" >/dev/null; then
         fail "self-test: a Stable build would ignore compiler warnings"
@@ -2137,7 +2140,7 @@ CANDIDATE_DIR="$CANDIDATE_ROOT/$CHANNEL/$VERSION-$BUNDLE_VERSION/$ARCH"
 [ ! -e "$CANDIDATE_DIR" ] \
     || { fail "immutable release candidate already exists: $CANDIDATE_DIR"; exit 1; }
 mkdir -p "$OUT_DIR" "$CANDIDATE_ROOT"
-write_release_args "$SOURCE_ROOT" "$ARGS_FILE" "$GN_ARCH" "$VERSION" "$CHANNEL"
+write_release_args "$SOURCE_ROOT" "$ARGS_FILE" "$GN_ARCH" "$CHANNEL"
 
 TRANSACTION_DIR="$(mktemp -d "$CANDIDATE_ROOT/.incomplete.XXXXXX")"
 PRIVATE_INPUT_ROOT="$(mktemp -d "$TASK_TMP_ROOT/tangent-release-input.XXXXXX")"

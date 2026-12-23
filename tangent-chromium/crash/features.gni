@@ -6,10 +6,6 @@
 declare_args() {
   tangent_crash_report_url = ""
   tangent_crash_reporting_enabled = false
-
-  # W5 appends the exact output of tangent-version.py. This is empty in dev
-  # builds rather than falling back to a second authored version.
-  tangent_release_version = ""
 }
 
 assert(
