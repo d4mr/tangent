@@ -8,6 +8,8 @@
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/chrome_pages.h"
+#include "chrome/common/webui_url_constants.h"
 #include "components/search_engines/search_engine_type.h"
 #include "components/search_engines/template_url.h"
 #include "components/search_engines/template_url_service.h"
@@ -572,6 +574,17 @@ void TangentBrowserView::OpenGpuiUrl(const std::string& target,
   }
   LOG(ERROR) << "Cannot materialize URL: committed space has no host "
              << space_id;
+}
+
+// An Incognito window can't show Settings pages; the navigation goes to a
+// regular window of the same profile, as from Tangent's Settings.
+void TangentBrowserView::ShowIncognitoClearBrowsingDataDialog() {
+  OpenGpuiUrl("new_tab",
+              chrome::GetSettingsUrl(chrome::kClearBrowserDataSubPage));
+}
+
+void TangentBrowserView::ShowIncognitoHistoryDisclaimerDialog() {
+  HandleBrowserCommand(IDC_SHOW_HISTORY);
 }
 
 void TangentBrowserView::MaterializeGpuiUrlInSpace(

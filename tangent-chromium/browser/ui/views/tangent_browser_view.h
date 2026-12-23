@@ -596,6 +596,12 @@ class TangentBrowserView : public BrowserView,
   web_modal::WebContentsModalDialogHost* GetWebContentsModalDialogHostFor(
       content::WebContents* web_contents) override;
 
+  // Chromium hangs Incognito bubbles for these on its avatar button, which
+  // Tangent hides. Tangent opens what it opens everywhere else: the regular
+  // profile's dialog, and its own History.
+  void ShowIncognitoClearBrowsingDataDialog() override;
+  void ShowIncognitoHistoryDisclaimerDialog() override;
+
   // Find in page is an owned surface (docs/surfaces.md): the Browser's
   // FindBarController drives Tangent's FindBar, which publishes the find as a
   // card on the searched tab. No stock FindBarHost widget is ever created.
