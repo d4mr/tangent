@@ -16,6 +16,8 @@ const FRAME: f64 = 1.0 / 120.0;
 struct Work {
     builds: u64,
     built: u64,
+    /// Remembered views used again without running them.
+    reused: u64,
     measures: u64,
     shapes: u64,
     /// System fonts loaded for symbols the text's own lack.
@@ -59,7 +61,7 @@ impl Cost {
 
     fn line(&self, name: &str) -> String {
         format!(
-            "{name:<18} frames={:<4} empty={:<3} waits={:<2} whole={:<3} drew={:.2}/{:.2} | most per frame: builds={} built={} measures={} shapes={} passes={} uploads={} | us view={} layout={} paint={}",
+            "{name:<18} frames={:<4} empty={:<3} waits={:<2} whole={:<3} drew={:.2}/{:.2} | most per frame: builds={} built={} reused={} measures={} shapes={} passes={} uploads={} | us view={} layout={} paint={}",
             self.frames.len(),
             self.empty(),
             self.waits,
@@ -68,6 +70,7 @@ impl Cost {
             self.frames.iter().map(|work| work.drew).fold(0.0, f32::max),
             self.most(|w| w.builds),
             self.most(|w| w.built),
+            self.most(|w| w.reused),
             self.most(|w| w.measures),
             self.most(|w| w.shapes),
             self.most(|w| w.passes as u64),
@@ -133,6 +136,7 @@ impl Window {
             work = Some(Work {
                 builds: after.builds - before.builds,
                 built: after.nodes_built - before.nodes_built,
+                reused: after.memo_reuses - before.memo_reuses,
                 measures: after.measures - before.measures,
                 shapes: after.shapes - before.shapes,
                 fonts: after.fonts_loaded - before.fonts_loaded,
