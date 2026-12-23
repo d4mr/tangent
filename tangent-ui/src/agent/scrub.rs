@@ -127,6 +127,7 @@ pub static TYPES: &[(&str, Fields)] = &[
             ),
             ("isSameSite", K),
             ("isAdRelated", K),
+            ("adProvenance", K),
         ],
     ),
     ("Network.Response", RESPONSE),
@@ -231,6 +232,7 @@ pub static TYPES: &[(&str, Fields)] = &[
             ("emailVerificationRequestIssueDetails", K),
             ("lazyLoadImageIssueDetails", K),
             ("webInstallIssueDetails", K),
+            ("viewportFitCoverMissingSafeAreaInsetTopIssueDetails", K),
         ],
     ),
     (
@@ -274,6 +276,7 @@ pub static RESULTS: &[(&str, EventClass)] = &[
     ("DOMDebugger.getEventListeners", Rev(CUSTOM_PREVIEW)),
     ("DOMSnapshot.getSnapshot", Rev(CUSTOM_PREVIEW)),
     ("Debugger.evaluateOnCallFrame", Rev(CUSTOM_PREVIEW)),
+    ("Debugger.getScopeChain", Rev(CUSTOM_PREVIEW)),
     ("Debugger.restartFrame", Rev(CUSTOM_PREVIEW)),
     ("Debugger.setScriptSource", Rev(CUSTOM_PREVIEW)),
     ("HeapProfiler.getObjectByHeapObjectId", Rev(CUSTOM_PREVIEW)),

@@ -221,7 +221,7 @@ pub static COMMANDS: &[(&str, Class)] = commands! {
     "BluetoothEmulation" => P => [addCharacteristic, addDescriptor, addService, disable, enable,
         removeCharacteristic, removeDescriptor, removeService, setSimulatedCentralState,
         simulateAdvertisement, simulateCharacteristicOperationResponse,
-        simulateDescriptorOperationResponse, simulateGATTDisconnection,
+        simulateDescriptorOperationResponse, simulateGATTDisconnection, simulateGATTMtuChange,
         simulateGATTOperationResponse, simulatePreconnectedPeripheral];
     "Browser" => T(TargetOp::GetVersion) => [getVersion];
     "Browser" => T(TargetOp::GetWindowForTarget) => [getWindowForTarget];
@@ -229,10 +229,11 @@ pub static COMMANDS: &[(&str, Class)] = commands! {
     "Browser" => R(WindowGeometry) => [getWindowBounds, setWindowBounds, setContentsSize];
     "Browser" => R(BrowserSettings) => [grantPermissions, resetPermissions, setPermission,
         setDownloadBehavior, cancelDownload, getGlobalPrivacyControl, setGlobalPrivacyControl];
-    "Browser" => R(BrowserTarget) => [addMockCamera, addPrivacySandboxEnrollmentOverride,
-        executeBrowserCommand, getBrowserCommandLine, getHistogram, getHistograms, setDockTile];
-    "CSS" => P => [addRule, collectClassNames, createStyleSheet, disable, enable, forcePseudoState,
-        forceStartingStyle, getAnimatedStylesForNode, getBackgroundColors, getComputedStyleForNode,
+    "Browser" => R(BrowserTarget) => [addMockCamera, executeBrowserCommand,
+        getBrowserCommandLine, getHistogram, getHistograms, setDockTile];
+    "CSS" => P => [addRule, collectClassNames, createStyleSheet, disable, enable,
+        forcePositionTryOption, forcePseudoState, forceStartingStyle, getAnimatedStylesForNode,
+        getBackgroundColors, getComputedStyleForNode,
         getEnvironmentVariables, getInlineStylesForNode, getLayersForNode, getLocationForSelector,
         getLonghandProperties, getMatchedStylesForNode, getMediaQueries, getPlatformFontsForNode,
         getStyleSheetText, resolveValues, setContainerQueryConditionText, setContainerQueryText,
@@ -268,7 +269,7 @@ pub static COMMANDS: &[(&str, Class)] = commands! {
     "DOMStorage" => P => [clear, disable, enable, getDOMStorageItems, removeDOMStorageItem,
         setDOMStorageItem];
     "Debugger" => P => [continueToLocation, disable, disassembleWasmModule, enable,
-        evaluateOnCallFrame, getPossibleBreakpoints, getScriptSource, getStackTrace,
+        evaluateOnCallFrame, getPossibleBreakpoints, getScopeChain, getScriptSource, getStackTrace,
         getWasmBytecode, nextWasmDisassemblyChunk, pause, pauseOnAsyncCall, removeBreakpoint,
         restartFrame, resume, searchInContent, setAsyncCallStackDepth,
         setBlackboxExecutionContexts, setBlackboxPatterns, setBlackboxedRanges, setBreakpoint,
@@ -291,8 +292,7 @@ pub static COMMANDS: &[(&str, Class)] = commands! {
         setPrimaryScreen, setSafeAreaInsetsOverride, setScriptExecutionDisabled,
         setScrollbarsHidden, setSensorOverrideEnabled, setSensorOverrideReadings,
         setSmallViewportHeightDifferenceOverride, setTimezoneOverride, setTouchEmulationEnabled,
-        setUserAgentOverride, setVirtualKeyboardGeometryOverride, setVirtualTimePolicy,
-        updateScreen];
+        setUserAgentOverride, setVirtualTimePolicy, updateScreen];
     "Emulation" => V(VirtualOp::SetFocusEmulation) => [setFocusEmulationEnabled];
     "Emulation" => V(VirtualOp::SetDeviceMetrics) => [setDeviceMetricsOverride];
     "Emulation" => V(VirtualOp::ClearDeviceMetrics) => [clearDeviceMetricsOverride];
@@ -359,12 +359,14 @@ pub static COMMANDS: &[(&str, Class)] = commands! {
         getAnnotatedPageContent, getAppId, getAppManifest, getFrameTree, getInstallabilityErrors,
         getLayoutMetrics, getManifestIcons, getNavigationHistory, getOriginTrials,
         getPermissionsPolicyState, getResourceContent, getResourceTree, getSiblingSubApps,
-        getSubApps, handleJavaScriptDialog, navigate, navigateToHistoryEntry, printToPDF,
+        getSpellCheckCustomDictionary, getSubApps, handleJavaScriptDialog, navigate,
+        navigateToHistoryEntry, printToPDF,
         produceCompilationCache, reload, removeScriptToEvaluateOnLoad,
         removeScriptToEvaluateOnNewDocument, resetNavigationHistory, screencastFrameAck,
         searchInResource, setAdBlockingEnabled, setBypassCSP, setDeviceOrientationOverride,
         setDocumentContent, setFontFamilies, setFontSizes, setGeolocationOverride,
-        setInterceptFileChooserDialog, setLifecycleEventsEnabled, setPrerenderingAllowed,
+        setInputVisualization, setInterceptFileChooserDialog, setLifecycleEventsEnabled,
+        setPrerenderingAllowed,
         setRPHRegistrationMode, setSPCTransactionMode, setTouchEmulationEnabled,
         setWebLifecycleState, startScreenRecording, startScreencast, stopLoading,
         stopScreenRecording, stopScreencast, waitForDebugger];
@@ -422,10 +424,10 @@ pub static COMMANDS: &[(&str, Class)] = commands! {
     "Target" => R(BrowserContexts) => [createBrowserContext, disposeBrowserContext];
     "Target" => R(BrowserTarget) => [attachToBrowserTarget, exposeDevToolsProtocol,
         getDevToolsTarget, openDevTools, setRemoteLocations];
-    "Target" => R(NotYetSupported) => [autoAttachRelated];
+    "Target" => R(NotYetSupported) => [autoAttachRelated, loadTarget];
     "Target" => R(NonFlatSession) => [sendMessageToTarget];
     "Tethering" => R(BrowserTarget) => [bind, unbind];
-    "Tracing" => R(BrowserTarget) => [end, getCategories, getTrackEventDescriptor,
+    "Tracing" => R(BrowserTarget) => [clone, end, flush, getCategories, getTrackEventDescriptor,
         recordClockSyncMarker, requestMemoryDump, start];
     "WebAudio" => P => [disable, enable, getRealtimeData];
     "WebAuthn" => P => [addCredential, addVirtualAuthenticator, clearCredentials, disable, enable,
