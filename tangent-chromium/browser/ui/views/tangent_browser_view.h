@@ -627,6 +627,7 @@ class TangentBrowserView : public BrowserView,
   friend class TangentPeekPresentation;
   friend class TangentSavedTabsController;
   friend class TangentSettingsController;
+  friend class TangentSurfacesController;
   friend class TangentOnboardingImport;
   friend class TangentTabsProjection;
   friend class TangentTestInput;
