@@ -1531,28 +1531,7 @@ impl BrowserFrame {
     /// Open Tangent's live `tangent://dev` UI Lab tab (reusing an existing UI
     /// Lab tab in the current space if one is already open).
     fn open_dev_tab(&mut self) {
-        self.close_transient_ui();
-        let existing = {
-            let mut s = self.state.borrow_mut();
-            s.about_open = false;
-            s.settings_open = false;
-            let active_space = s.active_space_id;
-            s.tabs
-                .iter()
-                .find(|t| {
-                    active_space.is_none_or(|space| t.space_id == space)
-                        && crate::state::is_tangent_dev_url(&t.url)
-                })
-                .map(|t| t.key.clone())
-        };
-        if let Some(target) = existing {
-            self.emit(HostEvent::TabSelected { target });
-        } else {
-            self.emit(HostEvent::Navigate {
-                target: "new_tab",
-                input: "tangent://dev".to_string(),
-            });
-        }
+        self.open_drawn_page("tangent://dev", crate::state::is_tangent_dev_url);
     }
 
     /// Execute a structured developer UI-testing action from `tangent://dev`.
@@ -1642,55 +1621,31 @@ impl BrowserFrame {
     /// Open Tangent's live `tangent://surfaces` prompt gallery tab (reusing an
     /// existing Surface Gallery tab in the current space if one is already open).
     fn open_surfaces_tab(&mut self) {
-        self.close_transient_ui();
-        let existing = {
-            let mut s = self.state.borrow_mut();
-            s.about_open = false;
-            s.settings_open = false;
-            let active_space = s.active_space_id;
-            s.tabs
-                .iter()
-                .find(|t| {
-                    active_space.is_none_or(|space| t.space_id == space)
-                        && crate::state::is_tangent_surfaces_url(&t.url)
-                })
-                .map(|t| t.key.clone())
-        };
-        if let Some(target) = existing {
-            self.emit(HostEvent::TabSelected { target });
-        } else {
-            self.emit(HostEvent::Navigate {
-                target: "new_tab",
-                input: "tangent://surfaces".to_string(),
-            });
-        }
+        self.open_drawn_page("tangent://surfaces", crate::state::is_tangent_surfaces_url);
     }
 
     /// Open Tangent's real `tangent://settings` tab (reusing an existing
     /// Settings tab in the current space if one is already open).
     fn open_settings_tab(&mut self) {
+        self.open_drawn_page("tangent://settings", crate::state::is_tangent_settings_url);
+    }
+
+    /// Show a page Tangent draws: the tab the current space has it open in, or
+    /// a new one. Before the window has a space no tab is its own, whatever
+    /// other spaces have open; the host keeps the page until there is one.
+    fn open_drawn_page(&mut self, url: &str, is_page: fn(&str) -> bool) {
         self.close_transient_ui();
         let existing = {
             let mut s = self.state.borrow_mut();
             s.about_open = false;
             s.settings_open = false;
-            let active_space = s.active_space_id;
-            s.tabs
-                .iter()
-                .find(|t| {
-                    active_space.is_none_or(|space| t.space_id == space)
-                        && crate::state::is_tangent_settings_url(&t.url)
-                })
-                .map(|t| t.key.clone())
+            let space = s.active_space_id;
+            s.tabs.iter().find(|t| Some(t.space_id) == space && is_page(&t.url)).map(|t| t.key.clone())
         };
-        if let Some(target) = existing {
-            self.emit(HostEvent::TabSelected { target });
-        } else {
-            self.emit(HostEvent::Navigate {
-                target: "new_tab",
-                input: "tangent://settings".to_string(),
-            });
-        }
+        self.emit(match existing {
+            Some(target) => HostEvent::TabSelected { target },
+            None => HostEvent::Navigate { target: "new_tab", input: url.to_string() },
+        });
     }
 
     pub fn close_transient_ui(&mut self) {
@@ -2136,6 +2091,7 @@ impl BrowserFrame {
             // `Transient` read through `is_live()`. A bare stored
             // `bool`/`Option` whose clear rides a skippable event could latch
             // every window-drag zone empty for a whole session.
+            //
             // A Peek makes the probed strip geometry a lie twice over: the
             // recede slides the very chrome the probes measured (in-flight
             // both ways), and while attached/scrimmed a press there must

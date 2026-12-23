@@ -114,3 +114,27 @@ fn checking_mail_yields_commands_without_finishing_or_restarting_setup() {
     assert!(!owner.root_facts().checking_mail);
     assert!(!take_events().join(" ").contains("onboarding_finished"));
 }
+
+/// The pages Tangent draws open where the space has them already. Before the
+/// window has a space the tabs it knows are other spaces', and selecting one
+/// went nowhere.
+#[test]
+fn settings_waits_for_a_space_whatever_other_spaces_have_open() {
+    use crate::commands::Command;
+    let (mut frame, state) = mount(|s| {
+        let mut settings = tab(0);
+        settings.url = "tangent://settings".into();
+        s.tabs = vec![settings];
+    });
+    for (space, event) in [
+        (Some(SPACE), "\"tab_selected\""),
+        (Some(Uuid::from_u128(0xa)), "\"navigate\""),
+        (None, "\"navigate\""),
+    ] {
+        state.borrow_mut().active_space_id = space;
+        take_events();
+        frame.run_command(Command::Settings);
+        let events = take_events().join(" ");
+        assert!(events.contains(event), "{space:?}: {events}");
+    }
+}
