@@ -1156,7 +1156,7 @@ pub(crate) fn element(
 mod tests {
     use secant_kit::chrome::{PALETTES, page_plate};
 
-    use super::super::secant_about::tests::{host, themes};
+    use super::super::secant_about::tests::{host, missed_by_tab, themes};
     use super::*;
 
     const WINDOW: (f32, f32) = (1440.0, 900.0);
@@ -1464,6 +1464,23 @@ mod tests {
             host.take_requests().as_slice(),
             [RootRequest::ExtensionAction(ExtensionActionRequest::OpenUrl(url))] if url == CHROME_WEB_STORE_URL
         ));
+    }
+
+    #[test]
+    fn tab_reaches_every_control() {
+        let mut missed = Vec::new();
+        for (window, developer) in [(WINDOW, true), (SMALL, false)] {
+            let model = ExtensionsModel { island: island(window, SIDEBAR), ..sample_model(developer) };
+            let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), model, window);
+            missed.extend(missed_by_tab(&mut ui, window));
+            // The empty state and the clear buttons.
+            assert!(ui.focus_key(SEARCH_FIELD));
+            ui.input(Input::Commit { text: "zzzz".into() });
+            ui.frame(window.0, window.1, 1.0 / 60.0);
+            assert!(ui.rect_of_key("extensions-empty-state").is_some());
+            missed.extend(missed_by_tab(&mut ui, window));
+        }
+        assert!(missed.is_empty(), "{missed:#?}");
     }
 
     #[test]

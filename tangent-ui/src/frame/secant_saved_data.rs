@@ -129,6 +129,7 @@ fn segments(c: &Craft, m: &Model, host: &Rc<Host>, compact: bool) -> El {
                 .hover(move |s| s.fill(wash.hover))
                 .press_scale(0.975)
                 .animate_look(motion::SNAPPY)
+                .focusable()
                 .on_press(m.send(host, key))
         });
     }
@@ -256,6 +257,7 @@ fn message(c: &Craft, m: &Model, host: &Rc<Host>, filtering: bool) -> El {
             )
             .margin_sides([0., 8., 0., 0.])
             .label(label)
+            .focusable()
             .on_press(m.send(host, command)),
         );
     }
@@ -365,6 +367,7 @@ fn address_editor(
     let target = host.clone();
     let save = push_button(c, Weight::Raised, 36., button_label("Save Address"))
         .label("Save Address")
+        .focusable()
         .on_press(move |act| {
             let mut contact = serde_json::Map::new();
             for (i, (k, _)) in CONTACT_FIELDS.iter().enumerate() {
@@ -404,6 +407,7 @@ fn address_editor(
         });
     let cancel = push_button(c, Weight::Quiet, 36., button_label("Cancel"))
         .label("Cancel editing")
+        .focusable()
         .on_press(move |act| {
             act.blur();
             editor.set(act, None);
@@ -529,6 +533,7 @@ fn details(
                         .press_scale(0.94)
                         .pressed(move |s| s.fill(wash.press))
                         .animate_look(motion::SNAPPY)
+                        .focusable()
                         .on_press(m.send(host, &action))
                         .child(line(icon, 18., Ink::Primary)),
                 ),
@@ -607,6 +612,7 @@ fn details(
             row().fill_width().padding_xy(0., 16.).child(
                 push_button(c, Weight::Quiet, 34., button_label("Edit Address"))
                     .label("Edit Address")
+                    .focusable()
                     .on_press(move |act| editor.set(act, Some(index))),
             ),
         );
@@ -673,6 +679,7 @@ fn entries(
                             .child(button_label("Back to list")),
                     )
                     .label("Back to list")
+                    .focusable()
                     .on_press(move |act| {
                         mask(act);
                         choice.set(act, None);
@@ -789,6 +796,7 @@ fn entries(
                             .truncate(),
                     ),
             )
+            .focusable()
             .on_press(move |act| {
                 mask(act);
                 choice.set(act, Some(index));
@@ -935,12 +943,14 @@ fn manager(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32, draggable: b
                         .child(button_label("Lock")),
                 )
                 .label("Lock passwords")
+                .focusable()
                 .on_press(m.send(host, "lock")),
             );
         }
         page = page.child(actions.child(if m.category == "addresses" {
             push_button(&c, Weight::Raised, 34., button_label("Add Address"))
                 .label("Add Address")
+                .focusable()
                 .on_press(move |act| editor.set(act, Some(count)))
         } else {
             let edit = if passwords {
@@ -950,6 +960,7 @@ fn manager(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32, draggable: b
             };
             push_button(&c, Weight::Raised, 34., button_label(edit))
                 .label(edit)
+                .focusable()
                 .on_press(m.send(host, "manage"))
         }));
     }
@@ -1025,7 +1036,7 @@ pub(super) fn preview(
 }
 #[cfg(test)]
 mod tests {
-    use super::super::secant_about::tests::{host, over_wallpaper, snapshot, themes};
+    use super::super::secant_about::tests::{host, missed_by_tab, over_wallpaper, snapshot, themes};
     use super::*;
 
     fn build(spec: ThemeSpec, model: Model, size: (f32, f32)) -> (Ui, Rc<Host>) {
@@ -1214,6 +1225,35 @@ mod tests {
         ui.input(Input::PointerDown { x, y });
         ui.input(Input::PointerUp { x, y });
         ui.settle(size.0, size.1, 1. / 60., 30);
+    }
+
+    #[test]
+    fn tab_reaches_every_control_of_every_kind_and_state() {
+        let mut missed = Vec::new();
+        for size in [(1120., 720.), (380., 560.)] {
+            for category in ["passwords", "addresses", "payments"] {
+                for status in ["ready", "locked", "denied", "unavailable"] {
+                    let model = sample(category, status);
+                    let opened = model.rows.first().map(|row| format!("Open {}", row.title));
+                    let (mut ui, _) = build(themes().next().unwrap().1, model, size);
+                    let mut look = |ui: &mut Ui, what: &str| {
+                        missed.extend(missed_by_tab(ui, size).into_iter().map(|control| {
+                            format!("{category} {status} {what} at {size:?}: {control}")
+                        }));
+                    };
+                    look(&mut ui, "first");
+                    if let Some(row) = opened {
+                        click(&mut ui, size, &row);
+                        look(&mut ui, "opened");
+                    }
+                    if ui.find_label("Edit Address").is_some() {
+                        click(&mut ui, size, "Edit Address");
+                        look(&mut ui, "editing");
+                    }
+                }
+            }
+        }
+        assert!(missed.is_empty(), "{missed:#?}");
     }
 
     #[test]
