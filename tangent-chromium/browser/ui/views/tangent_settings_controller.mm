@@ -583,12 +583,6 @@ void TangentSettingsController::HandleSettingAction(const std::string& key,
   PrefService* local_state =
       g_browser_process ? g_browser_process->local_state() : nullptr;
 
-  if (key == "adblock_refresh") {
-    if (UBlockBridge* ublock = UBlockBridge::GetForProfile(profile)) {
-      ublock->Refresh();
-    }
-    return;
-  }
   if (base::StartsWith(key, "adblock_")) {
     if (UBlockBridge* ublock = UBlockBridge::GetForProfile(profile)) {
       ublock->HandleSettingAction(key, value);

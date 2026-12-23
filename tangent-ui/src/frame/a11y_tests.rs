@@ -9,6 +9,7 @@
 use super::behaviour_gate::{Keystroke, SecantDriver};
 use super::test_frame::take_events;
 use super::*;
+use crate::commands::SettingsSection;
 use crate::state::{BROWSER, ProfileKey, Space, Tab, TabKey};
 use secant::a11y::accesskit::{Node, NodeId, Role, TreeUpdate};
 use uuid::Uuid;
@@ -502,6 +503,11 @@ fn settings_seed(state: &mut WindowState) {
     state.url_text = "about:blank#tangent-settings".into();
 }
 
+fn show_section(state: &mut WindowState, section: SettingsSection) {
+    let serial = state.settings_visit.map_or(0, |visit| visit.serial) + 1;
+    state.settings_visit = Some(crate::state::SettingsVisit { serial, section, archive_row: false });
+}
+
 /// Settings opened, and nobody pressed anything in it yet.
 fn on_settings() -> SecantDriver {
     let mut cx = SecantDriver::mount_product(settings_seed);
@@ -597,4 +603,20 @@ fn the_active_pane_of_a_split_has_the_keyboard() {
     assert_eq!(focused_label(&mut cx), "General");
     cx.host(|state| state.active_tab_id = Some(tab_key(1)));
     assert_eq!(focused_label(&mut cx), "Extensions");
+}
+
+/// uBlock Origin fetches filter lists by itself and tells nobody, so the host
+/// is asked for them each time Settings begins to show them.
+#[test]
+fn settings_asks_for_the_filter_lists_as_it_shows_them() {
+    let mut cx = SecantDriver::mount_product(settings_seed);
+    let asked = |cx: &mut SecantDriver, push: fn(&mut WindowState)| {
+        cx.host(push);
+        take_events().iter().filter(|event| event.contains("adblock_refresh")).count()
+    };
+    assert_eq!(asked(&mut cx, |_| {}), 0, "another section shows");
+    assert_eq!(asked(&mut cx, |state| show_section(state, SettingsSection::AdBlocker)), 1);
+    assert_eq!(asked(&mut cx, |_| {}), 0, "they still show");
+    assert_eq!(asked(&mut cx, |state| state.active_tab_id = Some(tab_key(1))), 0);
+    assert_eq!(asked(&mut cx, |state| state.active_tab_id = Some(tab_key(2))), 1, "back on the tab");
 }

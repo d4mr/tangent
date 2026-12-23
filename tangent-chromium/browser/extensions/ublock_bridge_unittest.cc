@@ -3,6 +3,7 @@
 
 #include "tangent/browser/extensions/ublock_bridge.h"
 
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -235,6 +236,63 @@ TEST(UBlockBridgeTest, WaitsForAListThatIsLate) {
   late.obsolete = false;
   late.written = started + base::Seconds(3);
   EXPECT_EQ(outcome(1), kUpdated);
+}
+
+// uBO builds its filters some seconds after it has written a list, and Settings
+// must not count them before.
+TEST(UBlockBridgeTest, FiltersSettleAfterTheLastList) {
+  const base::Time loaded = base::Time::FromMillisecondsSinceUnixEpoch(5000);
+  UBlockSnapshot snapshot;
+  const auto settled = [&](int seconds) {
+    return FiltersSettled(snapshot, loaded, loaded + base::Seconds(seconds));
+  };
+  EXPECT_TRUE(settled(0));
+  snapshot.filter_lists.resize(2);
+  snapshot.filter_lists[0].enabled = true;
+  snapshot.filter_lists[0].written = loaded - base::Seconds(1);
+  // One not in use builds nothing.
+  snapshot.filter_lists[1].written = loaded + base::Seconds(20);
+  EXPECT_TRUE(settled(21));
+
+  snapshot.filter_lists[0].written = loaded + base::Seconds(20);
+  EXPECT_FALSE(settled(21));
+  EXPECT_FALSE(settled(29));
+  EXPECT_TRUE(settled(30));
+}
+
+TEST(UBlockBridgeTest, FindsAListThatIsNotInTheFilters) {
+  const base::Time loaded = base::Time::FromMillisecondsSinceUnixEpoch(5000);
+  const base::Time ended = loaded + base::Seconds(60);
+  UBlockSnapshot snapshot;
+  snapshot.filter_lists.resize(1);
+  UBlockFilterList& list = snapshot.filter_lists[0];
+  list.enabled = true;
+  const auto misses = [&](std::optional<base::Time> end = std::nullopt) {
+    return FiltersMissAList(snapshot, loaded, end);
+  };
+  // Never downloaded, so there is nothing to build it from.
+  EXPECT_FALSE(misses());
+  EXPECT_FALSE(misses(ended));
+
+  // Downloaded for the first time, and uBO has none of its filters.
+  list.written = loaded + base::Seconds(1);
+  EXPECT_TRUE(misses());
+  EXPECT_TRUE(misses(ended));
+  // An empty list has none either: one reload settles it.
+  list.written = loaded;
+  EXPECT_FALSE(misses());
+
+  // A newer copy of a list it had before.
+  list.entry_count = 7;
+  list.written = ended - base::Seconds(1);
+  EXPECT_FALSE(misses());
+  EXPECT_FALSE(misses(ended));
+  // The same, but after the update that fetched it had ended.
+  list.written = ended + base::Seconds(1);
+  EXPECT_FALSE(misses());
+  EXPECT_TRUE(misses(ended));
+  list.enabled = false;
+  EXPECT_FALSE(misses(ended));
 }
 
 TEST(UBlockBridgeTest, OnlyListsInUseAreDue) {

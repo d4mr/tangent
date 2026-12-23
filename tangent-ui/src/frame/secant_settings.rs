@@ -415,6 +415,8 @@ fn front_tab(state: &WindowState) -> FrontTab {
 
 /// The button that opens an import.
 pub(super) const IMPORT_ROW: &str = "settings-import-browser";
+/// The Ad Blocker section while it shows.
+pub(super) const AD_BLOCKER_PAGE: &str = "settings-scroll-adblocker";
 const ARCHIVE_ROW: &str = "settings-archive";
 
 /// The About sheet's craft, set for a clear page over the space's own

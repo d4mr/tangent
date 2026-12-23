@@ -170,6 +170,18 @@ std::optional<UBlockUpdateOutcome> SettledOutcomeOfListUpdate(
     const std::set<std::string>& due,
     bool offline,
     base::TimeDelta since_end);
+// Whether uBO's filters are built from the lists it has: it was last seen to
+// load them all at `loaded`, and builds them some seconds after it writes one.
+bool FiltersSettled(const UBlockSnapshot& snapshot,
+                    base::Time loaded,
+                    base::Time now);
+// Whether settled filters lack a list in use that was written after `loaded`:
+// it has none of them, or arrived after uBO `ended` the update that fetched
+// it. uBO builds its filters as an update ends, and not again for a list that
+// comes later.
+bool FiltersMissAList(const UBlockSnapshot& snapshot,
+                      base::Time loaded,
+                      std::optional<base::Time> ended);
 base::DictValue SerializeUBlockSnapshot(const UBlockSnapshot& snapshot);
 std::vector<std::string> BuildUpdatedFilterListSelection(
     const std::vector<UBlockFilterList>& lists,
@@ -251,10 +263,22 @@ class UBlockBridge : public KeyedService,
   void FailListUpdate();
   void ScheduleUpdatePoll();
   void PollListUpdate();
-  // `poll`: the answer to PollListUpdate, the only one that can end an update;
-  // any other may have been asked before it began.
-  void FetchLists(bool poll);
-  void OnLists(bool poll, const base::Value& response);
+  // Why uBO is asked for its lists.
+  enum class ListsRequest {
+    kState,
+    // From PollListUpdate, the only one whose answer can end an update; any
+    // other may have been asked before it began.
+    kPoll,
+    // After an update, when uBO has had its time to build the filters.
+    kRecount,
+  };
+  void FetchLists(ListsRequest why);
+  void OnLists(ListsRequest why, const base::Value& response);
+  // Settings shows the lists: keeps asking while uBO fetches them by itself,
+  // which it does without a word.
+  void WatchLists();
+  // Has uBO build its filters again from the lists it has.
+  void ReloadFilters();
   void NotifyObservers();
 
   // extensions::ExtensionRegistryObserver:
@@ -301,7 +325,7 @@ class UBlockBridge : public KeyedService,
   std::optional<base::Time> update_started_;
   // The lists that waited for a download as it began; unknown until uBO says.
   std::optional<std::set<std::string>> update_due_;
-  // When uBO first said that the update has ended.
+  // When uBO first said that the update has ended. Kept until the recount.
   std::optional<base::TimeTicks> update_ended_;
   // uBO has answered the request to update, so it is at it by now.
   bool update_acknowledged_ = false;
@@ -309,6 +333,12 @@ class UBlockBridge : public KeyedService,
   base::OneShotTimer update_poll_timer_;
   base::OneShotTimer update_answer_timer_;
   base::OneShotTimer update_limit_timer_;
+  // When uBO last had every list it had written by then in its filters: as it
+  // started, after an update's recount, or after a reload.
+  base::Time filters_loaded_;
+  bool reloading_filters_ = false;
+  base::TimeTicks watch_until_;
+  base::OneShotTimer watch_timer_;
 
   base::ScopedObservation<extensions::ExtensionRegistry,
                           extensions::ExtensionRegistryObserver>

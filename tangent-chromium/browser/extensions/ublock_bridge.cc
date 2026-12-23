@@ -59,6 +59,14 @@ constexpr base::TimeDelta kLateListLimit = base::Seconds(5);
 // uBO builds its filters from the new lists after the update has ended. It
 // drops the old ones first, and its counts start from 0 again.
 constexpr base::TimeDelta kRecountDelay = base::Seconds(5);
+// On its own schedule uBO fetches one list after the other, at most 5 seconds
+// apart, and builds its filters after the last. A list written longer ago than
+// this is in them, or was left out.
+constexpr base::TimeDelta kFiltersSettle = base::Seconds(10);
+// While Settings shows the lists, how often it asks about those still due, and
+// for how long after the last one arrived.
+constexpr base::TimeDelta kWatchInterval = base::Seconds(5);
+constexpr base::TimeDelta kWatchLimit = base::Minutes(2);
 
 bool ParseBoolString(std::string_view value) {
   return value == "true" || value == "1";
@@ -440,6 +448,23 @@ std::optional<UBlockUpdateOutcome> SettledOutcomeOfListUpdate(
   return std::nullopt;
 }
 
+bool FiltersSettled(const UBlockSnapshot& snapshot,
+                    base::Time loaded,
+                    base::Time now) {
+  const base::Time newest = NewestListWrite(snapshot);
+  return newest <= loaded || now - newest >= kFiltersSettle;
+}
+
+bool FiltersMissAList(const UBlockSnapshot& snapshot,
+                      base::Time loaded,
+                      std::optional<base::Time> ended) {
+  return std::ranges::any_of(
+      snapshot.filter_lists, [&](const UBlockFilterList& list) {
+        return list.enabled && list.written > loaded &&
+               (list.entry_count == 0 || (ended && list.written > *ended));
+      });
+}
+
 base::DictValue SerializeUBlockSnapshot(const UBlockSnapshot& s) {
   base::DictValue out;
   out.Set("installed", s.installed);
@@ -599,7 +624,8 @@ UBlockBridge* UBlockBridge::GetForProfile(Profile* profile) {
   return UBlockBridgeFactory::GetForProfile(profile);
 }
 
-UBlockBridge::UBlockBridge(Profile* profile) : profile_(profile) {
+UBlockBridge::UBlockBridge(Profile* profile)
+    : profile_(profile), filters_loaded_(base::Time::Now()) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   if (auto* registry = extensions::ExtensionRegistry::Get(profile_)) {
     registry_observation_.Observe(registry);
@@ -754,8 +780,11 @@ void UBlockBridge::EnsureConnectedAndFetch() {
 
 void UBlockBridge::ClosePort() {
   retry_timer_.Stop();
+  watch_timer_.Stop();
   ForgetListUpdate();
+  update_ended_.reset();
   pending_requests_.clear();
+  reloading_filters_ = false;
   if (port_open_ && profile_) {
     if (auto* message_service = extensions::MessageService::Get(profile_)) {
       message_service->CloseChannel(port_id_, "");
@@ -842,7 +871,7 @@ void UBlockBridge::FetchAllState() {
           },
           weak_factory_.GetWeakPtr()));
 
-  FetchLists(/*poll=*/false);
+  FetchLists(ListsRequest::kState);
 
   base::DictValue whitelist_req;
   whitelist_req.Set("what", "getWhitelist");
@@ -897,7 +926,10 @@ void UBlockBridge::OnPortDisconnected(uint64_t generation,
   VLOG(1) << "Tangent UBlockBridge port disconnected: " << error;
   port_open_ = false;
   FailListUpdate();
+  watch_timer_.Stop();
+  update_ended_.reset();
   pending_requests_.clear();
+  reloading_filters_ = false;
   snapshot_.ready = false;
   SyncChromiumState();
   if (snapshot_.enabled) {
@@ -939,7 +971,7 @@ void UBlockBridge::FinishListUpdate(UBlockUpdateOutcome outcome) {
   update_poll_timer_.Start(FROM_HERE, kRecountDelay,
                            base::BindOnce(&UBlockBridge::FetchLists,
                                           base::Unretained(this),
-                                          /*poll=*/false));
+                                          ListsRequest::kRecount));
 }
 
 void UBlockBridge::FailListUpdate() {
@@ -958,38 +990,78 @@ void UBlockBridge::ScheduleUpdatePoll() {
 void UBlockBridge::PollListUpdate() {
   update_answer_timer_.Start(FROM_HERE, UpdateAnswerLimitForTesting(), this,
                              &UBlockBridge::FailListUpdate);
-  FetchLists(/*poll=*/true);
+  FetchLists(ListsRequest::kPoll);
 }
 
-void UBlockBridge::FetchLists(bool poll) {
+void UBlockBridge::WatchLists() {
+  watch_until_ = base::TimeTicks::Now() + kWatchLimit;
+  Refresh();
+}
+
+void UBlockBridge::ReloadFilters() {
+  reloading_filters_ = true;
+  base::DictValue request;
+  request.Set("what", "reloadAllFilters");
+  SendRequest("dashboard", std::move(request),
+              base::BindOnce(
+                  [](base::WeakPtr<UBlockBridge> self, const base::Value&) {
+                    if (self) {
+                      self->reloading_filters_ = false;
+                      self->filters_loaded_ = base::Time::Now();
+                      self->FetchAllState();
+                    }
+                  },
+                  weak_factory_.GetWeakPtr()));
+}
+
+void UBlockBridge::FetchLists(ListsRequest why) {
   base::DictValue request;
   request.Set("what", "getLists");
   SendRequest("dashboard", std::move(request),
               base::BindOnce(&UBlockBridge::OnLists,
-                             weak_factory_.GetWeakPtr(), poll));
+                             weak_factory_.GetWeakPtr(), why));
 }
 
-void UBlockBridge::OnLists(bool poll, const base::Value& response) {
+void UBlockBridge::OnLists(ListsRequest why, const base::Value& response) {
   if (!response.is_dict()) {
     return;
   }
   const int net_filters = snapshot_.net_filter_count;
   const int cosmetic_filters = snapshot_.cosmetic_filter_count;
+  const base::Time newest_list = NewestListWrite(snapshot_);
   // The parser takes uBO's own word for whether it is updating. While an
   // update is followed only a poll's answer decides that.
   ParseUBlockLists(response.GetDict(), &snapshot_);
-  // Until the recount, uBO may be half through building its filters.
-  if (net_filters > 0 &&
-      (update_started_ || update_poll_timer_.IsRunning())) {
+  const bool ubo_updating = snapshot_.is_updating;
+  const base::Time wall_now = base::Time::Now();
+  // The recount asks when uBO has had its time to build the filters.
+  const bool settled =
+      !update_started_ && !update_poll_timer_.IsRunning() &&
+      !reloading_filters_ && !ubo_updating &&
+      (why == ListsRequest::kRecount ||
+       FiltersSettled(snapshot_, filters_loaded_, wall_now));
+  if (settled) {
+    std::optional<base::Time> ended;
+    if (update_ended_) {
+      ended = wall_now - (base::TimeTicks::Now() - *update_ended_);
+      update_ended_.reset();
+    }
+    if (FiltersMissAList(snapshot_, filters_loaded_, ended)) {
+      ReloadFilters();
+    } else if (why == ListsRequest::kRecount) {
+      filters_loaded_ = wall_now;
+    }
+  }
+  // Until then uBO may be half through building them, or about to.
+  if (net_filters > 0 && (!settled || reloading_filters_)) {
     snapshot_.net_filter_count = net_filters;
     snapshot_.cosmetic_filter_count = cosmetic_filters;
   }
-  const bool ubo_updating = snapshot_.is_updating;
   state_ = ConnectionState::kConnected;
   snapshot_.ready = true;
   connect_retries_ = 0;
 
-  if (update_started_ && poll && update_acknowledged_) {
+  if (update_started_ && why == ListsRequest::kPoll && update_acknowledged_) {
     update_answer_timer_.Stop();
     std::optional<UBlockUpdateOutcome> outcome;
     if (ubo_updating) {
@@ -1026,6 +1098,20 @@ void UBlockBridge::OnLists(bool poll, const base::Value& response) {
     // uBO's own schedule has fetched lists since.
     snapshot_.update_outcome = UBlockUpdateOutcome::kNone;
   }
+
+  const base::TimeTicks ticks = base::TimeTicks::Now();
+  if (watch_until_ > ticks && NewestListWrite(snapshot_) > newest_list) {
+    watch_until_ = ticks + kWatchLimit;
+  }
+  // An update and a reload ask again by themselves.
+  if (!update_started_ && !update_poll_timer_.IsRunning() &&
+      !reloading_filters_ &&
+      (!settled || (watch_until_ > ticks && !DueLists(snapshot_).empty()))) {
+    watch_timer_.Start(FROM_HERE, kWatchInterval,
+                       base::BindOnce(&UBlockBridge::FetchLists,
+                                      base::Unretained(this),
+                                      ListsRequest::kState));
+  }
   NotifyObservers();
 }
 
@@ -1039,6 +1125,11 @@ bool UBlockBridge::HandleSettingAction(const std::string& key,
                                        const std::string& value) {
   if (!profile_ || !base::StartsWith(key, "adblock_")) {
     return false;
+  }
+
+  if (key == "adblock_refresh") {
+    WatchLists();
+    return true;
   }
 
   if (key == "adblock_enabled") {
@@ -1115,18 +1206,7 @@ bool UBlockBridge::HandleSettingAction(const std::string& key,
                 return;
               }
               if (reload) {
-                base::DictValue reload_req;
-                reload_req.Set("what", "reloadAllFilters");
-                self->SendRequest(
-                    "dashboard", std::move(reload_req),
-                    base::BindOnce(
-                        [](base::WeakPtr<UBlockBridge> inner,
-                           const base::Value&) {
-                          if (inner) {
-                            inner->FetchAllState();
-                          }
-                        },
-                        self));
+                self->ReloadFilters();
               } else {
                 self->FetchAllState();
               }
@@ -1159,21 +1239,9 @@ bool UBlockBridge::HandleSettingAction(const std::string& key,
         "dashboard", std::move(req),
         base::BindOnce(
             [](base::WeakPtr<UBlockBridge> self, const base::Value&) {
-              if (!self) {
-                return;
+              if (self) {
+                self->ReloadFilters();
               }
-              base::DictValue reload_req;
-              reload_req.Set("what", "reloadAllFilters");
-              self->SendRequest(
-                  "dashboard", std::move(reload_req),
-                  base::BindOnce(
-                      [](base::WeakPtr<UBlockBridge> inner,
-                         const base::Value&) {
-                        if (inner) {
-                          inner->FetchAllState();
-                        }
-                      },
-                      self));
             },
             weak_factory_.GetWeakPtr()));
     return true;
@@ -1192,21 +1260,9 @@ bool UBlockBridge::HandleSettingAction(const std::string& key,
         "dashboard", std::move(req),
         base::BindOnce(
             [](base::WeakPtr<UBlockBridge> self, const base::Value&) {
-              if (!self) {
-                return;
+              if (self) {
+                self->ReloadFilters();
               }
-              base::DictValue reload_req;
-              reload_req.Set("what", "reloadAllFilters");
-              self->SendRequest(
-                  "dashboard", std::move(reload_req),
-                  base::BindOnce(
-                      [](base::WeakPtr<UBlockBridge> inner,
-                         const base::Value&) {
-                        if (inner) {
-                          inner->FetchAllState();
-                        }
-                      },
-                      self));
             },
             weak_factory_.GetWeakPtr()));
     return true;
@@ -1225,21 +1281,9 @@ bool UBlockBridge::HandleSettingAction(const std::string& key,
         "dashboard", std::move(req),
         base::BindOnce(
             [](base::WeakPtr<UBlockBridge> self, const base::Value&) {
-              if (!self) {
-                return;
+              if (self) {
+                self->ReloadFilters();
               }
-              base::DictValue reload_req;
-              reload_req.Set("what", "reloadAllFilters");
-              self->SendRequest(
-                  "dashboard", std::move(reload_req),
-                  base::BindOnce(
-                      [](base::WeakPtr<UBlockBridge> inner,
-                         const base::Value&) {
-                        if (inner) {
-                          inner->FetchAllState();
-                        }
-                      },
-                      self));
             },
             weak_factory_.GetWeakPtr()));
     return true;
@@ -1257,7 +1301,7 @@ bool UBlockBridge::HandleSettingAction(const std::string& key,
     update_answer_timer_.Start(FROM_HERE, UpdateAnswerLimitForTesting(), this,
                                &UBlockBridge::FailListUpdate);
     // Asked first, uBO says what is due before it fetches any of it.
-    FetchLists(/*poll=*/false);
+    FetchLists(ListsRequest::kState);
     base::DictValue req;
     req.Set("what", "updateNow");
     SendRequest("dashboard", std::move(req),

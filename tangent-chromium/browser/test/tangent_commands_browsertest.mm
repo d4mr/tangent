@@ -3155,6 +3155,25 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
   EXPECT_TRUE(says(@"Filter lists updated"));
   EXPECT_TRUE(pressable());
 
+  // This one comes after uBlock has built its filters, and uBlock builds them
+  // no second time by itself.
+  const int without = bridge->snapshot().net_filter_count;
+  InUBlock(R"(
+    io.fetchFilterList = () => new Promise(() => {});
+    await io.purge('easylist');
+    io.isUpdating = () => false;)");
+  ASSERT_NO_FATAL_FAILURE(press(@"lists-late"));
+  EXPECT_TRUE(says(@"Updating filter lists…"));
+  control_test::Frames(2500);
+  InUBlock(R"(await io.put('easylist',
+      '! Title: T\n||a.example^\n||b.example^\n||c.example^\n');)");
+  EXPECT_TRUE(says(@"Filter lists updated"));
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return bridge->snapshot().net_filter_count == without + 2; }))
+      << without << " " << bridge->snapshot().net_filter_count;
+  control_test::Frames(400);
+  at_rest = [Find(window, button) accessibilityFrame];
+
   // uBlock never answers again.
   base::AutoReset<base::TimeDelta> soon(
       &UBlockBridge::UpdateAnswerLimitForTesting(), base::Seconds(2));
