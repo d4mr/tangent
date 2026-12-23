@@ -27,6 +27,8 @@
 #include "tangent/browser/safe_browsing/tangent_warning_page.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
+#include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
+#include "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
 
 namespace tangent::presentation_test {
 namespace {
@@ -400,6 +402,41 @@ class TangentSafeBrowsingTest : public TangentWorkspacePresentationTest {
         .Save(name);
   }
 
+  void OpenPrivacy() {
+    ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+    Frames(700);
+    ASSERT_NO_FATAL_FAILURE(ChromeControl(view_, nil).Click(
+        {.label = @"Privacy", .shot = @"section"}));
+    Frames(400);
+  }
+
+  // Scrolls down the settings until `label` is well in view: macOS is only told
+  // about rows that are. Says whether the switch came by on the way.
+  void ScrollDownTo(NSString* label, bool& switch_seen) {
+    auto* host = gpui_bridge_internal::HostViewFor(view_->gpui_handle());
+    const NSRect frame = window_.frame;
+    // Over the page, not over the list of sections.
+    const NSPoint at = [window_
+        convertPointFromScreen:NSMakePoint(NSMaxX(frame) - NSWidth(frame) / 4,
+                                           NSMidY(frame))];
+    const CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
+    for (int i = 0; i < 150; ++i) {
+      switch_seen |= Find(window_, kSwitch) != nil;
+      id row = Find(window_, label);
+      if (row && NSMinY([row accessibilityFrame]) > NSMinY(frame) + 60) {
+        Frames(400);
+        return;
+      }
+      CGEventRef wheel = CGEventCreateScrollWheelEvent(
+          nullptr, kCGScrollEventUnitPixel, 1, -30);
+      CGEventSetLocation(wheel, CGPointMake(at.x, top - at.y));
+      [host scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+      CFRelease(wheel);
+      Frames(60);
+    }
+    FAIL() << "The row never came into view";
+  }
+
   // Details, then "open it anyway", then the site itself.
   void OpenAnyway(content::WebContents* page) {
     ASSERT_NO_FATAL_FAILURE(Press(page, "details-button"));
@@ -608,14 +645,13 @@ IN_PROC_BROWSER_TEST_F(TangentSafeBrowsingTest, IncognitoWarnsToo) {
 IN_PROC_BROWSER_TEST_F(TangentSafeBrowsingTest, TheSwitchTurnsItOff) {
   PrefService* prefs = host_->GetProfile()->GetPrefs();
   ASSERT_TRUE(::safe_browsing::IsSafeBrowsingEnabled(*prefs));
-  ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
-  Frames(700);
+  ASSERT_NO_FATAL_FAILURE(OpenPrivacy());
   ChromeControl controls(view_, nil);
-  ASSERT_NO_FATAL_FAILURE(
-      controls.Click({.label = @"Privacy", .shot = @"section"}));
-  Frames(400);
-  bool reached = false;
-  for (int i = 0; i < 5 && !reached; ++i) {
+  // The tab list and every section come before the row, so it takes several
+  // rounds, and the page moves with the focus.
+  bool reached = false, seen = false;
+  for (int i = 0; i < 6 && !reached; ++i) {
+    ASSERT_NO_FATAL_FAILURE(ScrollDownTo(kSwitch, seen));
     reached = controls.TabTo(kSwitch, @"switch");
   }
   ASSERT_TRUE(reached);
@@ -713,15 +749,14 @@ IN_PROC_BROWSER_TEST_F(TangentWithoutSafeBrowsingTest, NothingAsksOrClaims) {
   }
   EXPECT_EQ(service_answers_.Requests(), 0);
 
-  ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
-  Frames(700);
-  ChromeControl controls(view_, nil);
-  ASSERT_NO_FATAL_FAILURE(
-      controls.Click({.label = @"Privacy", .shot = @"section"}));
-  Frames(400);
+  ASSERT_NO_FATAL_FAILURE(OpenPrivacy());
   EXPECT_NE(Find(window_, @"Always Use HTTPS"), nil);
-  EXPECT_EQ(Find(window_, kSwitch), nil);
+  // The group would stand right before this button's.
+  bool seen = false;
+  ASSERT_NO_FATAL_FAILURE(ScrollDownTo(@"Use Cloudflare Secure DNS", seen));
+  EXPECT_FALSE(seen);
   Shot(@"settings-without");
+  ChromeControl controls(view_, nil);
   controls.Key(ui::VKEY_ESCAPE);
   Frames(400);
 
