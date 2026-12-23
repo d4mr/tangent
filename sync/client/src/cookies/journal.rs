@@ -7,6 +7,11 @@ use rusqlite::{Connection, OpenFlags};
 use std::collections::btree_map::Entry as MapEntry;
 use std::sync::mpsc::{Sender, channel};
 
+/// Events that a replay commits at once. The disk is told to write its cache
+/// for each commit, so one per event kept it busy. The listener waits for its
+/// next append meanwhile, so it isn't all of them after a long gap.
+const TOGETHER: usize = 256;
+
 type Job = Box<dyn FnOnce(Result<&Writer, Error>) + Send>;
 
 #[derive(Clone)]
@@ -138,13 +143,25 @@ impl Jar<'_> {
             _ => {}
         }
         let mut touched = BTreeSet::new();
-        let key = self.engine.cookie_key();
         loop {
-            let row: Option<(i64, Vec<u8>)> = self.engine.db().query_row(
-                "SELECT number, sealed FROM cookie_events WHERE local = ? AND number <= ? ORDER BY number LIMIT 1",
-                params![local, through], |r| Ok((r.get(0)?, r.get(1)?)),
-            ).optional()?;
-            let Some((number, data)) = row else { return Ok(touched) };
+            let events = self.engine.db().prepare(
+                "SELECT number, sealed FROM cookie_events WHERE local = ? AND number <= ? ORDER BY number LIMIT ?",
+            )?.query_map(params![local, through, TOGETHER], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(i64, Vec<u8>)>, _>>()?;
+            if events.is_empty() { return Ok(touched); }
+            // Now, not at the first write: an append in between would refuse it.
+            self.engine.db().execute_batch("BEGIN IMMEDIATE")?;
+            let done = self.replay_these(local, events, blocked, &mut touched);
+            // An event that failed undid only itself. Those before it stay.
+            let saved = self.engine.db().execute_batch("COMMIT");
+            if saved.is_err() { let _ = self.engine.db().execute_batch("ROLLBACK"); }
+            done?;
+            saved?;
+        }
+    }
+
+    fn replay_these(&mut self, local: &str, events: Vec<(i64, Vec<u8>)>, blocked: &BTreeSet<String>, touched: &mut BTreeSet<String>) -> Result<(), Error> {
+        let key = self.engine.cookie_key();
+        for (number, data) in events {
             let Entry { site, event, at } = read(&key, local, &data)?;
             if !blocked.contains(&site) && self.is_shared(&site) {
                 let mut jar = Jar::new(self.engine, self.profile);
@@ -155,5 +172,6 @@ impl Jar<'_> {
             // Paused and excluded sites have no transition to commit.
             self.engine.db().execute("DELETE FROM cookie_events WHERE number = ?", [number])?;
         }
+        Ok(())
     }
 }

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Savepoint, Transaction, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -427,7 +427,7 @@ impl Engine {
         &mut self,
         edits: Vec<(Key, Value)>,
         now: i64,
-        also: impl FnOnce(&Transaction) -> Result<(), Error>,
+        also: impl FnOnce(&Connection) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let start = self.corrected(now)?;
         let mut now = start;
@@ -441,13 +441,18 @@ impl Engine {
             let id = version.key.id(&self.session.master);
             new.push((self.may_wait(&id, &version, start)?, id, version));
         }
-        let tx = self.db.transaction()?;
+        let tx = self.db.savepoint()?;
         for (due, id, version) in &new {
             put(&tx, &self.session, version, true, false)?;
             hold(&tx, id, *due)?;
         }
         also(&tx)?;
         Ok(tx.commit()?)
+    }
+
+    /// A transaction of its own, or a part of the one that is open.
+    pub(crate) fn savepoint(&mut self) -> Result<Savepoint<'_>, Error> {
+        Ok(self.db.savepoint()?)
     }
 
     /// The next version of an item (5.2).

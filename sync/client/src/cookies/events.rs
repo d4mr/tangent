@@ -2,7 +2,7 @@
 //! replace the inventory. A missing cookie never enters the removal list.
 use super::*;
 use crate::crypto;
-use rusqlite::Transaction;
+use rusqlite::Connection;
 
 const MINUTE: u64 = 60_000;
 
@@ -66,7 +66,7 @@ fn context(profile: &str, site: &str) -> Vec<u8> {
     json!(["inventory", profile, site]).to_string().into_bytes()
 }
 
-fn store(tx: &Transaction, profile: &str, site: &str, paused: bool, sealed: &[u8]) -> Result<(), Error> {
+fn store(tx: &Connection, profile: &str, site: &str, paused: bool, sealed: &[u8]) -> Result<(), Error> {
     tx.execute("INSERT OR REPLACE INTO cookie_observations VALUES (?, ?, ?, ?)", params![profile, site, paused, sealed])?;
     Ok(())
 }
@@ -97,7 +97,7 @@ impl Jar<'_> {
 
     fn remember(&mut self, site: &str, obs: &Observation) -> Result<(), Error> {
         let sealed = obs.seal(self.engine, self.profile, site);
-        let tx = self.engine.db().unchecked_transaction()?;
+        let tx = self.engine.savepoint()?;
         store(&tx, self.profile, site, obs.paused, &sealed)?;
         if let Some(number) = self.event {
             tx.execute("DELETE FROM cookie_events WHERE number = ?", [number])?;
@@ -267,7 +267,7 @@ impl Jar<'_> {
         self.staged(&change.site, &obs).applied(change)
     }
 
-    pub(super) fn store_staged(tx: &Transaction, profile: &str, site: &str, inventory: Option<(bool, Vec<u8>)>) -> Result<(), Error> {
+    pub(super) fn store_staged(tx: &Connection, profile: &str, site: &str, inventory: Option<(bool, Vec<u8>)>) -> Result<(), Error> {
         if let Some((paused, sealed)) = inventory { store(tx, profile, site, paused, &sealed)?; }
         Ok(())
     }

@@ -1207,6 +1207,52 @@ fn a_listener_event_outlives_the_engine_queue_and_stays_in_its_profile() {
 }
 
 #[test]
+fn a_barrier_commits_its_events_together_and_keeps_those_before_a_broken_one() {
+    use tangent_sync::cookies::Journal;
+    let dir = std::env::temp_dir().join(tangent_sync::new_id());
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("account");
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let mut e = Engine::open(Connection::open(&path).unwrap(), session, choice()).unwrap();
+    let writer = Journal::new(&e).writer("local").unwrap();
+    let none = BTreeSet::new();
+    Jar::new(&mut e, "p").replay("local", 0, &none).unwrap();
+    // The commits in the write-ahead log: a frame that ends one has the size of the database.
+    let commits = || {
+        let log = std::fs::read(dir.join("account-wal")).unwrap();
+        let word = |at: usize| u32::from_be_bytes(log[at..at + 4].try_into().unwrap());
+        let salts = (word(16), word(20));
+        (32..log.len()).step_by(24 + word(8) as usize).filter(|&at| word(at + 4) > 0 && (word(at + 8), word(at + 12)) == salts).count()
+    };
+    let append = |n: usize| {
+        let c = cookie(&format!("c{n}"), 1, n);
+        writer.append(format!("site{}.test", n % 3), Event::Cookie { cause: Cause::Inserted, cookie: c }, 10 + n as i64).unwrap()
+    };
+    let left = |e: &Engine| e.db().query_row("SELECT count(*) FROM cookie_events", [], |r| r.get::<_, i64>(0)).unwrap();
+    e.db().execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    let last = (0..40).map(append).last().unwrap();
+    let before = commits();
+    assert_eq!(Jar::new(&mut e, "p").replay("local", last, &none).unwrap().len(), 3);
+    assert_eq!((commits() - before, left(&e)), (1, 0));
+
+    // One that can't be read stops there, as often as it is tried.
+    let broken = (40..44).map(append).last().unwrap();
+    e.db().execute("UPDATE cookie_events SET sealed = x'00' WHERE number = ?", [broken]).unwrap();
+    let last = append(44);
+    for _ in 0..2 {
+        assert!(Jar::new(&mut e, "p").replay("local", last, &none).is_err());
+        assert_eq!(left(&e), 2);
+    }
+    e.db().execute("DELETE FROM cookie_events WHERE number = ?", [broken]).unwrap();
+    // More than one batch.
+    let last = (45..645).map(append).last().unwrap();
+    Jar::new(&mut e, "p").replay("local", last, &none).unwrap();
+    assert_eq!(left(&e), 0);
+    drop((writer, e));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_partial_replacement_cannot_be_published_as_a_new_sign_in() {
     let (net, mut a, mut b, old) = pair();
     let now = net.0.borrow().now + HOUR;
