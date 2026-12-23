@@ -493,6 +493,78 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, ACardCarriesThePagesColourAndNoShape) {
   }
 }
 
+// Every control of a card on the glass shows that the pointer is on it, that
+// it is pressed or that it can't be, over the pages where that is hardest to
+// see, in the narrowest window.
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, ItsControlsShowTheirStates) {
+  [window_ setFrame:NSMakeRect(NSMinX(window_.frame), NSMinY(window_.frame),
+                               600, 400)
+            display:YES];
+  for (bool light : {false, true}) {
+    for (const char* path : {"/colour", "/black"}) {
+      NSString* name = [NSString stringWithFormat:@"%@-%s",
+                                                  light ? @"light" : @"dark",
+                                                  path + 1];
+      SCOPED_TRACE(base::SysNSStringToUTF8(name));
+      ASSERT_NO_FATAL_FAILURE(Show(path, light));
+      controls_ = std::make_unique<control_test::ChromeControl>(
+          view_, PathFor([@"states-" stringByAppendingString:name]));
+      for (NSString* answer in
+           @[ @"Don't allow", @"Allow", @"Allow this time", @"Dismiss" ]) {
+        Allow(RequestType::kGeolocation);
+        const NSRect card = Await([&] { return PromptRect(); });
+        EXPECT_TRUE(NSContainsRect(window_.frame, card));
+        if ([answer isEqual:@"Dismiss"]) {
+          EXPECT_TRUE(controls_->TabTo(@"Allow", @"focus"));
+        }
+        ASSERT_NO_FATAL_FAILURE(controls_->Click(
+            {.label = answer, .shot = answer, .ends_on_down = true}));
+        ASSERT_TRUE(base::test::RunUntil(
+            [&] { return NSIsEmptyRect(PromptRect()); }));
+      }
+    }
+  }
+}
+
+// Two windows with a card each: each glass has the colour of its own page.
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, EachWindowsGlassHasItsOwnPage) {
+  const auto card = [&] {
+    NSRect rect = Await([&] { return PromptRect(); });
+    rect.origin.y += 72;
+    rect.size.height -= 72;
+    return rect;
+  };
+  ASSERT_NO_FATAL_FAILURE(Show("/stripes", false));
+  Allow(RequestType::kGeolocation);
+  const Calm red = Look(card());
+
+  TangentBrowserView* first = view_;
+  view_ = AddViewport();
+  window_ = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  window_.level = NSFloatingWindowLevel;
+  ASSERT_NO_FATAL_FAILURE(Show("/stripes", false));
+  ASSERT_TRUE(content::ExecJs(
+      page_, "document.documentElement.className = 'blue'"));
+  Allow(RequestType::kGeolocation);
+  Frames(300);
+  const Calm blue = Look(card());
+  Save(@"two-second");
+
+  view_ = first;
+  window_ = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  const Calm again = Look(card());
+  Save(@"two-first");
+  LOG(INFO) << base::StringPrintf(
+      "Glass two windows red %.0f,%.0f,%.0f blue %.0f,%.0f,%.0f red %.0f,%.0f,"
+      "%.0f",
+      red.red, red.green, red.blue, blue.red, blue.green, blue.blue, again.red,
+      again.green, again.blue);
+  EXPECT_GT(red.red, red.blue + 15);
+  EXPECT_GT(blue.blue, blue.red + 15);
+  EXPECT_GT(again.red, again.blue + 15);
+  controls_.reset();
+}
+
 // A page of the other engine colours the glass the same way. (WebKit draws it
 // in a process of its own, so only the card is looked at.)
 IN_PROC_BROWSER_TEST_F(TangentGlassTest, AWebKitPageColoursItsCard) {
