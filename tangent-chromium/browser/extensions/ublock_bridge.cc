@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -386,14 +387,25 @@ base::Time NewestListWrite(const UBlockSnapshot& snapshot) {
   return newest;
 }
 
+std::set<std::string> DueLists(const UBlockSnapshot& snapshot) {
+  std::set<std::string> due;
+  for (const UBlockFilterList& list : snapshot.filter_lists) {
+    if (list.enabled && list.obsolete) {
+      due.insert(list.key);
+    }
+  }
+  return due;
+}
+
 UBlockUpdateOutcome OutcomeOfListUpdate(const UBlockSnapshot& snapshot,
                                         base::Time started,
+                                        const std::set<std::string>& due,
                                         bool offline) {
   for (const UBlockFilterList& list : snapshot.filter_lists) {
-    // uBO keeps the last failure of a list until it downloads it whole. An
-    // older one counts only while the list still waits for that.
-    if (list.enabled && !list.download_failed.is_null() &&
-        (list.download_failed >= started || list.obsolete)) {
+    // uBO fetches every list that is due, so one that still is failed.
+    if (list.enabled &&
+        ((!list.download_failed.is_null() && list.download_failed >= started) ||
+         (list.obsolete && due.contains(list.key)))) {
       return UBlockUpdateOutcome::kFailed;
     }
   }
@@ -878,6 +890,7 @@ base::TimeDelta& UBlockBridge::UpdateAnswerLimitForTesting() {
 
 void UBlockBridge::BeginListUpdate() {
   update_started_ = base::Time::Now();
+  update_due_.reset();
   update_acknowledged_ = false;
   snapshot_.is_updating = true;
   snapshot_.update_outcome = UBlockUpdateOutcome::kNone;
@@ -949,13 +962,18 @@ void UBlockBridge::OnLists(bool poll, const base::Value& response) {
     } else {
       FinishListUpdate(
           OutcomeOfListUpdate(snapshot_, *update_started_,
+                              update_due_.value_or(std::set<std::string>()),
                               net::NetworkChangeNotifier::IsOffline()));
     }
   } else if (update_started_) {
     snapshot_.is_updating = true;
+    if (!update_due_) {
+      update_due_ = DueLists(snapshot_);
+    }
   } else if (ubo_updating) {
     // Begun on uBO's own dashboard.
     BeginListUpdate();
+    update_due_ = DueLists(snapshot_);
     update_acknowledged_ = true;
     ScheduleUpdatePoll();
   } else if (snapshot_.update_outcome == UBlockUpdateOutcome::kFailed &&
@@ -1193,6 +1211,8 @@ bool UBlockBridge::HandleSettingAction(const std::string& key,
     }
     update_answer_timer_.Start(FROM_HERE, UpdateAnswerLimitForTesting(), this,
                                &UBlockBridge::FailListUpdate);
+    // Asked first, uBO says what is due before it fetches any of it.
+    FetchLists(/*poll=*/false);
     base::DictValue req;
     req.Set("what", "updateNow");
     SendRequest("dashboard", std::move(req),

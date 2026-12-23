@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -149,11 +150,16 @@ void ParseUBlockLocalData(const base::DictValue& dict,
                           UBlockSnapshot* snapshot);
 // The newest copy among the lists in use; null when uBO has downloaded none.
 base::Time NewestListWrite(const UBlockSnapshot& snapshot);
+// The lists in use that wait for a download.
+std::set<std::string> DueLists(const UBlockSnapshot& snapshot);
 // What `snapshot`, uBO's first answer after an update that began at `started`
-// ended, proves about it. uBO doesn't report a small patch it could not
-// fetch, so with no network at all (`offline`) nothing counts as current.
+// with `due` lists waiting, proves about it. uBO records a failure only when a
+// server answered with one: a list it could not reach at all is just still
+// due. It doesn't report a small patch it could not fetch either, so with no
+// network at all (`offline`) nothing counts as current.
 UBlockUpdateOutcome OutcomeOfListUpdate(const UBlockSnapshot& snapshot,
                                         base::Time started,
+                                        const std::set<std::string>& due,
                                         bool offline);
 base::DictValue SerializeUBlockSnapshot(const UBlockSnapshot& snapshot);
 std::vector<std::string> BuildUpdatedFilterListSelection(
@@ -284,6 +290,8 @@ class UBlockBridge : public KeyedService,
   std::map<int, ResponseCallback> pending_requests_;
   int connect_retries_ = 0;
   std::optional<base::Time> update_started_;
+  // The lists that waited for a download as it began; unknown until uBO says.
+  std::optional<std::set<std::string>> update_due_;
   // uBO has answered the request to update, so it is at it by now.
   bool update_acknowledged_ = false;
   base::OneShotTimer retry_timer_;

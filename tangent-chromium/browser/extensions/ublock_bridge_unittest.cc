@@ -3,6 +3,7 @@
 
 #include "tangent/browser/extensions/ublock_bridge.h"
 
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -156,7 +157,8 @@ TEST(UBlockBridgeTest, ParsesUserSettingsListsWhitelistAndLocalData) {
 
 // The outcome of an update is what uBO's own answer proves, no more.
 TEST(UBlockBridgeTest, SaysHowAListUpdateEnded) {
-  const auto outcome = [](std::string_view easylist, bool offline = false) {
+  const auto outcome = [](std::string_view easylist, bool offline = false,
+                          std::set<std::string> due = {}) {
     auto answer = base::JSONReader::ReadDict(
         base::StrCat({R"JSON({
           "isUpdating": false,
@@ -173,7 +175,8 @@ TEST(UBlockBridgeTest, SaysHowAListUpdateEnded) {
     UBlockSnapshot snapshot;
     ParseUBlockLists(*answer, &snapshot);
     return OutcomeOfListUpdate(
-        snapshot, base::Time::FromMillisecondsSinceUnixEpoch(5000), offline);
+        snapshot, base::Time::FromMillisecondsSinceUnixEpoch(5000), due,
+        offline);
   };
   using enum UBlockUpdateOutcome;
   EXPECT_EQ(outcome(R"({"writeTime": 5000})"), kUpdated);
@@ -181,13 +184,28 @@ TEST(UBlockBridgeTest, SaysHowAListUpdateEnded) {
   // A list that was only looked at with no network proves nothing.
   EXPECT_EQ(outcome(R"({"writeTime": 4999})", /*offline=*/true), kFailed);
   EXPECT_EQ(outcome(R"({"writeTime": 1, "error": {"time": 5000}})"), kFailed);
-  // An old failure counts only while the list still waits for its download.
+  // An old failure says nothing about this update.
   EXPECT_EQ(outcome(R"({"writeTime": 1, "error": {"time": 2}})"), kCurrent);
-  EXPECT_EQ(
-      outcome(R"({"writeTime": 1, "obsolete": true, "error": {"time": 2}})"),
-      kFailed);
-  // Never downloaded: the copy that came with uBO is in use.
-  EXPECT_EQ(outcome(R"({"writeTime": 0, "obsolete": true})"), kCurrent);
+  // With no connection uBO records no error: the list is just still due.
+  constexpr char kStillDue[] = R"({"writeTime": 0, "obsolete": true})";
+  EXPECT_EQ(outcome(kStillDue, /*offline=*/false, {"easylist"}), kFailed);
+  // One that became due meanwhile wasn't asked for, nor one not in use.
+  EXPECT_EQ(outcome(kStillDue), kCurrent);
+  EXPECT_EQ(outcome(kStillDue, /*offline=*/false, {"spare"}), kCurrent);
+  EXPECT_EQ(outcome(R"({"writeTime": 5000})", /*offline=*/false, {"easylist"}),
+            kUpdated);
+}
+
+TEST(UBlockBridgeTest, OnlyListsInUseAreDue) {
+  UBlockSnapshot snapshot;
+  snapshot.filter_lists.resize(3);
+  snapshot.filter_lists[0].key = "due";
+  snapshot.filter_lists[0].enabled = snapshot.filter_lists[0].obsolete = true;
+  snapshot.filter_lists[1].key = "fresh";
+  snapshot.filter_lists[1].enabled = true;
+  snapshot.filter_lists[2].key = "off";
+  snapshot.filter_lists[2].obsolete = true;
+  EXPECT_EQ(DueLists(snapshot), std::set<std::string>({"due"}));
 }
 
 TEST(UBlockBridgeTest, SettingsLearnTheNewestListInUse) {
