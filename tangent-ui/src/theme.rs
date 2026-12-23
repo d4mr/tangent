@@ -604,14 +604,18 @@ impl Theme {
             static RESOLVED: std::cell::RefCell<std::collections::VecDeque<(SpaceTheme, Theme)>> =
                 const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
         }
-        // Spaces on screen at once (a swipe shows two columns plus a blended
-        // frame) and a picker drag's previous value fit comfortably.
-        const ENTRIES: usize = 8;
+        // The sidebar asks for every space of the profile in each frame, so
+        // this has room for 64 spaces in both appearances. Whatever wasn't
+        // asked for the longest goes first: a swipe's blends and the values
+        // under a picker's drag, which are new in each frame.
+        const ENTRIES: usize = 128;
         if let Some(hit) = RESOLVED.with(|memo| {
-            memo.borrow()
-                .iter()
-                .find(|(key, _)| key == input)
-                .map(|(_, theme)| theme.clone())
+            let mut memo = memo.borrow_mut();
+            let at = memo.iter().rposition(|(key, _)| key == input)?;
+            let entry = memo.remove(at)?;
+            let theme = entry.1.clone();
+            memo.push_back(entry);
+            Some(theme)
         }) {
             return hit;
         }
@@ -1776,6 +1780,7 @@ fn on_accent(accent: Hsla) -> Hsla {
     if contrast(dark) >= contrast(light) { dark } else { light }
 }
 
+/// WCAG relative luminance of an HSL color (0 = black, 1 = white).
 pub fn relative_luminance(color: Hsla) -> f32 {
     let (r, g, b) = hsl_to_rgb(color.h, color.s, color.l);
     fn linearize(c: f32) -> f32 {
@@ -3643,5 +3648,38 @@ mod resolve_memo_tests {
             format!("{:?}", Theme::resolve_uncached(&space))
         );
         assert_ne!(format!("{:?}", edited), format!("{:?}", first));
+    }
+
+    /// The sidebar's facts, as each frame takes them, with 20 spaces and a
+    /// theme on top that is new in each frame, as in a swipe.
+    #[test]
+    fn twenty_spaces_resolve_in_the_first_frame_only() {
+        use crate::frame::sidebar_model::SidebarModel;
+        use crate::state::{BROWSER, Space, WindowState};
+        use crate::theme::Appearance;
+        let space = |n: u32| Space {
+            host_bound: true,
+            id: uuid::Uuid::from_u128(n as u128 + 1),
+            name: format!("Space {n}"),
+            icon: String::new(),
+            profile_id: "Default".into(),
+            theme: SpaceTheme { grain: n as f32 / 40., ..SpaceTheme::default_dark() },
+        };
+        let state = WindowState::new(1280., 800., std::ptr::null_mut(), None, None);
+        let frame = |appearance: Appearance| {
+            BROWSER.with(|browser| {
+                browser.borrow_mut().spaces =
+                    (0..20).map(space).map(|mut space| { space.theme.appearance = appearance; space }).collect();
+            });
+            let before = misses();
+            assert_eq!(SidebarModel::capture(&state).spaces.len(), 20);
+            misses() - before
+        };
+        assert_eq!(frame(Appearance::Dark), 20);
+        assert_eq!(frame(Appearance::Light), 20);
+        for step in 0..200 {
+            Theme::resolve(&SpaceTheme { translucency: step as f32 / 200., grain: 0.99, ..SpaceTheme::default_dark() });
+            assert_eq!(frame(Appearance::Dark) + frame(Appearance::Light), 0, "frame {step}");
+        }
     }
 }
