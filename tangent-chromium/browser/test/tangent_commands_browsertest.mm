@@ -1893,6 +1893,8 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
     return nil;
   };
   ASSERT_FALSE(task_manager());
+  // Chromium's own window, which Tangent doesn't draw yet.
+  surfaces::SurfaceAudit::ScopedExpectedUnownedForTesting stock("TaskManagerView");
   PressMenuItem(view_, IDC_TASK_MANAGER_MAIN_MENU);
   EXPECT_TRUE(base::test::RunUntil([&] { return task_manager() != nil; }));
   [task_manager() close];
