@@ -624,7 +624,7 @@ impl BrowserFrame {
                 self.sidebar.reading_list_from_chrome(press)
             }
             secant_sidebar::RootRequest::SidebarResize(step) => match step {
-                secant_sidebar_edge::SidebarResize::Begin => self.begin_sidebar_resize(),
+                secant_sidebar_edge::SidebarResize::Begin(x) => self.begin_sidebar_resize(x),
                 secant_sidebar_edge::SidebarResize::Move(x) => self.update_sidebar_resize(px(x)),
                 secant_sidebar_edge::SidebarResize::End => self.end_sidebar_resize(),
             },

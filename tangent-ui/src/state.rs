@@ -1892,6 +1892,9 @@ pub struct WindowState {
     /// Mirrored to the host via sidebar_resize_started/_ended events so it
     /// keeps forwarding drag moves that cross the web-content region.
     pub sidebar_resizing: bool,
+    /// How far right of the sidebar's shown edge that drag took hold: the
+    /// edge keeps this distance to the pointer.
+    pub sidebar_grab: f32,
     /// Checked layout effect held for the complete create-Space command.
     ///
     /// The draft controller owns whether the command is open. This lease is
@@ -2129,6 +2132,7 @@ impl WindowState {
             sidebar_url_bar: ui_prefs::read_bool(PREF_SIDEBAR_URL_BAR),
             site_menu_from_lock: false,
             sidebar_resizing: false,
+            sidebar_grab: 0.0,
             space_draft_layout_lease: false,
             ghost: None,
             extension_side_panel: None,

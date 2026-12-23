@@ -33,7 +33,8 @@ fn resize_sidebar(cx: &mut SecantDriver, width: f32) {
     WIDTH.with(|cell| cell.set(width));
     cx.push_frame(|frame| {
         let width = WIDTH.with(std::cell::Cell::get);
-        frame.begin_sidebar_resize();
+        let edge = f32::from(frame.state.borrow().effective_sidebar_width());
+        frame.begin_sidebar_resize(edge);
         frame.update_sidebar_resize(px(width));
         frame.end_sidebar_resize();
     });

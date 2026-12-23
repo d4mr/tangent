@@ -26,7 +26,8 @@ const RETRACT_INSET: f32 = 6.0;
 /// One step of a sidebar resize.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SidebarResize {
-    Begin,
+    /// Taken hold of at this window x.
+    Begin(f32),
     Move(f32),
     End,
 }
@@ -86,7 +87,7 @@ pub(crate) fn element(model: &EdgeModel, host: &Rc<Host>) -> El {
         .on_press_down(|_| {})
         .on_pointer_down(move |_, p| {
             if p.button == secant::Button::Primary {
-                begin.request(RootRequest::SidebarResize(SidebarResize::Begin));
+                begin.request(RootRequest::SidebarResize(SidebarResize::Begin(p.x)));
             }
         })
         // The strip is the left button's: a right press is left to what is

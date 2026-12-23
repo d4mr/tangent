@@ -725,7 +725,7 @@ impl Host {
     pub(super) fn chrome_drag_live(&self) -> bool {
         self.theme_drag.get()
             || self.state.borrow().sidebar_resizing
-            || self.requests.borrow().iter().any(|request| *request == RootRequest::SidebarResize(SidebarResize::Begin))
+            || self.requests.borrow().iter().any(|request| matches!(request, RootRequest::SidebarResize(SidebarResize::Begin(_))))
     }
 
     /// The window-level tracking of a theme picker drag: every move steps it,
@@ -754,7 +754,7 @@ impl Host {
         let left = !matches!(button, 1 | 2);
         // A press taken this input has asked to begin; the root runs it after.
         let resizing = self.state.borrow().sidebar_resizing
-            || self.requests.borrow().iter().any(|request| *request == RootRequest::SidebarResize(SidebarResize::Begin));
+            || self.requests.borrow().iter().any(|request| matches!(request, RootRequest::SidebarResize(SidebarResize::Begin(_))));
         if resizing {
             match kind {
                 2 => self.request(RootRequest::SidebarResize(SidebarResize::Move(x))),

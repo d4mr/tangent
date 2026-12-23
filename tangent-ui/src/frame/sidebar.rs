@@ -192,12 +192,16 @@ impl BrowserFrame {
         t < 1.0
     }
 
-    pub(super) fn begin_sidebar_resize(&mut self) {
+    /// A press at window `x` on the sidebar's edge starts its drag, from the
+    /// edge shown: the handle is wider than the edge, and the edge must not
+    /// jump to the pointer.
+    pub(super) fn begin_sidebar_resize(&mut self, x: f32) {
         {
             let mut state = self.state.borrow_mut();
             if state.sidebar_resizing {
                 return;
             }
+            state.sidebar_grab = x - f32::from(state.effective_sidebar_width());
             state.sidebar_resizing = true;
         }
         // Tell the host: it lifts the content-bounds filter so drag moves that
@@ -213,9 +217,9 @@ impl BrowserFrame {
         // floors it). A fractional width from a sub-pixel mouse position would
         // put the strip up to a pixel RIGHT of the page's edge at rest; an
         // integer width makes the two one edge.
-        let width = px(x.round().clamp(160.0, 420.0));
         let changed = {
             let mut state = self.state.borrow_mut();
+            let width = px((x - state.sidebar_grab).round().clamp(160.0, 420.0));
             if !state.sidebar_resizing || state.sidebar_width == width.into() {
                 false
             } else {
