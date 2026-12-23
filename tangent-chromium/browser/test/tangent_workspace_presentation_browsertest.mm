@@ -588,6 +588,37 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     EXPECT_FALSE(bridge->IsFolderOpen(folder));
   controls.Save(@"folder-closed");
 
+  // Pointed at, a closed folder has its card around the tab it shows, as an
+  // open one does, and around nothing below it.
+  const auto card_around_mood = [&](NSString *label, NSString *shot) {
+    const NSRect mood = [control_test::Find(window, @"Mood") accessibilityFrame];
+    const NSRect under =
+        [control_test::Find(window, @"Train times") accessibilityFrame];
+    const NSRect frame = window.frame;
+    const auto light_at = [&](NSBitmapImageRep *rep, NSPoint at) {
+      const double scale = rep.pixelsWide / NSWidth(frame);
+      std::array<NSUInteger, 5> c{};
+      [rep getPixel:c.data()
+                atX:(at.x - NSMinX(frame)) * scale
+                  y:(NSMaxY(frame) - at.y) * scale];
+      return int(c[0] + c[1] + c[2]);
+    };
+    // In the gaps between rows, where only the card paints.
+    const NSPoint within = NSMakePoint(NSMidX(mood), NSMaxY(mood) + 1);
+    const NSPoint below = NSMakePoint(NSMidX(under), NSMinY(under) - 1.5);
+    controls.Move(NSMakePoint(NSMidX(frame), NSMidY(frame)), 400);
+    NSBitmapImageRep *rest = controls.Save(nil);
+    controls.Move(middle_of(label), 400);
+    NSBitmapImageRep *over = controls.Save(shot);
+    EXPECT_GE(std::abs(light_at(over, within) - light_at(rest, within)), 9)
+        << base::SysNSStringToUTF8(label);
+    EXPECT_LE(std::abs(light_at(over, below) - light_at(rest, below)), 6)
+        << base::SysNSStringToUTF8(label);
+  };
+  card_around_mood(@"Research", @"folder-closed-hover");
+  card_around_mood(@"Harbour", @"inner-folder-closed-hover");
+  card_around_mood(@"Mood", @"tab-in-closed-hover");
+
   // The innermost folder's press opens it and the two around it.
   press(middle_of(@"Harbour"));
   ASSERT_TRUE(shows(window, all));
