@@ -327,6 +327,10 @@ def main():
         PARTS["history"] += (("HistorySeed", "ab", None), ("HistoryUpgrade", "ab", None))
     if args.only in ("passwords", "forms", "addresses", "history", "settings", "payments", "services", "cookies", "tabs", "devices", "archived", "bookmarks") and "SYNC_SERVER" in os.environ:
         parser.error(f"--only {args.only} needs the local test server")
+    # An ordinary build opens the account sheet too, but without an account to join.
+    if "SYNC_SERVER" not in os.environ and LOCAL.encode() not in args.library.read_bytes():
+        parser.error(f"{args.library} can't reach the local server. Build it with "
+                     f"TANGENT_LOCAL_LAB=1 TANGENT_SYNC_ORIGIN={LOCAL}")
     display = subprocess.check_output(
         [sys.executable, "-B", ROOT / "scripts/lib/offscreen_display.py", args.binary], text=True,
     ).strip()
