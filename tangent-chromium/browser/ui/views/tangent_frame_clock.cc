@@ -12,6 +12,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/logging.h"
+#include "base/strings/stringprintf.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "ui/display/mac/ca_display_link_mac.h"
@@ -27,6 +28,29 @@ constexpr base::TimeDelta kSilentLink = base::Milliseconds(500);
 
 // Clocks that hold a vsync source. UI thread.
 int g_running_clocks = 0;
+
+// TANGENT_TRACE_PRESENT also traces the clock, one line per vsync:
+// `t` when this thread took it, `fired` when the display link sent it, both
+// on Core Animation's clock, what became of it, and the frame's whole time
+// with the Core Animation commit. scripts/late-ticks.py reads them.
+bool Tracing() {
+  static const bool tracing = getenv("TANGENT_TRACE_PRESENT") != nullptr;
+  return tracing;
+}
+
+void TraceVSync(const void* clock,
+                base::TimeTicks taken,
+                const ui::VSyncParamsMac& params,
+                const char* became,
+                base::TimeDelta spent) {
+  LOG(INFO) << base::StringPrintf(
+      "FrameVSync clock=%p t=%.6f fired=%.6f became=%s us=%d", clock,
+      (taken - base::TimeTicks()).InSecondsF(),
+      params.callback_times_valid
+          ? (params.callback_timebase - base::TimeTicks()).InSecondsF()
+          : 0.0,
+      became, static_cast<int>(spent.InMicroseconds()));
+}
 
 }  // namespace
 
@@ -136,10 +160,25 @@ void TangentFrameClock::OnVSync(ui::VSyncParamsMac params) {
   const auto now = base::TimeTicks::Now();
   if (params.callback_times_valid && !params.callback_timebase.is_null() &&
       now - params.callback_timebase > interval * 2) {
+    if (Tracing()) {
+      TraceVSync(this, now, params, "old", base::TimeDelta());
+    }
     return;
   }
   policy_.set_min_frame_interval(interval);
-  Apply(policy_.OnVSync(now, interval));
+  if (!Tracing()) {
+    Apply(policy_.OnVSync(now, interval));
+    return;
+  }
+  const bool active = policy_.state() == FrameClockPolicy::State::kActive;
+  const FrameClockPolicy::Effects effects = policy_.OnVSync(now, interval);
+  // A window that closes during its frame takes this clock with it.
+  const void* clock = this;
+  Apply(effects);
+  TraceVSync(
+      clock, now, params,
+      effects.run_tick ? "frame" : (active ? "soon" : "rest"),
+      effects.run_tick ? base::TimeTicks::Now() - now : base::TimeDelta());
 }
 
 void TangentFrameClock::OnFallbackTimer() {
