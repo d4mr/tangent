@@ -138,8 +138,7 @@ TabListBridge::MoveTabGroupToWindow -> tangent::IsTangentLogicalBrowser
 TabListBridge::MoveTabGroupToWindow -> tangent::TangentTabListGateway::RefuseForeignInsertion
 TabListBridge::MoveTabToWindow -> tangent::IsTangentLogicalBrowser
 TabListBridge::MoveTabToWindow -> tangent::TangentTabListGateway::RefuseForeignInsertion
-VideoOverlayWindowNativeWidgetMac::HandleNativeEvent -> CGWarpMouseCursorPosition
-VideoOverlayWindowNativeWidgetMac::HandleNativeEvent -> tangent::PipDragAnchor::CursorAfterMove
+VideoOverlayWindowNativeWidgetMac::HandleNativeEvent -> tangent::PipDragPointer::LandOn
 chrome::BrowserCommandController::ExecuteCommandWithDispositionAndContext -> tangent::BrowserForUnhandledCommand
 chrome::BrowserCommandController::IsCommandEnabled -> tangent::BrowserForUnhandledCommand
 chrome::BrowserCommandController::SupportsCommand -> tangent::BrowserForUnhandledCommand
