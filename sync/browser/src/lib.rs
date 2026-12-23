@@ -24,6 +24,9 @@ pub const SERVICE: &str = "https://sync.tangent.place";
 /// the one for trying out what is released next.
 pub const LABS: [&str; 2] = ["http://127.0.0.1:53613", "https://sync-stg.tangent.place"];
 
+/// After how many seconds a page of the account that didn't load asks again.
+const AGAIN: u64 = 5;
+
 pub struct Browser {
     origin: String,
     running: Option<Running>,
@@ -93,28 +96,11 @@ impl Browser {
     }
 
     fn request_with_choice(&mut self, input: Value, cookies: Option<BTreeSet<String>>) -> Value {
+        let page = is_page(input["op"].as_str().unwrap_or(""));
         match self.handle(input, cookies) {
             Ok(value) => value,
-            Err(Error::Later(Some(seconds))) => {
-                let minutes = seconds.div_ceil(60).max(1);
-                let s = if minutes == 1 { "" } else { "s" };
-                json!({"error": format!("Too many tries. Try again in {minutes} minute{s}.")})
-            }
-            // The caller shows the date in the person's language.
-            Err(Error::MustWait(until)) => {
-                json!({"error":"For your safety, this can’t be done yet.", "until":until})
-            }
-            Err(error) => json!({"error": match error {
-                Error::WrongProof => "Check the password or code and try again.",
-                Error::Taken => "This email is already in use. Choose Sign In.",
-                Error::Later(_) => "The server is unavailable. Try again later.",
-                Error::Undeliverable => "This address doesn’t accept our emails. Check it, or try again tomorrow.",
-                Error::SignedOut => "This device was signed out.",
-                Error::Stopped => "Update Tangent to resume syncing.",
-                Error::Full => "The account is full.",
-                Error::Local(_) => "Could not open or update the local sync database.",
-                _ => "Sync could not finish. Check your details and try again."
-            }}),
+            Err(error) if page => no_page(error),
+            Err(error) => refusal(error),
         }
     }
 
@@ -236,6 +222,18 @@ impl Browser {
                 let running = self.running.as_ref().ok_or(Error::SignedOut)?;
                 account::new_key(&input, &running.network, &running.live)
             }
+            // Paused or not started yet. Only the server knows if this device
+            // is still signed in, and if not, that's what the person has to know.
+            "devices" | "history" | "compare" | "replaced" | "put-back"
+                if self.running.is_none() =>
+            {
+                account.info(signed_in.as_ref().ok_or(Error::SignedOut)?)?;
+                Ok(if is_page(op) {
+                    json!({"error":"Sync isn’t running on this Mac. This page loads when it is.", "again":AGAIN})
+                } else {
+                    json!({"error":"Sync isn’t running on this Mac. Try again later."})
+                })
+            }
             "history" | "compare" | "replaced" | "put-back" => {
                 let running = self.running.as_mut().ok_or(Error::SignedOut)?;
                 let session = session()?;
@@ -333,6 +331,52 @@ impl Browser {
     }
 }
 
+fn refusal(error: Error) -> Value {
+    match error {
+        Error::Later(Some(seconds)) => {
+            let minutes = seconds.div_ceil(60).max(1);
+            let s = if minutes == 1 { "" } else { "s" };
+            json!({"error": format!("Too many tries. Try again in {minutes} minute{s}.")})
+        }
+        // The caller shows the date in the person's language.
+        Error::MustWait(until) => {
+            json!({"error":"For your safety, this can’t be done yet.", "until":until})
+        }
+        error => json!({"error": match error {
+            Error::WrongProof => "Check the password or code and try again.",
+            Error::Taken => "This email is already in use. Choose Sign In.",
+            Error::Later(_) => "The server is unavailable. Try again later.",
+            Error::Undeliverable => "This address doesn’t accept our emails. Check it, or try again tomorrow.",
+            Error::SignedOut => "This device was signed out.",
+            Error::Stopped => "Update Tangent to resume syncing.",
+            Error::Full => "The account is full.",
+            Error::Local(_) => "Could not open or update the local sync database.",
+            _ => "Sync could not finish. Check your details and try again."
+        }}),
+    }
+}
+
+/// What a page of the account shows as it opens. It only reads.
+fn is_page(op: &str) -> bool {
+    matches!(op, "devices" | "account" | "history")
+}
+
+/// So such a page may ask `again` by itself after so many seconds. The sync
+/// state can't tell when: a request can fail while the socket stays connected.
+fn no_page(error: Error) -> Value {
+    match error {
+        Error::Later(None) => {
+            json!({"error":"The server is unavailable. This page loads when it’s back.", "again":AGAIN})
+        }
+        Error::Later(Some(seconds)) => {
+            let mut answer = refusal(Error::Later(Some(seconds)));
+            answer["again"] = json!(seconds.max(AGAIN));
+            answer
+        }
+        error => refusal(error),
+    }
+}
+
 impl Running {
     fn status(&mut self) -> Result<Value, Error> {
         let state = self.network.state.lock().unwrap().clone();
@@ -385,6 +429,19 @@ mod tests {
         let output = b.handle(input, None).unwrap();
         assert!(output["error"].is_null(), "{}", output["error"]);
         output
+    }
+
+    #[test]
+    fn a_page_asks_again_only_when_that_can_help() {
+        assert_eq!(no_page(Error::Later(None))["again"], AGAIN);
+        assert_eq!(no_page(Error::Later(Some(90)))["again"], 90);
+        assert_eq!(no_page(Error::Later(Some(0)))["again"], AGAIN);
+        for error in [Error::SignedOut, Error::Stopped, Error::Local(String::new())] {
+            let answer = no_page(error);
+            assert!(answer["error"].is_string() && answer["again"].is_null(), "{answer}");
+        }
+        // Nothing else is sent twice by itself.
+        assert!(refusal(Error::Later(None))["again"].is_null());
     }
 
     #[test]
@@ -661,8 +718,22 @@ mod tests {
         let out = ask("sign-out", json!({"devices":other,"password":"not the right password"}));
         assert!(a.request(out)["error"].as_str().unwrap().starts_with("Check the password"));
         assert!(signed_in(&mut b, &theirs));
+        // Sync that isn't running, as on B, is no sign-out. A real one says so on
+        // every page and isn't asked about again, whether or not sync runs.
+        for op in ["devices", "history"] {
+            let answer = b.request(json!({"op":op,"session":theirs}));
+            assert!(answer["error"].as_str().unwrap().starts_with("Sync isn’t running"), "{op}: {answer}");
+            assert_eq!(answer["again"], AGAIN);
+        }
+        let says_signed_out = |b: &mut Browser, session: &Value| {
+            for op in ["devices", "account", "history"] {
+                let answer = b.request(json!({"op":op,"session":session}));
+                assert_eq!(answer, json!({"error":"This device was signed out."}), "{op}");
+            }
+        };
         call(&mut a, ask("sign-out", json!({"devices":other,"password":PASSWORD})));
         assert!(!signed_in(&mut b, &theirs) && devices(&mut a).len() == 1);
+        says_signed_out(&mut b, &theirs);
 
         // A new password, with or without the old one
         let weak = ask("change-password", json!({"password":PASSWORD,"new":"aaaaaaaaaaaaaaaaaaaa"}));
@@ -828,6 +899,8 @@ mod tests {
         let digits = code(&mut b, "account", &none);
         call(&mut b, json!({"op":"sign-out","devices":"all","email":email,"proof":digits}));
         assert!(!signed_in(&mut a, mine) && !signed_in(&mut b, &theirs));
+        assert!(a.running.is_some());
+        says_signed_out(&mut a, mine);
         let digits = code(&mut b, "account", &none);
         let erase = call(&mut b, json!({"op":"erase","email":email,"proof":digits}));
         assert!(erase["until"].as_i64().unwrap() > week);

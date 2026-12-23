@@ -71,6 +71,17 @@
 }
 @end
 
+// Whether anybody could see it. The panel of this test is never on a screen.
+@interface TestSheet : TangentAccountSheet
+@property(nonatomic) BOOL covered;
+@end
+
+@implementation TestSheet
+- (NSWindowOcclusionState)occlusionState {
+  return self.covered ? 0 : NSWindowOcclusionStateVisible;
+}
+@end
+
 // The pages the gallery at tangent://surfaces draws, from the real sheet: the
 // kind, the place and the words of everything on them.
 static NSMutableArray<NSDictionary*>* pages;
@@ -413,8 +424,7 @@ static void CheckCreation(BOOL success) {
 
 static void Exercise(NSString* directory, BOOL lab) {
   TestAccountActions* host = [TestAccountActions new];
-  TangentAccountSheet* panel =
-      [[TangentAccountSheet alloc] initWithActions:host lab:lab];
+  TestSheet* panel = [[TestSheet alloc] initWithActions:host lab:lab];
   panel.appearance = NSApp.appearance;
   [panel becomeKeyWindow];
   [panel showEmail];
@@ -831,6 +841,123 @@ static void Exercise(NSString* directory, BOOL lab) {
   assert([panel.title isEqual:@"Sign out of this Mac?"]);
   assert([host.request isEqual:@{@"op" : @"unsent"}]);
   [panel showDevices:@[]];
+  // The three pages that something has to be loaded for.
+  auto asked = ^(int count, NSTimeInterval seconds) {
+    NSDate* end = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while (host.sends < count && end.timeIntervalSinceNow > 0)
+      [NSRunLoop.mainRunLoop
+             runMode:NSDefaultRunLoopMode
+          beforeDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+    return host.sends == count;
+  };
+  NSDictionary* away = @{@"error" : @"The server is away.", @"again" : @0.05};
+  auto uncovered = ^{
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:NSWindowDidChangeOcclusionStateNotification
+                      object:panel];
+  };
+  auto displays = ^(NSNotificationName what) {
+    NSWorkspace* workspace = NSWorkspace.sharedWorkspace;
+    [workspace.notificationCenter postNotificationName:what object:workspace];
+  };
+  auto loads = ^(NSString* title, NSString* op, NSDictionary* good,
+                 void (^open)(void)) {
+    NSDictionary* request = @{@"op" : op};
+    // While it loads one can only close it.
+    open();
+    int count = host.sends;
+    assert([panel.title isEqual:title] && [host.request isEqual:request]);
+    assert(!panel.defaultButtonCell.enabled &&
+           Spinner([panel valueForKey:@"primary"]));
+    assert(((NSButton*)[panel valueForKey:@"closeButton"]).enabled);
+    host.reply(away);
+    assert([panel.title isEqual:title] && panel.defaultButtonCell.enabled &&
+           [panel.defaultButtonCell.title isEqual:@"Done"]);
+    assert(host.sends == count);
+    // It asks again by itself. The same answer leaves the page as it is.
+    NSArray* before = panel.contentView.subviews;
+    for (int i = 0; i < 3; i++) {
+      assert(asked(++count, 5) && [host.request isEqual:request]);
+      host.reply(away);
+      assert([panel.contentView.subviews isEqual:before]);
+    }
+    // Not while nobody can see it, however long that is, but right after.
+    panel.covered = YES;
+    assert(!asked(count + 1, .4));
+    uncovered();  // some other change
+    assert(host.sends == count);
+    panel.covered = NO;
+    uncovered();
+    assert(host.sends == ++count);
+    uncovered();
+    assert(host.sends == count);
+    host.reply(away);
+    displays(NSWorkspaceScreensDidSleepNotification);
+    assert(!asked(count + 1, .4));
+    uncovered();
+    assert(host.sends == count);
+    displays(NSWorkspaceScreensDidWakeNotification);
+    assert(host.sends == ++count);
+    // Another answer shows, and what was asked for replaces it.
+    host.reply(@{@"error" : @"Sync isn’t running.", @"again" : @0.05});
+    assert(![panel.contentView.subviews isEqual:before]);
+    assert(asked(++count, 5));
+    host.reply(good);
+    assert(![panel.defaultButtonCell.title isEqual:@"One moment…"] &&
+           !asked(count + 1, .3));
+    // A sign-out stays on the page, and isn't asked about again.
+    open();
+    ++count;
+    host.reply(@{@"error" : @"This device was signed out."});
+    before = panel.contentView.subviews;
+    BOOL said = NO;
+    for (NSView* view in before)
+      said |= [view isKindOfClass:NSTextField.class] &&
+              [((NSTextField*)view).stringValue
+                  isEqual:@"This device was signed out."];
+    assert(said && panel.defaultButtonCell.enabled);
+    assert(!asked(count + 1, .3));
+    uncovered();
+    displays(NSWorkspaceScreensDidWakeNotification);
+    assert(host.sends == count &&
+           [panel.contentView.subviews isEqual:before]);
+    // Nothing is sent after the page is gone: before it was time to ask,
+    // while it was covered, or while it waited for the answer.
+    open();
+    ++count;
+    host.reply(away);
+    [panel cancelOperation:nil];
+    assert(!asked(count + 1, .3));
+    open();
+    ++count;
+    host.reply(away);
+    panel.covered = YES;
+    assert(!asked(count + 1, .3));
+    [panel cancelOperation:nil];
+    panel.covered = NO;
+    uncovered();
+    assert(host.sends == count);
+    open();
+    ++count;
+    void (^answer)(NSDictionary*) = host.reply;
+    [panel showEmail];
+    answer(good);
+    answer(away);
+    assert([panel valueForKey:@"first"] && !asked(count + 1, .3));
+  };
+  loads(@"Devices", @"devices", @{@"devices" : @[ home, laptop ]}, ^{
+    [panel devices:nil];
+  });
+  loads(@"Your account", @"account", @{
+    @"email" : @"demo@example.test",
+    @"request" : NSNull.null,
+    @"eraseAt" : NSNull.null
+  }, ^{
+    [panel account:nil];
+  });
+  loads(@"Bring back earlier data", @"history", @{@"since" : since}, ^{
+    [panel past:nil];
+  });
 
   // The account
   auto type = ^(NSArray<NSString*>* texts) {

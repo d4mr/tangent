@@ -3355,6 +3355,83 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_NamedSplit) {
   Meet("read split");
 }
 
+// The list opens while the server is away. Once it's back the list loads by
+// itself, but not while nobody can see it.
+IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_DeviceList) {
+  ASSERT_NO_FATAL_FAILURE(JoinDevices(true));
+  Browser* school = a() ? AddBoundSpace(kSchool) : nullptr;
+  ASSERT_TRUE(Until([&] { return Space(kSchool).has_value(); }));
+  Meet("ready");
+  if (a())
+    ASSERT_EQ(Ask("gone"), "done");
+  Meet("server gone");
+  if (a()) {
+    AddTab(school, true);
+    ASSERT_TRUE(content::NavigateToURL(
+        school->tab_strip_model()->GetActiveWebContents(),
+        embedded_https_test_server().GetURL("a.test", "/home")));
+    ASSERT_TRUE(Until([&] { return Theirs("list covered").has_value(); }, 90));
+    ASSERT_EQ(Ask("back"), "done");
+    Write("server back.a", "");
+  } else {
+    // The other device's window is in the same place and would cover this one.
+    NSRect frame = Owner().frame;
+    [Owner() setFrameOrigin:NSMakePoint(NSMinX(frame) + 480, NSMinY(frame))];
+    Open();
+    NSWindow* const sheet = Sheet();
+    auto seen = [&] {
+      return (sheet.occlusionState & NSWindowOcclusionStateVisible) != 0;
+    };
+    ASSERT_TRUE(Until(seen));
+    Click(@"Devices and open tabs");
+    const char kAway[] = "The server is unavailable. This page loads";
+    ASSERT_TRUE(Until([&] { return SheetText().contains(kAway); }))
+        << SheetText();
+    // It can be closed, and asking again doesn't build another page.
+    NSButton* const done = [sheet valueForKey:@"primary"];
+    EXPECT_TRUE([done.title isEqual:@"Done"] && done.enabled);
+    Pause(base::Seconds(12));
+    EXPECT_EQ([sheet valueForKey:@"primary"], done);
+    EXPECT_TRUE(SheetText().contains(kAway)) << SheetText();
+
+    NSWindow* const cover =
+        [[NSWindow alloc] initWithContentRect:NSInsetRect(sheet.frame, -40, -40)
+                                    styleMask:NSWindowStyleMaskBorderless
+                                      backing:NSBackingStoreBuffered
+                                        defer:NO];
+    cover.releasedWhenClosed = NO;
+    cover.level = NSStatusWindowLevel;
+    [cover orderFrontRegardless];
+    ASSERT_TRUE(Until([&] { return !seen(); }));
+    // One that was already on its way may still fail.
+    Pause(base::Seconds(2));
+    Write("list covered.b", "");
+    ASSERT_TRUE(Until([&] { return Theirs("server back").has_value(); }));
+    Pause(base::Seconds(12));
+    EXPECT_EQ([sheet valueForKey:@"primary"], done);
+    EXPECT_TRUE(SheetText().contains(kAway)) << SheetText();
+    [cover orderOut:nil];
+    ASSERT_TRUE(Until([&] { return SheetText().contains("This Mac"); }))
+        << SheetText();
+    EXPECT_EQ(Sheet(), sheet);
+    EXPECT_EQ([[sheet valueForKey:@"devices"] count], 2u);
+    Close();
+    // Both devices were cut off when this tab was opened on the other one.
+    ASSERT_TRUE(Until([&] {
+      NSArray* devices = ListDevices();
+      Close();
+      for (NSDictionary* device in devices) {
+        for (NSDictionary* row in device[@"tabs"]) {
+          if ([row[@"url"] hasSuffix:@"/home"])
+            return true;
+        }
+      }
+      return false;
+    }));
+  }
+  Meet("list loaded");
+}
+
 IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Archived) {
   ASSERT_TRUE(Until(
       [&] { return Archive().state() == TabArchive::State::kReady; }));

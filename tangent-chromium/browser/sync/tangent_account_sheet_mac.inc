@@ -751,6 +751,10 @@ struct AccountSpring {
 }
 @end
 
+@class TangentAccountSheet;
+// Fills a page with the answer that it waited for.
+typedef void (^AccountPage)(TangentAccountSheet* sheet, NSDictionary* result);
+
 // The panel owns only the draft. The coordinator owns the session, the one
 // in-flight activation and the checked Keychain write.
 @interface TangentAccountSheet : NSPanel <NSTextFieldDelegate, AccountPresentation>
@@ -797,6 +801,12 @@ struct AccountSpring {
   NSMutableDictionary* _draft;
   // Changes with every page, so that a late reply can't fill another one.
   NSUInteger _page;
+  // What this page says instead of what it should show.
+  NSString* _missing;
+  // It's time to load the page again, but nobody can see it.
+  void (^_due)(void);
+  // The displays are off, as they are while this Mac sleeps.
+  BOOL _asleep;
   NSArray* _devices;
   // The IDs of the devices whose tabs are shown.
   NSMutableSet<NSString*>* _open;
@@ -839,6 +849,20 @@ struct AccountSpring {
     self.hasShadow = YES;
     self.contentView =
         [[TangentAccountCanvas alloc] initWithFrame:self.contentView.bounds];
+    [NSNotificationCenter.defaultCenter
+        addObserver:self
+           selector:@selector(occlusionChanged:)
+               name:NSWindowDidChangeOcclusionStateNotification
+             object:self];
+    NSNotificationCenter* workspace = NSWorkspace.sharedWorkspace.notificationCenter;
+    [workspace addObserver:self
+                  selector:@selector(displaysSlept:)
+                      name:NSWorkspaceScreensDidSleepNotification
+                    object:nil];
+    [workspace addObserver:self
+                  selector:@selector(displaysWoke:)
+                      name:NSWorkspaceScreensDidWakeNotification
+                    object:nil];
   }
   return self;
 }
@@ -851,6 +875,7 @@ struct AccountSpring {
 
 - (void)clearDraft {
   ++_page;
+  _due = nil;
   _accountControls = nil;
   _accountTitle = nil;
   [self makeFirstResponder:nil];
@@ -946,6 +971,8 @@ struct AccountSpring {
   _first = _confirm = _error = nil;
   _back = _forgot = _others = nil;
   _key = nil;
+  _missing = nil;
+  _due = nil;
   _moment = nil;
   _kinds = nil;
   self.title = title;
@@ -1622,14 +1649,89 @@ struct AccountSpring {
   [_actions resolveDeletions:token undo:undo];
 }
 
+// Opens a page that `request` fills. Until then it can only be closed.
+- (void)open:(NSString*)title
+      detail:(NSString*)detail
+     request:(NSDictionary*)request
+        then:(AccountPage)then {
+  [self showMessage:title detail:detail allowSignOut:NO];
+  [self waitWithTitle:@"One moment…" committing:NO];
+  [self load:request then:then];
+}
+
+- (void)load:(NSDictionary*)request then:(AccountPage)then {
+  NSUInteger page = _page;
+  __weak TangentAccountSheet* weak = self;
+  [_actions perform:request
+              reply:^(NSDictionary* result) {
+                TangentAccountSheet* sheet = weak;
+                if (!sheet || sheet->_page != page)
+                  return;
+                if (!result[@"error"]) {
+                  then(sheet, result);
+                  return;
+                }
+                [sheet miss:AccountError(result)
+                      after:result[@"again"]
+                       load:^{
+                         [weak load:request then:then];
+                       }];
+              }];
+}
+
+// Says why the page has nothing to show. If that can pass by itself, `load`
+// runs after so many seconds. The page stays as it is until there's news, and
+// nothing is sent once it's gone.
+- (void)miss:(NSString*)error
+       after:(NSNumber*)seconds
+        load:(void (^)(void))load {
+  if (![_missing isEqual:error]) {
+    [self showMessage:self.title detail:error allowSignOut:NO];
+    _missing = error;
+  }
+  if (!seconds)
+    return;
+  NSUInteger page = _page;
+  __weak TangentAccountSheet* weak = self;
+  dispatch_after(
+      dispatch_walltime(nullptr, seconds.doubleValue * NSEC_PER_SEC),
+      dispatch_get_main_queue(), ^{
+        TangentAccountSheet* sheet = weak;
+        if (!sheet || sheet->_page != page)
+          return;
+        sheet->_due = load;
+        [sheet loadIfSeen];
+      });
+}
+
+// While nobody can see the page it doesn't ask, and no timer runs. It does as
+// soon as somebody can.
+- (void)loadIfSeen {
+  if (!_due || _asleep ||
+      !(self.occlusionState & NSWindowOcclusionStateVisible))
+    return;
+  void (^load)(void) = _due;
+  _due = nil;
+  load();
+}
+- (void)occlusionChanged:(NSNotification*)event {
+  [self loadIfSeen];
+}
+- (void)displaysSlept:(NSNotification*)event {
+  _asleep = YES;
+}
+- (void)displaysWoke:(NSNotification*)event {
+  _asleep = NO;
+  [self loadIfSeen];
+}
+
 - (void)devices:(id)sender {
-  [self showMessage:@"Devices"
-             detail:@"Checking signed-in devices…"
-       allowSignOut:NO];
-  [self ask:@{@"op" : @"devices"}
-       then:^(NSDictionary* result) {
-         [self showDevices:result[@"devices"]];
-       }];
+  [self open:@"Devices"
+       detail:@"Checking signed-in devices…"
+      request:@{@"op" : @"devices"}
+         then:^(TangentAccountSheet* sheet, NSDictionary* result) {
+           [sheet showDevices:result[@"devices"]];
+         }];
 }
 
 - (void)showDevices:(NSArray*)devices {
@@ -1857,13 +1959,12 @@ struct AccountSpring {
 // ---- The account ----
 
 - (void)account:(id)sender {
-  [self showMessage:@"Your account"
-             detail:@"Checking your account…"
-       allowSignOut:NO];
-  [self ask:@{@"op" : @"account"}
-       then:^(NSDictionary* info) {
-         [self showAccount:info];
-       }];
+  [self open:@"Your account"
+       detail:@"Checking your account…"
+      request:@{@"op" : @"account"}
+         then:^(TangentAccountSheet* sheet, NSDictionary* info) {
+           [sheet showAccount:info];
+         }];
 }
 
 - (void)showAccount:(NSDictionary*)info {
@@ -2288,13 +2389,12 @@ struct AccountSpring {
 // ---- Earlier data ----
 
 - (void)past:(id)sender {
-  [self showMessage:@"Bring back earlier data"
-             detail:@"Downloading the last 30 days…"
-       allowSignOut:NO];
-  [self ask:@{@"op" : @"history"}
-       then:^(NSDictionary* result) {
-         [self showPast:result];
-       }];
+  [self open:@"Bring back earlier data"
+       detail:@"Downloading the last 30 days…"
+      request:@{@"op" : @"history"}
+         then:^(TangentAccountSheet* sheet, NSDictionary* result) {
+           [sheet showPast:result];
+         }];
 }
 
 - (void)showPast:(NSDictionary*)result {

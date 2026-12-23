@@ -56,6 +56,7 @@ PARTS = {
                  ("ServicePause", "ab", None), ("ServiceReturn", "ab", None)),
     "cookies": (("CookieEvents", "ab", None), ("CookieRate", "ab", None)),
     "tabs": (("NamedSplit", "ab", None),),
+    "devices": (("DeviceList", "ab", None),),
     "archived": (("Archived", "ab", None), ("ArchivedReturn", "ab", None)),
     "bookmarks": (("BookmarkMove", "ab", None),),
     "sync": (("First", "ab", None), ("Again", "ab", None), ("Reset", "ab", None)),
@@ -67,21 +68,25 @@ PARTS = {
 class Server:
     """The one on this computer, or the one at SYNC_SERVER."""
 
-    def __init__(self, keep=None):
+    def __init__(self, keep):
         self.process = None
         self.url = os.environ.get("SYNC_SERVER", LOCAL).rstrip("/")
         self.hooks = os.environ.get("SYNC_HOOKS", f"{self.url}/test")
         self.key = os.environ.get("SYNC_HOOKS_KEY", "")
+        self.keep = keep
         self.new_account()
         if "SYNC_SERVER" not in os.environ:
-            self.process = subprocess.Popen(
-                ["node", "test/local.ts"], cwd=ROOT / "sync/server", text=True,
-                env=dict(os.environ, PORT="53613", **({"SYNC_KEEP": str(keep)} if keep else {})),
-                stdout=subprocess.PIPE,
-                start_new_session=True,
-            )
-            if LOCAL not in self.process.stdout.readline():
-                raise RuntimeError("The local server didn't start")
+            self.start()
+
+    def start(self):
+        self.process = subprocess.Popen(
+            ["node", "test/local.ts"], cwd=ROOT / "sync/server", text=True,
+            env=dict(os.environ, PORT="53613", SYNC_KEEP=str(self.keep)),
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        )
+        if LOCAL not in self.process.stdout.readline():
+            raise RuntimeError("The local server didn't start")
 
     def new_account(self):
         name = secrets.token_hex(8)
@@ -131,7 +136,7 @@ class Server:
                 return None
             self.used = len(codes)
             return codes[-1]
-        if not self.process:
+        if "SYNC_SERVER" in os.environ:
             return "This server can't be taken away"
         if what == "a exited":
             return "done" if browsers["a"].poll() is not None else None
@@ -180,6 +185,14 @@ class Server:
                 return None
             browsers["a"].send_signal(signal.SIGCONT)
             return "done" if all(p["device"] == what.split()[2] for p in posts) else "A sent first"
+        # Every connection ends and new ones are refused, until it's back with
+        # what it kept.
+        if what == "gone":
+            self.stop()
+            return "done"
+        if what == "back":
+            self.start()
+            return "done"
         # Nothing answers, as on a train: connections stay open and hang.
         group = os.getpgid(self.process.pid)
         os.killpg(group, {"offline": signal.SIGSTOP, "online": signal.SIGCONT}[what])
@@ -191,6 +204,7 @@ class Server:
             os.killpg(group, signal.SIGCONT)
             os.killpg(group, signal.SIGTERM)
             self.process.wait()
+            self.process = None
 
 
 def answer_questions(root, server, browsers):
@@ -205,7 +219,7 @@ def answer_questions(root, server, browsers):
 
 
 def run(name, roles, request, root, args, server, display):
-    short = name.startswith(("Password", "Forms", "Addresses", "History", "Settings", "Payment", "Service", "Cookie", "NamedSplit", "Archived", "BookmarkMove"))
+    short = name.startswith(("Password", "Forms", "Addresses", "History", "Settings", "Payment", "Service", "Cookie", "NamedSplit", "DeviceList", "Archived", "BookmarkMove"))
     policy = name.startswith(("Settings", "Payment", "ServiceReplacement"))
     fixture = "TangentSyncPolicyTest" if policy else "TangentSyncDevicesTest"
     for old in root.glob("*.[ab]*"):
@@ -311,7 +325,7 @@ def main():
         if args.only != "history" or not (args.legacy_binary and args.legacy_library):
             parser.error("The upgrade test needs --only history and both legacy paths")
         PARTS["history"] += (("HistorySeed", "ab", None), ("HistoryUpgrade", "ab", None))
-    if args.only in ("passwords", "forms", "addresses", "history", "settings", "payments", "services", "cookies", "tabs", "archived", "bookmarks") and "SYNC_SERVER" in os.environ:
+    if args.only in ("passwords", "forms", "addresses", "history", "settings", "payments", "services", "cookies", "tabs", "devices", "archived", "bookmarks") and "SYNC_SERVER" in os.environ:
         parser.error(f"--only {args.only} needs the local test server")
     display = subprocess.check_output(
         [sys.executable, "-B", ROOT / "scripts/lib/offscreen_display.py", args.binary], text=True,
@@ -333,7 +347,7 @@ def main():
         args.keep.mkdir(parents=True)
     root = (args.keep or Path(tempfile.mkdtemp(prefix="tangent-sync-"))).resolve()
     awake = subprocess.Popen(["caffeinate", "-di", "-w", str(os.getpid())])
-    server = Server()
+    server = Server(keep=root / "server")
     try:
         passed = True
         for part in [args.only] if args.only else PARTS:
