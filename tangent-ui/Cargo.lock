@@ -2238,6 +2238,7 @@ dependencies = [
 name = "tangent-sync-browser"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rusqlite",
  "serde_json",
  "tangent-sync",

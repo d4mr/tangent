@@ -1,13 +1,15 @@
 //! One pinned origin. HTTP and socket handshakes never follow redirects.
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tangent_sync::live::{Line, News, Socket, State};
 use tangent_sync::wire::{Answer, NoAnswer};
 use tangent_sync::{Host, Transport};
-use tungstenite::{Message, client::IntoClientRequest};
+use tungstenite::{Message, WebSocket, client::IntoClientRequest};
 
 /// A slow connection may take minutes for 1 MiB, so only silence counts, not
 /// the time for a whole call. What is sent first waits in the system's buffer,
@@ -108,10 +110,14 @@ impl Transport for Network {
     }
 }
 
-struct Wire(mpsc::SyncSender<String>);
+/// The thread of the socket sleeps until the server sends something or this
+/// end does. A byte wakes it, and so does dropping this.
+struct Wire(mpsc::SyncSender<String>, UnixStream);
 impl Socket for Wire {
     fn send(&mut self, text: &str) {
-        let _ = self.0.try_send(text.into());
+        if self.0.try_send(text.into()).is_ok() {
+            let _ = self.1.write(&[0]);
+        }
     }
 }
 
@@ -120,6 +126,7 @@ fn pump(
     credential: String,
     line: &Line,
     outgoing: mpsc::Receiver<String>,
+    woken: UnixStream,
 ) -> Option<()> {
     if !line.is_open() {
         return None;
@@ -144,7 +151,7 @@ fn pump(
     if !line.is_open() {
         return None;
     }
-    let (mut ws, reply) =
+    let (ws, reply) =
         tungstenite::client_tls_with_config(request, stream, Some(config), None).ok()?;
     if reply.headers().get("Sec-WebSocket-Protocol")? != "tangent-sync-1" {
         return None;
@@ -153,8 +160,20 @@ fn pump(
         .set_read_timeout(Some(Duration::from_millis(500)))
         .ok()?;
     line.opened();
+    relay(ws, &timer, outgoing, woken, || line.is_open(), |text| line.received(text))
+}
+
+/// Until either end closes. The socket has a short read timeout.
+fn relay<S: Read + Write>(
+    mut ws: WebSocket<S>,
+    socket: &TcpStream,
+    outgoing: mpsc::Receiver<String>,
+    mut woken: UnixStream,
+    is_open: impl Fn() -> bool,
+    received: impl Fn(Vec<u8>),
+) -> Option<()> {
     loop {
-        if !line.is_open() {
+        if !is_open() {
             return None;
         }
         match outgoing.try_recv() {
@@ -165,14 +184,28 @@ fn pump(
         match ws.read() {
             // Devices fetches the roster on demand. There is no cache to invalidate.
             Ok(Message::Text(text)) if text == "devices" => {}
-            Ok(Message::Text(text)) => line.received(text.as_bytes().to_vec()),
+            Ok(Message::Text(text)) => received(text.as_bytes().to_vec()),
             Ok(Message::Close(_)) => return None,
+            // Nothing is left in any buffer above the socket either.
             Err(tungstenite::Error::Io(e))
-                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+            {
+                if wait_for(socket, &woken) {
+                    let _ = woken.read(&mut [0; 16]);
+                }
+            }
             Err(_) => return None,
             _ => {}
         }
     }
+}
+
+/// Sleeps until one of them can be read. True if it's the second.
+fn wait_for(socket: &TcpStream, woken: &UnixStream) -> bool {
+    let entry = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let mut both = [entry(socket.as_raw_fd()), entry(woken.as_raw_fd())];
+    unsafe { libc::poll(both.as_mut_ptr(), 2, -1) };
+    both[1].revents != 0
 }
 
 pub fn now() -> i64 {
@@ -182,6 +215,12 @@ pub fn now() -> i64 {
         .as_millis() as i64
 }
 
+/// No descriptor was left for one.
+struct Closed;
+impl Socket for Closed {
+    fn send(&mut self, _: &str) {}
+}
+
 impl Host for Network {
     fn now(&self) -> i64 {
         now()
@@ -189,13 +228,17 @@ impl Host for Network {
 
     fn connect(&self, credential: &str, line: Line) -> Box<dyn Socket> {
         let (send, receive) = mpsc::sync_channel(1);
+        let Ok((wake, woken)) = UnixStream::pair() else {
+            line.closed();
+            return Box::new(Closed);
+        };
         let url = format!("{}/v1/socket", self.origin.replacen("http", "ws", 1));
         let credential = credential.to_owned();
         std::thread::spawn(move || {
-            pump(url, credential, &line, receive);
+            pump(url, credential, &line, receive, woken);
             line.closed();
         });
-        Box::new(Wire(send))
+        Box::new(Wire(send, wake))
     }
 
     fn tell(&self, news: News) {
@@ -211,9 +254,67 @@ impl Host for Network {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::Instant;
+
+    struct Counted(TcpStream, mpsc::Sender<()>);
+    impl Read for Counted {
+        fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+            let _ = self.1.send(());
+            self.0.read(to)
+        }
+    }
+    impl Write for Counted {
+        fn write(&mut self, from: &[u8]) -> std::io::Result<usize> {
+            self.0.write(from)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    #[test]
+    fn a_quiet_socket_sleeps_and_both_ends_wake_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let mut server = WebSocket::from_raw_socket(
+            listener.accept().unwrap().0, tungstenite::protocol::Role::Server, None);
+        let (reads, read) = mpsc::channel();
+        let (texts, text) = mpsc::channel();
+        let (send, outgoing) = mpsc::sync_channel(1);
+        let (wake, woken) = UnixStream::pair().unwrap();
+        let mut wire = Wire(send, wake);
+        let thread = std::thread::spawn(move || {
+            let ws = WebSocket::from_raw_socket(
+                Counted(stream.try_clone().unwrap(), reads), tungstenite::protocol::Role::Client, None);
+            relay(ws, &stream, outgoing, woken, || true, |text| texts.send(text).unwrap())
+        });
+        let soon = Duration::from_secs(1);
+        for _ in 0..2 {
+            std::thread::sleep(Duration::from_secs(3));
+            // One that times out, and then none.
+            assert!(read.try_iter().count() <= 2);
+            // Two at once, so that the second waits in a buffer of ours.
+            server.write(Message::text("a")).unwrap();
+            server.write(Message::text("b")).unwrap();
+            server.flush().unwrap();
+            for expected in [b"a", b"b"] {
+                assert_eq!(text.recv_timeout(soon).unwrap(), expected);
+            }
+            std::thread::sleep(soon);
+            let start = Instant::now();
+            wire.send("ping");
+            assert_eq!(server.read().unwrap(), Message::text("ping"));
+            assert!(start.elapsed() < Duration::from_millis(300));
+            std::thread::sleep(soon);
+            read.try_iter().count();
+        }
+        let start = Instant::now();
+        drop(wire);
+        thread.join().unwrap();
+        assert!(start.elapsed() < Duration::from_millis(300));
+    }
 
     /// Answers one call with a byte every 100 ms, and stops after `bytes`.
     fn slow_server(bytes: usize) -> String {
