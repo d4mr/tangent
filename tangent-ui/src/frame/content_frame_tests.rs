@@ -7,7 +7,7 @@ use crate::state::ContentFrame;
 use objc2_core_foundation::CFRetained;
 use objc2_core_video::CVPixelBuffer;
 
-fn pixel_buffer(width: usize, height: usize) -> CFRetained<CVPixelBuffer> {
+pub(super) fn pixel_buffer(width: usize, height: usize) -> CFRetained<CVPixelBuffer> {
     let mut buffer = std::ptr::null_mut();
     // SAFETY: `buffer` is a valid out-pointer; no attributes or allocator.
     let status = unsafe {
@@ -29,6 +29,25 @@ fn pixel_buffer(width: usize, height: usize) -> CFRetained<CVPixelBuffer> {
 pub(super) fn frame((x, y, w, h): (f64, f64, f64, f64)) -> ContentFrame {
     let buffer = pixel_buffer(w as usize * 2, h as usize * 2);
     ContentFrame::new(buffer, (x, y, w, h), (0, 0, w as i32 * 2, h as i32 * 2)).expect("a paintable frame")
+}
+
+/// A steady frame at one pixel a point, painted by `color` (`x, y` to RGB).
+pub(super) fn painted((x, y, w, h): (f64, f64, f64, f64), color: impl Fn(usize, usize) -> [u8; 3]) -> ContentFrame {
+    let buffer = pixel_buffer(w as usize, h as usize);
+    let flags = objc2_core_video::CVPixelBufferLockFlags(0);
+    // SAFETY: a new BGRA buffer of this size; every write is inside it, and
+    // it is unlocked with the same flags.
+    unsafe {
+        assert_eq!(objc2_core_video::CVPixelBufferLockBaseAddress(&buffer, flags), objc2_core_video::kCVReturnSuccess);
+        let base = objc2_core_video::CVPixelBufferGetBaseAddress(&buffer) as *mut u8;
+        let stride = objc2_core_video::CVPixelBufferGetBytesPerRow(&buffer);
+        for (row, column) in (0..h as usize).flat_map(|row| (0..w as usize).map(move |column| (row, column))) {
+            let [r, g, b] = color(column, row);
+            base.add(row * stride + column * 4).cast::<[u8; 4]>().write_unaligned([b, g, r, 255]);
+        }
+        objc2_core_video::CVPixelBufferUnlockBaseAddress(&buffer, flags);
+    }
+    ContentFrame::new(buffer, (x, y, w, h), (0, 0, w as i32, h as i32)).expect("a paintable frame")
 }
 
 /// Mid-resize the buffer keeps its pinned size and viz letterboxes the page

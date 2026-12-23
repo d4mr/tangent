@@ -69,6 +69,7 @@ mod library_overview;
 mod menus;
 pub(crate) mod overlay_glass;
 mod page_identity;
+mod page_tone;
 mod palette;
 mod pasteboard;
 pub(crate) mod secant_about;
@@ -2091,7 +2092,6 @@ impl BrowserFrame {
             // `Transient` read through `is_live()`. A bare stored
             // `bool`/`Option` whose clear rides a skippable event could latch
             // every window-drag zone empty for a whole session.
-            //
             // A Peek makes the probed strip geometry a lie twice over: the
             // recede slides the very chrome the probes measured (in-flight
             // both ways), and while attached/scrimmed a press there must
