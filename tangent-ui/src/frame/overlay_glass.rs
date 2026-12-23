@@ -8,11 +8,25 @@
 //! Whether any glass lies over the page area at all is a fact of its own
 //! ([`want_page`]): the host captures the page for exactly as long.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::HostBridge;
-use crate::host_event::HostEvent;
+use crate::host_event::HostEvent;thread_local! {
+    /// Reduce transparency or Increase contrast is on in System Settings, as
+    /// last read on this (the UI) thread: glass is then solid.
+    static SOLID: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether glass shows nothing of what lies under it.
+pub(crate) fn solid() -> bool {
+    SOLID.with(Cell::get)
+}
+
+/// The one write of [`solid`].
+pub(crate) fn set_solid(solid: bool) {
+    SOLID.with(|cell| cell.set(solid));
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct OverlayGlassGeometry {

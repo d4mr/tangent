@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use secant::prelude::*;
 use secant::Rounding;
+use secant_kit::Kit;
 
 use super::agent_overlay::{AgentOverlayPaint, Mark};
 use super::host_now;
@@ -530,7 +531,7 @@ impl PageSlot {
             Some(texture) => texture,
             None => {
                 let (width, height) = next.size;
-                let wanted = self.page.map_or_else(|| ExternalTexture::new(width, height).opaque(), |page| page.texture.with_size(width, height));
+                let wanted = self.page.map_or_else(|| ExternalTexture::new(width, height).opaque().under_glass(), |page| page.texture.with_size(width, height));
                 match bind(&wanted, next.surface) {
                     Ok(texture) => {
                         self.surface = next.surface;
@@ -734,38 +735,33 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
             root = root.children(flyouts::layer(cx, host, overlay));
         }
         if overlay.checking_mail && overlay.peek.is_none() {
-            use super::secant_about::{Craft, Weight, button_label, push_button};
+            use super::secant_about::button_label;
             use crate::commands::{Command, ServicePage};
             let account = host.clone();
             let label = "Enter sign-in code";
-            // Unlike a sheet, the button can sit over arbitrary page colors.
-            let mut craft = Craft::of(cx.theme());
-            craft.raises = true;
-            if craft.dark {
-                craft.plate = Paint::rgb8(42, 43, 55);
-                craft.plate_hover = Paint::rgb8(66, 68, 86);
-                craft.plate_press = Paint::rgb8(28, 29, 38);
-            } else {
-                craft.plate = Paint::rgb8(246, 246, 252);
-                craft.plate_hover = Paint::rgb8(223, 225, 246);
-                craft.plate_press = Paint::rgb8(204, 208, 236);
-            }
-            let face = row()
-                .gap(7.)
-                .align(Align::Center)
-                .child(icon(&secant_kit::chrome::glyph(secant_kit::chrome::Glyph::Mail))
-                    .size(16., 16.).ink(Ink::Primary).decorative())
-                .child(button_label(label).decorative());
+            let wash = secant_kit::wash(cx.theme());
             root = root.child(
-                push_button(&craft, Weight::Raised, 36., face)
+                row()
                     .key(RESUME_ACCOUNT)
-                    .press_scale(1.)
-                    .native_cursor(Cursor::Pointer)
+                    .role(Role::Button)
                     .label(label)
                     .right(16.)
                     .bottom(16.)
+                    .height(36.)
+                    .padding_xy(14., 0.)
+                    .gap(7.)
+                    .align(Align::Center)
+                    .radius(10.)
+                    .floating_glass(cx, 3)
+                    .hover(move |s| s.fill(wash.hover))
+                    .pressed(move |s| s.fill(wash.press))
+                    .animate_look(secant::motion::SNAPPY)
+                    .native_cursor(Cursor::Pointer)
                     .focusable()
                     .focus_ring(true)
+                    .child(icon(&secant_kit::chrome::glyph(secant_kit::chrome::Glyph::Mail))
+                        .size(16., 16.).ink(Ink::Primary).decorative())
+                    .child(button_label(label).decorative())
                     .on_press(move |_| account.request(secant_sidebar::RootRequest::Command(
                         Command::Service(ServicePage::Account),
                     ))),
@@ -1092,11 +1088,10 @@ pub(crate) struct OverlayRoot {
     page: Option<PageBackdrop>,
     /// The page as last given to the tree: on screen only under glass.
     page_shown: Option<PageBackdrop>,
-    /// Whether the active page is a live WebKit tab (no IOSurface capture).
-    webkit_active: bool,
+    /// Where the pages lie in the window.
     page_area: [f32; 4],
-    /// Last `FrostFallback` state provided to Secant's tree.
-    frost_fallback: bool,
+    /// The glass is drawn solid (`overlay_glass::solid`).
+    solid_glass: bool,
     /// The focused control when last laid out: a move shows on the next frame.
     focus_seen: Option<String>,
     /// The fonts for [`KEY_SYMBOLS`] are loaded.
@@ -1169,7 +1164,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, page_area: [0.0; 4], frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, page_area: [0.0; 4], solid_glass: false, focus_seen: None, key_fonts: false, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -1178,7 +1173,7 @@ impl OverlayRoot {
         let reduced = super::anim::reduce_motion();
         let changed = reduced != self.ui.reduced_motion();
         self.ui.set_reduced_motion(reduced);
-        changed
+        self.follow_solid_glass() || changed
     }
 
     /// Take the window's drag zones: from now on they are cut from this root's
@@ -1318,16 +1313,19 @@ impl OverlayRoot {
         self.page_shown.is_some() || self.glass_over_page()
     }
 
-    /// Keep Secant's glass frost fallback synced: on WebKit tabs there is no
-    /// captured page texture (`page_shown` is `None`), so glass panels switch
-    /// to a high-opacity frosted acrylic surface instead of leaking raw text.
-    fn sync_frost_fallback(&mut self) {
-        let wanted = self.webkit_active && self.page_shown.is_none();
-        if wanted != self.frost_fallback {
-            self.frost_fallback = wanted;
-            self.ui.set_backdrop_opaque_fallback(wanted);
-            self.ui.provide(secant_kit::FrostFallback(wanted));
+    /// Solid panels for someone who asked macOS for less transparency or more
+    /// contrast. (Without a picture of the page glass is closed too, by the
+    /// Space's own colour under it, and stays glass for when one comes.)
+    /// Whether it changed.
+    fn follow_solid_glass(&mut self) -> bool {
+        let solid = super::overlay_glass::solid();
+        let changed = solid != self.solid_glass;
+        if changed {
+            self.solid_glass = solid;
+            self.ui.set_backdrop_opaque_fallback(solid);
+            self.ui.provide(secant_kit::FrostFallback(solid));
         }
+        changed
     }
 
     /// Decide this frame's page from this frame's layout, before it is
@@ -1336,7 +1334,6 @@ impl OverlayRoot {
     /// no stale frame over it until the host's clear lands.
     fn gate_page(&mut self, now: f64) {
         if self.page.is_none() && self.page_shown.is_none() {
-            self.sync_frost_fallback();
             return;
         }
         let (width, height) = self.size;
@@ -1346,7 +1343,6 @@ impl OverlayRoot {
             self.page_shown = wanted;
             self.ui.provide(PageUnderGlass(wanted));
         }
-        self.sync_frost_fallback();
     }
 
     /// Give the sidebar the window's state and bridge to act through.
@@ -1684,9 +1680,7 @@ impl OverlayRoot {
             self.ui.set_backdrop_under(paint_spec.backdrop_under);
             self.backdrop_under = paint_spec.backdrop_under;
         }
-        self.webkit_active = paint_spec.webkit_active;
         self.page_area = paint_spec.page_area;
-        self.sync_frost_fallback();
         let sidebar_width = paint_spec.sidebar.as_ref().map(|sidebar| sidebar.presence.width);
         let sidebar_resized = self.sidebar_width.is_some() && sidebar_width.is_some() && sidebar_width != self.sidebar_width;
         let window_resized = self.size != (0.0, 0.0) && (paint_spec.width, paint_spec.height) != self.size;
@@ -3111,6 +3105,30 @@ mod tests {
         assert!(wanted(&mut root, Some(200.0), false, 1.4));
         assert!(wanted(&mut root, None, false, 1.41), "leaving, it is still glass over the page");
         assert!(!wanted(&mut root, None, false, 3.0), "gone");
+    }
+
+    /// With less transparency asked of macOS a panel is solid, no page is
+    /// captured for it, and it is glass again when that is taken back.
+    #[test]
+    fn a_panel_is_solid_where_macos_is_asked_for_less_transparency() {
+        let mut root = OverlayRoot::with_ui(Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, |cx| {
+            stack().fill_width().fill_height().child(el().key("panel").left(50.0).top(50.0).size(100.0, 100.0).floating_glass(cx, 4))
+        }));
+        let paint = OverlayPaint { page_area: [0.0, 0.0, 400.0, 300.0], backdrop_under: Some([1.0, 0.0, 0.0]), ..OverlayPaint::default() };
+        root.provide(paint);
+        let mut now = 1.0;
+        let mut headless = secant::gpu::Headless::new().expect("a GPU");
+        for solid in [false, true, false] {
+            super::super::overlay_glass::set_solid(solid);
+            assert_eq!(root.follow_solid_glass(), now > 1.0, "a change is owed a frame");
+            now += 0.1;
+            host_frame(root.ui(), 400.0, 300.0, now);
+            assert_eq!(root.glass_over_page(), !solid);
+            let [r, g, _, a] = headless.render(root.ui().scene(), 400.0, 300.0, 1.0).unwrap().pixel(100, 100);
+            assert_eq!(a, 255, "nothing sharp shows through, with no picture of the page either");
+            assert_eq!(r > g + 40, !solid, "what lies under it colours glass and not the solid panel: {r} {g}");
+        }
+        super::super::overlay_glass::set_solid(false);
     }
 
     /// The captured page comes into the glass over a moment, so a capture

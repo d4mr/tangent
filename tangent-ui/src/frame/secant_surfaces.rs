@@ -576,12 +576,13 @@ fn link(wire: &Wire, id: SurfaceId, action: SurfaceAction, choices: Vec<u64>, wo
         .focusable()
         .native_cursor(Cursor::Pointer)
         .group("surface-link")
+        .shrink(1.0)
         .pressed(|s| s.opacity(0.62))
-        .child(text(words.to_string()).font_size(12.5).line_height(1.35).ink(Ink::Accent).wrap())
+        .child(text(words.to_string()).font_size(12.5).line_height(1.35).ink(Ink::Accent).wrap().shrink(1.0))
         .child(el().left(0.).right(0.).bottom(0.).height(1.).fill(Ink::Accent)
             .opacity(0.).group_hover("surface-link", |s| s.opacity(1.))
             .decorative().pass_through());
-    row().child(press_down(button, answer(wire, id, action, choices)))
+    row().fill_width().child(press_down(button, answer(wire, id, action, choices)))
 }
 
 // --- The cards ----------------------------------------------------------------
@@ -997,7 +998,7 @@ fn infobar_card(cx: &Cx, wire: &Wire, id: SurfaceId, infobar: &InfoBar) -> El {
     };
     let mut under = column().fill_width().gap(4.0).children(message);
     if let Some(words) = &infobar.link {
-        under = under.child(row().child(link(wire, id, SurfaceAction::FollowLink, Vec::new(), words)));
+        under = under.child(link(wire, id, SurfaceAction::FollowLink, Vec::new(), words));
     }
     let under = (infobar.title.is_some() || infobar.link.is_some()).then_some(under.margin_sides([0.0, 2.0, 0.0, 0.0]));
     let close = infobar.closeable.then(|| dismiss(&craft, wire, id));
@@ -2309,6 +2310,28 @@ mod tests {
         assert!(host.take_requests().is_empty());
         press(&mut ui, (400.0, 600.0), "Add extension");
         assert_eq!(host.take_requests(), [RootRequest::AnswerSurface { id, action: SurfaceAction::Allow, choices: Vec::new() }]);
+    }
+
+    /// A site's address can be long, and the words with it: they take
+    /// another line and stay inside the card.
+    #[test]
+    fn a_long_link_wraps_inside_its_card() {
+        let host = host();
+        let words = "Always allow https://a-rather-long-name.example.test:61444 to open links of this type in the associated app";
+        let (cards, _, facts) = sample_gallery_cards();
+        let mut card = cards.into_iter().find(|card| matches!(&card.facts, SurfaceFacts::InfoBar(bar) if bar.link.is_some())).unwrap();
+        let SurfaceFacts::InfoBar(bar) = &mut card.facts else { unreachable!() };
+        bar.link = Some(words.into());
+        let key = card_key(card.id);
+        let model = PromptsModel { columns: vec![((20.0, 20.0, GALLERY_CARD), vec![card])], facts, leading_first: true };
+        let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &host));
+        ui.frame_at(400.0, 600.0, 10.0);
+        let [x, _, w, _] = ui.rect_of_key(&key).unwrap();
+        let tree = ui.tree_json();
+        let link = tree["nodes"].as_array().unwrap().iter().find(|node| node["text"] == words).unwrap();
+        let [left, _, width, height] = [0, 1, 2, 3].map(|side| link["rect"][side].as_f64().unwrap() as f32);
+        assert!(left + width <= x + w - PAD + 1.0, "{link}");
+        assert!(height > 25.0 && link.get("spills").is_none(), "one line can't hold it: {link}");
     }
 
     #[test]

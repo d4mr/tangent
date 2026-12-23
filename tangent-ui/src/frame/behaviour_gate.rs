@@ -4162,7 +4162,7 @@ fn translation_panel_tracks_the_icon_and_waits_for_the_renderer() {
     driver.settle();
     let check_tip = |driver: &mut SecantDriver| {
         let [x, y, w, h] = driver.rect_of_key("page-translation").unwrap();
-        let [ax, ay, aw, _] = driver.rect_of_key("translation-arrow").unwrap();
+        let [ax, ay, aw, _] = driver.rect_of_key("pointer").unwrap();
         assert!((ax + aw / 2. - x - w / 2.).abs() <= 0.5, "button {x} {w}, tip {ax} {aw}");
         assert!((ay - y - h).abs() <= 2.);
     };

@@ -162,19 +162,20 @@ pub(crate) fn alert_window() -> Option<(u64, WindowEntry)> {
 /// change can have happened. Every motion reads the one mirror in [`anim`];
 /// each Secant surface follows it on its next tick.
 pub(crate) fn reread_accessibility() {
-    let Some((reduced, assistive)) = system_accessibility() else {
+    let Some((reduced, assistive, solid)) = system_accessibility() else {
         return;
     };
     let previous = ASSISTIVE_NAVIGATION.replace(assistive);
-    if previous != assistive || reduced != anim::reduce_motion() {
+    if previous != assistive || reduced != anim::reduce_motion() || solid != overlay_glass::solid() {
         anim::set_reduce_motion(reduced);
+        overlay_glass::set_solid(solid);
         notify_all_windows();
     }
 }
 
 /// Read AppKit accessibility flags together, once per window activation.
 #[cfg(not(test))]
-fn system_accessibility() -> Option<(bool, bool)> {
+fn system_accessibility() -> Option<(bool, bool, bool)> {
     use objc2::msg_send;
     use objc2::runtime::{AnyClass, AnyObject, Bool};
 
@@ -192,13 +193,15 @@ fn system_accessibility() -> Option<(bool, bool)> {
         let reduced: Bool = msg_send![workspace, accessibilityDisplayShouldReduceMotion];
         let voice: Bool = msg_send![workspace, isVoiceOverEnabled];
         let switch: Bool = msg_send![workspace, isSwitchControlEnabled];
-        Some((reduced.as_bool(), voice.as_bool() || switch.as_bool()))
+        let plain: Bool = msg_send![workspace, accessibilityDisplayShouldReduceTransparency];
+        let contrast: Bool = msg_send![workspace, accessibilityDisplayShouldIncreaseContrast];
+        Some((reduced.as_bool(), voice.as_bool() || switch.as_bool(), plain.as_bool() || contrast.as_bool()))
     }
 }
 
 /// Tests set the mirror themselves and never read the machine's setting.
 #[cfg(test)]
-fn system_accessibility() -> Option<(bool, bool)> {
+fn system_accessibility() -> Option<(bool, bool, bool)> {
     None
 }
 

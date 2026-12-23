@@ -3,7 +3,8 @@ use super::secant_about::{Craft, Mark, Weight, button_label, mark, push_button, 
 use super::secant_sidebar::{Host, RootRequest};
 use super::translation::{Action, Model, Stage};
 use secant::prelude::*;
-use secant_kit::chrome::{Glyph, glyph, loader};
+use secant_kit::Kit;
+use secant_kit::chrome::{BEAK_H, Glyph, POINTED_PANEL_RADIUS, glyph, loader, pointed_panel};
 use std::rc::Rc;
 
 pub(super) const PANEL: &str = "translation-panel";
@@ -40,23 +41,10 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
     let (center, top) = m.anchor.map_or((width * 0.5, 44.), |[x, y, w, h]| (x + w * 0.5, y + h + 1.));
     let left = (center - w * 0.5).clamp(8., (width - w - 8.).max(8.));
     let tip = center - left;
-    let surface = if craft.dark {
-        Paint::Raw(Oklch::new(0.267, 0.008, cx.theme().seed().h_deg), 1.)
-    } else {
-        Paint::Raw(Oklch::new(0.985, 0.004, cx.theme().seed().h_deg), 1.)
-    };
-    let rim = if craft.dark { Paint::white(0.15) } else { Paint::black(0.13) };
     let mut panel = column()
         .key(PANEL)
-        .width(w)
         .padding(14.)
         .gap(12.)
-        .fill(surface)
-        .radius(15.)
-        .squircle()
-        .hairline(rim)
-        .shadow(Shadow::drop(8., 24.).paint(Paint::black(0.25)))
-        .shadow(Shadow::drop(1., 4.).paint(Paint::black(0.14)))
         .focus_scope()
         .role(Role::Dialog)
         .label("Translate page")
@@ -229,21 +217,11 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
     if !working {
         panel = panel.on_press_outside(press(host, Action::Close));
     }
-    let mut layer = stack()
-        .fill_width()
-        .fill_height()
-        .child(panel.left(left).top(top + 8.));
-    if m.anchor.is_some() && (16. ..=w - 16.).contains(&tip) {
-        layer = layer.child(
-            stack()
-                .key("translation-arrow")
-                .size(20., 9.)
-                .left(center - 10.)
-                .top(top)
-                .clip()
-                .decorative()
-                .child(el().size(16., 16.).left(2.).top(3.4).radius(2.).rotate(45.).fill(surface).hairline(rim)),
-        );
-    }
-    layer
+    let points = m.anchor.is_some() && (24. ..=w - 24.).contains(&tip);
+    let shown = if points {
+        pointed_panel(cx, w, Some(tip), panel).top(top)
+    } else {
+        panel.width(w).radius(POINTED_PANEL_RADIUS).floating_glass(cx, 4).top(top + BEAK_H)
+    };
+    stack().fill_width().fill_height().child(shown.left(left))
 }
