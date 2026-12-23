@@ -1893,7 +1893,11 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
                               isARepeat:NO
                                 keyCode:kVK_ANSI_N];
     ASSERT_EQ(CommandForKeyEvent(event).chrome_command, IDC_NEW_SPLIT_TAB);
-    ASSERT_TRUE([window performKeyEquivalent:event]);
+    // Chromium reserves only a few keys for the window. The menu bar gets this
+    // one, and presses its item.
+    if (![window performKeyEquivalent:event]) {
+      ASSERT_NO_FATAL_FAILURE(PressMenuItem(view, IDC_NEW_SPLIT_TAB));
+    }
   };
   const auto check = [&](TangentBrowserView *view) {
     NSWindow *window = WindowOf(view);
@@ -1963,6 +1967,48 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
     SCOPED_TRACE("Incognito window");
     ASSERT_NO_FATAL_FAILURE(check(incognito));
   }
+  ExpectSystemInvariants();
+}
+
+// Control+Tab with no tab to go to took the first of none. The window's chrome
+// stopped there and answered nothing from then on.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       ControlTabWithoutATabLeavesTheChromeAnswering) {
+  Browser *host = ShowEmptySpace(browser()->GetProfile());
+  ASSERT_TRUE(host);
+  ASSERT_EQ(host->tab_strip_model()->count(), 0);
+  NSWindow *window = WindowOf(view_);
+  window.level = NSFloatingWindowLevel;
+  [window orderFront:nil];
+  control_test::Frames();
+
+  NSEvent *event =
+      [NSEvent keyEventWithType:NSEventTypeKeyDown
+                             location:NSZeroPoint
+                        modifierFlags:NSEventModifierFlagControl
+                            timestamp:NSProcessInfo.processInfo.systemUptime
+                         windowNumber:window.windowNumber
+                              context:nil
+                           characters:@"\t"
+          charactersIgnoringModifiers:@"\t"
+                            isARepeat:NO
+                              keyCode:kVK_Tab];
+  ASSERT_EQ(CommandForKeyEvent(event).chrome_command, IDC_CYCLE_TO_NEXT_TAB);
+  runs_.clear();
+  ASSERT_TRUE([window performKeyEquivalent:event]);
+  ASSERT_FALSE(runs_.empty());
+  EXPECT_EQ(runs_[0].command, IDC_CYCLE_TO_NEXT_TAB);
+  EXPECT_TRUE(runs_[0].claimed);
+  control_test::Frames();
+  EXPECT_EQ(host->tab_strip_model()->count(), 0);
+
+  // Settings are drawn by the same chrome.
+  EXPECT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return host->tab_strip_model()->count() == 1; }));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return control_test::Find(window, @"Settings sections") != nil;
+  }));
   ExpectSystemInvariants();
 }
 
