@@ -1585,53 +1585,24 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   Frames(500);
   controls.Save(@"passwords-open");
 
-  // The list goes round: one Up from the first row lights the last, and one
-  // Down from there the first again.
-  struct Rows {
-    NSRect lit = NSZeroRect;
-    NSRect first = NSZeroRect;
-    NSRect last = NSZeroRect;
-  };
-  const auto rows = [&] {
-    __block Rows found;
-    __block void (^walk)(id);
-    void (^visit)(id) = ^(id node) {
-      const NSRect frame = [node accessibilityFrame];
-      // A row, not the bar or its list around it.
-      if ([[node accessibilityLabel] length] && NSHeight(frame) > 20 &&
-          NSHeight(frame) < 60 && NSWidth(frame) > 400) {
-        if (NSIsEmptyRect(found.first) || NSMinY(frame) > NSMinY(found.first))
-          found.first = frame;
-        if (NSIsEmptyRect(found.last) || NSMinY(frame) < NSMinY(found.last))
-          found.last = frame;
-        if ([node isAccessibilitySelected])
-          found.lit = frame;
-      }
-      for (id child in [node accessibilityChildren])
-        walk(child);
-    };
-    walk = visit;
-    // The list only: the field is above it.
-    walk(Find(window, @"Command bar"));
-    walk = nil;
-    return found;
-  };
+  // The list goes round. Up from the first row lights the last, Down from
+  // there the first, and Up the last again, which Return then opens. Were
+  // either end a stop, another row would be lit by now.
   open(u"addr");
-  ASSERT_TRUE(shown(@"Saved Addresses"));
-  const Rows before = rows();
-  ASSERT_FALSE(NSIsEmptyRect(before.lit));
-  ASSERT_LT(NSMinY(before.last), NSMinY(before.lit)) << "one row only";
+  ASSERT_TRUE(shown(@"Autofill Settings"));
+  EXPECT_GT(below(@"Saved Addresses", @"Autofill Settings"), 0);
   controls.Key(ui::VKEY_UP);
   Frames(400);
   controls.Save(@"addr-up");
-  Rows now = rows();
-  EXPECT_TRUE(NSEqualRects(now.lit, now.last)) << "Up from the first row";
   controls.Key(ui::VKEY_DOWN);
-  Frames(400);
-  now = rows();
-  EXPECT_TRUE(NSEqualRects(now.lit, before.lit)) << "Down from the last row";
-  controls.Key(ui::VKEY_ESCAPE);
-  ASSERT_TRUE(gone(@"Search or enter address"));
+  controls.Key(ui::VKEY_UP);
+  controls.Key(ui::VKEY_RETURN);
+  EXPECT_TRUE(gone(@"Search or enter address"));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    auto* page = view_->EffectiveActiveWebContents();
+    return page && page->GetVisibleURL().spec().find("tangent-settings") !=
+                       std::string::npos;
+  })) << "The last row was not the lit one";
 
   // An empty space answers Cmd+T with its own field.
   const auto empty = base::Uuid::GenerateRandomV4().AsLowercaseString();

@@ -1178,7 +1178,10 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_EQ(page, view_->EffectiveActiveWebContents());
     EXPECT_TRUE(
         std::ranges::contains(navigation.urls, GURL(chrome::kCrashReasonURL)));
-    EXPECT_TRUE(Requests::SurfacesOf(page).empty());
+    // The card stays until the help page takes the tab over.
+    EXPECT_TRUE(base::test::RunUntil(
+        [&] { return Requests::SurfacesOf(page).empty(); }));
+    Frames();
     EXPECT_FALSE(Find(window_, crash_help_));
   }
 
