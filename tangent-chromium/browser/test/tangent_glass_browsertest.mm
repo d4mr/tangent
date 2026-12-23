@@ -22,14 +22,17 @@
 #include <string_view>
 #include <vector>
 
+#include "base/apple/scoped_objc_class_swizzler.h"
 #include "base/files/file_util.h"
 #include "base/functional/function_ref.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/threading/thread_restrictions.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/external_protocol/external_protocol_handler.h"
+#include "chrome/browser/ui/webid/identity_dialog_controller.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/request_type.h"
 #include "components/permissions/test/mock_permission_request.h"
@@ -37,6 +40,7 @@
 #include "content/public/browser/browser_child_process_host_iterator.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/weak_document_ptr.h"
+#include "content/public/browser/webid/identity_request_dialog_controller.h"
 #include "content/public/common/process_type.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
@@ -44,6 +48,18 @@
 #include "tangent/browser/test/workspace_presentation_test.h"
 #include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/webkit/tangent_webkit_surface.h"
+#include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
+#include "ui/base/ime/input_method.h"
+#include "ui/base/ime/text_input_client.h"
+
+// Answers for the Mac's own "Reduce transparency", which a test never changes.
+@interface TangentPlainWorkspace : NSObject
+@end
+@implementation TangentPlainWorkspace
+- (BOOL)accessibilityDisplayShouldReduceTransparency {
+  return YES;
+}
+@end
 
 namespace tangent::presentation_test {
 namespace {
@@ -132,7 +148,7 @@ Calm CalmestPlace(const Picture& picture, CGRect card) {
   Calm best;
   const double s = picture.scale;
   const int wide = 20 * s, tall = 20 * s, step = 4 * s, bar = 8 * s;
-  // Inside the rim, where the glass bends what it shows.
+  // Inside the rim, whose edge has a line of its own.
   const CGRect in = CGRectInset(card, 8, 8);
   for (int top = CGRectGetMinY(in) * s; top + tall <= CGRectGetMaxY(in) * s;
        top += step) {
@@ -167,6 +183,53 @@ Calm CalmestPlace(const Picture& picture, CGRect card) {
   return best;
 }
 
+double Lightness(const Calm& calm) {
+  return (calm.red + calm.green + calm.blue) / 3;
+}
+
+// Stands in for the start of another app: nothing here may open one.
+class NoOtherApp : public ExternalProtocolHandler::Delegate {
+ public:
+  NoOtherApp() { ExternalProtocolHandler::SetDelegateForTesting(this); }
+  ~NoOtherApp() override {
+    ExternalProtocolHandler::SetDelegateForTesting(nullptr);
+  }
+  scoped_refptr<shell_integration::DefaultSchemeClientWorker> CreateShellWorker(
+      const GURL&) override {
+    return nullptr;
+  }
+  ExternalProtocolHandler::BlockState GetBlockState(const std::string&,
+                                                    Profile*) override {
+    return ExternalProtocolHandler::UNKNOWN;
+  }
+  void BlockRequest() override {}
+  void RunExternalProtocolDialog(const GURL&,
+                                 content::WebContents*,
+                                 ui::PageTransition,
+                                 bool,
+                                 const std::optional<url::Origin>&,
+                                 const std::u16string&) override {}
+  void LaunchUrlWithoutSecurityCheck(const GURL&,
+                                     content::WebContents*) override {
+    ++launched;
+  }
+  void FinishedProcessingCheck() override {}
+
+  int launched = 0;
+};
+
+// The colours of the Spaces the glass is looked at in, light and dark.
+struct Tint {
+  const char* name;
+  const char* light;
+  const char* dark;
+};
+constexpr Tint kViolet = {"violet", "#d8c7f0", "#3b2a5c"};
+constexpr Tint kTints[] = {kViolet,
+                           {"green", "#c2ebcd", "#1d4a2f"},
+                           {"orange", "#f7d3b5", "#5e3517"},
+                           {"yellow", "#f4e8a4", "#544913"}};
+
 class TangentGlassTest : public TangentWorkspacePresentationTest {
  protected:
   // A window's picture leaves out what another process draws into it. This way
@@ -196,6 +259,7 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
   }
 
   void TearDownOnMainThread() override {
+    sign_in_.reset();
     page_ = nullptr;
     controls_.reset();
     TangentWorkspacePresentationTest::TearDownOnMainThread();
@@ -223,17 +287,17 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
           "body{margin:0;height:300vh;background:repeating-linear-gradient("
           "90deg,var(--a) 0 8px,var(--b) 8px 16px)}"
           ":root{--a:#ff2020;--b:#400000}.blue{--a:#2040ff;--b:#000840}";
-    } else if (url == "/colour" || url == "/black") {
-      style = "body{margin:0;font:20px/1.5 system-ui;color:#fff;";
-      style += url == "/black"
-                   ? "background:#000}"
-                   : "background:#c33}"
+    } else if (url == "/colour" || url == "/black" || url == "/white") {
+      style = "body{margin:0;font:20px/1.5 system-ui;";
+      style += url == "/black"   ? "color:#fff;background:#000}"
+               : url == "/white" ? "color:#111;background:#fff}"
+                                 : "color:#fff;background:#c33}"
                      "img{position:fixed;inset:0;width:100%;height:100%;"
                      "object-fit:cover;z-index:-1}";
       style +=
           "main{max-width:900px;margin:40px auto;padding:0 40px}"
           "h1{font-size:56px;line-height:1.1}";
-      body = url == "/black" ? "" : "<img src=/picture>";
+      body = url == "/colour" ? "<img src=/picture>" : "";
       body += "<main><h1>Notes from the valley</h1>";
       for (int i = 0; i < 24; ++i) {
         body += kRiver;
@@ -271,12 +335,13 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
   }
 
   // A space of its own, dark or light, showing `path`, with a folder of links.
-  void Show(const std::string& path, bool light) {
+  void Show(const std::string& path, bool light, const Tint& tint = kViolet) {
+    sign_in_.reset();
     const std::string space =
         base::Uuid::GenerateRandomV4().AsLowercaseString();
     base::test::TestFuture<Status> added;
     service_->AddSpaceForTesting(space, profile_key_, "Valley", "",
-                                 {light ? "#d8c7f0" : "#3b2a5c"}, 0.1,
+                                 {light ? tint.light : tint.dark}, 0.1,
                                  light ? 1 : 0, 0.0, added.GetCallback());
     ASSERT_EQ(added.Get(), Status::kOk);
     auto host = TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
@@ -353,6 +418,89 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
   }
   void Notice(const std::string& words) {
     SetNoticeGpuiMac(view_->gpui_handle(), words);
+  }
+
+  void Type(const std::u16string& text) {
+    ui::InputMethod* input = view_->GetWidget()->GetInputMethod();
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      auto* client = input->GetTextInputClient();
+      return client && client->GetTextInputType() != ui::TEXT_INPUT_TYPE_NONE;
+    }));
+    for (char16_t letter : text) {
+      input->GetTextInputClient()->InsertText(
+          std::u16string(1, letter),
+          ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
+      Frames(40);
+    }
+    Frames(400);
+  }
+  // The command bar with what it finds for `text`.
+  void Search(const std::u16string& text) {
+    ASSERT_TRUE(view_->HandleBrowserCommand(IDC_NEW_TAB));
+    ASSERT_TRUE(Shown(@"Search or enter address"));
+    Frames(400);
+    Type(text);
+  }
+  // A site asks which account to sign in with.
+  void AskToSignIn() {
+    sign_in_accounts_.clear();
+    sign_in_logins_ = sign_in_closed_ = 0;
+    sign_in_ = std::make_unique<IdentityDialogController>(page_);
+    content::IdentityProviderMetadata idp;
+    idp.config_url = GURL("https://idp.test/config");
+    idp.idp_login_url = GURL("https://idp.test/login");
+    auto provider = base::MakeRefCounted<content::IdentityProviderData>(
+        "idp.test", idp,
+        content::ClientMetadata(embedded_test_server()->GetURL("/white"),
+                                embedded_test_server()->GetURL("/white"),
+                                GURL(), gfx::Image()),
+        blink::mojom::RpContext::kSignIn, std::nullopt,
+        std::vector<content::IdentityRequestDialogDisclosureField>(), false);
+    std::vector<scoped_refptr<content::IdentityRequestAccount>> accounts;
+    for (const auto& [name, address] :
+         {std::pair("Ada Lovelace", "ada.lovelace@example.test"),
+          std::pair("Ada at Work", "ada@analytical.test")}) {
+      accounts.push_back(base::MakeRefCounted<content::IdentityRequestAccount>(
+          address, address, name, address, name, "Ada", GURL(), "", "",
+          std::vector<std::string>(), std::vector<std::string>(),
+          std::vector<std::string>(), std::vector<std::string>(), std::nullopt,
+          content::IdentityRequestAccount::LoginState::kSignUp,
+          base::Time::Now()));
+      accounts.back()->identity_provider = provider;
+    }
+    ASSERT_TRUE(sign_in_->ShowAccountsDialog(
+        content::RelyingPartyData(u"shop.test", u""), {provider}, accounts, {},
+        blink::mojom::RpMode::kActive,
+        base::BindLambdaForTesting(
+            [&](const GURL&, const std::string& id, bool) {
+              sign_in_accounts_.push_back(id);
+            }),
+        base::BindLambdaForTesting(
+            [&](const GURL&, GURL) { ++sign_in_logins_; }),
+        base::BindLambdaForTesting(
+            [&](content::IdentityRequestDialogController::DismissReason) {
+              ++sign_in_closed_;
+            }),
+        base::DoNothing()));
+    ASSERT_TRUE(Shown(@"Sign in to shop.test"));
+    // Past the moment in which it takes no answer, and its opening.
+    Frames(900);
+  }
+
+  bool Shown(NSString* label) {
+    return base::test::RunUntil([&] { return Find(window_, label) != nil; });
+  }
+  bool Gone(NSString* label) {
+    return base::test::RunUntil([&] { return Find(window_, label) == nil; });
+  }
+  void Press(NSString* label) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(label));
+    id control = Find(window_, label);
+    ASSERT_TRUE(control);
+    const NSRect at = [control accessibilityFrame];
+    ASSERT_FALSE(NSIsEmptyRect(at));
+    const NSPoint middle = NSMakePoint(NSMidX(at), NSMidY(at));
+    controls_->Drag(middle, middle, 1, [](int) {});
   }
 
   // Where the front card of the page is, on screen.
@@ -443,6 +591,9 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
   NSWindow* __strong window_ = nil;
   raw_ptr<content::WebContents> page_ = nullptr;
   std::unique_ptr<control_test::ChromeControl> controls_;
+  std::unique_ptr<IdentityDialogController> sign_in_;
+  std::vector<std::string> sign_in_accounts_;
+  int sign_in_logins_ = 0, sign_in_closed_ = 0;
 };
 
 // The page changes its colour under an open card and the card follows, while
@@ -638,6 +789,152 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, ACardIsClosedFromItsFirstFrame) {
   }
 }
 
+// In a light Space a card is light glass over a light page and dark glass over a
+// dark one, and from the first frame on: it never opens in one and changes.
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, ACardNeverChangesItsToneAsItOpens) {
+  double lightness[2];
+  for (bool black : {false, true}) {
+    NSString* name = black ? @"dark-page" : @"light-page";
+    SCOPED_TRACE(base::SysNSStringToUTF8(name));
+    ASSERT_NO_FATAL_FAILURE(Show(black ? "/black" : "/white", true));
+    PointAtFolder();
+    const NSRect card = Await([&] { return FolderRect(); });
+    const double final = lightness[black] = Lightness(Look(card));
+    Rest();
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return !page_->IsBeingVisiblyCaptured(); }));
+    Frames(300);
+    const auto shots = Record(NSInsetRect(card, -24, -24), 900,
+                              [&] { PointAtFolder(); });
+    const CGRect inside = CGRectMake(24, 24, NSWidth(card), NSHeight(card));
+    ASSERT_GT(shots.size(), 5u);
+    for (size_t i = 0; i < shots.size(); ++i) {
+      const double now = Lightness(CalmestPlace(shots[i], inside));
+      LOG(INFO) << base::StringPrintf(
+          "GlassTone %s %zu ms=%.0f lightness=%.0f of %.0f",
+          base::SysNSStringToUTF8(name).c_str(), i,
+          (shots[i].at - shots[0].at) * 1000, now, final);
+      if (black) {
+        EXPECT_LT(now, final + 12) << "a light card in frame " << i;
+      } else {
+        EXPECT_GT(now, final - 12) << "a dark card in frame " << i;
+      }
+      NSString* path =
+          PathFor([NSString stringWithFormat:@"tone-%@-%02zu", name, i]);
+      if (path && i < 24) {
+        Write(shots[i], path);
+      }
+    }
+    Save([@"tone-" stringByAppendingString:name]);
+  }
+  EXPECT_GT(lightness[0], 190);
+  EXPECT_LT(lightness[1], 110);
+}
+
+// Dark glass in a light Space is a card like any other: every control on every
+// kind of card does what it says.
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, ItsControlsAnswerOnGlassOfTheOtherTone) {
+  ASSERT_NO_FATAL_FAILURE(Show("/black", true));
+
+  // Find in page.
+  ASSERT_TRUE(chrome::ExecuteCommand(browser(), IDC_FIND));
+  ASSERT_TRUE(Shown(@"Find in page"));
+  Frames(400);
+  Type(u"river");
+  EXPECT_TRUE(Shown(@"1/24"));
+  ASSERT_NO_FATAL_FAILURE(Press(@"Next match"));
+  EXPECT_TRUE(Shown(@"2/24"));
+  ASSERT_NO_FATAL_FAILURE(Press(@"Previous match"));
+  EXPECT_TRUE(Shown(@"1/24"));
+  ASSERT_NO_FATAL_FAILURE(Press(@"Close find"));
+  EXPECT_TRUE(Gone(@"Find in page"));
+
+  // The alert, both ways.
+  {
+    NoOtherApp apps;
+    AskForApp();
+    Await([&] { return PromptRect(); });
+    ASSERT_NO_FATAL_FAILURE(Press(@"Cancel"));
+    EXPECT_TRUE(
+        base::test::RunUntil([&] { return NSIsEmptyRect(PromptRect()); }));
+    EXPECT_EQ(apps.launched, 0);
+    AskForApp();
+    Await([&] { return PromptRect(); });
+    ASSERT_NO_FATAL_FAILURE(Press(@"Open Maps"));
+    EXPECT_TRUE(
+        base::test::RunUntil([&] { return NSIsEmptyRect(PromptRect()); }));
+    EXPECT_EQ(apps.launched, 1);
+  }
+
+  // The sign-in card.
+  ASSERT_NO_FATAL_FAILURE(AskToSignIn());
+  ASSERT_NO_FATAL_FAILURE(Press(@"Use another account"));
+  EXPECT_EQ(sign_in_logins_, 1);
+  ASSERT_NO_FATAL_FAILURE(AskToSignIn());
+  ASSERT_NO_FATAL_FAILURE(Press(@"Ada Lovelace, ada.lovelace@example.test"));
+  EXPECT_EQ(sign_in_accounts_,
+            std::vector<std::string>{"ada.lovelace@example.test"});
+  ASSERT_NO_FATAL_FAILURE(AskToSignIn());
+  ASSERT_NO_FATAL_FAILURE(Press(@"Dismiss"));
+  EXPECT_TRUE(Gone(@"Sign in to shop.test"));
+  EXPECT_EQ(sign_in_closed_, 1);
+  sign_in_.reset();
+
+  // The command bar.
+  ASSERT_NO_FATAL_FAILURE(Search(u"about"));
+  ASSERT_TRUE(Shown(@"About Tangent"));
+  ASSERT_NO_FATAL_FAILURE(Press(@"About Tangent"));
+  ASSERT_TRUE(Shown(@"Close About Tangent"));
+  Frames(500);
+  ASSERT_NO_FATAL_FAILURE(Press(@"Close About Tangent"));
+  EXPECT_TRUE(Gone(@"Close About Tangent"));
+
+  // The folder's card opens the link that is pressed.
+  Rest();
+  PointAtFolder();
+  Await([&] { return FolderRect(); });
+  ASSERT_NO_FATAL_FAILURE(Press(@"Orchard wall"));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    content::WebContents* shown =
+        service_->DisplayedContents(view_->viewport_id());
+    return shown && shown->GetVisibleURL().spec().find("Orchard") !=
+                        std::string::npos;
+  }));
+  page_ = nullptr;
+}
+
+// With "Reduce transparency" a card is a plain surface: it looks the same over
+// every page, and the page isn't captured for it.
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, ReducedTransparencyMakesCardsSolid) {
+  base::apple::ScopedObjCClassSwizzler plain(
+      [NSWorkspace class], [TangentPlainWorkspace class],
+      @selector(accessibilityDisplayShouldReduceTransparency));
+  // It is read again when a window comes to the front.
+  WindowSetActiveGpuiMac(view_->gpui_handle(), true);
+  for (bool light : {false, true}) {
+    NSString* tone = light ? @"light" : @"dark";
+    SCOPED_TRACE(base::SysNSStringToUTF8(tone));
+    Calm over[2];
+    for (bool black : {false, true}) {
+      ASSERT_NO_FATAL_FAILURE(Show(black ? "/black" : "/white", light));
+      PointAtFolder();
+      over[black] = Look(Await([&] { return FolderRect(); }));
+      EXPECT_FALSE(page_->IsBeingVisiblyCaptured());
+      Save([NSString stringWithFormat:@"solid-folder-%@-%@", tone,
+                                      black ? @"black" : @"white"]);
+      Rest();
+    }
+    LOG(INFO) << base::StringPrintf("Glass solid %.1f and %.1f",
+                                    Lightness(over[0]), Lightness(over[1]));
+    EXPECT_NEAR(Lightness(over[0]), Lightness(over[1]), 1.5);
+    EXPECT_EQ(Lightness(over[0]) > 128, light);
+    ASSERT_NO_FATAL_FAILURE(Show("/stripes", light));
+    AskForApp();
+    Await([&] { return PromptRect(); });
+    Save([@"solid-alert-" stringByAppendingString:tone]);
+  }
+}
+
 // What an idle or crashed tab, or a page of Tangent's own, leaves under the
 // glass. Run it for its pictures.
 IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_NoPictureOfThePage) {
@@ -676,12 +973,12 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_NoPictureOfThePage) {
   }
 }
 
-// The cards over a page of many colours and a black one, for a person to look
-// at. TANGENT_GLASS_PICTURE is a PNG for the first, TANGENT_GLASS_CAPTURE the
-// start of the files' names.
+// The cards over a page of many colours, a white one and a black one, for a
+// person to look at. TANGENT_GLASS_PICTURE is a PNG for the first,
+// TANGENT_GLASS_CAPTURE the start of the files' names.
 IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Pictures) {
   for (bool light : {false, true}) {
-    for (NSString* ground in @[ @"colour", @"black" ]) {
+    for (NSString* ground in @[ @"colour", @"white", @"black" ]) {
       const auto save = [&](NSString* what) {
         Save([NSString stringWithFormat:@"%@-%@-%@", what,
                                         light ? @"light" : @"dark", ground]);
@@ -710,8 +1007,31 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Pictures) {
       save(@"notice");
       Notice("");
       chrome::ExecuteCommand(browser(), IDC_FIND);
-      Frames(900);
+      Frames(400);
+      Type(u"river");
       save(@"find");
+
+      ASSERT_NO_FATAL_FAILURE(Show(path, light));
+      ASSERT_NO_FATAL_FAILURE(AskToSignIn());
+      save(@"sign-in");
+
+      ASSERT_NO_FATAL_FAILURE(Show(path, light));
+      ASSERT_NO_FATAL_FAILURE(Search(u"va"));
+      save(@"command");
+    }
+  }
+}
+
+// The command bar in Spaces of several colours, for a person to look at.
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Tints) {
+  for (bool light : {false, true}) {
+    for (const Tint& tint : kTints) {
+      for (const char* path : {"/white", "/colour"}) {
+        ASSERT_NO_FATAL_FAILURE(Show(path, light, tint));
+        ASSERT_NO_FATAL_FAILURE(Search(u"va"));
+        Save([NSString stringWithFormat:@"tint-%s-%@-%s", tint.name,
+                                        light ? @"light" : @"dark", path + 1]);
+      }
     }
   }
 }
