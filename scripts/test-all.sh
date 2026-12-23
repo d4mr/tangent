@@ -121,6 +121,8 @@ run_full_pyramid() {
     run_npm "release/worker" run typecheck || return $?
     run_npm "release/crash-worker" test || return $?
     run_npm "release/crash-worker" run typecheck || return $?
+    run_npm "release/safe-worker" test || return $?
+    run_npm "release/safe-worker" run typecheck || return $?
     run_sync_checks || return $?
 
     # The ABI suite reads the real release Mach-O and checks freshness against
@@ -264,6 +266,8 @@ run_self_test() {
         "npm:release/worker:run typecheck"
         "npm:release/crash-worker:test"
         "npm:release/crash-worker:run typecheck"
+        "npm:release/safe-worker:test"
+        "npm:release/safe-worker:run typecheck"
         "sync-checks"
         "ui-build"
         "rust-tests"
@@ -294,6 +298,7 @@ run_self_test() {
         "sync-checks" \
         "npm:release/worker:test" \
         "npm:release/crash-worker:test" \
+        "npm:release/safe-worker:test" \
         "cdp-protocol-check" \
         "agent-fuzz-smoke" \
         "profile-upgrade" \
