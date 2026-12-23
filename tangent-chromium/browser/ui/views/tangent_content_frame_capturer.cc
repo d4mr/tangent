@@ -71,7 +71,9 @@ void TangentContentFrameCapturer::Start(content::WebContents* contents) {
                                       /*use_fixed_aspect_ratio=*/false);
   capturer_->SetAutoThrottlingEnabled(false);
   capturer_->SetMinSizeChangePeriod(base::TimeDelta());
-  capturer_->SetMinCapturePeriod(base::Hertz(60));
+  // The glass blurs every picture, so it needs fewer of them than the page
+  // draws, and each one costs a copy and a frame of the chrome.
+  capturer_->SetMinCapturePeriod(base::Hertz(30));
   // ARGB + mappable-shared-image delivers BGRA IOSurface-backed frames —
   // single plane, no YUV conversion, zero-copy into GPUI's Metal device.
   capturer_->SetFormat(media::PIXEL_FORMAT_ARGB);

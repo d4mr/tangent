@@ -248,8 +248,9 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
         body += kRiver;
       }
       body +=
-          "</main><script>let n=0;(function f(){++n;m.style.transform="
-          "`translateY(${-(n*4%2400)}px)`;requestAnimationFrame(f)})()"
+          "</main><script>let n=0,still=false;(function f(){++n;if(!still)"
+          "m.style.transform=`translateY(${-(n*4%2400)}px)`;"
+          "requestAnimationFrame(f)})()"
           "</script>";
     } else {
       return nullptr;
@@ -453,6 +454,9 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, ACardCarriesThePagesColourAndNoShape) {
     const auto check = [&](NSString* name, NSRect card) {
       SCOPED_TRACE(base::SysNSStringToUTF8(name));
       ASSERT_FALSE(NSIsEmptyRect(card));
+      // An alert's buttons, along its foot, have a colour of their own.
+      card.origin.y += 56;
+      card.size.height -= 56;
       ASSERT_TRUE(page_->IsBeingVisiblyCaptured());
       const NSRect beside =
           NSMakeRect(NSMidX(window_.frame), NSMinY(window_.frame) + 60, 120, 60);
@@ -689,6 +693,8 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Cost) {
   measure("none-again");
   Allow(RequestType::kGeolocation);
   measure("permission");
+  ASSERT_TRUE(content::ExecJs(page_, "still = true"));
+  measure("permission-still-page");
 }
 
 }  // namespace
