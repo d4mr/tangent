@@ -993,6 +993,30 @@ index 0e577da..aac1604 100644
    auto icon = std::make_unique<StatusIconMac>();
    icon->SetImage(image);
    icon->SetToolTip(tool_tip);
+diff --git a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
+index bb9776e..2e32a9d 100644
+--- a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
++++ b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
+@@ -713,19 +713,6 @@ - (NSTouchBar*)makeTouchBar {
+         }
+       }
+     }
+-  } else if (command == IDC_NEW_SPLIT_TAB) {
+-    const bool is_tab_menu =
+-        IsCommandTriggeredFromMacMenu(IDC_TAB_MENU, IDC_NEW_SPLIT_TAB);
+-
+-    split_tabs::SplitTabCreatedSource source =
+-        is_tab_menu ? split_tabs::SplitTabCreatedSource::kMacMenuBar
+-                    : split_tabs::SplitTabCreatedSource::kKeyboardShortcut;
+-
+-    if (!browser->tab_strip_model()->GetActiveTab()->IsSplit()) {
+-      chrome::NewSplitTab(browser, split_tabs::SplitTabLayout::kSideBySide,
+-                          source);
+-      return true;
+-    }
+   } else if (command == IDC_CLEAR_BROWSING_DATA) {
+     views::ElementTrackerViews::GetInstance()->NotifyCustomEvent(
+         browsing_data_important_sites_util::
 diff --git a/ui/webui/resources/cr_elements/cr_drawer/cr_drawer.html.ts b/ui/webui/resources/cr_elements/cr_drawer/cr_drawer.html.ts
 index 735615a..c46dc8a 100644
 --- a/ui/webui/resources/cr_elements/cr_drawer/cr_drawer.html.ts

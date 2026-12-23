@@ -1872,6 +1872,100 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
   ExpectSystemInvariants();
 }
 
+// Tab > Add Tab to New Split View and Option+Command+N. Chromium's own handler
+// read the active tab of the window, which has none, and stopped the browser.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       NewSplitFromTheMenuAndTheKeyIsAddSplitView) {
+  using control_test::Find;
+  NSString *const field = @"Split with…";
+  const auto press_key = [](TangentBrowserView *view) {
+    NSWindow *window = WindowOf(view);
+    NSEvent *event =
+        [NSEvent keyEventWithType:NSEventTypeKeyDown
+                               location:NSZeroPoint
+                          modifierFlags:NSEventModifierFlagCommand |
+                                        NSEventModifierFlagOption
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:window.windowNumber
+                                context:nil
+                             characters:@"n"
+            charactersIgnoringModifiers:@"n"
+                              isARepeat:NO
+                                keyCode:kVK_ANSI_N];
+    ASSERT_EQ(CommandForKeyEvent(event).chrome_command, IDC_NEW_SPLIT_TAB);
+    ASSERT_TRUE([window performKeyEquivalent:event]);
+  };
+  const auto check = [&](TangentBrowserView *view) {
+    NSWindow *window = WindowOf(view);
+    Browser *host = service_->CommittedSpaceBrowser(view->viewport_id());
+    ASSERT_TRUE(host);
+    TabStripModel *tabs = host->tab_strip_model();
+    ASSERT_EQ(tabs->count(), 0);
+    window.level = NSFloatingWindowLevel;
+    [window orderFront:nil];
+    const auto press = [&](bool key) {
+      runs_.clear();
+      if (key) {
+        ASSERT_NO_FATAL_FAILURE(press_key(view));
+      } else {
+        ASSERT_NO_FATAL_FAILURE(PressMenuItem(view, IDC_NEW_SPLIT_TAB));
+      }
+      ASSERT_FALSE(runs_.empty());
+      EXPECT_EQ(runs_[0].command, IDC_NEW_SPLIT_TAB);
+      EXPECT_TRUE(runs_[0].claimed);
+    };
+
+    // Without a page there is nothing to split.
+    for (bool key : {false, true}) {
+      ASSERT_NO_FATAL_FAILURE(press(key));
+      control_test::Frames();
+      EXPECT_FALSE(Find(window, field));
+      EXPECT_EQ(tabs->count(), 0);
+    }
+
+    AddTab(host, /*foreground=*/true);
+    AddTab(host, /*foreground=*/true);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return service_->DisplayedContents(view->viewport_id()) ==
+             tabs->GetWebContentsAt(1);
+    }));
+    control_test::ChromeControl controls(view, nil);
+    for (bool key : {true, false}) {
+      ASSERT_NO_FATAL_FAILURE(press(key));
+      ASSERT_TRUE(
+          base::test::RunUntil([&] { return Find(window, field) != nil; }));
+      control_test::Frames(400);
+      // The other tab is the only one offered, and lit.
+      controls.Key(key ? ui::VKEY_ESCAPE : ui::VKEY_RETURN);
+      ASSERT_TRUE(
+          base::test::RunUntil([&] { return Find(window, field) == nil; }));
+      EXPECT_EQ(tabs->count(), 2);
+      if (key) {
+        EXPECT_FALSE(tabs->GetTabAtIndex(0)->IsSplit());
+      }
+    }
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return tabs->GetTabAtIndex(0)->IsSplit() &&
+             tabs->GetTabAtIndex(1)->IsSplit();
+    }));
+    EXPECT_EQ(tabs->count(), 2);
+  };
+
+  Profile *profile = browser()->GetProfile();
+  ASSERT_TRUE(ShowEmptySpace(profile));
+  {
+    SCOPED_TRACE("regular window");
+    ASSERT_NO_FATAL_FAILURE(check(view_));
+  }
+  TangentBrowserView *incognito = OpenedBy([&] { PressIncognitoKey(view_); });
+  ASSERT_TRUE(incognito);
+  {
+    SCOPED_TRACE("Incognito window");
+    ASSERT_NO_FATAL_FAILURE(check(incognito));
+  }
+  ExpectSystemInvariants();
+}
+
 // The dialog's page sits in a hidden space host, whose BrowserView is never a
 // visible element. Stock Chromium insists on that element when the dialog is
 // cancelled and after history is deleted, and would stop the whole browser.

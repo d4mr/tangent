@@ -35,6 +35,7 @@ const COMMAND_IDC_SELECT_PREVIOUS_TAB: i32 = 34017;
 const COMMAND_IDC_SELECT_TAB_0: i32 = 34018;
 const COMMAND_IDC_SELECT_LAST_TAB: i32 = 34026;
 const COMMAND_IDC_RESTORE_TAB: i32 = 34028;
+const COMMAND_IDC_NEW_SPLIT_TAB: i32 = 34057;
 const COMMAND_IDC_CYCLE_TO_NEXT_TAB: i32 = 34062;
 const COMMAND_IDC_CYCLE_TO_PREV_TAB: i32 = 34063;
 const COMMAND_IDC_COPY_URL: i32 = 34071;
@@ -764,7 +765,8 @@ static ROWS: LazyLock<Vec<CommandRow>> = LazyLock::new(|| {
         // Split View: Tangent's own ids, on Control+Shift so no Chromium
         // Command shortcut moves.
         CommandRow::new(C::AddSplitView)
-            .claims(&[COMMAND_TANGENT_ADD_SPLIT_VIEW])
+            // Chromium's Tab menu item and its Option+Command+N mean the same.
+            .claims(&[COMMAND_TANGENT_ADD_SPLIT_VIEW, COMMAND_IDC_NEW_SPLIT_TAB])
             .key(CTRL | SHIFT, VKEY_OEM_PLUS, COMMAND_MENU_NONE)
             .palette(
                 c"Add Split View",
@@ -1182,7 +1184,7 @@ mod tests {
             (Command::FocusOtherPane, COMMAND_TANGENT_FOCUS_OTHER_PANE, "⌃⇧O"),
         ] {
             let row = row(command);
-            assert_eq!(row.ids, &[id], "{command:?}");
+            assert_eq!(row.ids[0], id, "{command:?}");
             assert_eq!(claimed(id), Some(command));
             let key = row.key.expect("split commands are bound");
             assert_eq!(key.modifiers, CTRL | SHIFT, "{command:?}");
@@ -1192,6 +1194,22 @@ mod tests {
         let reset = row(Command::ResetSplitRatio);
         assert!(reset.ids.is_empty() && reset.key.is_none() && reset.palette.is_some(), "Reset is palette-only");
         assert!(matches!(Command::ResetSplitRatio.route(), Route::Window(WindowCommand::ResetSplitRatio)));
+    }
+
+    /// Chromium's own handler for this id reads the active tab of a window that
+    /// has none in Tangent, which would stop the browser.
+    #[test]
+    fn chromiums_new_split_tab_is_add_split_view() {
+        assert_eq!(
+            claimed(COMMAND_IDC_NEW_SPLIT_TAB),
+            Some(Command::AddSplitView)
+        );
+        assert!(
+            bindings()
+                .iter()
+                .all(|binding| binding.command != COMMAND_IDC_NEW_SPLIT_TAB || (binding.key.is_none() && binding.title.is_none())),
+            "the id routes alone; Chromium's menu item and key stay"
+        );
     }
 
     #[test]
