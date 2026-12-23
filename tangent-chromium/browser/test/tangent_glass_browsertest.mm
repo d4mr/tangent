@@ -21,11 +21,11 @@
 #include <string>
 #include <vector>
 
-#include "base/base_switches.h"
 #include "base/files/file_util.h"
 #include "base/functional/function_ref.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/threading/thread_restrictions.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/external_protocol/external_protocol_handler.h"
@@ -165,14 +165,16 @@ Calm CalmestPlace(const Picture& picture, CGRect card) {
 
 class TangentGlassTest : public TangentWorkspacePresentationTest {
  protected:
+  // A window's picture leaves out what another process draws into it. This way
+  // the page's surface is a layer of the window's own.
+  TangentGlassTest() {
+    features_.InitFromCommandLine("", "RemoteCoreAnimationAPI");
+  }
+
   void SetUpCommandLine(base::CommandLine* line) override {
     TangentWorkspacePresentationTest::SetUpCommandLine(line);
     // As the app is, not as Chromium's tests are.
     line->AppendSwitch(variations::switches::kDisableFieldTrialTestingConfig);
-    // A window's picture leaves out what another process draws into it. This
-    // way the page's surface is a layer of the window's own.
-    line->AppendSwitchASCII(switches::kDisableFeatures,
-                            "RemoteCoreAnimationAPI");
   }
 
   void SetUpOnMainThread() override {
@@ -427,6 +429,7 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
     }
   }
 
+  base::test::ScopedFeatureList features_;
   NSWindow* __strong window_ = nil;
   raw_ptr<content::WebContents> page_ = nullptr;
   std::unique_ptr<control_test::ChromeControl> controls_;
