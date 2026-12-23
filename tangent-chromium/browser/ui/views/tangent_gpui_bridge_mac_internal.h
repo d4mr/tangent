@@ -41,9 +41,6 @@ struct TangentGpuiApi {
 
 extern TangentGpuiApi g_api;
 
-// Native file icon, cached by path. Used for app bundles and downloads.
-std::vector<uint8_t> FileIconPng(const std::string& path_utf8);
-
 // Has the bridge loaded? (See the definition.)
 bool GpuiBridgeReady();
 

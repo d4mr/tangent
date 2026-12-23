@@ -11,7 +11,11 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
+#include "base/containers/enum_set.h"
+#include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -24,6 +28,7 @@ class Profile;
 namespace tangent {
 
 class TangentBrowserView;
+struct GpuiDownloadRowInfo;
 
 // Downloads integration for one Tangent window, split off TangentBrowserView
 // (the ReadingListBridge shape: owned unique_ptr, raw_ptr back-reference).
@@ -38,6 +43,10 @@ class TangentBrowserView;
 //    first, as many pages as the panel asked for, plus the match count.
 //  - the tray: the latest completed items, independent of Library visibility.
 // Search and paging work stops while the Library is closed.
+// The files' pictures come from TangentFilePictures, which makes them in the
+// background: a list goes out at once with those there are, and once more for
+// several that got ready. The pictures for Library > Media are larger, and
+// only made for the tiles the window says it shows (HandleDownloadsPictures).
 // Each row carries the commands the controller accepts for it right now
 // (ActionsFor); HandleDownloadsCommand is the one gateway that executes them
 // and re-checks the same rule against the live item first.
@@ -70,6 +79,8 @@ class TangentDownloadsController
   void HandleDownloadsClosed();
   void HandleDownloadsQuery(const std::string& query);
   void HandleDownloadsShowMore();
+  // The Media tiles in view that have no picture yet.
+  void HandleDownloadsPictures(const std::vector<uint32_t>& ids);
   void HandleDownloadsOpen(uint32_t id);
   void HandleDownloadsRemove(uint32_t id);
   // The one gateway for download controls: executes `command` on download
@@ -116,6 +127,22 @@ class TangentDownloadsController
   void PushActive();
   void ScheduleRecentPush();
   void PushRecent();
+  // The same three. `look` also checks their files for new pictures; the push
+  // that brings new pictures doesn't, or it would cause the next one.
+  enum class List { kLibrary, kActive, kRecent };
+  void SendLibrary(bool look);
+  void SendActive(bool look);
+  void SendRecent(bool look);
+  void AddPictures(std::vector<GpuiDownloadRowInfo>& rows, List list, bool look);
+
+  // A picture got ready, for a list or for the Media tiles.
+  void OnRowPicture(List list, const base::FilePath& path);
+  void OnTilePicture(const base::FilePath& path);
+  void SchedulePicturePush();
+  void PushPictures();
+  // Takes back what was asked of TangentFilePictures and asks anew from here.
+  void BindPictures();
+  void ForgetTiles();
 
   // Coalesce in-flight updates into one task even with the Library closed.
   // Only the open Library refreshes history after `library_delay`. Progress and the
@@ -144,6 +171,19 @@ class TangentDownloadsController
   bool library_open_ = false;
   bool active_push_pending_ = false;
   base::OneShotTimer library_push_timer_;
+
+  // The Media tiles the window asked for since the Library opened, latest
+  // last, and those of them with a picture it doesn't have yet.
+  std::vector<std::pair<uint32_t, base::FilePath>> tiles_;
+  std::set<uint32_t> ready_tiles_;
+  base::EnumSet<List, List::kLibrary, List::kRecent> ready_lists_;
+  base::OneShotTimer picture_timer_;
+  base::TimeTicks last_picture_push_;
+  // One per asker, so TangentFilePictures can tell who asks again.
+  base::RepeatingCallback<void(const base::FilePath&)> library_pictures_;
+  base::RepeatingCallback<void(const base::FilePath&)> active_pictures_;
+  base::RepeatingCallback<void(const base::FilePath&)> recent_pictures_;
+  base::RepeatingCallback<void(const base::FilePath&)> tile_pictures_;
 
   base::WeakPtrFactory<TangentDownloadsController> weak_factory_{this};
 };

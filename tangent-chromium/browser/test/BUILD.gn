@@ -38,6 +38,7 @@ source_set("browser_tests") {
     "tangent_discard_identity_browsertest.mm",
     "tangent_download_tray_browsertest.mm",
     "tangent_downloads_browsertest.mm",
+    "tangent_library_media_browsertest.mm",
     "tangent_frame_clock_browsertest.mm",
     "tangent_frame_rate_browsertest.mm",
     "tangent_glass_browsertest.mm",

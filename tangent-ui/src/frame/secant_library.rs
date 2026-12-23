@@ -10,9 +10,11 @@
 //! the section tabs, the search pill, the kind chips and badges, the download
 //! row with its hover-revealed remove, the Media tile and the empty state's fan.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::ui_types::Hsla;
+use secant::list::{VirtualList, virtual_list};
 use secant::motion::{Cycle, Spring};
 use secant::paint::Gradient;
 use secant::prelude::*;
@@ -23,7 +25,7 @@ use super::library::{self as lib, LibraryEmpty, LibraryItem, LibraryPress, Libra
 use super::secant_host::{frame_fill, paint};
 use super::secant_sidebar::{Host, RootRequest};
 use crate::host_event::DownloadCommand;
-use crate::state::{DownloadKind, LibrarySection};
+use crate::state::{DownloadKind, LibrarySection, MediaPicture};
 use crate::theme::Theme;
 
 /// The search field's key: focus follows it.
@@ -523,173 +525,77 @@ fn show_more(model: &LibraryModel, host: &Rc<Host>, label: &str) -> El {
     )
 }
 
-/// One download: thumbnail, name and how it ended or "Kind · host"; its
-/// controls stay visible, hover reveals remove while it may leave the list,
-/// and a press opens it and closes the Library.
-#[allow(clippy::too_many_arguments)]
-fn download_row(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, subtitle: &str, kind: DownloadKind, armed: bool, png: Option<&crate::state::Png>, commands: &[DownloadCommand], removable: bool) -> El {
-    let group = format!("library-row-{id}");
-    let hover = paint(model.hover);
-    let remove_room = if removable { REMOVE } else { 0.0 };
-    let controls_room = controls_width(commands.len());
-    let between = if controls_room > 0.0 && removable { CONTROL_GAP } else { 0.0 };
-    let mut line = row()
-        .fill_width()
-        .height(48.0)
-        .padding_xy(ALIGN_X, 0.0)
-        .gap(10.0)
-        .align(Align::Center)
-        .radius(model.radius_md)
-        .squircle()
-        .cursor(Cursor::Pointer)
-        .role(Role::Button)
-        .label(filename.to_string())
-        .pressed(|s| s.fill(Tok::Press))
-        .child(thumb(model, kind, png, 32.0))
-        .child(
-            column()
-                .grow()
-                .gap(2.0)
-                .child(text(filename.to_string()).font_size(TEXT).ink(Ink::Primary).truncate())
-                .child(text(subtitle.to_string()).font_size(model.url_text).ink(Ink::Faint).truncate()),
-        )
-        // Room for the controls laid over it.
-        .child(el().size(controls_room + between + remove_room, REMOVE));
-    line = if armed { line.fill(paint(model.active)) } else { line.hover(move |s| s.fill(hover.clone())) };
-    let line = on_down(line, ask(host, LibraryPress::Open(id)));
-    // The controls sit over the row, not in it: a named row is read as one
-    // control, which would hide them.
-    let mut over = stack().fill_width().height(48.0).group(&group).child(line);
-    if !commands.is_empty() {
-        over = over.child(download_controls(model, host, id, filename, commands).right(ALIGN_X + remove_room + between).top((48.0 - CONTROL) / 2.0));
-    }
-    if removable {
-        let remove = host.clone();
-        let control = column()
-            .size(REMOVE, REMOVE)
-            .radius(model.radius_md)
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .cursor(Cursor::Pointer)
-            .role(Role::Button)
-            .label(format!("Remove {filename}"))
-            .opacity(0.0)
-            .group_hover(&group, |s| s.opacity(1.0))
-            // Its press is its own, as GPUI's stops it.
-            .press_keeps_focus()
-            .on_press_down(move |_| remove.request(RootRequest::Library(LibraryPress::Remove(id))))
-            .child(icon(&glyph(Glyph::Close)).size(12.0, 12.0).ink(Ink::Faint).decorative());
-        over = over.child(control.right(ALIGN_X).top(14.0));
-    }
-    // Secondary clicks belong to the whole row, including its overlaid controls.
-    over.on_context_menu(download_context(host, id))
-}
-
-/// An empty section: what was searched, or a fan of plates and what the
-/// section is for.
-fn empty_state(model: &LibraryModel, empty: &LibraryEmpty) -> El {
-    match empty {
-        LibraryEmpty::NoMatch(words) => column()
-            .fill_width()
-            .grow()
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .padding_sides([model.md, 0.0, model.md, 40.0])
-            .child(text(words.clone()).font_size(model.row_text).ink(Ink::Faint).truncate()),
-        LibraryEmpty::Nothing { kinds, title, body } => {
-            const PLATE: f32 = 50.0;
-            const PAD: f32 = 3.0;
-            let mut fan = stack().size(128.0, 96.0);
-            for (kind, (dx, dy)) in kinds.iter().zip([(-26.0, 10.0), (26.0, 10.0), (0.0, 0.0)]) {
-                fan = fan.child(
-                    column()
-                        .offset(36.0 + dx, 14.0 + dy)
-                        .padding(PAD)
-                        .radius(PLATE * KIND_ROUNDING + PAD)
-                        .squircle()
-                        .fill(paint(model.kind(*kind).0))
-                        .child(kind_plate(model, *kind, PLATE)),
-                );
-            }
-            column()
-                .fill_width()
-                .grow()
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .gap(6.0)
-                .padding_sides([model.md, 0.0, model.md, 40.0])
-                .child(fan.decorative())
-                .child(el().height(6.0))
-                .child(text(*title).font_size(TEXT).weight(600.0).ink(Ink::Primary))
-                .child(text(*body).font_size(model.url_text).line_height(16.0 / model.url_text).ink(Ink::Quiet).wrap().text_align(TextAlign::Center).max_width(190.0))
-        }
-    }
-}
-
-/// Library · Media: a two-column grid of thumbnails, newest first.
-fn media(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El {
+/// The Media tiles, two to a row, each `tile_h` tall, with `bottom` below the
+/// last. Only the rows in view, and one beyond at each end, are built: only
+/// their pictures are asked for, kept and unpacked.
+fn media_grid(
+    cx: &mut Cx,
+    model: &LibraryModel,
+    host: &Rc<Host>,
+    tile_h: f32,
+    bottom: f32,
+    tile: impl Fn(u32, &str, DownloadKind, bool, Option<&Bitmap>) -> El,
+) -> El {
     let l = &model.lib;
-    let content_w = l.panel_width - RAIL_W - model.lg;
-    let tile = ((content_w - MEDIA_GAP) / 2.0).floor();
-    let body = match &l.empty {
-        Some(empty) => empty_state(model, empty),
-        None => {
-            let tiles: Vec<El> = l
-                .items
-                .iter()
-                .filter_map(|item| match item {
-                    LibraryItem::Tile { id, filename, kind, armed, icon } => Some(media_tile(model, host, *id, filename, *kind, *armed, icon.as_ref(), tile)),
-                    _ => None,
-                })
-                .collect();
-            let mut grid = column().key("library-grid").fill_width().grow().scroll().gap(MEDIA_GAP).padding_sides([0.0, model.md, 0.0, model.md]);
-            let mut tiles = tiles.into_iter().peekable();
-            while tiles.peek().is_some() {
-                grid = grid.child(row().gap(MEDIA_GAP).children(tiles.by_ref().take(2)));
-            }
-            if let Some(label) = &l.show_more {
-                grid = grid.child(show_more(model, host, label));
-            }
-            grid
+    let tiles: Vec<_> = l
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            LibraryItem::Tile { id, filename, kind, armed, picture } => Some((*id, filename, *kind, *armed, picture)),
+            _ => None,
+        })
+        .collect();
+    let rows = tiles.len().div_ceil(2);
+    let more = usize::from(l.show_more.is_some());
+    let keys: Vec<u64> = tiles.chunks(2).map(|pair| u64::from(pair[0].0)).collect();
+    let row_h = tile_h + MEDIA_GAP;
+    let more_h = SHOW_MORE_H + model.xs;
+    // The rows, "Show more", and the space below them.
+    let list = VirtualList::variable(rows + more + 1, move |i| match i {
+        _ if i < rows => row_h,
+        _ if i < rows + more => more_h,
+        _ => bottom,
+    })
+    .overscan(row_h)
+    .key(move |i| keys.get(i).copied().unwrap_or(u64::MAX - i.saturating_sub(rows) as u64));
+    let unasked = RefCell::new(Vec::new());
+    let grid = virtual_list(cx, "library-grid", list, |_, i| {
+        if i >= rows {
+            return el().children(l.show_more.as_ref().filter(|_| i < rows + more).map(|label| show_more(model, host, label)));
         }
-    };
-    column().fill_width().fill_height().child(search(cx, model, host, None)).child(body)
+        row().gap(MEDIA_GAP).align(Align::Start).children(tiles[i * 2..].iter().take(2).map(|(id, filename, kind, armed, picture)| {
+            let bitmap = match picture {
+                MediaPicture::Ready(png) => super::secant_favicons::bitmap(png),
+                MediaPicture::Waiting => None,
+                MediaPicture::Unasked => {
+                    unasked.borrow_mut().push(*id);
+                    None
+                }
+            };
+            tile(*id, filename, *kind, *armed, bitmap.as_ref())
+        }))
+    });
+    let unasked = unasked.into_inner();
+    if !unasked.is_empty() {
+        host.request(RootRequest::Library(LibraryPress::Pictures(unasked)));
+    }
+    grid.fill_width().grow()
 }
 
-/// One Media tile: a photo fills it; anything else shows its plate over
-/// its name. The armed tile wears an accent ring.
-#[allow(clippy::too_many_arguments)]
-fn media_tile(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, kind: DownloadKind, armed: bool, png: Option<&crate::state::Png>, size: f32) -> El {
-    let active = paint(model.active);
-    let content = match png.and_then(super::secant_favicons::bitmap) {
-        Some(bitmap) => image(&bitmap).fill_width().fill_height().fit(Fit::Cover).radius(model.radius_lg).decorative(),
-        None => column()
-            .fill_width()
-            .fill_height()
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .gap(8.0)
-            .padding_xy(10.0, 0.0)
-            .child(kind_plate(model, kind, size * 0.36))
-            .child(text(filename.to_string()).font_size(model.caption).ink(Ink::Quiet).truncate()),
-    };
-    let mut tile = stack()
-        .size(size, size)
-        .radius(model.radius_lg)
-        .squircle()
-        .fill(paint(model.hover))
-        .clip()
-        .cursor(Cursor::Pointer)
-        .hover(move |s| s.fill(active.clone()))
-        .role(Role::Button)
-        .label(filename.to_string())
-        .press_scale(0.97)
-        .pressed(|s| s.opacity(0.82))
-        .child(content);
-    if armed {
-        tile = tile.child(el().fill_width().fill_height().radius(model.radius_lg).border(2.0, paint(model.accent)).decorative());
+/// A picture in a tile `width` by `height`. It fills the tile, and what is
+/// left over is cut off evenly. One with fewer pixels than the tile has points
+/// is whole and at its own size instead, never enlarged.
+fn tile_picture(bitmap: &Bitmap, width: f32, height: f32) -> El {
+    let (w, h) = (bitmap.width() as f32, bitmap.height() as f32);
+    if w >= width && h >= height {
+        return image(bitmap).size(width, height).fit(Fit::Cover).decorative();
     }
-    on_down(tile, ask(host, LibraryPress::Open(id))).on_context_menu(download_context(host, id))
+    let scale = (width / w).min(height / h).min(1.0);
+    column()
+        .size(width, height)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .child(image(bitmap).size(w * scale, h * scale).fit(Fit::Contain).decorative())
 }
 
 // ---------------------------------------------------------------------------
@@ -1310,27 +1216,9 @@ fn media(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark: boo
 
     let body = match &l.empty {
         Some(empty) => empty_state(cx, model, empty, g, dark),
-        None => {
-            let tiles: Vec<El> = l
-                .items
-                .iter()
-                .filter_map(|item| match item {
-                    LibraryItem::Tile { id, filename, kind, armed, icon } => {
-                        Some(after_media_tile(model, host, g, dark, *id, filename, *kind, *armed, icon.as_ref(), tile_w))
-                    }
-                    _ => None,
-                })
-                .collect();
-            let mut grid = column().key("library-grid").fill_width().grow().scroll().gap(MEDIA_GAP).padding_sides([0.0, 2.0, 0.0, 10.0]);
-            let mut iter = tiles.into_iter().peekable();
-            while iter.peek().is_some() {
-                grid = grid.child(row().gap(MEDIA_GAP).children(iter.by_ref().take(2)));
-            }
-            if let Some(label) = &l.show_more {
-                grid = grid.child(show_more(model, host, label));
-            }
-            grid
-        }
+        None => media_grid(cx, model, host, after_tile_height(tile_w), 2.0, |id, filename, kind, armed, bitmap| {
+            after_media_tile(model, host, g, dark, id, filename, kind, armed, bitmap, tile_w)
+        }),
     };
 
     column()
@@ -1339,6 +1227,18 @@ fn media(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark: boo
         .gap(10.0)
         .child(search_el)
         .child(body)
+}
+
+/// Around and between a tile's picture and its name.
+const TILE_PAD: f32 = 6.0;
+const TILE_NAME_H: f32 = 15.0;
+
+fn picture_height(width: f32) -> f32 {
+    (width * 0.72).clamp(76.0, 128.0)
+}
+
+fn tile_height(width: f32) -> f32 {
+    picture_height(width) + TILE_NAME_H + 3.0 * TILE_PAD
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1351,12 +1251,12 @@ fn media_tile(
     filename: &str,
     kind: DownloadKind,
     armed: bool,
-    png: Option<&crate::state::Png>,
+    bitmap: Option<&Bitmap>,
     width: f32,
 ) -> El {
-    let thumb_h = (width * 0.72).clamp(76.0, 128.0);
-    let thumb_content = match png.and_then(super::secant_favicons::bitmap) {
-        Some(bitmap) => image(&bitmap).fill_width().fill_height().fit(Fit::Cover).decorative(),
+    let thumb_h = picture_height(width);
+    let thumb_content = match bitmap {
+        Some(bitmap) => tile_picture(bitmap, width - 2.0 * TILE_PAD, thumb_h),
         None => column()
             .fill_width()
             .fill_height()
@@ -1367,9 +1267,9 @@ fn media_tile(
 
     let hv = g.tile_hover;
     let mut card = column()
-        .width(width)
-        .padding(6.0)
-        .gap(6.0)
+        .size(width, tile_height(width))
+        .padding(TILE_PAD)
+        .gap(TILE_PAD)
         .radius(13.0)
         .squircle()
         .fill(if dark { g.tile } else { g.tile_selected })
@@ -1397,6 +1297,7 @@ fn media_tile(
                 .weight(500.0)
                 .ink(Ink::Primary)
                 .truncate()
+                .height(TILE_NAME_H)
                 .padding_xy(3.0, 0.0),
         );
 
@@ -1637,6 +1538,100 @@ mod tests {
         ui.input(Input::PointerLeave);
         ui.frame_at(382., 300., 0.21);
         assert_eq!(label(&ui), rest);
+    }
+
+    /// Media with 200 pictures asks for those in view, once, and for others
+    /// only when they are scrolled to.
+    #[test]
+    fn media_asks_only_for_the_pictures_in_view() {
+        let (mut frame, state) = test_frame::mount(|state| {
+            state.sidebar_width = 382.0.into();
+            for id in 1..=200 {
+                state.downloads_list.push(DownloadRow {
+                    id, filename: format!("photo-{id}.jpg"), kind: "JPEG".into(), host: "example.com".into(),
+                    time_unix_sec: 0, icon_png: None, received_bytes: 4096, total_bytes: Some(4096),
+                    state: DownloadState::Complete, actions: Default::default(),
+                });
+            }
+        });
+        frame.open_library(LibrarySection::Media);
+        let host = Host::new(state.clone(), HostBridge::for_window(state.clone()));
+        let mut at = 0.0;
+        let mut show = |frame: &BrowserFrame, ui: &mut Option<Ui>| {
+            let model = LibraryModel::capture(frame.sidebar.library_projection().unwrap(), &Theme::default_dark(), 382., 382., 500.);
+            let panel = host.clone();
+            let ui = ui.get_or_insert_with(|| {
+                Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &panel))
+            });
+            for _ in 0..3 {
+                at += 0.02;
+                ui.frame_at(382., 500., at);
+            }
+            let mut asked = Vec::new();
+            for request in host.take_requests() {
+                if let RootRequest::Library(LibraryPress::Pictures(ids)) = request {
+                    asked.extend(state.borrow_mut().media_pictures.ask(&ids));
+                }
+            }
+            asked
+        };
+        let mut ui = None;
+        let first = show(&frame, &mut ui);
+        assert!((4..=16).contains(&first.len()), "{first:?}");
+        assert_eq!(first, (1..=first.len() as u32).collect::<Vec<_>>());
+        // The same tiles again, now waiting: nothing new.
+        assert_eq!(show(&frame, &mut None), Vec::<u32>::new());
+
+        let ui_ref = ui.as_mut().unwrap();
+        ui_ref.input(Input::PointerMove { x: 190., y: 350. });
+        ui_ref.input(Input::Scroll { x: 190., y: 350., dx: 0., dy: -3000., precise: true, phase: secant::ScrollPhase::Wheel });
+        let later = show(&frame, &mut ui);
+        assert!(!later.is_empty() && later.len() <= 30, "{later:?}");
+        assert!(later.iter().all(|id| !first.contains(id)), "{later:?}");
+    }
+
+    /// A window holds a bounded number of pictures, takes only those it asked
+    /// for, and forgets them all with the Library.
+    #[test]
+    fn media_pictures_are_bounded_and_only_the_asked_ones_are_kept() {
+        use crate::state::{MEDIA_PICTURES, MediaPictures};
+        let png = std::sync::Arc::new(crate::ui_types::PngImage::from_bytes(vec![1]));
+        let mut pictures = MediaPictures::default();
+        assert_eq!(pictures.ask(&[1, 2]), [1, 2]);
+        assert_eq!(pictures.ask(&[2, 3]), [3]);
+        assert!(!pictures.answer(vec![(9, png.clone())]));
+        assert_eq!(pictures.of(9), MediaPicture::Unasked);
+        assert!(pictures.answer(vec![(2, png)]));
+        assert!(matches!(pictures.of(2), MediaPicture::Ready(_)));
+        assert_eq!(pictures.of(1), MediaPicture::Waiting);
+        pictures.ask(&(100..100 + MEDIA_PICTURES as u32).collect::<Vec<_>>());
+        assert_eq!(pictures.of(2), MediaPicture::Unasked);
+        assert_eq!(pictures.of(100), MediaPicture::Waiting);
+        assert!(pictures.forget() && !pictures.forget());
+    }
+
+    /// A tile's picture keeps its shape: a large one covers the tile and is
+    /// cut evenly on both sides, a small one is whole at its own size.
+    #[test]
+    fn a_tile_never_squeezes_its_picture() {
+        for (w, h) in [(384, 256), (360, 300), (300, 300), (40, 24), (600, 60), (20, 500)] {
+            let bitmap = Bitmap::from_rgba(w, h, vec![255; (w * h * 4) as usize]).unwrap();
+            let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |_| tile_picture(&bitmap, 160., 110.));
+            ui.frame_at(160., 110., 0.);
+            let picture = ui.scene().prims.iter().find_map(|prim| match prim {
+                secant::scene::Prim::Picture(picture) => Some(picture.clone()),
+                _ => None,
+            }).expect("a picture");
+            let [x, y, width, height] = picture.dest;
+            assert!((width / height - w as f32 / h as f32).abs() < 0.03 * w as f32 / h as f32, "{w}x{h}: {:?}", picture.dest);
+            assert!((x + width / 2. - 80.).abs() < 0.6 && (y + height / 2. - 55.).abs() < 0.6, "{w}x{h}: {:?}", picture.dest);
+            if w >= 160 && h >= 110 {
+                assert_eq!(picture.rect, [0., 0., 160., 110.]);
+                assert!(width >= 159.9 && height >= 109.9);
+            } else {
+                assert!(width <= 160.1 && height <= 110.1 && width <= w as f32 + 0.1, "{w}x{h}: {:?}", picture.dest);
+            }
+        }
     }
 
     #[test]

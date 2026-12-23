@@ -221,6 +221,11 @@ pub enum HostEvent {
     DownloadsQuery {
         query: String,
     },
+    /// The Media tiles in view that have no picture yet; the host answers
+    /// through `window_set_media_pictures`.
+    DownloadsPictures {
+        ids: Vec<u32>,
+    },
     DownloadsRemove {
         id: u32,
     },

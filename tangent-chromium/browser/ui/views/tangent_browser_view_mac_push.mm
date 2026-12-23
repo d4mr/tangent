@@ -11,7 +11,6 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #import <QuartzCore/CAMetalLayer.h>
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <dlfcn.h>
 
 #include <algorithm>
@@ -76,83 +75,6 @@ using gpui_bridge_internal::g_spaces_push_callback_for_testing;
 using gpui_bridge_internal::g_surfaces_push_callback_for_testing;
 using gpui_bridge_internal::g_tabs_push_callback_for_testing;
 using gpui_bridge_internal::g_zoom_push_callback_for_testing;
-
-// Renders a download row's file-type icon to 32x32 PNG bytes. Uses the concrete
-// file's icon (iconForFile:) when it still exists on disk; else the generic
-// per-extension icon. Cached: existing files by full path, missing files by
-// lowercased extension, so a 200-row push renders only a few distinct icons.
-// Returns empty on failure.
-std::vector<uint8_t> gpui_bridge_internal::FileIconPng(const std::string& path_utf8) {
-  if (path_utf8.empty()) {
-    return {};
-  }
-  NSString* path = [NSString stringWithUTF8String:path_utf8.c_str()];
-  if (!path) {
-    return {};
-  }
-  NSString* ext = [path pathExtension];
-  BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:path];
-  NSString* cache_key =
-      exists ? path : [@"ext:" stringByAppendingString:[ext lowercaseString]];
-
-  // Image files render a real THUMBNAIL (the Library's Media grid draws
-  // these at tile size); everything else keeps the file-type icon. Thumbs
-  // cache per path like existing-file icons.
-  static NSSet<NSString*>* image_exts = [NSSet setWithArray:@[
-    @"png", @"jpg", @"jpeg", @"gif", @"webp", @"heic", @"bmp", @"tiff"
-  ]];
-  BOOL thumbnail = exists && [image_exts containsObject:[ext lowercaseString]];
-  int side = thumbnail ? 96 : 32;
-
-  static NSMutableDictionary<NSString*, NSData*>* cache =
-      [[NSMutableDictionary alloc] init];
-  NSData* png = cache[cache_key];
-  if (!png) {
-    NSImage* icon = nil;
-    if (thumbnail) {
-      icon = [[NSImage alloc] initWithContentsOfFile:path];
-    }
-    if (!icon) {
-      // Application icons are displayed at 30 points in onboarding.
-      side = [ext.lowercaseString isEqualToString:@"app"] ? 64 : 32;
-      if (exists) {
-        icon = [[NSWorkspace sharedWorkspace] iconForFile:path];
-      } else if (UTType* content_type =
-                     [UTType typeWithFilenameExtension:ext]) {
-        icon = [[NSWorkspace sharedWorkspace] iconForContentType:content_type];
-      }
-    }
-    NSBitmapImageRep* rep = [[NSBitmapImageRep alloc]
-        initWithBitmapDataPlanes:NULL
-                      pixelsWide:side
-                      pixelsHigh:side
-                   bitsPerSample:8
-                 samplesPerPixel:4
-                        hasAlpha:YES
-                        isPlanar:NO
-                  colorSpaceName:NSCalibratedRGBColorSpace
-                     bytesPerRow:0
-                    bitsPerPixel:0];
-    NSGraphicsContext* ctx =
-        [NSGraphicsContext graphicsContextWithBitmapImageRep:rep];
-    [NSGraphicsContext saveGraphicsState];
-    [NSGraphicsContext setCurrentContext:ctx];
-    [icon drawInRect:NSMakeRect(0, 0, side, side)
-            fromRect:NSZeroRect
-           operation:NSCompositingOperationSourceOver
-            fraction:1.0];
-    [NSGraphicsContext restoreGraphicsState];
-    png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-    // Cache even an empty result so a broken icon isn't re-rendered per row.
-    cache[cache_key] = png ? png : [NSData data];
-  }
-  if (png.length == 0) {
-    return {};
-  }
-  std::vector<uint8_t> bytes(png.length);
-  [png getBytes:bytes.data() length:bytes.size()];
-  return bytes;
-}
 
 void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
   if (!handle) {
@@ -959,28 +881,19 @@ void SetHistoryGpuiMac(uintptr_t handle,
 namespace {
 
 // Strings point into `rows`, which outlives the call (Rust copies during it).
-// Each row's file-type icon resolves to 32x32 PNG bytes host-side (NSWorkspace
-// is AppKit-only), kept in `icon_pngs` so the FFI structs point into stable
-// storage across the call. FileIconPng caches per extension, so a
-// 200-row push renders only a handful of distinct icons.
 std::vector<TangentDownloadRowInfo> FfiDownloadRows(
-    const std::vector<GpuiDownloadRowInfo>& rows,
-    std::vector<std::vector<uint8_t>>& icon_pngs) {
-  icon_pngs.reserve(rows.size());
+    const std::vector<GpuiDownloadRowInfo>& rows) {
   std::vector<TangentDownloadRowInfo> ffi_rows;
   ffi_rows.reserve(rows.size());
   for (const auto& row : rows) {
-    icon_pngs.push_back(row.icon_png.empty() ? gpui_bridge_internal::FileIconPng(row.path)
-                                             : row.icon_png);
     TangentDownloadRowInfo ffi_row;
     ffi_row.filename = row.filename.c_str();
     ffi_row.kind = row.kind.c_str();
     ffi_row.host = row.host.c_str();
     ffi_row.time_unix_sec = row.time_unix_sec;
     ffi_row.id = row.id;
-    ffi_row.icon_png =
-        icon_pngs.back().empty() ? nullptr : icon_pngs.back().data();
-    ffi_row.icon_png_len = icon_pngs.back().size();
+    ffi_row.icon_png = row.icon_png.empty() ? nullptr : row.icon_png.data();
+    ffi_row.icon_png_len = row.icon_png.size();
     ffi_row.received_bytes = row.received_bytes;
     ffi_row.total_bytes = row.total_bytes;
     ffi_row.state = static_cast<uint8_t>(row.state);
@@ -999,12 +912,29 @@ void SetDownloadsListGpuiMac(uintptr_t handle,
     return;
   }
   RunTestHook(g_downloads_list_push_callback_for_testing, rows, total);
-  std::vector<std::vector<uint8_t>> icon_pngs;
   const std::vector<TangentDownloadRowInfo> ffi_rows =
-      FfiDownloadRows(rows, icon_pngs);
+      FfiDownloadRows(rows);
   g_api.window_set_downloads(reinterpret_cast<void*>(handle),
                              ffi_rows.empty() ? nullptr : ffi_rows.data(),
                              ffi_rows.size(), total);
+}
+
+void SetMediaPicturesGpuiMac(uintptr_t handle,
+                             const std::vector<GpuiMediaPicture>& pictures) {
+  if (!handle) {
+    return;
+  }
+  std::vector<TangentMediaPictureInfo> ffi_pictures;
+  ffi_pictures.reserve(pictures.size());
+  for (const GpuiMediaPicture& picture : pictures) {
+    ffi_pictures.push_back({.id = picture.id,
+                            .png = picture.png.data(),
+                            .png_len = picture.png.size()});
+  }
+  g_api.window_set_media_pictures(
+      reinterpret_cast<void*>(handle),
+      ffi_pictures.empty() ? nullptr : ffi_pictures.data(),
+      ffi_pictures.size());
 }
 
 void SetNoticeGpuiMac(uintptr_t handle, const std::string& text) {
@@ -1017,8 +947,7 @@ void SetNoticeGpuiMac(uintptr_t handle, const std::string& text) {
 void SetRecentDownloadsGpuiMac(uintptr_t handle,
                                const std::vector<GpuiDownloadRowInfo>& rows,
                                uint32_t completed_id) {
-  std::vector<std::vector<uint8_t>> icon_pngs;
-  const auto ffi_rows = FfiDownloadRows(rows, icon_pngs);
+  const auto ffi_rows = FfiDownloadRows(rows);
   g_api.window_set_recent_downloads(reinterpret_cast<void*>(handle),
                                     ffi_rows.empty() ? nullptr : ffi_rows.data(),
                                     ffi_rows.size(), completed_id);
@@ -1030,9 +959,8 @@ void SetActiveDownloadsGpuiMac(uintptr_t handle,
     return;
   }
   RunTestHook(g_active_downloads_push_callback_for_testing, rows);
-  std::vector<std::vector<uint8_t>> icon_pngs;
   const std::vector<TangentDownloadRowInfo> ffi_rows =
-      FfiDownloadRows(rows, icon_pngs);
+      FfiDownloadRows(rows);
   g_api.window_set_active_downloads(
       reinterpret_cast<void*>(handle),
       ffi_rows.empty() ? nullptr : ffi_rows.data(), ffi_rows.size());

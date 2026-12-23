@@ -746,6 +746,13 @@ inline constexpr uint8_t kGpuiDownloadActionCancel =
 inline constexpr uint8_t kGpuiDownloadActionRetry =
     TANGENT_DOWNLOAD_ACTION_RETRY;
 
+// One download, for both download pushes: a Downloads library row (searchable,
+// date-grouped list) and an entry of the in-flight set the Library leads with.
+// C++-owned strings, marshalled to TangentDownloadRowInfo in the .mm. `kind` is
+// the human display label ("Zip Archive"); `host` is the origin host
+// ("example.com"); `path` is the on-disk target the row's picture is made from;
+// `id` is the DownloadItem::GetId() echoed back on downloads_open /
+// downloads_remove / downloads_command.
 struct GpuiDownloadRowInfo {
   std::string filename;
   std::string kind;
@@ -753,14 +760,19 @@ struct GpuiDownloadRowInfo {
   std::string path;
   int64_t time_unix_sec = 0;  // download start, seconds since the Unix epoch
   uint32_t id = 0;
-  // File-type icon as 32x32 PNG bytes. The .cc producer leaves this empty; it
-  // is resolved host-side (NSWorkspace) in SetDownloadsListGpuiMac's
-  // marshalling.
+  // The file's picture or icon as PNG bytes (TangentFilePictures, kRow);
+  // empty until it is made, and the row shows its kind's badge.
   std::vector<uint8_t> icon_png;
   int64_t received_bytes = 0;
   int64_t total_bytes = 0;  // <= 0 when unknown
   GpuiDownloadState state = GpuiDownloadState::kInProgress;
   uint8_t actions = 0;  // kGpuiDownloadAction* bits
+};
+
+// An image file's picture for its tile in Library > Media (`id` as above).
+struct GpuiMediaPicture {
+  uint32_t id = 0;
+  std::vector<uint8_t> png;
 };
 
 // One owned surface for the window projection (TangentSurfacesController),
@@ -1118,6 +1130,10 @@ void SetHistoryGpuiMac(uintptr_t handle,
 void SetDownloadsListGpuiMac(uintptr_t handle,
                              const std::vector<GpuiDownloadRowInfo>& rows,
                              size_t total);
+// Add or replace the pictures of these Media tiles, which the window asked for
+// (downloads_pictures). None at all: forget every one, and ask again.
+void SetMediaPicturesGpuiMac(uintptr_t handle,
+                             const std::vector<GpuiMediaPicture>& pictures);
 // One line under the window's top bar, until it is pressed. Empty takes it
 // back.
 void SetNoticeGpuiMac(uintptr_t handle, const std::string& text);

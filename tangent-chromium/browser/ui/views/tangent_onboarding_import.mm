@@ -61,6 +61,7 @@
 #include "tangent/browser/saved_tabs/tangent_bookmark_import.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
+#include "tangent/browser/ui/views/tangent_file_pictures.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #include "tangent/browser/ui/views/tangent_image_ingest.h"
 #import "tangent/browser/ui/views/tangent_gpui_host_views_mac.h"
@@ -453,7 +454,8 @@ class TangentOnboardingImport {
         if ([[NSFileManager defaultManager]
                 fileExistsAtPath:[NSString
                                      stringWithUTF8String:path.c_str()]]) {
-          auto bytes = gpui_bridge_internal::FileIconPng(path);
+          // Shown at 30 points.
+          auto bytes = RenderFileIcon(base::FilePath(path), 64);
           item.Set("icon", base::HexEncode(bytes));
         }
       }

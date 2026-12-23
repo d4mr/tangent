@@ -296,9 +296,9 @@ typedef struct {
     const char* host;           /* originating host, null-terminated UTF-8 */
     int64_t time_unix_sec;      /* download time (unix seconds) */
     uint32_t id;                /* host-side download id */
-    const uint8_t* icon_png;    /* 32px PNG of the file-type icon (NULL when
-                                 * the host has none). Appended LAST
-                                 * (append-only ABI). */
+    const uint8_t* icon_png;    /* 80px PNG: an image's middle or the file's
+                                 * icon (NULL until the host has it). Appended
+                                 * LAST (append-only ABI). */
     size_t icon_png_len;        /* 0 when NULL */
     int64_t received_bytes;     /* bytes written so far */
     int64_t total_bytes;        /* expected size; <= 0 when unknown */
@@ -306,6 +306,15 @@ typedef struct {
     uint8_t actions;            /* TANGENT_DOWNLOAD_ACTION_* bits: the commands
                                  * the host accepts for this row right now */
 } TangentDownloadRowInfo;
+
+/* An image file's picture for its tile in Library > Media (Rust:
+ * MediaPictureInfo), in the picture's own shape. `id` is the download's. The
+ * bytes are only valid during the call. Layout (64-bit): size 24, align 8. */
+typedef struct {
+    uint32_t id;
+    const uint8_t* png;
+    size_t png_len;
+} TangentMediaPictureInfo;
 
 /* TangentDownloadRowInfo::state. The host's DownloadItem state, with a paused
  * in-progress download as its own value. Append-only. */
@@ -938,6 +947,14 @@ void tangent_gpui_window_set_downloads(void* window,
                                        const TangentDownloadRowInfo* rows,
                                        size_t count,
                                        size_t total);
+
+/* Add or replace Media pictures ONE window asked for (the downloads_pictures
+ * event names the tiles in view without one). `count` 0 forgets every picture
+ * and every question: the ids mean other files from here. */
+void tangent_gpui_window_set_media_pictures(
+    void* window,
+    const TangentMediaPictureInfo* pictures,
+    size_t count);
 
 /* One line under the window's top bar about something it couldn't do, until it
  * is pressed. Null-terminated UTF-8, copied; empty takes it back. */
@@ -1738,6 +1755,7 @@ bool tangent_gpui_window_points_at_control(void* window, double x, double y);
   X(window_set_media_position) \
   X(window_set_history) \
   X(window_set_downloads) \
+  X(window_set_media_pictures) \
   X(window_set_notice) \
   X(window_set_recent_downloads) \
   X(window_set_active_downloads) \

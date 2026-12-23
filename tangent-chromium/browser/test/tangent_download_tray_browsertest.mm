@@ -5,6 +5,7 @@
 #include "base/threading/thread_restrictions.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
+#include "tangent/browser/ui/views/tangent_file_pictures.h"
 
 namespace tangent::presentation_test {
 namespace {
@@ -15,8 +16,7 @@ using control_test::Frames;
 class TangentDownloadTrayTest : public TangentWorkspacePresentationTest {
  protected:
   // The controller supplies up to four finished files and every transfer.
-  // Exercise the real marshaller without ever opening a file or launching
-  // a download. The PNGs take the thumbnail path, PDFs the type icon.
+  // Exercise the real marshaller without ever launching a download. The PNGs take the thumbnail path, PDFs the type icon.
   void Files(int count) {
     base::ScopedAllowBlockingForTesting allow;
     base::ScopedTempDir dir;
@@ -46,6 +46,7 @@ class TangentDownloadTrayTest : public TangentWorkspacePresentationTest {
       (i < 4 ? complete : active).push_back(
           {.filename = name,
            .path = path.value(),
+           .icon_png = RenderFilePicture(path, FilePictureUse::kRow),
            .id = static_cast<uint32_t>(100 + i),
            .received_bytes = i < 4 ? 100 : 50,
            .total_bytes = 100,

@@ -695,7 +695,8 @@ pub struct DownloadRowInfo {
     pub host: *const c_char,
     pub time_unix_sec: i64,
     pub id: u32,
-    /// 32px PNG of the file-type icon (null/0 when the host has none).
+    /// 80px PNG: an image's middle or the file's icon (null/0 until the host
+    /// has it).
     /// Appended LAST (ABI evolution rule); bytes only valid during the call.
     pub icon_png: *const u8,
     pub icon_png_len: usize,
@@ -706,6 +707,15 @@ pub struct DownloadRowInfo {
     pub state: u8,
     /// `TANGENT_DOWNLOAD_ACTION_*` bits: the commands the host accepts now.
     pub actions: u8,
+}
+
+/// An image file's picture for its Media tile. Matches
+/// `TangentMediaPictureInfo` (NOT packed); bytes only valid during the call.
+#[repr(C)]
+pub struct MediaPictureInfo {
+    pub id: u32,
+    pub png: *const u8,
+    pub png_len: usize,
 }
 
 /// `TANGENT_DOWNLOAD_STATE_IN_PROGRESS`.
@@ -2301,6 +2311,20 @@ ffi_window_setter! {
         state.downloads_list = list;
         true
     }
+}
+
+ffi_window_list_setter! {
+    /// Add or replace Media pictures this window asked for; none forgets
+    /// every picture and every question.
+    fn tangent_gpui_window_set_media_pictures(pictures: *const MediaPictureInfo, count: usize)
+        => parse |picture| copy_png(picture.png, picture.png_len).map(|png| (picture.id, png)),
+        assign |state, list| {
+            if count == 0 {
+                state.media_pictures.forget()
+            } else {
+                state.media_pictures.answer(list)
+            }
+        }
 }
 
 ffi_window_setter! {
@@ -4368,10 +4392,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x759e_3b7c_5a6d_2c2d,
-    0xf882_4a0a_244d_39af,
-    0xbb39_41e8_1bb2_046b,
-    0x38dd_1a58_169b_56ee,
+    0x750e_9fda_33db_3c6e,
+    0x2d3e_f324_ffba_a933,
+    0xfb14_c15d_97d8_3cff,
+    0xa974_4c92_23a4_0f24,
 ];
 
 #[cfg(test)]
@@ -5485,6 +5509,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 state,
                 actions,
             });
+            abi_struct!(MediaPictureInfo { id, png, png_len });
             abi_struct!(ProfileInfo { key, name });
             abi_struct!(SurfaceItemInfo {
                 kind,

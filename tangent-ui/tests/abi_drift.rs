@@ -24,10 +24,10 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x759e_3b7c_5a6d_2c2d;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xf882_4a0a_244d_39af;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xbb39_41e8_1bb2_046b;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x38dd_1a58_169b_56ee;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x750e_9fda_33db_3c6e;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x2d3e_f324_ffba_a933;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xfb14_c15d_97d8_3cff;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xa974_4c92_23a4_0f24;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -115,6 +115,7 @@ fn rust_struct_schema(src: &str) -> String {
         "ReadingListEntryInfo",
         "HistoryEntryInfo",
         "DownloadRowInfo",
+        "MediaPictureInfo",
         "ExtensionActionInfo",
         "InstalledExtensionInfo",
         "SitePermissionInfo",
@@ -716,7 +717,7 @@ macro_rules! assert_layout {
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
         CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, FrameTickResult, HistoryEntryInfo,
-        InstalledExtensionInfo, PaletteSuggestionInfo,
+        InstalledExtensionInfo, MediaPictureInfo, PaletteSuggestionInfo,
         PageLayoutInfo, PaneLayoutInfo, PeekInfo,
         ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SiteControlsInfo, SitePermissionInfo,
         SpaceInfo, SurfaceInfo, SurfaceItemInfo,
@@ -822,6 +823,12 @@ fn repr_c_struct_layouts_are_frozen() {
             id: 32, icon_png: 40, icon_png_len: 48, received_bytes: 56,
             total_bytes: 64, state: 72, actions: 73,
         }
+    });
+
+    // header: TangentMediaPictureInfo
+    assert_layout!(MediaPictureInfo {
+        size: 24, align: 8,
+        offsets: { id: 0, png: 8, png_len: 16 }
     });
 
     // header: TangentExtensionActionInfo
@@ -941,6 +948,7 @@ fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
         "FrameTickResult",
         "HistoryEntryInfo",
         "InstalledExtensionInfo",
+        "MediaPictureInfo",
         "PageLayoutInfo",
         "PaletteSuggestionInfo",
         "PaneLayoutInfo",

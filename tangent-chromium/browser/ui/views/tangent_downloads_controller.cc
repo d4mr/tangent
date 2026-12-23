@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "base/check_is_test.h"
+#include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
@@ -33,6 +34,7 @@
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "tangent/browser/ui/views/tangent_file_pictures.h"
 
 namespace tangent {
 
@@ -40,6 +42,17 @@ namespace {
 
 // How long steady progress and the history replay wait before a Library push.
 constexpr base::TimeDelta kLibraryPushDebounce = base::Milliseconds(400);
+
+// The first pictures of a list come soon and together. While many are made,
+// the rest come as often as progress does.
+constexpr base::TimeDelta kFirstPicturesDelay = base::Milliseconds(50);
+
+// Rows of one list that get a picture. The rest keep their kind's badge.
+constexpr size_t kMaxRowPictures = 600;
+
+// Media tiles in view at once, with a wide margin. The window keeps as many
+// (MEDIA_PICTURES in state.rs).
+constexpr size_t kMaxTiles = 96;
 
 // Human display kind for a download row ("Zip Archive from example.com").
 // Prefers the mime type; falls back to the uppercased final extension, then
@@ -256,7 +269,9 @@ TangentDownloadsController::ParseCommand(std::string_view command) {
 }
 
 TangentDownloadsController::TangentDownloadsController(TangentBrowserView* view)
-    : view_(view) {}
+    : view_(view) {
+  BindPictures();
+}
 
 TangentDownloadsController::~TangentDownloadsController() = default;
 
@@ -269,6 +284,7 @@ void TangentDownloadsController::RebindProfile(Profile* profile) {
   active_push_pending_ = false;
   library_push_timer_.Stop();
   recent_timer_.Stop();
+  BindPictures();
   live_ids_.clear();
   completed_id_ = 0;
   // IDs are manager-local. Break any held -> running comparison and
@@ -276,6 +292,7 @@ void TangentDownloadsController::RebindProfile(Profile* profile) {
   if (notifier_ && view_->gpui_handle()) {
     SetActiveDownloadsGpuiMac(view_->gpui_handle(), {});
     SetRecentDownloadsGpuiMac(view_->gpui_handle(), {}, 0);
+    ForgetTiles();
   }
   notifier_.reset();
   if (manager) {
@@ -309,6 +326,7 @@ void TangentDownloadsController::HandleDownloadsOpened() {
   library_open_ = true;
   downloads_query_text_.clear();
   downloads_limit_ = page_size_;
+  ForgetTiles();
   // Refresh both together, including any pending coalesced update.
   PushActive();
   PushLibrary();
@@ -319,7 +337,9 @@ void TangentDownloadsController::HandleDownloadsClosed() {
   downloads_query_text_.clear();
   downloads_limit_ = page_size_;
   library_push_timer_.Stop();
-  // The rows stay as they are for the closing slide.
+  // The rows and tiles stay as they are for the closing slide.
+  tiles_.clear();
+  ready_tiles_.clear();
 }
 
 void TangentDownloadsController::HandleDownloadsQuery(
@@ -336,6 +356,145 @@ void TangentDownloadsController::HandleDownloadsShowMore() {
   PushLibrary();
 }
 
+void TangentDownloadsController::HandleDownloadsPictures(
+    const std::vector<uint32_t>& ids) {
+  content::DownloadManager* manager = download_manager();
+  if (!library_open_ || !manager) {
+    return;
+  }
+  std::vector<base::FilePath> paths;
+  for (uint32_t id : ids) {
+    download::DownloadItem* item = manager->GetDownload(id);
+    if (!item || item->GetState() != download::DownloadItem::COMPLETE ||
+        paths.size() == kMaxTiles) {
+      continue;
+    }
+    const base::FilePath& path = item->GetTargetFilePath();
+    std::erase_if(tiles_, [&](const auto& tile) { return tile.first == id; });
+    tiles_.emplace_back(id, path);
+    paths.push_back(path);
+    if (!TangentFilePictures::Get()
+             .Cached(path, FilePictureUse::kTile)
+             .empty()) {
+      ready_tiles_.insert(id);
+    }
+  }
+  if (tiles_.size() > kMaxTiles) {
+    tiles_.erase(tiles_.begin(), tiles_.end() - kMaxTiles);
+  }
+  // The answer is posted: this runs inside the window's own event.
+  if (!ready_tiles_.empty()) {
+    SchedulePicturePush();
+  }
+  TangentFilePictures::Get().Refresh(paths, FilePictureUse::kTile,
+                                     tile_pictures_);
+}
+
+void TangentDownloadsController::BindPictures() {
+  picture_timer_.Stop();
+  ready_lists_.Clear();
+  auto to = [&](List list) {
+    return base::BindRepeating(&TangentDownloadsController::OnRowPicture,
+                               weak_factory_.GetWeakPtr(), list);
+  };
+  library_pictures_ = to(List::kLibrary);
+  active_pictures_ = to(List::kActive);
+  recent_pictures_ = to(List::kRecent);
+  tile_pictures_ =
+      base::BindRepeating(&TangentDownloadsController::OnTilePicture,
+                          weak_factory_.GetWeakPtr());
+}
+
+void TangentDownloadsController::ForgetTiles() {
+  tiles_.clear();
+  ready_tiles_.clear();
+  if (view_->gpui_handle()) {
+    SetMediaPicturesGpuiMac(view_->gpui_handle(), {});
+  }
+}
+
+void TangentDownloadsController::AddPictures(
+    std::vector<GpuiDownloadRowInfo>& rows,
+    List list,
+    bool look) {
+  TangentFilePictures& pictures = TangentFilePictures::Get();
+  std::vector<base::FilePath> paths;
+  for (GpuiDownloadRowInfo& row :
+       base::span(rows).first(std::min(rows.size(), kMaxRowPictures))) {
+    const base::FilePath path = base::FilePath::FromUTF8Unsafe(row.path);
+    row.icon_png = pictures.Cached(path, FilePictureUse::kRow);
+    paths.push_back(path);
+  }
+  if (look) {
+    pictures.Refresh(paths, FilePictureUse::kRow,
+                     list == List::kLibrary  ? library_pictures_
+                     : list == List::kActive ? active_pictures_
+                                             : recent_pictures_);
+  }
+}
+
+void TangentDownloadsController::OnRowPicture(List list,
+                                              const base::FilePath& path) {
+  ready_lists_.Put(list);
+  SchedulePicturePush();
+}
+
+void TangentDownloadsController::OnTilePicture(const base::FilePath& path) {
+  for (const auto& [id, tile] : tiles_) {
+    if (tile == path) {
+      ready_tiles_.insert(id);
+      SchedulePicturePush();
+    }
+  }
+}
+
+void TangentDownloadsController::SchedulePicturePush() {
+  if (picture_timer_.IsRunning()) {
+    return;
+  }
+  const bool steady =
+      base::TimeTicks::Now() - last_picture_push_ < base::Seconds(1);
+  picture_timer_.Start(
+      FROM_HERE,
+      steady && ready_tiles_.empty() ? kLibraryPushDebounce
+                                     : kFirstPicturesDelay,
+      this, &TangentDownloadsController::PushPictures);
+}
+
+void TangentDownloadsController::PushPictures() {
+  if (!view_->gpui_handle()) {
+    return;
+  }
+  std::vector<GpuiMediaPicture> pictures;
+  for (const auto& [id, path] : tiles_) {
+    if (ready_tiles_.contains(id)) {
+      std::vector<uint8_t> png =
+          TangentFilePictures::Get().Cached(path, FilePictureUse::kTile);
+      if (!png.empty()) {
+        pictures.push_back({.id = id, .png = std::move(png)});
+      }
+    }
+  }
+  ready_tiles_.clear();
+  if (!pictures.empty()) {
+    SetMediaPicturesGpuiMac(view_->gpui_handle(), pictures);
+  }
+  const auto lists = std::exchange(ready_lists_, {});
+  if (lists.empty()) {
+    return;
+  }
+  last_picture_push_ = base::TimeTicks::Now();
+  if (lists.Has(List::kLibrary) && library_open_) {
+    SendLibrary(/*look=*/false);
+  }
+  if (lists.Has(List::kActive)) {
+    SendActive(/*look=*/false);
+  }
+  if (lists.Has(List::kRecent)) {
+    SendRecent(/*look=*/false);
+  }
+}
+
 void TangentDownloadsController::SetPageSizeForTesting(size_t page_size) {
   CHECK_IS_TEST();
   CHECK_GT(page_size, 0u);
@@ -344,6 +503,11 @@ void TangentDownloadsController::SetPageSizeForTesting(size_t page_size) {
 }
 
 void TangentDownloadsController::PushLibrary() {
+  // A closed Library's rows aren't on screen: opening it looks.
+  SendLibrary(/*look=*/library_open_);
+}
+
+void TangentDownloadsController::SendLibrary(bool look) {
   if (!view_->gpui_handle()) {
     return;
   }
@@ -384,10 +548,23 @@ void TangentDownloadsController::PushLibrary() {
   for (size_t i = 0; i < count; ++i) {
     rows.push_back(RowFor(matches[i]));
   }
+  AddPictures(rows, List::kLibrary, look);
+  if (look) {
+    std::vector<base::FilePath> paths;
+    for (const auto& [id, path] : tiles_) {
+      paths.push_back(path);
+    }
+    TangentFilePictures::Get().Refresh(paths, FilePictureUse::kTile,
+                                       tile_pictures_);
+  }
   SetDownloadsListGpuiMac(view_->gpui_handle(), rows, total);
 }
 
 void TangentDownloadsController::PushActive() {
+  SendActive(/*look=*/true);
+}
+
+void TangentDownloadsController::SendActive(bool look) {
   if (!view_->gpui_handle()) {
     return;
   }
@@ -408,6 +585,7 @@ void TangentDownloadsController::PushActive() {
   for (download::DownloadItem* item : in_flight) {
     rows.push_back(RowFor(item));
   }
+  AddPictures(rows, List::kActive, look);
   SetActiveDownloadsGpuiMac(view_->gpui_handle(), rows);
 }
 
@@ -499,6 +677,10 @@ void TangentDownloadsController::ScheduleRecentPush() {
 }
 
 void TangentDownloadsController::PushRecent() {
+  SendRecent(/*look=*/true);
+}
+
+void TangentDownloadsController::SendRecent(bool look) {
   if (!view_->gpui_handle()) {
     return;
   }
@@ -520,6 +702,7 @@ void TangentDownloadsController::PushRecent() {
   for (size_t i = 0; i < count; ++i) {
     rows.push_back(RowFor(items[i]));
   }
+  AddPictures(rows, List::kRecent, look);
   SetRecentDownloadsGpuiMac(view_->gpui_handle(), rows,
                             std::exchange(completed_id_, 0));
 }

@@ -2160,6 +2160,7 @@ impl BrowserFrame {
         lib.advance();
         if !lib.is_open() && !lib.is_moving() {
             state.library = None;
+            state.media_pictures.forget();
         }
         state.library.is_some()
     }

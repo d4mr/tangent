@@ -14,8 +14,7 @@
 
 use super::*;
 use crate::host_event::{DownloadCommand, HostEvent};
-use crate::state::{DownloadKind, DownloadRow, DownloadState, DownloadsPanel, LibrarySection};
-use crate::ui_types::{Hsla};
+use crate::state::{DownloadKind, DownloadRow, DownloadState, DownloadsPanel, LibrarySection, MediaPicture};
 
 impl BrowserFrame {
     /// Open the Library: the tab strip slides right to reveal it. Root
@@ -39,6 +38,7 @@ impl SidebarState {
     pub(super) fn force_close_library_for_space_draft(&mut self) {
         let was_open = {
             let mut state = self.state.borrow_mut();
+            state.media_pictures.forget();
             state.library.take().is_some()
         };
         self.downloads_panel = None;
@@ -301,8 +301,8 @@ pub(crate) enum LibraryItem {
         commands: Vec<DownloadCommand>,
         removable: bool,
     },
-    /// A Media tile: id, name, kind, armed, thumbnail.
-    Tile { id: u32, filename: String, kind: DownloadKind, armed: bool, icon: Option<crate::state::Png> },
+    /// A Media tile: id, name, kind, armed, picture.
+    Tile { id: u32, filename: String, kind: DownloadKind, armed: bool, picture: MediaPicture },
 }
 
 /// One in-flight download as the Secant panel shows it.
@@ -345,6 +345,8 @@ pub(crate) enum LibraryPress {
     Command(u32, DownloadCommand),
     /// The next page of rows.
     ShowMore,
+    /// These Media tiles came into view without a picture.
+    Pictures(Vec<u32>),
     /// A key the panel routes (`downloads_key`).
     Key(String, bool),
 }
@@ -441,7 +443,11 @@ impl SidebarState {
                         filename: row.filename.clone(),
                         kind,
                         armed: panel.selection == ix + 1,
-                        icon: row.icon_png.clone().filter(|_| kind == DownloadKind::Image),
+                        // Only an image has one; anything else shows its badge.
+                        picture: match kind {
+                            DownloadKind::Image => state.media_pictures.of(row.id),
+                            _ => MediaPicture::Waiting,
+                        },
                     });
                 }
                 if items.is_empty() && show_more.is_none() {
@@ -496,6 +502,12 @@ impl SidebarState {
             }
             LibraryPress::Command(id, command) => self.send_download_command(id, command),
             LibraryPress::ShowMore => self.show_more_downloads(),
+            LibraryPress::Pictures(ids) => {
+                let ids = self.state.borrow_mut().media_pictures.ask(&ids);
+                if !ids.is_empty() {
+                    self.bridge.emit(HostEvent::DownloadsPictures { ids });
+                }
+            }
             LibraryPress::Key(key, platform) => self.downloads_key(&key, platform),
         }
     }

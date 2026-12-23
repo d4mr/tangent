@@ -56,6 +56,25 @@ source_set("history_pager") {
   ]
 }
 
+# Pictures of files for the Library and the sidebar. Its unit tests link it
+# without a BrowserView.
+source_set("file_pictures") {
+  sources = [
+    "tangent_file_picture_render.mm",
+    "tangent_file_pictures.cc",
+    "tangent_file_pictures.h",
+  ]
+
+  public_deps = [ "//base" ]
+
+  frameworks = [
+    "AppKit.framework",
+    "CoreGraphics.framework",
+    "ImageIO.framework",
+    "UniformTypeIdentifiers.framework",
+  ]
+}
+
 # Which page placements may be on screen. Pure over rects, so its unit tests
 # link it without a compositor or a BrowserView.
 source_set("page_placements") {
@@ -105,6 +124,7 @@ source_set("unit_tests") {
   sources = [
     "space_selection_request_receipt_unittest.cc",
     "tangent_backdrop_luminance_unittest.cc",
+    "tangent_file_pictures_unittest.mm",
     "tangent_frame_clock_policy_unittest.cc",
     "tangent_gpui_event_router_unittest.cc",
     "tangent_history_pager_unittest.cc",
@@ -114,11 +134,13 @@ source_set("unit_tests") {
 
   deps = [
     ":backdrop_luminance",
+    ":file_pictures",
     ":frame_clock_policy",
     ":gpui_boundary",
     ":history_pager",
     ":page_placements",
     "//base",
+    "//base/test:test_support",
     "//tangent/browser/import:unit_tests",
     "//testing/gmock",
     "//testing/gtest",

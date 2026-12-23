@@ -27,6 +27,7 @@ inline constexpr std::string_view kDownloadsCommand = "downloads_command";
 inline constexpr std::string_view kDownloadsContextRequested = "downloads_context_requested";
 inline constexpr std::string_view kDownloadsOpen = "downloads_open";
 inline constexpr std::string_view kDownloadsOpened = "downloads_opened";
+inline constexpr std::string_view kDownloadsPictures = "downloads_pictures";
 inline constexpr std::string_view kDownloadsQuery = "downloads_query";
 inline constexpr std::string_view kDownloadsRemove = "downloads_remove";
 inline constexpr std::string_view kDownloadsShowMore = "downloads_show_more";
@@ -154,7 +155,7 @@ inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remem
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 137> kAll = {
+inline constexpr std::array<std::string_view, 138> kAll = {
     kBrowserCommand,
     kBrowserSettingAction,
     kChromeFocusReleased,
@@ -166,6 +167,7 @@ inline constexpr std::array<std::string_view, 137> kAll = {
     kDownloadsContextRequested,
     kDownloadsOpen,
     kDownloadsOpened,
+    kDownloadsPictures,
     kDownloadsQuery,
     kDownloadsRemove,
     kDownloadsShowMore,

@@ -1173,8 +1173,7 @@ pub struct DownloadRow {
     pub host: String,
     pub time_unix_sec: i64,
     pub id: u32,
-    /// The file's rendered type icon (32px PNG from NSWorkspace), None until
-    /// the host push carries it.
+    /// The file's picture or icon (80px PNG), None until the host has made it.
     pub icon_png: Option<Png>,
     pub received_bytes: i64,
     /// Expected size; `None` when the host does not know it.
@@ -1437,6 +1436,67 @@ pub struct DownloadsPanel {
     pub selection: usize,
     /// The kind filter in force; `None` shows every download.
     pub kind: Option<DownloadKind>,
+}
+
+/// How many Media tiles keep their picture. More than are ever in view: a
+/// tile that lost its picture asks for it when it is built again.
+pub const MEDIA_PICTURES: usize = 96;
+
+/// What a Media tile has to show.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MediaPicture {
+    /// The host was not asked yet.
+    Unasked,
+    /// Asked: it is being made, or the file has none.
+    Waiting,
+    Ready(Png),
+}
+
+/// The pictures for Library > Media. Only tiles in view ask for theirs, so
+/// neither the host nor this window holds one for every download. Oldest
+/// question first, at most [`MEDIA_PICTURES`].
+#[derive(Default)]
+pub struct MediaPictures(std::collections::VecDeque<(u32, Option<Png>)>);
+
+impl MediaPictures {
+    pub fn of(&self, id: u32) -> MediaPicture {
+        match self.0.iter().find(|(asked, _)| *asked == id) {
+            None => MediaPicture::Unasked,
+            Some((_, None)) => MediaPicture::Waiting,
+            Some((_, Some(png))) => MediaPicture::Ready(png.clone()),
+        }
+    }
+
+    /// Notes these tiles as asked for; returns those that were not yet.
+    pub fn ask(&mut self, ids: &[u32]) -> Vec<u32> {
+        let mut new = Vec::new();
+        for id in ids.iter().take(MEDIA_PICTURES) {
+            if self.of(*id) == MediaPicture::Unasked {
+                self.0.push_back((*id, None));
+                new.push(*id);
+            }
+        }
+        self.0.drain(..self.0.len().saturating_sub(MEDIA_PICTURES));
+        new
+    }
+
+    /// The host's pictures. One nobody waits for any more is dropped.
+    pub fn answer(&mut self, pictures: Vec<(u32, Png)>) -> bool {
+        let mut changed = false;
+        for (id, png) in pictures {
+            if let Some((_, held)) = self.0.iter_mut().find(|(asked, _)| *asked == id) {
+                *held = Some(png);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn forget(&mut self) -> bool {
+        let changed = !self.0.is_empty();
+        self.0.clear();
+        changed
+    }
 }
 
 /// What a download is, for its thumbnail, its colour and the Library's kind
@@ -1864,6 +1924,8 @@ pub struct WindowState {
     /// Downloads library (host pushes newest-first for the current query, one
     /// or more pages of it).
     pub downloads_list: Vec<DownloadRow>,
+    /// The pictures of the Media tiles that were in view.
+    pub media_pictures: MediaPictures,
     /// How many downloads match the Library query; more than
     /// `downloads_list.len()` while the host holds further pages.
     pub downloads_total: usize,
@@ -2180,6 +2242,7 @@ impl WindowState {
             history_loading: false,
             history_archive_unreadable: false,
             downloads_list: Vec::new(),
+            media_pictures: MediaPictures::default(),
             downloads_total: 0,
             host_notice: None,
             active_downloads: Vec::new(),

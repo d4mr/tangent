@@ -1914,6 +1914,21 @@ void TangentBrowserView::OnEventDownloadsOpen(const base::DictValue& event) {
   }
 }
 
+void TangentBrowserView::OnEventDownloadsPictures(
+    const base::DictValue& event) {
+  const base::ListValue* list = event.FindList("ids");
+  if (!list || !downloads_controller_) {
+    return;
+  }
+  std::vector<uint32_t> ids;
+  for (const base::Value& id : *list) {
+    if (id.is_int() && id.GetInt() > 0) {
+      ids.push_back(static_cast<uint32_t>(id.GetInt()));
+    }
+  }
+  downloads_controller_->HandleDownloadsPictures(ids);
+}
+
 void TangentBrowserView::OnEventDownloadsRemove(const base::DictValue& event) {
   std::optional<int> id = event.FindInt("id");
   if (id && downloads_controller_) {
