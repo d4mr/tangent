@@ -51,6 +51,10 @@ class TangentChromePane : public views::View {
 
   // The GPUI host NSView's accessible object, known once the bridge exists.
   void SetAccessible(gfx::NativeViewAccessible accessible);
+  const gfx::NativeViewAccessible& accessible() const { return accessible_; }
+  // While TangentPagePane answers with the GPUI host this pane doesn't: the
+  // tree has it once.
+  void SetLent(bool lent) { lent_ = lent; }
 
   // views::View:
   void RequestFocus() override;
@@ -65,6 +69,7 @@ class TangentChromePane : public views::View {
  private:
   base::RepeatingCallback<void(bool held)> on_keyboard_;
   gfx::NativeViewAccessible accessible_;
+  bool lent_ = false;
   // Whether the chrome holds the window's keyboard: set when views focus
   // lands here, cleared when it leaves while the window is key.
   bool holds_keyboard_ = false;
@@ -101,21 +106,41 @@ class TangentGpuiKeyHost : public views::View {
 // keeps. TangentBrowserView lists it only while a page is displayed. A
 // nameless pane to accessibility, focusable so Full Keyboard Access reaches
 // it; the page's own tree is the web contents'.
+//
+// A page Tangent draws itself (Settings, Extensions) has no web contents to
+// take the keyboard. This pane keeps it then and TangentBrowserView passes its
+// keys to GPUI, as for TangentChromePane; accessibility finds GPUI's focused
+// control through this pane too. `on_blur` reports that views focus left.
 class TangentPagePane : public views::View {
   METADATA_HEADER(TangentPagePane, views::View)
 
  public:
-  explicit TangentPagePane(base::RepeatingClosure focus_page);
+  TangentPagePane(base::RepeatingClosure focus_page,
+                  base::RepeatingClosure on_blur);
   TangentPagePane(const TangentPagePane&) = delete;
   TangentPagePane& operator=(const TangentPagePane&) = delete;
   ~TangentPagePane() override;
 
+  // Whether the keyboard here is a drawn page's. Set only by
+  // TangentBrowserView::SetDrawnPageKeyboard, with the GPUI host's accessible
+  // object.
+  bool holds_drawn_page() const { return holds_drawn_page_; }
+  void SetHoldsDrawnPage(bool holds, gfx::NativeViewAccessible accessible);
+
+  // views::View:
+  bool SkipDefaultKeyEventProcessing(const ui::KeyEvent& event) override;
+  gfx::NativeViewAccessible GetNativeViewAccessible() override;
+
  protected:
   // views::View:
   void OnFocus() override;
+  void OnBlur() override;
 
  private:
   base::RepeatingClosure focus_page_;
+  base::RepeatingClosure on_blur_;
+  gfx::NativeViewAccessible accessible_;
+  bool holds_drawn_page_ = false;
 };
 
 }  // namespace tangent

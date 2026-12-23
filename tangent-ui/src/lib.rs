@@ -4370,8 +4370,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x759e_3b7c_5a6d_2c2d,
     0xf882_4a0a_244d_39af,
-    0xec1c_c7e8_f32f_0af9,
-    0x4d3d_93a3_6269_5d2f,
+    0xbb39_41e8_1bb2_046b,
+    0x38dd_1a58_169b_56ee,
 ];
 
 #[cfg(test)]
@@ -5755,6 +5755,22 @@ pub unsafe extern "C" fn tangent_gpui_window_set_chrome_keyboard(handle: *mut c_
                 return;
             };
             frame::set_chrome_keyboard(&handle, held);
+        },
+    )
+}
+
+/// The host's keyboard focus moved onto (`held`) or off the page the chrome
+/// draws in the active tab (Settings and the like).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_set_page_keyboard(handle: *mut c_void, held: bool) {
+    ffi_guard(
+        "tangent_gpui_window_set_page_keyboard",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            frame::set_page_keyboard(&handle, held);
         },
     )
 }

@@ -1628,6 +1628,11 @@ size_t tangent_gpui_agent_indicators(const char* target_id,
  * pane cycling reached the chrome, or the page or another pane took the
  * keyboard. Entering resumes on the control that had focus, else the first. */
 void tangent_gpui_window_set_chrome_keyboard(void* window, bool held);
+
+/* The same for the page the chrome draws in the active tab (Settings and the
+ * like). Entering resumes on the control of that page that had focus, else
+ * before its first one. */
+void tangent_gpui_window_set_page_keyboard(void* window, bool held);
 const void* tangent_gpui_observed_api(void);
 
 /* Read the current chrome tree at a window-local point, without sending input. */
@@ -1757,7 +1762,8 @@ bool tangent_gpui_window_points_at_control(void* window, double x, double y);
   X(window_set_back_history) \
   X(window_set_saved_data) \
   X(observed_api) \
-  X(window_points_at_control)
+  X(window_points_at_control) \
+  X(window_set_page_keyboard)
 
 #ifdef __cplusplus
 }

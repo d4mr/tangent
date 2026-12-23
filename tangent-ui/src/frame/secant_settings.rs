@@ -4062,6 +4062,7 @@ fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: Settings
             .pressed(move |s| s.fill(c.wash.press))
             .animate_look(motion::SNAPPY)
             .selected(on)
+            .focusable()
             .on_press(move |act| section.set(act, which));
         if !on {
             item = item.hover(move |s| s.fill(c.wash.rest));

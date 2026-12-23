@@ -558,6 +558,11 @@ impl SecantDriver {
         self.settle();
     }
 
+    pub(super) fn page_keyboard(&mut self, held: bool) {
+        secant_overlay::dispatch(&self.root, |root| root.set_page_keyboard(held));
+        self.settle();
+    }
+
     pub(super) fn command(&mut self, command: Command) {
         self.frame.run_command(command);
         self.settle();

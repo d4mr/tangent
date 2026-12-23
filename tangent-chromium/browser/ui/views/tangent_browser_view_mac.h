@@ -478,6 +478,9 @@ void RestorePageFocusOnActivationMac(views::Widget* widget,
 // presented page after a user-initiated presentation switch or claim release,
 // without stealing focus from an attached sheet or moving DOM focus.
 void FocusPresentedPageMac(views::Widget* widget, content::WebContents* page);
+// Whether the window or its content view is first responder: no page, field or
+// other native view has the keyboard. False while a sheet is open.
+bool WindowItselfHasNativeFocusMac(views::Widget* widget);
 
 // System light/dark appearance changed (space themes still own the chrome
 // palette; this keeps gpui's WindowAppearance truthful for anything that
@@ -1024,6 +1027,8 @@ void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode);
 // Views focus moved onto (`held`) or off the window's TangentChromePane;
 // GPUI enters or leaves its controls.
 void WindowSetChromeKeyboardGpuiMac(uintptr_t handle, bool held);
+// The same for a page GPUI draws, which TangentPagePane holds the keyboard for.
+void WindowSetPageKeyboardGpuiMac(uintptr_t handle, bool held);
 // The GPUI host NSView as Chromium's accessibility tree reaches it, with
 // `parent` (the views node above TangentChromePane) as its accessibility
 // parent. Null for a null handle.

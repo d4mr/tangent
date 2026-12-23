@@ -3235,6 +3235,194 @@ IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
   ExpectSystemInvariants();
 }
 
+// Settings and the other pages Tangent draws have no web contents to take the
+// keyboard. Keys go to the window as AppKit sends them, so a renderer that
+// still is first responder gets them and the test sees it.
+class TangentDrawnPageKeyboardTest : public TangentEmptySpaceCommandTest {
+protected:
+  static void Press(NSWindow *window, unsigned short code, NSString *characters,
+                    NSEventModifierFlags flags = 0) {
+    for (NSEventType type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
+      [window sendEvent:[NSEvent keyEventWithType:type
+                                         location:NSZeroPoint
+                                    modifierFlags:flags
+                                        timestamp:NSProcessInfo.processInfo
+                                                      .systemUptime
+                                     windowNumber:window.windowNumber
+                                          context:nil
+                                       characters:characters
+                      charactersIgnoringModifiers:characters
+                                        isARepeat:NO
+                                          keyCode:code]];
+    }
+  }
+  static void Tab(NSWindow *window) { Press(window, kVK_Tab, @"\t"); }
+  static void F6(NSWindow *window) {
+    const unichar key = NSF6FunctionKey;
+    Press(window, kVK_F6, [NSString stringWithCharacters:&key length:1],
+          NSEventModifierFlagFunction);
+  }
+
+  // The name of what VoiceOver takes for focused in the window of `view`.
+  static std::string Focused(TangentBrowserView *view) {
+    id at = view->GetNativeViewAccessible().Get();
+    for (int depth = 0; at && depth < 8; ++depth) {
+      id next = [at accessibilityFocusedUIElement];
+      if (!next || next == at) {
+        break;
+      }
+      at = next;
+    }
+    return base::SysNSStringToUTF8([at accessibilityLabel] ?: @"");
+  }
+  static bool Reaches(TangentBrowserView *view, const std::string &name) {
+    const bool reached =
+        base::test::RunUntil([&] { return Focused(view) == name; });
+    EXPECT_EQ(Focused(view), name);
+    return reached;
+  }
+
+  // A page that counts the keys it gets.
+  static GURL CountingPage() {
+    return GURL("data:text/html,<title>Counts</title><script>keys=0;"
+                "addEventListener('keydown',()=>++keys)</script>");
+  }
+  static content::WebContents *Page(Browser *host, const std::string &tab) {
+    return TangentTabId::FindInModel(host->tab_strip_model(),
+                                     base::Uuid::ParseLowercase(tab));
+  }
+  // Whether the next key goes to `page`.
+  static bool TakesKeys(TangentBrowserView *view, content::WebContents *page) {
+    NSWindow *window = WindowOf(view);
+    NSView *renderer = page->GetContentNativeView().GetNativeNSView();
+    EXPECT_TRUE(base::test::RunUntil(
+        [&] { return window.firstResponder == renderer; }));
+    content::SimulateEndOfPaintHoldingOnPrimaryMainFrame(page);
+    const int before = content::EvalJs(page, "keys").ExtractInt();
+    Press(window, kVK_ANSI_A, @"a");
+    content::RunUntilInputProcessed(
+        page->GetPrimaryMainFrame()->GetRenderWidgetHost());
+    return content::EvalJs(page, "keys").ExtractInt() == before + 1;
+  }
+  static bool MakeKey(TangentBrowserView *view) {
+    [WindowOf(view) makeKeyWindow];
+    return base::test::RunUntil([&] { return view->GetWidget()->IsActive(); });
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(TangentDrawnPageKeyboardTest,
+                       TabAfterOpeningSettingsGoesOnInSettings) {
+  Browser *host = ShowEmptySpace(browser()->GetProfile());
+  ASSERT_TRUE(host);
+  ASSERT_TRUE(MakeKey(view_));
+  const std::string web = AddTab(host, true, CountingPage());
+  SelectTab(web);
+  content::WebContents *page = Page(host, web);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  NSWindow *window = WindowOf(view_);
+  page->Focus();
+  ASSERT_TRUE(TakesKeys(view_, page));
+
+  ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+  ASSERT_TRUE(Reaches(view_, "Settings"));
+  Tab(window);
+  ASSERT_TRUE(Reaches(view_, "General"));
+  EXPECT_EQ(content::EvalJs(page, "keys"), 1) << "the page behind got the key";
+
+  // F6 goes to the bars around the page and comes back to the same control,
+  // as Escape does.
+  for (const bool escape : {false, true}) {
+    SCOPED_TRACE(escape);
+    F6(window);
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return view_->GetFocusManager()->GetFocusedView() == view_->chrome_pane();
+    }));
+    EXPECT_NE(Focused(view_), "General");
+    if (escape) {
+      Press(window, kVK_Escape, @"\x1b");
+    } else {
+      F6(window);
+    }
+    ASSERT_TRUE(Reaches(view_, "General"));
+  }
+
+  // Each tab has the keyboard while it shows.
+  const std::string settings =
+      TangentTabId::GetOrCreate(service_->DisplayedContents(view_->viewport_id()))
+          .AsLowercaseString();
+  SelectTab(web);
+  EXPECT_TRUE(TakesKeys(view_, page));
+  SelectTab(settings);
+  ASSERT_TRUE(Reaches(view_, "General"));
+  Tab(window);
+  ASSERT_TRUE(Reaches(view_, "Search"));
+
+  // An address typed over Settings turns the tab into a web page, and back.
+  content::WebContents *tab = Page(host, settings);
+  ASSERT_TRUE(content::NavigateToURL(tab, CountingPage()));
+  EXPECT_TRUE(TakesKeys(view_, tab));
+  ASSERT_TRUE(content::NavigateToURL(tab, GURL("about:blank#tangent-settings")));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !Focused(view_).empty(); }));
+  Tab(window);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    const std::string at = Focused(view_);
+    return at == "General" || at == "Spaces";
+  })) << Focused(view_);
+
+  // Closing the tab uncovers the web page.
+  host->tab_strip_model()->CloseWebContentsAt(
+      host->tab_strip_model()->GetIndexOfWebContents(tab),
+      TabCloseTypes::CLOSE_NONE);
+  EXPECT_TRUE(TakesKeys(view_, page));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentDrawnPageKeyboardTest,
+                       SplitsAndWindowsKeepTheirOwnKeyboard) {
+  Browser *host = ShowEmptySpace(browser()->GetProfile());
+  ASSERT_TRUE(host);
+  ASSERT_TRUE(MakeKey(view_));
+  const std::string settings =
+      AddTab(host, true, GURL("about:blank#tangent-settings"));
+  const std::string web = AddTab(host, false, CountingPage());
+  SelectTab(settings);
+  content::WebContents *page = Page(host, web);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  base::test::TestFuture<TabSelectionOutcome> split;
+  service_->CreateSplit(view_->viewport_id(), TabTarget(web),
+                        split.GetCallback());
+  ASSERT_EQ(split.Get(), TabSelectionOutcome::kSelected);
+
+  // Beside each other, the active one has it.
+  SelectTab(settings);
+  ASSERT_TRUE(Reaches(view_, "Settings"));
+  Tab(WindowOf(view_));
+  ASSERT_TRUE(Reaches(view_, "General"));
+  SelectTab(web);
+  EXPECT_TRUE(TakesKeys(view_, page));
+  SelectTab(settings);
+  ASSERT_TRUE(Reaches(view_, "General"));
+
+  // A second window with Settings of its own.
+  const std::string other = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *other_host = AddBoundSpace(other);
+  ASSERT_TRUE(other_host);
+  AddTab(other_host, true, GURL("about:blank#tangent-settings"));
+  TangentBrowserView *second = AddViewport();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(second->viewport_id(), other, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  ASSERT_TRUE(MakeKey(second));
+  ASSERT_TRUE(Reaches(second, "Settings"));
+  Tab(WindowOf(second));
+  Tab(WindowOf(second));
+  ASSERT_TRUE(Reaches(second, "Search"));
+  ASSERT_TRUE(MakeKey(view_));
+  ASSERT_TRUE(Reaches(view_, "General"));
+  Tab(WindowOf(view_));
+  EXPECT_TRUE(Reaches(view_, "Search"));
+  EXPECT_EQ(content::EvalJs(page, "keys"), 1);
+}
+
 // AppKit puts the buttons back whenever the window's title changes, and
 // ignores a move made while it does so: they sat 5 points too high after every
 // page load.

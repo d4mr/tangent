@@ -842,6 +842,10 @@ void WindowSetChromeKeyboardGpuiMac(uintptr_t handle, bool held) {
   CallWindow(handle, &TangentGpuiApi::window_set_chrome_keyboard, held);
 }
 
+void WindowSetPageKeyboardGpuiMac(uintptr_t handle, bool held) {
+  CallWindow(handle, &TangentGpuiApi::window_set_page_keyboard, held);
+}
+
 
 void WindowSetExtensionPopupGpuiMac(uintptr_t handle, const gfx::Size& size) {
   CallWindow(handle, &TangentGpuiApi::window_set_extension_popup,

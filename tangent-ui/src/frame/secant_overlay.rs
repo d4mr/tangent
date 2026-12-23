@@ -42,6 +42,8 @@ use crate::theme::Theme;
 pub(crate) struct OverlayPaint {
     /// The sidebar.
     pub sidebar: Option<SidebarModel>,
+    /// The active tab's page, when it is one this root draws.
+    pub drawn_page: Option<DrawnPage>,
     pub recent: Vec<crate::state::DownloadRow>,
     pub arrival: Option<crate::state::DownloadArrival>,
     pub download_notice: Option<(f32, f32, f32)>,
@@ -200,6 +202,54 @@ pub(crate) fn theme_spec(theme: &Theme) -> ThemeSpec {
     ThemeSpec { seed, appearance }
 }
 
+/// A page this root draws in a tab, by the name assistive technology reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DrawnPage(&'static str);
+
+impl DrawnPage {
+    const SETTINGS: Self = Self("Settings");
+    const EXTENSIONS: Self = Self("Extensions");
+    const DEVELOPER: Self = Self("Developer");
+    const SURFACES: Self = Self("Surfaces");
+
+    /// The active tab's.
+    fn active(state: &WindowState) -> Option<Self> {
+        use crate::commands::SavedData;
+        let active = state.active_tab_id.as_ref().filter(|_| !state.empty_state)?;
+        let url = &state.tabs.iter().find(|tab| &tab.key == active)?.url;
+        Some(match crate::state::saved_data_for_url(url) {
+            Some(SavedData::Passwords) => Self("Passwords"),
+            Some(SavedData::Addresses) => Self("Addresses"),
+            Some(SavedData::Payments) => Self("Payments"),
+            None if crate::state::is_tangent_settings_url(url) => Self::SETTINGS,
+            None if crate::state::is_tangent_extensions_url(url) => Self::EXTENSIONS,
+            None if crate::state::is_tangent_dev_url(url) => Self::DEVELOPER,
+            None if crate::state::is_tangent_surfaces_url(url) => Self::SURFACES,
+            None => return None,
+        })
+    }
+
+    fn is_saved_data(self) -> bool {
+        ![Self::SETTINGS, Self::EXTENSIONS, Self::DEVELOPER, Self::SURFACES].contains(&self)
+    }
+}
+
+/// Where the keyboard is when a drawn page takes it: before the page's first
+/// control, so Tab goes on into the page. Nothing shows there.
+const PAGE_START: &str = "drawn-page-start";
+
+fn page_start(page: DrawnPage) -> El {
+    el().key(PAGE_START)
+        .left(0.0)
+        .top(0.0)
+        .width(0.0)
+        .height(0.0)
+        .role(Role::Group)
+        .label(page.0)
+        .focus_on_press()
+        .focus_ring(false)
+}
+
 impl OverlayPaint {
     fn allows_sidebar_hover(&self) -> bool {
         self.sidebar.is_some() && self.can_clear_tab_selection()
@@ -246,6 +296,7 @@ impl OverlayPaint {
         let sidebar = (!state.fullscreen && !put_away).then(|| SidebarModel::capture(state));
         let overview = if state.fullscreen { None } else { facts.overview.clone() };
         let hide_native_pages = state.fullscreen || overview.is_some() || state.space_draft_layout_active() || facts.onboarding.is_some();
+        let drawn_page = (!hide_native_pages).then(|| DrawnPage::active(state)).flatten();
         let saved_data = (!hide_native_pages).then(|| state.tangent_saved_data_pane()).flatten()
             .map(|(rect, bar)| (rect, bar, state.saved_data.clone()));
         let settings_pane = (!hide_native_pages).then(|| state.tangent_settings_pane()).flatten();
@@ -357,7 +408,7 @@ impl OverlayPaint {
         let site_menu_from_lock = state.site_menu_from_lock;
         let download_notice = state.download_arrival.filter(|a| a.after_hold)
             .map(|_| super::surfaces::card_column(crate::surfaces::Pane::Leading, &state.page_layout()));
-        Self { checking_mail: facts.checking_mail && !state.fullscreen, download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, page_area: [page.0 as f32, page.1 as f32, page.2 as f32, page.3 as f32], theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { checking_mail: facts.checking_mail && !state.fullscreen, download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, drawn_page, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, page_area: [page.0 as f32, page.1 as f32, page.2 as f32, page.3 as f32], theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -608,28 +659,39 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         // occupy the page island at page z-order: beside the live sidebar and
         // UNDER the sidebar resize handle, Peek, Spaces Overview, page-drop
         // targets, prompt cards, and every floating chrome overlay.
+        // In a split two pages can show; the active one's start stands before it.
+        let start = |root: El, is: bool| match overlay.drawn_page {
+            Some(page) if is => root.child(page_start(page)),
+            _ => root,
+        };
+        let is = |page: DrawnPage| overlay.drawn_page == Some(page);
         if let Some((rect, bar, model)) = &overlay.saved_data {
+            root = start(root, overlay.drawn_page.is_some_and(DrawnPage::is_saved_data));
             root = root.child(super::secant_saved_data::element(cx, model.as_deref(), host, *rect, *bar));
         }
         if let Some(settings) = &overlay.settings {
+            root = start(root, is(DrawnPage::SETTINGS));
             let facts = (Through(host.clone()), settings.clone(), overlay.width, overlay.height);
             root = root.child(cx.memo(SETTINGS_VIEW, facts, |cx, (host, settings, width, height)| {
                 super::secant_settings::element(cx, settings, &host.0, *width, *height)
             }));
         }
         if let Some(extensions) = &overlay.extensions {
+            root = start(root, is(DrawnPage::EXTENSIONS));
             let facts = (Through(host.clone()), extensions.clone(), overlay.width, overlay.height);
             root = root.child(cx.memo(EXTENSIONS_VIEW, facts, |cx, (host, extensions, width, height)| {
                 super::secant_extensions::element(cx, extensions, &host.0, *width, *height)
             }));
         }
         if let Some(dev) = &overlay.dev {
+            root = start(root, is(DrawnPage::DEVELOPER));
             let facts = (Through(host.clone()), dev.clone());
             root = root.child(cx.memo(DEV_VIEW, facts, |cx, (host, dev)| {
                 super::secant_dev::element(cx, dev, &host.0)
             }));
         }
         if let Some((rect, has_top_bar, catalog)) = &overlay.surfaces_gallery {
+            root = start(root, is(DrawnPage::SURFACES));
             root = root.child(super::secant_surfaces::preview_gallery_in_pane(cx, host, *rect, *has_top_bar, catalog));
         }
     }
@@ -974,6 +1036,15 @@ pub(crate) struct OverlayRoot {
     /// The host's keyboard focus is on the chrome (Ctrl-F6 and the like):
     /// Tab walks its controls and Escape gives the keyboard back.
     chrome_keyboard: bool,
+    /// The host's keyboard focus is on the page this root draws, not on the
+    /// chrome around it. `chrome_keyboard` is set too.
+    page_keyboard: bool,
+    /// The page the keyboard has been put on, until another shows.
+    page_started: Option<DrawnPage>,
+    /// The control of that page the keyboard was last seen on, and the one
+    /// to give it back to, as a web page keeps its own focus.
+    page_place: Option<(DrawnPage, String)>,
+    page_resume: Option<(DrawnPage, String)>,
     /// Where the shown extension popup's place goes, once this root is the
     /// overlay; its page's and its panel's corner radius.
     popup: Option<(super::extension_popup::PopupPlaced, HostBridge)>,
@@ -1096,7 +1167,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, page_area: [0.0; 4], frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, page_area: [0.0; 4], frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -1345,13 +1416,49 @@ impl OverlayRoot {
     fn follow_import(&mut self) {
         if self.ui.rect_of_key(super::secant_onboarding::STAGE).is_some() {
             if self.import_open.is_none() && self.ui.rect_of_key(super::secant_onboarding::CLOSE).is_some() {
-                self.import_open = Some(self.chrome_keyboard);
+                let on_row = self.page_place.as_ref().is_some_and(|(_, key)| key == super::secant_settings::IMPORT_ROW);
+                self.import_open = Some(self.chrome_keyboard && (on_row || !self.page_keyboard));
             }
         } else if let Some(by_keyboard) = self.import_open.take()
             && self.ui.focus_key(super::secant_settings::IMPORT_ROW)
-            && !by_keyboard
         {
-            self.ui.blur();
+            if by_keyboard {
+                self.page_started = self.ui.read::<OverlayPaint>().drawn_page;
+            } else {
+                self.ui.blur();
+            }
+        }
+    }
+
+    /// While the drawn page has the keyboard, some place in it has focus: the
+    /// control it was on when the page last had it, or else the page's start.
+    fn follow_page_keyboard(&mut self) {
+        let page = self.ui.read::<OverlayPaint>().drawn_page;
+        if self.page_started != page {
+            self.page_started = None;
+        }
+        // A field in the page has it by its own claim, and Tab goes on from
+        // there.
+        if !self.chrome_keyboard && self.ui.text_input_rect().is_some() {
+            self.page_started = page;
+        }
+        let Some(page) = page.filter(|_| self.page_keyboard) else {
+            return;
+        };
+        if self.page_started.is_none() || !self.ui.has_focus() {
+            let resume = self.page_resume.take().filter(|(of, _)| *of == page);
+            if resume.is_some_and(|(_, key)| self.ui.focus_key(&key)) || self.ui.focus_key_quietly(PAGE_START) {
+                self.page_started = Some(page);
+            }
+        }
+        // A field, the command bar's too, has the keyboard by its own claim: the
+        // place is where it was before.
+        if self.ui.text_input_rect().is_none() {
+            let shown = self.ui.focus_visible();
+            self.page_place = self.ui.focused_key().filter(|key| shown && *key != PAGE_START).map(|key| (page, key.to_string()));
+            if self.page_place.is_some() {
+                self.page_resume = None;
+            }
         }
     }
 
@@ -1378,7 +1485,7 @@ impl OverlayRoot {
         if let Some(row) = self.settings_row.take() {
             if !self.ui.focus_key(&row) {
                 self.settings_row = Some(row);
-            } else if !self.chrome_keyboard {
+            } else if !self.chrome_keyboard || self.page_keyboard {
                 self.ui.blur();
             }
         }
@@ -1457,6 +1564,7 @@ impl OverlayRoot {
             .ui
             .rect_of_key_in(probe_keys::URL_PILL, "marker")
             .map(|[x, _, w, _]| x + w / 2.0);
+        self.follow_page_keyboard();
         // A card's field (or the About sheet)
         // holds the keyboard so Chromium yields focus from the page while open.
         let modal_open = self.ui.rect_of_key(super::secant_about::PANEL).is_some();
@@ -1687,6 +1795,7 @@ impl OverlayRoot {
     /// it, a control lets it go. A text field keeps it (an open palette's,
     /// say): that focus was never the chrome keyboard's to drop.
     pub(crate) fn set_chrome_keyboard(&mut self, held: bool) -> bool {
+        self.page_keyboard = false;
         self.chrome_keyboard = held;
         if held && !self.ui.has_focus() {
             self.ui.focus_first();
@@ -1698,6 +1807,21 @@ impl OverlayRoot {
                 host.request(secant_sidebar::RootRequest::Rename(super::sidebar::RenamePress::Commit));
             }
         } else if !held && self.ui.has_focus() && self.ui.text_input_rect().is_none() {
+            self.ui.blur();
+        }
+        self.settle(true)
+    }
+
+    /// The host's keyboard focus moved onto (`held`) or off the page this
+    /// root draws in the active tab. A text field keeps its focus, as above:
+    /// it has the keyboard by its own claim.
+    pub(crate) fn set_page_keyboard(&mut self, held: bool) -> bool {
+        if held && !self.page_keyboard {
+            self.page_resume = self.page_place.take();
+        }
+        self.page_keyboard = held;
+        self.chrome_keyboard = held;
+        if !held && self.ui.has_focus() && self.ui.text_input_rect().is_none() {
             self.ui.blur();
         }
         self.settle(true)
@@ -2066,7 +2190,7 @@ impl OverlayRoot {
             false
         } else if self.ui.input(Input::KeyDown { key, modifiers, repeat: false }).yes() {
             true
-        } else if self.chrome_keyboard && key == Key::Escape && modifiers == Modifiers::NONE {
+        } else if self.chrome_keyboard && !self.page_keyboard && key == Key::Escape && modifiers == Modifiers::NONE {
             // The keyboard goes back to the page.
             self.ui.blur();
             if let Some(host) = &self.sidebar {
@@ -2462,6 +2586,7 @@ mod tests {
             checking_mail: false,
             page_area: [250.0, 0.0, 950.0, 800.0],
             sidebar: None,
+            drawn_page: None,
             arrival: None,
             download_notice: None,
             recent: Vec::new(),

@@ -607,6 +607,14 @@ pub fn set_chrome_keyboard(entry: &WindowEntry, held: bool) {
     }
 }
 
+/// The same for the page the chrome draws in the active tab.
+pub fn set_page_keyboard(entry: &WindowEntry, held: bool) {
+    if let Some(overlay) = entry.secant_overlay() {
+        secant_overlay::dispatch(&overlay, |overlay| overlay.root().set_page_keyboard(held));
+        run_overlay_requests(entry, &overlay);
+    }
+}
+
 /// Install the host's space catalog: settle each window's picker preview
 /// against it, then repaint every window.
 pub fn publish_spaces(spaces: Vec<crate::state::Space>) {

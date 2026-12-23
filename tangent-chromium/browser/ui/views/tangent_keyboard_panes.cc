@@ -69,7 +69,8 @@ bool TangentChromePane::SkipDefaultKeyEventProcessing(
 }
 
 gfx::NativeViewAccessible TangentChromePane::GetNativeViewAccessible() {
-  return accessible_ ? accessible_ : views::View::GetNativeViewAccessible();
+  return accessible_ && !lent_ ? accessible_
+                               : views::View::GetNativeViewAccessible();
 }
 
 void TangentChromePane::OnFocus() {
@@ -118,8 +119,9 @@ void TangentGpuiKeyHost::OnBlur() {
 BEGIN_METADATA(TangentGpuiKeyHost)
 END_METADATA
 
-TangentPagePane::TangentPagePane(base::RepeatingClosure focus_page)
-    : focus_page_(std::move(focus_page)) {
+TangentPagePane::TangentPagePane(base::RepeatingClosure focus_page,
+                                 base::RepeatingClosure on_blur)
+    : focus_page_(std::move(focus_page)), on_blur_(std::move(on_blur)) {
   SetFocusBehavior(FocusBehavior::ALWAYS);
   SetCanProcessEventsWithinSubtree(false);
   // With Full Keyboard Access on, views focuses only accessibility-focusable
@@ -136,8 +138,28 @@ TangentPagePane::TangentPagePane(base::RepeatingClosure focus_page)
 
 TangentPagePane::~TangentPagePane() = default;
 
+void TangentPagePane::SetHoldsDrawnPage(bool holds,
+                                        gfx::NativeViewAccessible accessible) {
+  holds_drawn_page_ = holds;
+  accessible_ = std::move(accessible);
+}
+
+bool TangentPagePane::SkipDefaultKeyEventProcessing(const ui::KeyEvent& event) {
+  return holds_drawn_page_ && IsChromeKey(event);
+}
+
+gfx::NativeViewAccessible TangentPagePane::GetNativeViewAccessible() {
+  return holds_drawn_page_ && accessible_
+             ? accessible_
+             : views::View::GetNativeViewAccessible();
+}
+
 void TangentPagePane::OnFocus() {
   focus_page_.Run();
+}
+
+void TangentPagePane::OnBlur() {
+  on_blur_.Run();
 }
 
 BEGIN_METADATA(TangentPagePane)

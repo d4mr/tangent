@@ -283,7 +283,9 @@ void TangentBrowserView::InitializeWorkspaceViewport(
       1);
   page_pane_ = AddChildView(
       std::make_unique<TangentPagePane>(base::BindRepeating(
-          &TangentBrowserView::FocusDisplayedPage, base::Unretained(this))));
+          &TangentBrowserView::FocusDisplayedPage, base::Unretained(this)),
+          base::BindRepeating(&TangentBrowserView::OnPagePaneBlurred,
+                              base::Unretained(this))));
 
   const bool gpui_created = InitGpuiBridge();
   if (!gpui_created && !allow_missing_gpui_for_testing) {
@@ -936,9 +938,11 @@ void TangentBrowserView::SetSecantTextInputFocused(bool focused) {
 void TangentBrowserView::OnKeyEvent(ui::KeyEvent* event) {
   // While a GPUI text surface (modal palette or Landing's inline new-tab
   // field) is focused it owns the keyboard; so does the chrome while its
-  // pane holds views focus.
+  // pane holds views focus, and a page Tangent draws while the page's does.
   if (gpui_handle_ &&
-      (gpui_wants_keys_ || (chrome_pane_ && chrome_pane_->HasFocus()))) {
+      (gpui_wants_keys_ || (chrome_pane_ && chrome_pane_->HasFocus()) ||
+       (page_pane_ && page_pane_->HasFocus() &&
+        page_pane_->holds_drawn_page()))) {
     const std::optional<bool> edited =
         secant_text_input_ ? secant_text_input_->SendScheduledCommand()
                            : std::nullopt;
@@ -1042,10 +1046,7 @@ void TangentBrowserView::OnWidgetActivationChanged(views::Widget* widget,
     auto* focus = GetFocusManager();
     auto* target = focus ? focus->GetFocusedView() : nullptr;
     if (!target || target == page_pane_.get()) {
-      content::WebContents* page = EffectivePageWebContents();
-      if (page && !IsSecantOwnedPage(page)) {
-        RestorePageFocusOnActivationMac(widget, page);
-      }
+      RestoreDisplayedPageFocus();
     }
   }
 }

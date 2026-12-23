@@ -445,11 +445,7 @@ fn enter_on_the_untouched_address_goes_to_it() {
 #[test]
 fn the_import_row_takes_the_keyboard_and_the_pointer_again_after_an_import() {
     const ROW: &str = "Import from Another Browser";
-    let mut cx = SecantDriver::mount_product(|state| {
-        seed(state);
-        state.tabs[1].url = "about:blank#tangent-settings".into();
-        state.url_text = "about:blank#tangent-settings".into();
-    });
+    let mut cx = SecantDriver::mount_product(settings_seed);
     cx.host(|_| {});
     let reach = |cx: &mut SecantDriver| {
         focus_chrome(cx);
@@ -497,4 +493,108 @@ fn the_import_row_takes_the_keyboard_and_the_pointer_again_after_an_import() {
     assert_eq!(cx.rect_of_key("settings-import-browser"), place);
     assert_ne!(focused_label(&mut cx), ROW);
     assert!(shows_hover(&mut cx));
+}
+
+/// [`seed`] with Settings in the active tab.
+fn settings_seed(state: &mut WindowState) {
+    seed(state);
+    state.tabs[1].url = "about:blank#tangent-settings".into();
+    state.url_text = "about:blank#tangent-settings".into();
+}
+
+/// Settings opened, and nobody pressed anything in it yet.
+fn on_settings() -> SecantDriver {
+    let mut cx = SecantDriver::mount_product(settings_seed);
+    cx.host(|_| {});
+    cx.page_keyboard(true);
+    take_events();
+    cx
+}
+
+#[test]
+fn the_keyboard_on_a_page_tangent_draws_starts_before_its_first_control() {
+    let mut cx = on_settings();
+    assert_eq!(focused_label(&mut cx), "Settings");
+    let start = cx.drawn();
+    keys(&mut cx, "tab");
+    assert_eq!(focused_label(&mut cx), "General");
+    assert_ne!(cx.drawn(), start, "Tab shows where it went, the start doesn't show");
+    // Every section is a stop, and Space or Return shows it.
+    keys(&mut cx, "tab space");
+    assert!(cx.rect_of_key("settings-scroll-search").is_some());
+    assert_eq!(focused_label(&mut cx), "Search");
+    keys(&mut cx, "tab enter");
+    assert!(cx.rect_of_key("settings-scroll-spaces").is_some());
+    // The page keeps the keyboard: there is no chrome to leave.
+    keys(&mut cx, "escape");
+    assert!(!take_events().iter().any(|event| event.contains("chrome_focus_released")));
+}
+
+#[test]
+fn a_page_tangent_draws_keeps_its_place_while_the_keyboard_is_elsewhere() {
+    let mut cx = on_settings();
+    keys(&mut cx, "tab tab tab");
+    let place = focused_label(&mut cx);
+    assert_ne!(place, "Settings");
+    // F6 into the chrome and out again.
+    cx.page_keyboard(false);
+    focus_chrome(&mut cx);
+    assert_ne!(focused_label(&mut cx), place);
+    cx.chrome_keyboard(false);
+    cx.page_keyboard(true);
+    assert_eq!(focused_label(&mut cx), place);
+
+    // The command bar over it.
+    cx.push_frame(|frame| frame.open_palette(PaletteMode::Navigate));
+    cx.page_keyboard(false);
+    keys(&mut cx, "escape");
+    cx.page_keyboard(true);
+    cx.dwell(1000);
+    assert_eq!(focused_label(&mut cx), place);
+
+    // A press on nothing takes it back to the start.
+    let [x, y, w, h] = cx.rect_of_key("settings-header").unwrap();
+    for kind in [2, 0, 1] {
+        cx.mouse(kind, x + w - 4., y + h - 4., 0, 0, 1);
+    }
+    assert_eq!(focused_label(&mut cx), "Settings");
+}
+
+#[test]
+fn another_page_takes_the_keyboard_at_its_own_start() {
+    let mut cx = on_settings();
+    keys(&mut cx, "tab tab");
+    // Tangent draws the next page too: the host's focus doesn't move.
+    cx.host(|state| state.tabs[1].url = "about:blank#tangent-extensions".into());
+    assert_eq!(focused_label(&mut cx), "Extensions");
+    // A web page has its own keyboard focus.
+    cx.host(|state| state.active_tab_id = Some(tab_key(1)));
+    cx.page_keyboard(false);
+    let after = tree(&mut cx);
+    assert_eq!(node(&after, after.focus).role(), Role::Window);
+    // The host's word can come before the tab does.
+    cx.page_keyboard(true);
+    cx.host(|state| state.active_tab_id = Some(tab_key(2)));
+    assert_eq!(focused_label(&mut cx), "Extensions");
+}
+
+/// Two pages Tangent draws side by side: the keyboard is in the active one.
+#[test]
+fn the_active_pane_of_a_split_has_the_keyboard() {
+    let mut cx = SecantDriver::mount_product(|state| {
+        settings_seed(state);
+        state.tabs[0].url = "about:blank#tangent-extensions".into();
+        for tab in &mut state.tabs[..2] {
+            tab.split_group = 1;
+        }
+        state.page_panes = crate::devtools_dock::PaneFacts { split_ratio: Some(0.5), pane_count: 2, ..Default::default() };
+    });
+    cx.host(|_| {});
+    assert!(cx.read(|state| state.split_panes().is_some()));
+    cx.page_keyboard(true);
+    assert_eq!(focused_label(&mut cx), "Settings");
+    keys(&mut cx, "tab");
+    assert_eq!(focused_label(&mut cx), "General");
+    cx.host(|state| state.active_tab_id = Some(tab_key(1)));
+    assert_eq!(focused_label(&mut cx), "Extensions");
 }

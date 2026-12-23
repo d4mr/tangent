@@ -26,8 +26,8 @@ const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
 const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x759e_3b7c_5a6d_2c2d;
 const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xf882_4a0a_244d_39af;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xec1c_c7e8_f32f_0af9;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x4d3d_93a3_6269_5d2f;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xbb39_41e8_1bb2_046b;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x38dd_1a58_169b_56ee;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {

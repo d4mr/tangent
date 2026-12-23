@@ -1159,7 +1159,7 @@ bool LoadAndVerifyGpuiDylib(const std::vector<std::string>& search_paths,
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0x759e3b7c5a6d2c2dull, 0xf8824a0a244d39afull,
-        0xec1cc7e8f32f0af9ull, 0x4d3d93a362695d2full,
+        0xbb3941e81bb2046bull, 0x38dd1a58169b56eeull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {

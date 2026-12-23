@@ -321,6 +321,13 @@ void WindowSetActiveGpuiMac(uintptr_t handle, bool active) {
   CallWindow(handle, &TangentGpuiApi::window_set_active, active);
 }
 
+bool WindowItselfHasNativeFocusMac(views::Widget* widget) {
+  NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
+  NSResponder* responder = window.firstResponder;
+  return window && !window.attachedSheet &&
+         (!responder || responder == window || responder == window.contentView);
+}
+
 void RestorePageFocusOnActivationMac(views::Widget* widget,
                                      content::WebContents* page) {
   NSWindow* window = widget->GetNativeWindow().GetNativeNSWindow();
@@ -328,7 +335,7 @@ void RestorePageFocusOnActivationMac(views::Widget* widget,
     return;
   }
   NSResponder* responder = window.firstResponder;
-  if (!responder || responder == window || responder == window.contentView) {
+  if (WindowItselfHasNativeFocusMac(widget)) {
     // Only the window itself has the keyboard. There is no Views control
     // or native editor to restore, so return it to the attached page.
     FocusPresentedPageMac(widget, page);

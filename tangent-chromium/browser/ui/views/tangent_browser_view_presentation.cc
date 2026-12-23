@@ -370,10 +370,7 @@ void TangentBrowserView::OnPresentationRefreshed(
     auto* target = focus ? focus->GetFocusedView() : nullptr;
     if (widget && widget->IsActive() &&
         (!target || target == page_pane_.get())) {
-      content::WebContents* page = EffectivePageWebContents();
-      if (page && !IsSecantOwnedPage(page)) {
-        RestorePageFocusOnActivationMac(widget, page);
-      }
+      RestoreDisplayedPageFocus();
     }
   }
   tabs_projection_->SyncPeeks();
@@ -777,13 +774,98 @@ void TangentBrowserView::FocusDisplayedPage() {
     return;
   }
   content::WebContents* page = EffectivePageWebContents();
-  if (!page || page->IsBeingDestroyed() || IsSecantOwnedPage(page)) {
+  if (DisplaysDrawnPage()) {
+    FocusDrawnPage();
+    return;
+  }
+  SetDrawnPageKeyboard(false);
+  if (!page || page->IsBeingDestroyed()) {
     return;
   }
   if (views::Widget* widget = GetWidget()) {
     FocusPresentedPageMac(widget, page);
   } else {
     TangentContentEngine::FocusPresentedSurface(page);
+  }
+}
+
+bool TangentBrowserView::DisplaysDrawnPage() {
+  content::WebContents* const page = EffectivePageWebContents();
+  return page && !page->IsBeingDestroyed() && IsSecantOwnedPage(page);
+}
+
+void TangentBrowserView::FocusDrawnPage() {
+  if (!page_pane_ || !GetWidget()) {
+    return;
+  }
+  if (!page_pane_->HasFocus()) {
+    // Its OnFocus comes back here.
+    page_pane_->RequestFocus();
+    return;
+  }
+  // The renderer of the page shown before can still be first responder, and
+  // keys reach views only while the window's content view is.
+  GetWidget()->ClearNativeFocus();
+  SetDrawnPageKeyboard(true);
+}
+
+void TangentBrowserView::SetDrawnPageKeyboard(bool held) {
+  if (!page_pane_ || (!held && !page_pane_->holds_drawn_page())) {
+    return;
+  }
+  const bool lend = held && chrome_pane_;
+  page_pane_->SetHoldsDrawnPage(
+      held, lend ? chrome_pane_->accessible() : gfx::NativeViewAccessible());
+  if (chrome_pane_) {
+    chrome_pane_->SetLent(lend);
+  }
+  SetSecantTextInputFocused(held);
+  WindowSetPageKeyboardGpuiMac(gpui_handle_, held);
+}
+
+void TangentBrowserView::OnPagePaneBlurred() {
+  if (!page_pane_ || !page_pane_->holds_drawn_page()) {
+    return;
+  }
+  // As for TangentChromePane: a window that stops being key keeps its place,
+  // and only its text-input client goes.
+  if (GetWidget() && GetWidget()->IsActive()) {
+    SetDrawnPageKeyboard(false);
+  } else {
+    SetSecantTextInputFocused(false);
+  }
+}
+
+void TangentBrowserView::RestoreDisplayedPageFocus() {
+  views::Widget* const widget = GetWidget();
+  if (!widget) {
+    return;
+  }
+  if (DisplaysDrawnPage()) {
+    if (WindowItselfHasNativeFocusMac(widget)) {
+      FocusDrawnPage();
+    }
+    return;
+  }
+  SetDrawnPageKeyboard(false);
+  if (content::WebContents* const page = EffectivePageWebContents()) {
+    RestorePageFocusOnActivationMac(widget, page);
+  }
+}
+
+void TangentBrowserView::FollowDisplayedPageKind() {
+  // A tab can go from a page Tangent draws to a web page, or back, without a
+  // change of tab: an address typed over Settings.
+  views::Widget* const widget = GetWidget();
+  auto* const focus = GetFocusManager();
+  if (!page_pane_ || headless_home_browser_ || gpui_wants_keys_ || !widget ||
+      !focus || !widget->IsActive() ||
+      page_pane_->holds_drawn_page() == DisplaysDrawnPage()) {
+    return;
+  }
+  views::View* const target = focus->GetFocusedView();
+  if (!target || target == page_pane_.get()) {
+    RestoreDisplayedPageFocus();
   }
 }
 
@@ -1062,6 +1144,9 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
     if (views::Widget* widget = GetWidget()) {
       widget->LayoutRootViewIfNecessary();
     }
+  }
+  if (!draft_open && !cross_space_pending) {
+    FollowDisplayedPageKind();
   }
   if (draft_open) {
     clear_contents_web(/*background_visible=*/false);

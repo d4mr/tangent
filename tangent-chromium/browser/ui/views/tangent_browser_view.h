@@ -670,6 +670,17 @@ class TangentBrowserView : public BrowserView,
   void SetSecantTextInputFocused(bool focused);
   // TangentPagePane's focus: the displayed page takes the keyboard.
   void FocusDisplayedPage();
+  // The same when Tangent draws that page itself: TangentPagePane keeps views
+  // focus and GPUI gets its keys.
+  void FocusDrawnPage();
+  bool DisplaysDrawnPage();
+  // The one gateway for whether a drawn page has the window's keyboard.
+  void SetDrawnPageKeyboard(bool held);
+  void OnPagePaneBlurred();
+  // Gives the displayed page the keyboard back when nothing else in the window
+  // has it.
+  void RestoreDisplayedPageFocus();
+  void FollowDisplayedPageKind();
   // Transfer capture to AppKit with Secant's pointer paused. Resume before
   // cancelling the original press and restoring focus on dismissal.
   void PrepareForNativeContextMenu();
