@@ -33,14 +33,16 @@ crashpad::UUID AddMadeUpCrash(const base::FilePath& database,
 
   crashpad::test::TestProcessSnapshot process;
 
+  // Crashpad's test threads and exceptions only have room for Intel registers.
+  // Nothing here reads them, so the made-up Mac is an Intel one.
   auto system = std::make_unique<crashpad::test::TestSystemSnapshot>();
-  system->SetCPUArchitecture(crashpad::kCPUArchitectureARM64);
+  system->SetCPUArchitecture(crashpad::kCPUArchitectureX86_64);
   system->SetOperatingSystem(crashpad::SystemSnapshot::kOperatingSystemMacOSX);
   process.SetSystem(std::move(system));
 
   auto thread = std::make_unique<crashpad::test::TestThreadSnapshot>();
   thread->SetThreadID(kThread);
-  crashpad::test::InitializeCPUContextARM64(thread->MutableContext(), kSeed);
+  crashpad::test::InitializeCPUContextX86_64(thread->MutableContext(), kSeed);
   process.AddThread(std::move(thread));
 
   auto exception = std::make_unique<crashpad::test::TestExceptionSnapshot>();
@@ -49,7 +51,8 @@ crashpad::UUID AddMadeUpCrash(const base::FilePath& database,
       kind == MadeUpCrash::kBrowserWithoutCrash
           ? static_cast<uint32_t>(crashpad::kMachExceptionSimulated)
           : EXC_BAD_ACCESS);
-  crashpad::test::InitializeCPUContextARM64(exception->MutableContext(), kSeed);
+  crashpad::test::InitializeCPUContextX86_64(exception->MutableContext(),
+                                             kSeed);
   process.SetException(std::move(exception));
 
   // Chromium's crash keys are annotations of the framework.
