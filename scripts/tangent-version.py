@@ -15,19 +15,19 @@ updater will refuse to replace, on every machine, silently. So there are two
 facts, and neither is derived from the other:
 
   * The VERSION is what people read. It is authored in `TANGENT_VERSION`, and
-    on `main` it names the next Stable release. Raise it in the first commit
-    after a Stable release. Every Nightly until then shows the same version.
+    every release raises it, on either channel: MINOR when it brings something
+    new, PATCH when it only fixes. MAJOR stays 0 until 1.0. A Stable release has the version of its commit, so the
+    numbers of Stable have gaps.
   * The BUILD is what the updater compares. It is `CFBundleVersion`, DERIVED
     here and never authored: the minute the packaged commit was made, in UTC,
-    as YYYYMMDDHHMM. A commit made later has a higher build, so a Nightly
-    needs no change to any file, and a Stable and a Nightly made from one
-    commit carry the same build. It is the commit's date and not the time of
-    packaging, so packaging an old commit again never makes it look newer.
+    as YYYYMMDDHHMM. A commit made later has a higher build, and a Stable
+    and a Nightly made from one commit carry the same build. It is the commit's
+    date and not the time of packaging, so packaging an old commit again never
+    makes it look newer.
   * Both are ENFORCED per channel, not assumed (`--check`). The release gateway
     supplies the last version and the highest build that the channel record
-    names. Stable must raise the version. Nightly may keep it. Both must raise
-    the build. Local release tags are an additional consistency receipt, never
-    assumed complete.
+    names. A release must raise both. Local release tags are an additional
+    consistency receipt, never assumed complete.
 
 Git doesn't promise that a later commit carries a later date: the clock of
 the machine that made it decides. A commit dated too early fails `--check`,
@@ -197,16 +197,16 @@ def check(
         return refuse(
             f"{VERSION_FILE} is {text(triple)}, and v{text(highest)} is "
             "already released.\n"
-            f"       {VERSION_FILE} names the next Stable release. Raise it "
-            "in the first commit after a release."
+            f"       Raise {VERSION_FILE} for this release."
         )
 
-    if triple < shipped or (channel == "stable" and triple == shipped):
+    if triple <= shipped:
         return refuse(
             f"{VERSION_FILE} is {text(triple)}, which is not ahead of the "
             f"last shipped version {text(shipped)}.\n"
-            + ("       A Stable release that keeps its version can't be told "
-               "from the one before it."
+            + ("       A release that keeps its version can't be told from "
+               "the one before it. Raise MINOR for something new, PATCH for "
+               "fixes only."
                if triple == shipped else
                "       A channel never goes back to an earlier version.")
         )
@@ -286,9 +286,10 @@ def self_test() -> int:
             ("Stable ahead in version and build passes", "stable", (0, 1, 0), head - 1, 0),
             ("Stable with an unchanged version fails", "stable", (0, 2, 0), head - 1, 1),
             ("Stable with an unchanged build fails", "stable", (0, 1, 0), head, 1),
-            ("Nightly with an unchanged version passes", "nightly", (0, 2, 0), head - 1, 0),
-            ("Nightly with an unchanged build fails", "nightly", (0, 2, 0), head, 1),
-            ("Nightly with a build behind fails", "nightly", (0, 2, 0), head + 1, 1),
+            ("Nightly ahead in version and build passes", "nightly", (0, 1, 9), head - 1, 0),
+            ("Nightly with an unchanged version fails", "nightly", (0, 2, 0), head - 1, 1),
+            ("Nightly with an unchanged build fails", "nightly", (0, 1, 0), head, 1),
+            ("Nightly with a build behind fails", "nightly", (0, 1, 0), head + 1, 1),
             ("Nightly behind its last version fails", "nightly", (0, 3, 0), head - 1, 1),
             ("a first release passes", "nightly", (0, 0, 0), 0, 0),
         ]
@@ -297,11 +298,11 @@ def self_test() -> int:
             ("matching tag and shipped receipt pass", "stable", (0, 1, 0), head - 1, 0),
             ("tag and shipped receipt disagreement fails", "stable", (0, 1, 1), head - 1, 1),
             ("tags alone never prove complete history", "stable", None, head - 1, 1),
-            ("Nightly ahead of the released version passes", "nightly", (0, 2, 0), head - 1, 0),
+            ("Nightly ahead of the released version passes", "nightly", (0, 1, 0), head - 1, 0),
         ]
         # After v0.2.0 the version file is one release behind.
         late_cases = [
-            ("Nightly that still names a released version fails", "nightly", (0, 2, 0), head - 1, 1),
+            ("Nightly that still names a released version fails", "nightly", (0, 1, 0), head - 1, 1),
         ]
         for group, tag in ((cases, None), (tag_cases, "v0.1.0"), (late_cases, "v0.2.0")):
             if tag:
