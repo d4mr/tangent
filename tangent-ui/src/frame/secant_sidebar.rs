@@ -2908,18 +2908,23 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             let icon = SpaceIcon::parse(&space.icon).unwrap_or(SpaceIcon::Glyph(Glyph::Globe));
             rail = rail.space(space.name.clone(), icon, space.seed);
         }
+        // An Incognito window has the one space for as long as it's open: no
+        // other to add, and nothing about it to rename, theme or delete.
+        if !extras.sealed {
+            rail = rail
+                .on_context_menu(move |_, index, _| {
+                    if let Some(space) = menu_ids.get(index) {
+                        menu.emit(HostEvent::SpaceMenuRequested { space_id: space.to_string() });
+                    }
+                })
+                .on_add(move |_| add.request(RootRequest::Command(Command::NewSpace)));
+        }
         rail
             .on_pick(move |_, index| {
                 if let Some(space) = ids.get(index) {
                     pick.request(RootRequest::SwitchSpace(*space));
                 }
             })
-            .on_context_menu(move |_, index, _| {
-                if let Some(space) = menu_ids.get(index) {
-                    menu.emit(HostEvent::SpaceMenuRequested { space_id: space.to_string() });
-                }
-            })
-            .on_add(move |_| add.request(RootRequest::Command(Command::NewSpace)))
             // The Library button: through the root (opening it first displaces
             // the history panel).
             .on_downloads_hover(|act, over| flyouts::hover(act, flyouts::Trigger::Downloads, over))
@@ -3850,6 +3855,39 @@ mod drag_drop_tests {
     fn jump(ui: &mut Ui, distance: f32) {
         ui.input(Input::Scroll { x: 100.0, y: 360.0, dx: 0.0, dy: -distance, precise: true, phase: ScrollPhase::Wheel });
         ui.frame(1028.0, 800.0, 1.0 / 120.0);
+    }
+
+    /// An Incognito window has no "+" and no space menu: its space is one
+    /// nothing can change.
+    #[test]
+    fn an_incognito_window_offers_no_other_space() {
+        for sealed in [false, true] {
+            let (_frame, state) = test_frame::mount(|_| {});
+            if sealed {
+                state.borrow_mut().install_incognito_seal(uuid::Uuid::from_u128(0xACE));
+            }
+            let name = if sealed { "Incognito" } else { "Work" };
+            let host = Host::new(state.clone(), HostBridge::for_window(state.clone()));
+            let model = SidebarModel::capture(&state.borrow());
+            assert_eq!(model.spaces.len(), 1);
+            let extras = SidebarExtras { sealed, ..Default::default() };
+            let spec = ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark };
+            let mut ui = Ui::new(spec, {
+                let host = host.clone();
+                move |cx| stack().fill_width().fill_height().child(element(cx, &model, &host, None, None, None, &extras))
+            });
+            ui.settle(1028.0, 800.0, 1.0 / 60.0, 60);
+            assert_eq!(ui.find_label("New Space").is_some(), !sealed);
+            assert!(ui.find_label("Library").is_some() || ui.find_label("Downloads").is_some(), "the rail's other end stays");
+            let [x, y, w, h] = ui.rect_of_key("space-rail").unwrap();
+            // The one space's icon stands in the middle of the rail.
+            for down in [true, false] {
+                ui.input(Input::PointerButton { x: x + w / 2.0, y: y + h / 2.0, button: secant::Button::Secondary, down, clicks: 1, modifiers: Modifiers::NONE });
+                ui.frame(1028.0, 800.0, 1.0 / 60.0);
+            }
+            let asked = test_frame::take_events().iter().any(|event| event.contains("space_menu_requested"));
+            assert_eq!(asked, !sealed, "{name}");
+        }
     }
 
     #[test]

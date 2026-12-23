@@ -171,7 +171,7 @@ impl SpacesOverviewState {
                 }
             })
             .collect();
-        let can_create = super::space_ftux::validated_default_profile().is_some();
+        let can_create = !self.state.borrow().seal.refuses_durable() && super::space_ftux::validated_default_profile().is_some();
         Some(OverviewProjection { wanted, can_create, takes_keys: keys && wanted, panel_width, stage, columns })
     }
 

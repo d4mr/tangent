@@ -272,7 +272,8 @@ pub(crate) struct SettingsModel {
     /// The engine drawing the tab in front.
     pub page_engine: PageEngine,
     pub saved_tabs: usize,
-    /// A private window keeps nothing, so nothing can be imported in it.
+    /// A private window keeps nothing: nothing can be imported in it, and it
+    /// has no space to add or theme.
     pub private: bool,
     pub browser_settings: BrowserSettingsSnapshot,
     pub about: AboutModel,
@@ -693,6 +694,9 @@ fn theme_row(craft: &Craft, model: &SettingsModel, host: &Rc<Host>) -> El {
     let open = host.clone();
     // The space's own tile, in its own colours: what Customize will change.
     let tile = model.spaces.iter().find(|space| space.active).map(|space| space_tile(craft, space, 28.0));
+    if model.private {
+        return setting_row("Space Theme", "An Incognito window always has its own look.", row().children(tile));
+    }
     let customize = push_button(craft, Weight::Quiet, 28.0, button_label("Customize…"))
         .key("settings-open-theme")
         .label("Customize Space Theme")
@@ -1526,7 +1530,9 @@ fn spaces_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> 
         .gap(2.0)
         .child(text(counted(model.spaces.len(), "Space", "Spaces")).font_size(13.5).weight(600.0).ink(Ink::Primary))
         .child(text(format!("This window is showing “{}”.", model.active_space_name)).font_size(12.0).ink(Ink::Faint).truncate());
-    let buttons = row().gap(8.0).align(Align::Center).child(customize).child(new_space);
+    // An Incognito window has its one space, whose look is fixed.
+    let buttons = row().gap(8.0).align(Align::Center);
+    let buttons = if model.private { buttons } else { buttons.child(customize).child(new_space) };
     // Beside the count while there is room; under it on a narrow page.
     let actions = if plan.measure >= 500.0 {
         row().key("settings-spaces-actions").fill_width().gap(12.0).align(Align::Center).child(summary).child(buttons)
@@ -4554,6 +4560,17 @@ mod tests {
         assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::NewSpace)]));
         press(&mut ui, "Customize Space Theme");
         assert!(matches!(host.take_requests()[..], [RootRequest::OpenThemePicker]));
+    }
+
+    #[test]
+    fn an_incognito_window_has_no_space_to_add_or_theme() {
+        let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), SettingsModel { private: true, ..model() });
+        for section in [SettingsSection::Spaces, SettingsSection::General] {
+            open(&mut ui, section);
+            assert!(ui.rect_of_key("settings-new-space").is_none());
+            assert!(ui.rect_of_key("settings-open-theme").is_none());
+        }
+        assert!(labelled(&ui, "An Incognito window always has its own look."));
     }
 
     #[test]

@@ -179,6 +179,26 @@ mod tests {
     }
 
     #[test]
+    fn an_incognito_window_opens_no_new_space_and_no_theme_picker() {
+        for sealed in [false, true] {
+            let (mut frame, state) = test_frame::mount(sidebar_seed);
+            crate::state::BROWSER.with_borrow_mut(|browser| {
+                browser.profiles = vec![crate::state::ProfileOption { key: "Default".into(), name: "Personal".into() }];
+            });
+            if sealed {
+                state.borrow_mut().install_incognito_seal(uuid::Uuid::from_u128(0xACE));
+            }
+            let space = state.borrow().active_space_id.unwrap();
+            frame.open_theme_picker_for_space(space);
+            assert_eq!(frame.theme_picker.is_open(), !sealed);
+            frame.open_library(LibrarySection::Spaces);
+            assert_eq!(frame.spaces_overview.projection(true).unwrap().can_create, !sealed);
+            frame.open_space_draft();
+            assert_eq!(frame.space_draft.borrow().is_open(), !sealed);
+        }
+    }
+
+    #[test]
     fn overview_opens_a_row_before_the_sibling_and_routes_one_reorder() {
         for (name, sibling, kind, field) in [
             ("Mail", "Docs", "favorite_reordered", "before_saved_id"),

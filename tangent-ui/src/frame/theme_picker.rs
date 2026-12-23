@@ -767,7 +767,12 @@ impl ThemePickerState {
     }
 
     pub(super) fn open_for_space(&mut self, space_id: uuid::Uuid) {
-        if self.state.borrow().presented_space(space_id).is_some() {
+        // An Incognito window's look is fixed.
+        let presented = {
+            let state = self.state.borrow();
+            !state.seal.refuses_durable() && state.presented_space(space_id).is_some()
+        };
+        if presented {
             self.open_on(ThemePickerTarget::Space(space_id));
         }
     }

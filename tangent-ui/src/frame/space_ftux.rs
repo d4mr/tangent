@@ -644,6 +644,10 @@ impl BrowserFrame {
         if self.space_draft.borrow().is_presented() {
             return;
         }
+        // An Incognito window has exactly one space.
+        if self.state.borrow().seal.refuses_durable() {
+            return;
+        }
         let Some(profile) = validated_default_profile() else {
             return;
         };
