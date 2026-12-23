@@ -4,7 +4,9 @@
 #include "tangent/browser/test/workspace_presentation_test.h"
 
 #include "chrome/browser/ui/view_ids.h"
+#include "chrome/browser/browser_process.h"
 #include "tangent/browser/test/chrome_control_test.h"
+#include "tangent/browser/privacy/tangent_privacy_prefs.h"
 #include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #include "tangent/common/tangent_privacy_prefs.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_browsertest_util.h"
@@ -1734,23 +1736,49 @@ protected:
     ASSERT_TRUE([window performKeyEquivalent:event]);
   }
 
+  // Scrolls the Settings that `view` shows until `label` is well in view:
+  // macOS is only told about rows that are.
+  static void ScrollSettingsTo(TangentBrowserView *view, NSString *label) {
+    NSWindow *window = WindowOf(view);
+    const NSRect frame = window.frame;
+    // Over the page, not over the list of sections.
+    const NSPoint over = [window
+        convertPointFromScreen:NSMakePoint(NSMaxX(frame) - NSWidth(frame) / 4,
+                                           NSMidY(frame))];
+    const CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
+    const auto shown = [&] {
+      id row = control_test::Find(
+          control_test::Find(window, @"Tangent Settings"), label);
+      return row && NSMinY([row accessibilityFrame]) > NSMinY(frame) + 60;
+    };
+    for (int i = 0; i < 150 && !shown(); ++i) {
+      CGEventRef wheel = CGEventCreateScrollWheelEvent(
+          nullptr, kCGScrollEventUnitPixel, 1, -30);
+      CGEventSetLocation(wheel, CGPointMake(over.x, top - over.y));
+      [(NSView *)gpui_bridge_internal::HostViewFor(view->gpui_handle())
+          scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+      CFRelease(wheel);
+      control_test::Frames(60);
+    }
+    ASSERT_TRUE(shown()) << base::SysNSStringToUTF8(label);
+    control_test::Frames(400);
+  }
+
+  static control_test::ChromeControl SettingsControls(
+      TangentBrowserView *view) {
+    return control_test::ChromeControl(
+        view, NSProcessInfo.processInfo.environment[@"TANGENT_COMMAND_CAPTURE"],
+        @"Tangent Settings");
+  }
+
   // Turns Tangent's own three switches off in the Settings that `view` shows,
   // with the pointer. Any Incognito window made Chromium end the browser here.
   static void PressPrivacySwitches(TangentBrowserView *view,
                                    PrefService *prefs) {
-    using control_test::Find;
-    NSWindow *window = WindowOf(view);
-    control_test::ChromeControl controls(
-        view, NSProcessInfo.processInfo.environment[@"TANGENT_COMMAND_CAPTURE"],
-        @"Tangent Settings");
+    control_test::ChromeControl controls = SettingsControls(view);
     ASSERT_NO_FATAL_FAILURE(
         controls.Click({.label = @"Privacy", .shot = @"privacy"}));
     control_test::Frames(400);
-    const NSRect frame = window.frame;
-    // Over the page, not over the list of sections.
-    const NSPoint over = NSMakePoint(NSMaxX(frame) - NSWidth(frame) / 4,
-                                     NSMaxY(NSScreen.screens.firstObject.frame) -
-                                         NSMidY(frame));
     for (const auto &[label, pref] :
          {std::pair(@"Fingerprinting Resistance",
                     privacy::kFingerprintingProtectionPref),
@@ -1758,22 +1786,7 @@ protected:
                     privacy::kStripTrackingParamsPref),
           std::pair(@"Block Trackers in WebKit Tabs",
                     privacy::kWebKitContentBlockingPref)}) {
-      // macOS is only told about rows that are in view.
-      const auto shown = [&] {
-        id row = Find(window, label);
-        return row && NSMinY([row accessibilityFrame]) > NSMinY(frame) + 60;
-      };
-      for (int i = 0; i < 150 && !shown(); ++i) {
-        CGEventRef wheel = CGEventCreateScrollWheelEvent(
-            nullptr, kCGScrollEventUnitPixel, 1, -30);
-        CGEventSetLocation(wheel, NSPointToCGPoint(over));
-        [(NSView *)gpui_bridge_internal::HostViewFor(view->gpui_handle())
-            scrollWheel:[NSEvent eventWithCGEvent:wheel]];
-        CFRelease(wheel);
-        control_test::Frames(60);
-      }
-      ASSERT_TRUE(shown()) << pref;
-      control_test::Frames(400);
+      ASSERT_NO_FATAL_FAILURE(ScrollSettingsTo(view, label));
       ASSERT_TRUE(prefs->GetBoolean(pref)) << pref;
       ASSERT_NO_FATAL_FAILURE(controls.Click({.label = label, .shot = label}));
       EXPECT_TRUE(
@@ -2520,6 +2533,98 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
   control_test::Frames(700);
   ASSERT_NO_FATAL_FAILURE(PressPrivacySwitches(view_, profile->GetPrefs()));
   ExpectSystemInvariants();
+}
+
+// With the mode "secure" and no server, Chromium opens no website. Custom
+// stored just that, and so did Clear. Nothing is looked up here: no page is
+// opened while a server is set, and tests resolve no outside name.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       CustomSecureDnsNeedsAServer) {
+  using control_test::Find;
+  PrefService *local = g_browser_process->local_state();
+  const auto stored = [&](const char *mode, const char *servers) {
+    return local->GetString(prefs::kDnsOverHttpsMode) == mode &&
+           local->GetString(prefs::kDnsOverHttpsTemplates) == servers;
+  };
+  constexpr char kQuad9[] = "https://dns.quad9.net/dns-query";
+  privacy::UseSecureDnsWithoutServers(*local, /*automatic=*/true);
+  ASSERT_TRUE(ShowEmptySpace(browser()->GetProfile()));
+  ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+  NSWindow *window = WindowOf(view_);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Find(window, @"Settings sections") != nil; }));
+  control_test::Frames(700);
+  control_test::ChromeControl controls = SettingsControls(view_);
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = @"Privacy", .shot = @"dns-privacy"}));
+  control_test::Frames(400);
+  ASSERT_NO_FATAL_FAILURE(ScrollSettingsTo(view_, @"Custom"));
+  const auto shows = [&](NSString *mode) {
+    id page = Find(window, @"Tangent Settings");
+    return base::test::RunUntil([&] {
+      for (NSString *each in @[ @"Automatic", @"Custom", @"Off" ]) {
+        if ([[Find(page, each) accessibilityValue] boolValue] !=
+            [each isEqual:mode]) {
+          return false;
+        }
+      }
+      return true;
+    });
+  };
+  EXPECT_TRUE(shows(@"Automatic"));
+  EXPECT_FALSE(Find(window, @"Use Quad9 Secure DNS"));
+
+  // Custom opens the servers, and Automatic stays in force.
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = @"Custom", .shot = @"dns-custom"}));
+  EXPECT_TRUE(stored("automatic", ""));
+  EXPECT_TRUE(shows(@"Automatic"));
+
+  ASSERT_NO_FATAL_FAILURE(ScrollSettingsTo(view_, @"Use Quad9 Secure DNS"));
+  ASSERT_NO_FATAL_FAILURE(controls.Click(
+      {.label = @"Use Quad9 Secure DNS", .shot = @"dns-quad9"}));
+  EXPECT_TRUE(base::test::RunUntil([&] { return stored("secure", kQuad9); }));
+  EXPECT_TRUE(shows(@"Custom"));
+
+  // What isn't a server changes nothing.
+  view_->OnGpuiEvent(
+      R"({"type":"browser_setting_action","key":"dns_over_https_templates","value":"dns.example"})");
+  EXPECT_TRUE(stored("secure", kQuad9));
+
+  ASSERT_NO_FATAL_FAILURE(
+      ScrollSettingsTo(view_, @"Clear Custom DoH Provider URL"));
+  ASSERT_NO_FATAL_FAILURE(controls.Click(
+      {.label = @"Clear Custom DoH Provider URL", .shot = @"dns-clear"}));
+  EXPECT_TRUE(base::test::RunUntil([&] { return stored("automatic", ""); }));
+  EXPECT_TRUE(shows(@"Automatic"));
+
+  ASSERT_NO_FATAL_FAILURE(
+      controls.Click({.label = @"Off", .shot = @"dns-off"}));
+  EXPECT_TRUE(base::test::RunUntil([&] { return stored("off", ""); }));
+  EXPECT_TRUE(shows(@"Off"));
+}
+
+// What an older Tangent left behind is put right as the browser starts.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       PRE_StoredSecureDnsWithoutAServerIsAutomatic) {
+  PrefService *local = g_browser_process->local_state();
+  local->SetString(prefs::kDnsOverHttpsMode, "secure");
+  local->SetString(prefs::kDnsOverHttpsTemplates, "");
+}
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       StoredSecureDnsWithoutAServerIsAutomatic) {
+  PrefService *local = g_browser_process->local_state();
+  EXPECT_EQ(local->GetString(prefs::kDnsOverHttpsMode), "automatic");
+  // Servers that another mode left behind go, and good ones stay.
+  local->SetString(prefs::kDnsOverHttpsTemplates, "https://dns.test/dns-query");
+  privacy::RepairSecureDns(*local);
+  EXPECT_EQ(local->GetString(prefs::kDnsOverHttpsTemplates), "");
+  ASSERT_TRUE(
+      privacy::UseSecureDnsServers(*local, "https://dns.test/dns-query"));
+  privacy::RepairSecureDns(*local);
+  EXPECT_EQ(local->GetString(prefs::kDnsOverHttpsMode), "secure");
+  EXPECT_EQ(local->GetString(prefs::kDnsOverHttpsTemplates),
+            "https://dns.test/dns-query");
 }
 
 // AppKit puts the buttons back whenever the window's title changes, and

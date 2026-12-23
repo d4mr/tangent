@@ -69,6 +69,8 @@ class TangentSettingsController : public TemplateURLServiceObserver,
   base::ScopedObservation<UBlockBridge, UBlockBridge::Observer>
       ublock_observation_{this};
   std::string search_signature_;
+  // What was last typed here as a DNS server and isn't one.
+  std::string refused_dns_servers_;
   PrefChangeRegistrar pref_registrar_;
   // Browser-wide settings, so every window shows the same choice.
   PrefChangeRegistrar browser_registrar_;

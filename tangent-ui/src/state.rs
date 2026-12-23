@@ -928,8 +928,16 @@ pub struct BrowserSettingsSnapshot {
     pub webrtc_prevent_local_ip_leak: bool,
     pub webkit_content_blocking: bool,
     pub block_third_party_cookies: bool,
+    /// What Chromium uses right now: `automatic`, `secure` or `off`.
     pub dns_over_https_mode: String,
+    /// The server in use; empty unless the mode is `secure`.
     pub dns_over_https_templates: String,
+    /// A policy, a managed Mac or parental controls decide, not the person.
+    #[serde(default)]
+    pub dns_over_https_locked: bool,
+    /// The last text this window sent that isn't a DNS server.
+    #[serde(default)]
+    pub dns_over_https_refused: String,
     pub component_updater_proxy_url: String,
     pub extension_update_proxy_url: String,
     pub offer_save_passwords: bool,
@@ -1012,6 +1020,8 @@ impl Default for BrowserSettingsSnapshot {
             block_third_party_cookies: true,
             dns_over_https_mode: "automatic".into(),
             dns_over_https_templates: String::new(),
+            dns_over_https_locked: false,
+            dns_over_https_refused: String::new(),
             component_updater_proxy_url: String::new(),
             extension_update_proxy_url: String::new(),
             offer_save_passwords: true,

@@ -26,6 +26,9 @@
 #include "base/values.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/download/download_prefs.h"
+#include "chrome/browser/net/secure_dns_config.h"
+#include "chrome/browser/net/stub_resolver_config_reader.h"
+#include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_prepopulate_data_resolver_factory.h"
@@ -220,10 +223,12 @@ TangentSettingsController::TangentSettingsController(TangentBrowserView* view)
   if (PrefService* local_state =
           g_browser_process ? g_browser_process->local_state() : nullptr) {
     browser_registrar_.Init(local_state);
-    browser_registrar_.Add(
-        kArchiveAfterHours,
-        base::BindRepeating(&TangentSettingsController::SyncSettings,
-                            base::Unretained(this)));
+    for (const char* key : {kArchiveAfterHours, prefs::kDnsOverHttpsMode,
+                            prefs::kDnsOverHttpsTemplates}) {
+      browser_registrar_.Add(
+          key, base::BindRepeating(&TangentSettingsController::SyncSettings,
+                                   base::Unretained(this)));
+    }
   }
   crash_reports_ = crash::ObserveNotice(base::BindRepeating(
       &TangentSettingsController::SyncSettings, base::Unretained(this)));
@@ -479,22 +484,23 @@ void TangentSettingsController::SyncSettings() {
                static_cast<int>(
                    content_settings::CookieControlsMode::kBlockThirdParty));
 
-  // Secure DNS (Local State)
-  std::string doh_mode = "automatic";
-  std::string doh_templates;
-  if (local_state) {
-    if (local_state->FindPreference(prefs::kDnsOverHttpsMode)) {
-      const std::string m = local_state->GetString(prefs::kDnsOverHttpsMode);
-      if (m == "off" || m == "automatic" || m == "secure") {
-        doh_mode = m;
-      }
-    }
-    if (local_state->FindPreference(prefs::kDnsOverHttpsTemplates)) {
-      doh_templates = local_state->GetString(prefs::kDnsOverHttpsTemplates);
-    }
-  }
-  root.Set("dns_over_https_mode", doh_mode);
-  root.Set("dns_over_https_templates", doh_templates);
+  // Secure DNS: what Chromium uses, which isn't what is stored when this Mac
+  // is managed or has parental controls.
+  SecureDnsConfig dns =
+      SystemNetworkContextManager::GetStubResolverConfigReader()
+          ->GetSecureDnsConfiguration(
+              /*force_check_parental_controls_for_automatic_mode=*/false);
+  root.Set("dns_over_https_mode", SecureDnsConfig::ModeToString(dns.mode()));
+  root.Set("dns_over_https_templates",
+           dns.mode() == net::SecureDnsMode::kSecure
+               ? dns.doh_servers().ToString()
+               : std::string());
+  root.Set("dns_over_https_locked",
+           dns.management_mode() !=
+                   SecureDnsConfig::ManagementMode::kNoOverride ||
+               (local_state &&
+                local_state->IsManagedPreference(prefs::kDnsOverHttpsMode)));
+  root.Set("dns_over_https_refused", refused_dns_servers_);
 
   // Optional user-configured HTTPS privacy proxies (Local State)
   root.Set("component_updater_proxy_url",
@@ -753,16 +759,21 @@ void TangentSettingsController::HandleSettingAction(const std::string& key,
                 : content_settings::CookieControlsMode::kIncognitoOnly));
   } else if (key == "dns_over_https_mode" && local_state &&
              local_state->FindPreference(prefs::kDnsOverHttpsMode)) {
-    if (value == "off" || value == "automatic" || value == "secure") {
-      local_state->SetString(prefs::kDnsOverHttpsMode, value);
+    // "secure" comes with its server, below.
+    if (value == SecureDnsConfig::kModeOff ||
+        value == SecureDnsConfig::kModeAutomatic) {
+      refused_dns_servers_.clear();
+      privacy::UseSecureDnsWithoutServers(
+          *local_state, value == SecureDnsConfig::kModeAutomatic);
     }
   } else if (key == "dns_over_https_templates" && local_state &&
              local_state->FindPreference(prefs::kDnsOverHttpsTemplates)) {
     const std::string trimmed(base::TrimWhitespaceASCII(value, base::TRIM_ALL));
-    local_state->SetString(prefs::kDnsOverHttpsTemplates, trimmed);
-    if (!trimmed.empty() &&
-        local_state->FindPreference(prefs::kDnsOverHttpsMode)) {
-      local_state->SetString(prefs::kDnsOverHttpsMode, "secure");
+    refused_dns_servers_.clear();
+    if (trimmed.empty()) {
+      privacy::UseSecureDnsWithoutServers(*local_state, /*automatic=*/true);
+    } else if (!privacy::UseSecureDnsServers(*local_state, trimmed)) {
+      refused_dns_servers_ = trimmed;
     }
   } else if (key == "component_updater_proxy_url" && local_state &&
              local_state->FindPreference(

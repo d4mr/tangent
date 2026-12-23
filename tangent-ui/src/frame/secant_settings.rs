@@ -922,12 +922,28 @@ pub(crate) fn archive_choice(model: &SettingsModel) -> String {
 
 /// One choice of a few, by pointer or keyboard.
 fn segmented_pills<const N: usize>(craft: &Craft, options: [(&'static str, &'static str); N], active: &str, key_prefix: &str, setting_key: &'static str, host: &Rc<Host>) -> El {
+    let host = host.clone();
+    pills(craft, options, active, key_prefix, Pressable::Others, move |_, value| send_setting(&host, setting_key, value))
+}
+
+/// Which of the [`pills`] can be pressed.
+#[derive(Clone, Copy, PartialEq)]
+enum Pressable {
+    /// All but the active one.
+    Others,
+    All,
+    None,
+}
+
+/// Choices side by side, the `active` one raised.
+fn pills<const N: usize>(craft: &Craft, options: [(&'static str, &'static str); N], active: &str, key_prefix: &str, pressable: Pressable, pick: impl Fn(&mut Act, &'static str) + 'static) -> El {
     let c = *craft;
+    let pick = Rc::new(pick);
     let mut bar = recessed(row().padding(3.0).gap(2.0).radius(9.0).squircle().align(Align::Center), craft);
     for (value, label) in options {
         let chosen = value == active;
-        let h = host.clone();
-        let pill = row()
+        let pick = pick.clone();
+        let mut pill = row()
             .key(format!("{key_prefix}-{value}"))
             .height(24.0)
             .padding_xy(if N > 3 { 8.0 } else { 10.0 }, 0.0)
@@ -940,16 +956,15 @@ fn segmented_pills<const N: usize>(craft: &Craft, options: [(&'static str, &'sta
             .selected(chosen)
             .focusable()
             .press_keeps_focus()
+            .disabled(pressable == Pressable::None)
             .child(text(label).font_size(12.0).weight(if chosen { 600.0 } else { 500.0 }).ink(if chosen { Ink::Primary } else { Ink::Quiet }));
-        let pill = if chosen {
-            raised(pill, craft)
-        } else {
-            pill.hover(move |s| s.fill(c.wash.rest))
-                .press_scale(0.97).pressed(move |s| s.fill(c.wash.hover))
-                .animate_look(motion::SNAPPY)
-                .on_press(move |_| send_setting(&h, setting_key, value))
-        };
-        bar = bar.child(pill);
+        if !chosen {
+            pill = pill.hover(move |s| s.fill(c.wash.rest)).press_scale(0.97).pressed(move |s| s.fill(c.wash.hover)).animate_look(motion::SNAPPY);
+        }
+        if !chosen || pressable == Pressable::All {
+            pill = pill.on_press(move |act| pick(act, value));
+        }
+        bar = bar.child(if chosen { raised(pill, craft) } else { pill });
     }
     bar
 }
@@ -3296,6 +3311,8 @@ fn surface_card(craft: &Craft, icon: &str, title: &str, detail: &str, on_press: 
         .child(mark(Mark::Out, 14.0, Ink::Faint))
 }
 
+const DNS_SERVERS: &str = "dns_over_https_templates";
+
 fn proxy_url_row(
     cx: &Cx,
     craft: &Craft,
@@ -3307,11 +3324,14 @@ fn proxy_url_row(
     draft: State<String>,
     setting_key: &'static str,
     host: &Rc<Host>,
+    // Set for the DNS server: whether its choices were opened.
+    dns_opened: Option<State<bool>>,
 ) -> El {
+    let dns = dns_opened.is_some();
     let dark = craft.dark;
     let draft_val = draft.get(cx);
     let active_display = if current_value.is_empty() {
-        "Default / Off".to_string()
+        if dns { "None yet" } else { "Default / Off" }.to_string()
     } else {
         current_value.to_string()
     };
@@ -3320,7 +3340,7 @@ fn proxy_url_row(
     let clear_host = host.clone();
     let draft_for_save = draft_val.clone();
     let has_current = !current_value.is_empty();
-    let can_save = !draft_val.trim().is_empty();
+    let can_save = !draft_val.trim().is_empty() && !(dns && draft_val.trim() == current_value);
 
     let input_box = row()
         .grow()
@@ -3343,6 +3363,13 @@ fn proxy_url_row(
                 .label(title)
                 .on_submit(move |act| {
                     let val = draft.get(act).trim().to_string();
+                    if dns {
+                        // It stays in the field: it may need a correction.
+                        if !val.is_empty() {
+                            send_setting(&submit_host, setting_key, &val);
+                        }
+                        return;
+                    }
                     send_setting(&submit_host, setting_key, &val);
                     draft.set(act, String::new());
                 }),
@@ -3352,12 +3379,15 @@ fn proxy_url_row(
         .key(format!("{key_prefix}-save"))
         .label(format!("Save {title}"))
         .opacity(if can_save { 1.0 } else { 0.45 })
+        .disabled(!can_save)
         .on_press(move |act| {
             let val = draft_for_save.trim().to_string();
             if !val.is_empty() {
                 send_setting(&save_host, setting_key, &val);
-                draft.set(act, String::new());
-                act.blur();
+                if !dns {
+                    draft.set(act, String::new());
+                    act.blur();
+                }
             }
         });
 
@@ -3375,6 +3405,9 @@ fn proxy_url_row(
             .on_press(move |act| {
                 send_setting(&clear_host, setting_key, "");
                 draft.set(act, String::new());
+                if let Some(opened) = dns_opened {
+                    opened.set(act, false);
+                }
             });
         controls = controls.child(clear_btn);
     }
@@ -3398,13 +3431,127 @@ fn proxy_url_row(
         .child(controls)
 }
 
+const DNS_PRESETS: [(&str, &str); 4] = [
+    ("Cloudflare", "https://cloudflare-dns.com/dns-query"),
+    ("Quad9", "https://dns.quad9.net/dns-query"),
+    ("Mullvad", "https://dns.mullvad.net/dns-query"),
+    ("NextDNS", "https://dns.nextdns.io/dns-query"),
+];
+
+/// Secure DNS. The raised choice is the one in force: Custom only opens the
+/// servers, and is in force once one of them is.
+fn secure_dns_group(cx: &mut Cx, plan: &Plan, craft: &Craft, bs: &BrowserSettingsSnapshot, host: &Rc<Host>) -> El {
+    let dark = craft.dark;
+    let draft = cx.component("settings-privacy", |cx| cx.state("doh-draft", String::new));
+    let opened = cx.component("settings-privacy", |cx| cx.state("doh-opened", || false));
+    let (mode, server) = (bs.dns_over_https_mode.as_str(), bs.dns_over_https_templates.as_str());
+    let (custom, locked) = (mode == "secure", bs.dns_over_https_locked);
+    let choosing = opened.get(cx) && !custom && !locked;
+
+    // While the servers are open, the choice in force closes them.
+    let pressable = if locked {
+        Pressable::None
+    } else if choosing {
+        Pressable::All
+    } else {
+        Pressable::Others
+    };
+    let pick_host = host.clone();
+    let modes = pills(craft, [("automatic", "Automatic"), ("secure", "Custom"), ("off", "Off")], mode, "settings-doh-mode", pressable, move |act, value| {
+        opened.set(act, value == "secure");
+        if value != "secure" {
+            draft.set(act, String::new());
+            send_setting(&pick_host, "dns_over_https_mode", value);
+        }
+    });
+    let detail = if locked {
+        "This Mac is managed or has parental controls, and they decide this."
+    } else if choosing && mode == "off" {
+        "Pick a server below. Until then, Secure DNS stays off."
+    } else if choosing {
+        "Pick a server below. Until then, Automatic stays on."
+    } else {
+        "Encrypt DNS lookups to protect browsing destinations from local network observers."
+    };
+    let mode_row = choice_row(plan, "DNS-over-HTTPS Mode", detail, if locked { modes.opacity(0.5) } else { modes });
+
+    let servers = ((custom && !locked) || choosing).then(|| {
+        let mut presets = row().gap(6.0).wrap();
+        for (label, template) in DNS_PRESETS {
+            let active = custom && server == template;
+            let h = host.clone();
+            presets = presets.child(
+                row()
+                    .key(format!("settings-doh-preset-{label}"))
+                    .height(26.0)
+                    .padding_xy(10.0, 0.0)
+                    .radius(7.0)
+                    .squircle()
+                    .align(Align::Center)
+                    .fill(if active {
+                        if dark { Paint::white(0.16) } else { Paint::black(0.12) }
+                    } else if dark {
+                        Paint::white(0.06)
+                    } else {
+                        Paint::black(0.05)
+                    })
+                    .hover(move |s| s.fill(if dark { Paint::white(0.14) } else { Paint::black(0.10) }))
+                    .press_scale(0.97)
+                    .animate_look(motion::SNAPPY)
+                    .cursor(Cursor::Pointer)
+                    .role(Role::Radio)
+                    .label(format!("Use {label} Secure DNS"))
+                    .selected(active)
+                    .focusable()
+                    .press_keeps_focus()
+                    .on_press(move |act| {
+                        draft.set(act, String::new());
+                        send_setting(&h, DNS_SERVERS, template);
+                    })
+                    .child(text(label).font_size(12.0).weight(if active { 600.0 } else { 500.0 }).ink(Ink::Primary)),
+            );
+        }
+        let refused = !bs.dns_over_https_refused.is_empty() && draft.get(cx).trim() == bs.dns_over_https_refused;
+        column()
+            .key("settings-doh-servers")
+            .fill_width()
+            .padding_xy(14.0, 12.0)
+            .gap(12.0)
+            .child(presets)
+            .child(proxy_url_row(
+                cx,
+                craft,
+                "settings-doh-template",
+                "Custom DoH Provider URL",
+                "Pick a preset above or enter any DNS-over-HTTPS URI template.",
+                "https://dns.quad9.net/dns-query",
+                server,
+                draft,
+                DNS_SERVERS,
+                host,
+                Some(opened),
+            ))
+            .children(refused.then(|| {
+                text("This isn’t a DNS-over-HTTPS address. It starts with https:// and names a server, like the example.")
+                    .key("settings-doh-refused")
+                    .font_size(11.5)
+                    .line_height(1.35)
+                    .ink(Ink::Primary)
+                    .wrap()
+            }))
+    });
+    group(
+        Some("Secure DNS (DNS-over-HTTPS)"),
+        rows(craft, 14.0, [Some(mode_row), servers].into_iter().flatten()),
+        Some("Applies browser-wide across profiles. Automatic uses your system resolver with DoH upgrade when supported."),
+    )
+}
+
 fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, section: ModelHandle<SettingsSection>) -> El {
     let craft = page_craft(cx.theme());
-    let dark = craft.dark;
     let bs = &model.browser_settings;
     let ab = &bs.adblock;
 
-    let doh_draft = cx.component("settings-privacy", |cx| cx.state("doh-draft", String::new));
     let comp_proxy_draft = cx.component("settings-privacy", |cx| cx.state("comp-proxy-draft", String::new));
     let ext_proxy_draft = cx.component("settings-privacy", |cx| cx.state("ext-proxy-draft", String::new));
 
@@ -3505,72 +3652,7 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         group(Some("Safe Browsing"), rows(&craft, 14.0, [warnings]), Some(SAFE_BROWSING_LIMITS))
     });
 
-    // Secure DNS (DNS-over-HTTPS)
-    let doh_mode_row = choice_row(
-        plan,
-        "DNS-over-HTTPS Mode",
-        "Encrypt DNS lookups to protect browsing destinations from local network observers.",
-        segmented_pills(
-            &craft,
-            [("automatic", "Automatic"), ("secure", "Custom"), ("off", "Off")],
-            &bs.dns_over_https_mode,
-            "settings-doh-mode",
-            "dns_over_https_mode",
-            host,
-        ),
-    );
-    let doh_presets: [(&str, &str); 4] = [
-        ("Cloudflare", "https://cloudflare-dns.com/dns-query"),
-        ("Quad9", "https://dns.quad9.net/dns-query"),
-        ("Mullvad", "https://dns.mullvad.net/dns-query"),
-        ("NextDNS", "https://dns.nextdns.io/dns-query"),
-    ];
-    let mut doh_pills = row().gap(6.0).wrap();
-    for (label, template) in doh_presets {
-        let active = bs.dns_over_https_mode == "secure" && bs.dns_over_https_templates == template;
-        let h = host.clone();
-        doh_pills = doh_pills.child(
-            row()
-                .key(format!("settings-doh-preset-{label}"))
-                .height(26.0)
-                .padding_xy(10.0, 0.0)
-                .radius(7.0)
-                .squircle()
-                .align(Align::Center)
-                .fill(if active {
-                    if dark { Paint::white(0.16) } else { Paint::black(0.12) }
-                } else if dark {
-                    Paint::white(0.06)
-                } else {
-                    Paint::black(0.05)
-                })
-                .hover(move |s| s.fill(if dark { Paint::white(0.14) } else { Paint::black(0.10) }))
-                .press_scale(0.97)
-                .animate_look(motion::SNAPPY)
-                .cursor(Cursor::Pointer)
-                .role(Role::Button)
-                .label(format!("Use {label} Secure DNS"))
-                .on_press(move |_| send_setting(&h, "dns_over_https_templates", template))
-                .child(text(label).font_size(12.0).weight(if active { 600.0 } else { 500.0 }).ink(Ink::Primary)),
-        );
-    }
-    let doh_custom_row = proxy_url_row(
-        cx,
-        &craft,
-        "settings-doh-template",
-        "Custom DoH Provider URL",
-        "Pick a preset above or enter any DNS-over-HTTPS URI template.",
-        "https://dns.quad9.net/dns-query",
-        &bs.dns_over_https_templates,
-        doh_draft,
-        "dns_over_https_templates",
-        host,
-    );
-    let doh_group = group(
-        Some("Secure DNS (DNS-over-HTTPS)"),
-        rows(&craft, 14.0, [doh_mode_row, column().fill_width().padding_xy(14.0, 12.0).gap(12.0).child(doh_pills).child(doh_custom_row)]),
-        Some("Applies browser-wide across profiles. Automatic uses your system resolver with DoH upgrade when supported."),
-    );
+    let doh_group = secure_dns_group(cx, plan, &craft, bs, host);
 
     // Optional User-Configured Privacy Proxies
     let proxies_group = group(
@@ -3590,6 +3672,7 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                     comp_proxy_draft,
                     "component_updater_proxy_url",
                     host,
+                    None,
                 ),
                 proxy_url_row(
                     cx,
@@ -3602,6 +3685,7 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                     ext_proxy_draft,
                     "extension_update_proxy_url",
                     host,
+                    None,
                 ),
             ]
             .map(|row| row.padding_xy(14.0, 12.0)),
@@ -4960,12 +5044,20 @@ mod tests {
         );
     }
 
+    /// Scrolls `key` to the middle of the page, then presses it.
+    fn press_key_in_view(ui: &mut Ui, key: &str) {
+        let [_, y, ..] = rect(ui, key);
+        scroll_settings(ui, 400.0 - y);
+        press_key(ui, key);
+    }
+
     /// The address rows keep the card's margins: their fields start where the
     /// presets do, and their buttons end where the switches do.
     #[test]
     fn address_rows_line_up_with_the_other_rows() {
         let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), model());
         open(&mut ui, SettingsSection::Privacy);
+        press_key_in_view(&mut ui, "settings-doh-mode-secure");
         let rect = |key: &str| ui.rect_of_key(key).unwrap_or_else(|| panic!("no element keyed {key:?}"));
         let [left, ..] = rect("settings-doh-preset-Cloudflare");
         let [x, _, width, _] = rect("settings-toggle-https_only_mode");
@@ -5010,15 +5102,70 @@ mod tests {
                 vec![RootRequest::BrowserSettingAction { key: key.into(), value: "false".into() }]
             );
         }
-        scroll_settings(&mut ui, -650.0);
-        press_key(&mut ui, "settings-doh-preset-Quad9");
-        assert_eq!(
-            host.take_requests(),
-            vec![RootRequest::BrowserSettingAction {
-                key: "dns_over_https_templates".into(),
-                value: "https://dns.quad9.net/dns-query".into(),
-            }]
-        );
+    }
+
+    /// Custom without a server isn't a mode: Chromium would find no website.
+    #[test]
+    fn secure_dns_says_what_is_in_force_until_a_server_is_picked() {
+        const QUAD9: &str = "https://dns.quad9.net/dns-query";
+        let sent = |key: &str, value: &str| vec![RootRequest::BrowserSettingAction { key: key.into(), value: value.into() }];
+        let dns = |mode: &str, server: &str| {
+            let mut m = model();
+            m.browser_settings.dns_over_https_mode = mode.into();
+            m.browser_settings.dns_over_https_templates = server.into();
+            let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), m);
+            open(&mut ui, SettingsSection::Privacy);
+            (ui, host)
+        };
+        let servers = |ui: &Ui| ui.rect_of_key("settings-doh-servers").is_some();
+        let says = |ui: &Ui, words: &str| ui.tree_json().to_string().contains(words);
+
+        for (mode, line) in [("automatic", "Until then, Automatic stays on."), ("off", "Until then, Secure DNS stays off.")] {
+            let (mut ui, host) = dns(mode, "");
+            assert!(!servers(&ui), "{mode}");
+            press_key_in_view(&mut ui, "settings-doh-mode-secure");
+            assert!(host.take_requests().is_empty(), "nothing is stored yet");
+            assert!(servers(&ui) && says(&ui, line), "{mode}");
+            // The choice in force closes the servers again.
+            press_key_in_view(&mut ui, &format!("settings-doh-mode-{mode}"));
+            assert_eq!(host.take_requests(), sent("dns_over_https_mode", mode));
+            assert!(!servers(&ui), "{mode}");
+
+            press_key_in_view(&mut ui, "settings-doh-mode-secure");
+            press_key_in_view(&mut ui, "settings-doh-preset-Quad9");
+            assert_eq!(host.take_requests(), sent(DNS_SERVERS, QUAD9));
+        }
+
+        let (mut ui, host) = dns("secure", QUAD9);
+        assert!(servers(&ui));
+        press_key_in_view(&mut ui, "settings-doh-template-clear");
+        assert_eq!(host.take_requests(), sent(DNS_SERVERS, ""));
+    }
+
+    #[test]
+    fn a_locked_or_refused_dns_server_says_so() {
+        let mut m = model();
+        m.browser_settings.dns_over_https_mode = "off".into();
+        m.browser_settings.dns_over_https_locked = true;
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), m);
+        open(&mut ui, SettingsSection::Privacy);
+        press_key_in_view(&mut ui, "settings-doh-mode-secure");
+        assert!(ui.tree_json().to_string().contains("they decide this"));
+        assert!(host.take_requests().is_empty());
+        assert!(ui.rect_of_key("settings-doh-servers").is_none());
+
+        let mut m = model();
+        m.browser_settings.dns_over_https_refused = "dns.example".into();
+        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), m);
+        open(&mut ui, SettingsSection::Privacy);
+        press_key_in_view(&mut ui, "settings-doh-mode-secure");
+        assert!(ui.rect_of_key("settings-doh-refused").is_none(), "not before it is typed here");
+        press_key_in_view(&mut ui, "settings-doh-template-field");
+        ui.input(Input::Commit { text: "dns.example".into() });
+        ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 2);
+        press_key_in_view(&mut ui, "settings-doh-template-save");
+        assert!(matches!(&host.take_requests()[..], [RootRequest::BrowserSettingAction { key, value }] if key == DNS_SERVERS && value == "dns.example"));
+        assert!(ui.rect_of_key("settings-doh-refused").is_some(), "what was typed stays, with the reason");
     }
 
     #[test]
