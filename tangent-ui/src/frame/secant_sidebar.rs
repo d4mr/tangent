@@ -2459,7 +2459,60 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         }
         grid.into()
     });
+    // Zero height, out of the column's flow (no gap of its own): where the
+    // sidebar's content starts, for the drag zones.
+    let content = el().key(probe_keys::SIDEBAR_CONTENT).left(0.0).right(0.0).top(0.0).height(0.0).decorative();
+    let header = space_header(cx, model, extras, host, live);
+    let scroll_key = format!("{SIDEBAR_BODY}-{}", extras.scroll_visit);
+    // The lists fill whatever width they get, so a drag of the sidebar's
+    // edge lays them out again and builds none of their rows.
+    let body = if cx.drag_source().is_some() {
+        cx.scope("lists", |cx| space_lists(cx, model, host, reading, extras, live, steady, focused))
+    } else {
+        let mut model = model.clone();
+        model.presence.width = 0.0;
+        let facts = (Through(host.clone()), model, reading.cloned(), extras.clone(), live, steady, focused);
+        cx.memo("lists", facts, |cx, (host, model, reading, extras, live, steady, focused)| {
+            space_lists(cx, model, &host.0, reading.as_ref(), extras, *live, *steady, *focused)
+        })
+    };
+    // One slot whether or not the column is live, so the body keeps its
+    // element path. The body clips its own content. Keep the indicators
+    // in the padding outside that clip so scrolling glyphs never show through.
+    const RULE: f32 = 1.0;
+    let mut region = stack().fill_width().grow().basis(0.0).clip().padding_xy(0.0, RULE).child(body.fill_height());
+    if live {
+        // Scroll tells: a hairline under the fixed header once
+        // content is above, one above the rail while content remains below.
+        // Read the edge at paint time so the first wheel delta doesn't
+        // rebuild every saved tab just to fade in the top rule.
+        let hairline = |edge| {
+            el().left(0.0)
+                .right(0.0)
+                .height(RULE)
+                .pass_through()
+                .decorative()
+                .fill(paint(extras.hairline))
+                .scroll_indicator(&scroll_key, edge)
+                .animate_look(HAIRLINE_FADE)
+        };
+        region = region
+            .child(hairline(ScrollEdge::Before).key("scroll-before").top(-RULE))
+            .child(hairline(ScrollEdge::After).key("scroll-after").bottom(-RULE));
+    }
+    column()
+        .width(width)
+        .fill_height()
+        .child(column().fill_width().padding_sides([SIDEBAR_INSET, SECTION_GAP, SIDEBAR_INSET, 0.0]).child(content).child(grid).children(header))
+        .child(region)
+}
 
+/// What scrolls in a space's column: Saved, the Reading List and the open
+/// tabs. It knows nothing of the sidebar's width.
+#[allow(clippy::too_many_arguments)]
+fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, live: bool, steady: bool, focused: bool) -> El {
+    let drag_on = live && !extras.sealed && steady && cx.drag_source().is_some();
+    let space = model.space.map_or_else(String::new, |space| space.to_string());
     // Saved: rows, and folders holding the rows under them, in one list
     // that takes Today rows. Its slots are the visible rows' (GPUI's
     // insertion slots): a root item's is where it starts, a folder's own
@@ -2679,10 +2732,6 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     let tail = if drag_on { today.catch(tail, today_end) } else { tail.decorative() };
     let today = list_in_motion(cx, "today-rows", model, steady, today, &today_window).role(Role::TabList).label("Tabs").key(probe_keys::TODAY);
 
-    // Zero height, out of the column's flow (no gap of its own): where the
-    // sidebar's content starts, for the drag zones.
-    let content = el().key(probe_keys::SIDEBAR_CONTENT).left(0.0).right(0.0).top(0.0).height(0.0).decorative();
-    let header = space_header(cx, model, extras, host, live);
     let body = column()
         .fill_width()
         .grow()
@@ -2695,36 +2744,7 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         .child(tail);
     // A press on its bare part is not taken: the region scrolls and is
     // otherwise the sidebar's.
-    let body = if live { body.key(scroll_key.clone()).scroll().role(Role::Group).on_press_through(|_| {}) } else { body.clip() };
-    // One slot whether or not the column is live, so the body keeps its
-    // element path. The body clips its own content. Keep the indicators
-    // in the padding outside that clip so scrolling glyphs never show through.
-    const RULE: f32 = 1.0;
-    let mut region = stack().fill_width().grow().basis(0.0).clip().padding_xy(0.0, RULE).child(body.fill_height());
-    if live {
-        // Scroll tells: a hairline under the fixed header once
-        // content is above, one above the rail while content remains below.
-        // Read the edge at paint time so the first wheel delta doesn't
-        // rebuild every saved tab just to fade in the top rule.
-        let hairline = |edge| {
-            el().left(0.0)
-                .right(0.0)
-                .height(RULE)
-                .pass_through()
-                .decorative()
-                .fill(paint(extras.hairline))
-                .scroll_indicator(&scroll_key, edge)
-                .animate_look(HAIRLINE_FADE)
-        };
-        region = region
-            .child(hairline(ScrollEdge::Before).key("scroll-before").top(-RULE))
-            .child(hairline(ScrollEdge::After).key("scroll-after").bottom(-RULE));
-    }
-    column()
-        .width(width)
-        .fill_height()
-        .child(column().fill_width().padding_sides([SIDEBAR_INSET, SECTION_GAP, SIDEBAR_INSET, 0.0]).child(content).child(grid).children(header))
-        .child(region)
+    if live { body.key(scroll_key.clone()).scroll().role(Role::Group).on_press_through(|_| {}) } else { body.clip() }
 }
 
 /// The room above and below the pinned rows' rule.

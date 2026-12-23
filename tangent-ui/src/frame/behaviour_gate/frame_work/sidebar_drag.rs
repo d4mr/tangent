@@ -54,3 +54,13 @@ fn what_a_sidebar_drag_costs() {
         }
     }
 }
+
+/// The lists fill the width they get, so none of their rows is built again
+/// for one.
+#[test]
+fn a_sidebar_drag_builds_no_rows() {
+    let most = |tabs| drag(tabs).1.iter().skip(20).map(|work| work.built).max();
+    let few = most(5);
+    assert!(few.is_some_and(|built| built > 0), "the drag built nothing: {few:?}");
+    assert_eq!(few, most(60));
+}
