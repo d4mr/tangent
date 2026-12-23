@@ -4,7 +4,11 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/tabs/tab_targets.h"
 
+#include <algorithm>
+#include <utility>
+
 #include "base/strings/stringprintf.h"
+#include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
@@ -563,6 +567,16 @@ void TangentBrowserView::OpenGpuiUrl(const std::string& target,
   }
 
   const std::string space_id = ActiveSpaceIdString();
+  if (space_id.empty()) {
+    // The window shows before its first space is loaded. Cmd+comma pressed
+    // then opens Settings once there is a space to open it in; a second press
+    // asks for the same thing.
+    if (std::pair request(target, url);
+        !std::ranges::contains(urls_waiting_for_space_, request)) {
+      urls_waiting_for_space_.push_back(std::move(request));
+    }
+    return;
+  }
   const std::optional<workspace::SpaceRecord> space =
       TangentWorkspaceService::GetInstance()->FindSpace(space_id);
   if (!space) {
@@ -589,6 +603,50 @@ void TangentBrowserView::OpenGpuiUrl(const std::string& target,
   }
   LOG(ERROR) << "Cannot materialize URL: committed space has no host "
              << space_id;
+}
+
+void TangentBrowserView::OpenUrlsWaitingForSpace() {
+  if (urls_waiting_for_space_.empty()) {
+    return;
+  }
+  // Not from inside the publication that brought the space.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](base::WeakPtr<TangentBrowserView> view) {
+                       if (!view) {
+                         return;
+                       }
+                       for (const auto& [target, url] :
+                            std::exchange(view->urls_waiting_for_space_, {})) {
+                         // The chrome shows Settings where it's already open,
+                         // and could not know that then.
+                         content::WebContents* open =
+                             target == "new_tab" ? view->DrawnPageInSpace(url)
+                                                 : nullptr;
+                         if (open) {
+                           view->HandleTabSelected(TabTargetForContents(open));
+                         } else {
+                           view->OpenGpuiUrl(target, url);
+                         }
+                       }
+                     },
+                     weak_factory_.GetWeakPtr()));
+}
+
+content::WebContents* TangentBrowserView::DrawnPageInSpace(const GURL& url) {
+  Browser* const host =
+      CommittedDisplayContext(BrowserForInterface(browser()), viewport_id(),
+                              ActiveSpaceIdString())
+          .owner_browser;
+  TabStripModel* const tabs = host ? host->tab_strip_model() : nullptr;
+  for (int i = 0; tabs && i < tabs->count(); ++i) {
+    content::WebContents* const page = tabs->GetWebContentsAt(i);
+    if (page->GetVisibleURL() == url && IsSecantOwnedPage(page) &&
+        TangentTabId::Get(page)) {
+      return page;
+    }
+  }
+  return nullptr;
 }
 
 // An Incognito window can't show Settings pages; the navigation goes to a

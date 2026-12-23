@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -492,7 +493,10 @@ class TangentBrowserView : public BrowserView,
   // the current tab), routing through the transplanted foreign-profile
   // browser when a cross-profile space is shown. Shared by the navigate flow
   // and the palette controller's suggestion-chosen path.
+  // While the window has no space the request waits for its next one.
   void OpenGpuiUrl(const std::string& target, const GURL& url);
+  // ProjectionSink: this viewport has committed a space.
+  void OpenUrlsWaitingForSpace();
 
   // Internal (space-host) Browsers are non-presentable: they must NEVER reach
   // the window server — tiling WMs (AeroSpace) manage every listed window, so
@@ -1186,6 +1190,11 @@ class TangentBrowserView : public BrowserView,
   std::unique_ptr<PageSecurityObserver> peek_page_security_observer_;
   // Counts reload-classified load starts; see the testing accessor above.
   uint64_t displayed_reload_starts_ = 0;
+  // The tab of the space shown in this window that has `url`, one of the pages
+  // Tangent draws itself.
+  content::WebContents* DrawnPageInSpace(const GURL& url);
+  // What OpenGpuiUrl was asked for while the window had no space: target, URL.
+  std::vector<std::pair<std::string, GURL>> urls_waiting_for_space_;
   // Incremented each time ProjectionSink::Publish projects a displayed or
   // committed presentation change for this viewport.
   uint64_t displayed_projection_generation_ = 0;

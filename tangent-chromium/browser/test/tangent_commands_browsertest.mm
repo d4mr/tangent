@@ -3164,6 +3164,77 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
   EXPECT_TRUE(pressable());
 }
 
+// A window shows about a second before its first space. Settings asked for in
+// between waits for the space, and two presses ask for one page.
+IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
+                       APageAskedForWithoutASpaceOpensInTheNextOne) {
+  const auto space = [] {
+    return base::Uuid::GenerateRandomV4().AsLowercaseString();
+  };
+  const std::string gone = space(), other = space(), next = space();
+  Browser *other_host = AddBoundSpace(other);
+  Browser *next_host = AddBoundSpace(next);
+  ASSERT_TRUE(AddBoundSpace(gone));
+  ASSERT_TRUE(other_host);
+  ASSERT_TRUE(next_host);
+  SelectSpace(gone);
+  TangentBrowserView *second = AddViewport();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(second->viewport_id(), other, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  base::RunLoop().RunUntilIdle();
+  base::test::TestFuture<Status> removed;
+  service_->RemoveSpace(gone, removed.GetCallback());
+  ASSERT_EQ(removed.Get(), Status::kOk);
+  ASSERT_FALSE(Record()->committed_space_id);
+
+  for (int press = 0; press < 2; ++press) {
+    events_.clear();
+    ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+    ASSERT_TRUE(
+        base::test::RunUntil([&] { return SawEvent(events::kNavigate); }));
+  }
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(other_host->tab_strip_model()->count(), 0);
+  EXPECT_EQ(next_host->tab_strip_model()->count(), 0);
+
+  SelectSpace(next);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return next_host->tab_strip_model()->count() > 0; }));
+  content::WebContents *page = next_host->tab_strip_model()->GetWebContentsAt(0);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == page;
+  }));
+  EXPECT_TRUE(TangentBrowserView::IsSecantOwnedPage(page));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(next_host->tab_strip_model()->count(), 1);
+  EXPECT_EQ(other_host->tab_strip_model()->count(), 0);
+  // It was for that one space, not for every later one.
+  SelectSpace(other);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(other_host->tab_strip_model()->count(), 0);
+
+  // A space that has Settings open already shows it, and gets no second tab.
+  ASSERT_TRUE(AddBoundSpace(gone));
+  AddTab(next_host, /*foreground=*/true);
+  SelectSpace(gone);
+  base::RunLoop().RunUntilIdle();
+  base::test::TestFuture<Status> removed_again;
+  service_->RemoveSpace(gone, removed_again.GetCallback());
+  ASSERT_EQ(removed_again.Get(), Status::kOk);
+  ASSERT_FALSE(Record()->committed_space_id);
+  events_.clear();
+  ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
+  ASSERT_TRUE(base::test::RunUntil([&] { return SawEvent(events::kNavigate); }));
+  SelectSpace(next);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == page;
+  }));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(next_host->tab_strip_model()->count(), 2);
+  ExpectSystemInvariants();
+}
+
 // AppKit puts the buttons back whenever the window's title changes, and
 // ignores a move made while it does so: they sat 5 points too high after every
 // page load.

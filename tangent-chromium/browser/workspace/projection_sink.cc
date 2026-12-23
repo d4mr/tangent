@@ -379,6 +379,9 @@ void ProjectionSink::ProjectCommittedChange(const ViewportRecord &viewport) {
   }
   RecordViewportSessionSpace(BrowserForInterface(view->browser()),
                              session_space);
+  if (viewport.committed_space_id) {
+    view->OpenUrlsWaitingForSpace();
+  }
 }
 
 }  // namespace tangent::production
