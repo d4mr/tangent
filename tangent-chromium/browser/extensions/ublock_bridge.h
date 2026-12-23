@@ -61,7 +61,8 @@ struct UBlockFilterList {
 // How an update of the filter lists ended, as far as uBO's own answers prove.
 enum class UBlockUpdateOutcome {
   kNone,
-  // At least one list in use was written, and none failed to download.
+  // At least one list in use was written, none failed to download, and uBO's
+  // filters are built from the newest copy of every one.
   kUpdated,
   // Nothing was written and nothing failed: uBO had no list to fetch.
   kCurrent,
@@ -163,25 +164,25 @@ UBlockUpdateOutcome OutcomeOfListUpdate(const UBlockSnapshot& snapshot,
                                         bool offline);
 // The same once it can be told, or nothing while a list may still be on its
 // way: uBO can call an update ended (`since_end` ago) with one still loading,
-// which then is due with no error and arrives a second later.
+// which then is due with no error and arrives a second later. Nor is it told
+// while the filters, built at `loaded`, miss a list.
 std::optional<UBlockUpdateOutcome> SettledOutcomeOfListUpdate(
     const UBlockSnapshot& snapshot,
     base::Time started,
     const std::set<std::string>& due,
     bool offline,
-    base::TimeDelta since_end);
-// Whether uBO's filters are built from the lists it has: it was last seen to
-// load them all at `loaded`, and builds them some seconds after it writes one.
-bool FiltersSettled(const UBlockSnapshot& snapshot,
-                    base::Time loaded,
-                    base::Time now);
-// Whether settled filters lack a list in use that was written after `loaded`:
-// it has none of them, or arrived after uBO `ended` the update that fetched
-// it. uBO builds its filters as an update ends, and not again for a list that
-// comes later.
-bool FiltersMissAList(const UBlockSnapshot& snapshot,
-                      base::Time loaded,
-                      std::optional<base::Time> ended);
+    base::TimeDelta since_end,
+    base::Time loaded);
+// Whether a list in use is newer than uBO's filters, which have every list
+// written until `loaded`. What uBO builds by itself doesn't count: it does so as
+// an update ends, and takes the copy from before of a list it is still storing.
+bool FiltersMissAList(const UBlockSnapshot& snapshot, base::Time loaded);
+// Whether uBO has had the time to store every list it has written. A time still
+// to come is from before the clock was set back.
+bool ListsAreStored(const UBlockSnapshot& snapshot, base::Time now);
+// Until when lists are in the filters uBO is asked to build `now`: later ones
+// may not be stored yet.
+base::Time ListsBuiltAt(const UBlockSnapshot& snapshot, base::Time now);
 base::DictValue SerializeUBlockSnapshot(const UBlockSnapshot& snapshot);
 std::vector<std::string> BuildUpdatedFilterListSelection(
     const std::vector<UBlockFilterList>& lists,
@@ -269,14 +270,13 @@ class UBlockBridge : public KeyedService,
     // From PollListUpdate, the only one whose answer can end an update; any
     // other may have been asked before it began.
     kPoll,
-    // After an update, when uBO has had its time to build the filters.
-    kRecount,
   };
   void FetchLists(ListsRequest why);
   void OnLists(ListsRequest why, const base::Value& response);
   // Settings shows the lists: keeps asking while uBO fetches them by itself,
   // which it does without a word.
   void WatchLists();
+  void WatchListsLater();
   // Has uBO build its filters again from the lists it has.
   void ReloadFilters();
   void NotifyObservers();
@@ -325,7 +325,7 @@ class UBlockBridge : public KeyedService,
   std::optional<base::Time> update_started_;
   // The lists that waited for a download as it began; unknown until uBO says.
   std::optional<std::set<std::string>> update_due_;
-  // When uBO first said that the update has ended. Kept until the recount.
+  // When uBO first said that the update has ended.
   std::optional<base::TimeTicks> update_ended_;
   // uBO has answered the request to update, so it is at it by now.
   bool update_acknowledged_ = false;
@@ -333,8 +333,8 @@ class UBlockBridge : public KeyedService,
   base::OneShotTimer update_poll_timer_;
   base::OneShotTimer update_answer_timer_;
   base::OneShotTimer update_limit_timer_;
-  // When uBO last had every list it had written by then in its filters: as it
-  // started, after an update's recount, or after a reload.
+  // Each list written until then is in uBO's filters: ListsBuiltAt when it was
+  // last asked to build them, or when it started.
   base::Time filters_loaded_;
   bool reloading_filters_ = false;
   base::TimeTicks watch_until_;

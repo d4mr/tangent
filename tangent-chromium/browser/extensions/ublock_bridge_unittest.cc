@@ -213,7 +213,8 @@ TEST(UBlockBridgeTest, WaitsForAListThatIsLate) {
   const auto outcome = [&](int seconds, bool offline = false) {
     return SettledOutcomeOfListUpdate(snapshot, started,
                                       {"easylist", "urlhaus-1"}, offline,
-                                      base::Seconds(seconds));
+                                      base::Seconds(seconds),
+                                      /*loaded=*/started + base::Seconds(3));
   };
   using enum UBlockUpdateOutcome;
 
@@ -238,61 +239,71 @@ TEST(UBlockBridgeTest, WaitsForAListThatIsLate) {
   EXPECT_EQ(outcome(1), kUpdated);
 }
 
-// uBO builds its filters some seconds after it has written a list, and Settings
-// must not count them before.
-TEST(UBlockBridgeTest, FiltersSettleAfterTheLastList) {
-  const base::Time loaded = base::Time::FromMillisecondsSinceUnixEpoch(5000);
+// The update of a new profile: uBO has the copy Tangent ships of a large list,
+// fetches a newer one, and builds its filters before that one is stored. The
+// update isn't over until they are built again.
+TEST(UBlockBridgeTest, AShippedListReplacedLateIsBuiltBeforeTheUpdateEnds) {
+  const base::Time started = base::Time::FromMillisecondsSinceUnixEpoch(50000);
+  base::Time loaded = started - base::Seconds(9);
   UBlockSnapshot snapshot;
-  const auto settled = [&](int seconds) {
-    return FiltersSettled(snapshot, loaded, loaded + base::Seconds(seconds));
-  };
-  EXPECT_TRUE(settled(0));
-  snapshot.filter_lists.resize(2);
-  snapshot.filter_lists[0].enabled = true;
-  snapshot.filter_lists[0].written = loaded - base::Seconds(1);
-  // One not in use builds nothing.
-  snapshot.filter_lists[1].written = loaded + base::Seconds(20);
-  EXPECT_TRUE(settled(21));
+  snapshot.filter_lists.resize(3);
+  UBlockFilterList& large = snapshot.filter_lists[0];
+  large.key = "urlhaus-1";
+  large.enabled = true;
+  large.entry_count = 112941;
+  UBlockFilterList& small = snapshot.filter_lists[1];
+  small.key = "easylist";
+  small.enabled = true;
+  small.entry_count = 86228;
+  // One not in use is in no filters.
+  snapshot.filter_lists[2].written = started + base::Hours(1);
+  EXPECT_FALSE(FiltersMissAList(snapshot, loaded));
 
-  snapshot.filter_lists[0].written = loaded + base::Seconds(20);
-  EXPECT_FALSE(settled(21));
-  EXPECT_FALSE(settled(29));
-  EXPECT_TRUE(settled(30));
+  large.written = started + base::Seconds(1);
+  small.written = started + base::Seconds(3);
+  // uBO ended the update at 3 seconds and says 112,941 for the large one still.
+  const auto outcome = [&](int seconds) {
+    return SettledOutcomeOfListUpdate(
+        snapshot, started, {"urlhaus-1", "easylist"}, /*offline=*/false,
+        base::Seconds(seconds - 3), loaded);
+  };
+  const auto stored = [&](int seconds) {
+    return ListsAreStored(snapshot, started + base::Seconds(seconds));
+  };
+  using enum UBlockUpdateOutcome;
+  EXPECT_EQ(outcome(3), std::nullopt);
+  EXPECT_FALSE(stored(3));
+  EXPECT_EQ(outcome(12), std::nullopt);
+  EXPECT_FALSE(stored(12));
+  // A build asked for too early, as by switching a list on, settles nothing.
+  loaded = ListsBuiltAt(snapshot, started + base::Seconds(5));
+  EXPECT_EQ(outcome(12), std::nullopt);
+
+  EXPECT_TRUE(stored(13));
+  EXPECT_EQ(outcome(13), std::nullopt);
+  loaded = ListsBuiltAt(snapshot, started + base::Seconds(13));
+  EXPECT_EQ(outcome(14), kUpdated);
+  // Once is enough, until a list is written again.
+  EXPECT_FALSE(FiltersMissAList(snapshot, loaded));
+  large.written = started + base::Seconds(14);
+  EXPECT_TRUE(FiltersMissAList(snapshot, loaded));
+
+  // A failure is told at once.
+  small.download_failed = started + base::Seconds(2);
+  EXPECT_EQ(outcome(14), kFailed);
 }
 
-TEST(UBlockBridgeTest, FindsAListThatIsNotInTheFilters) {
-  const base::Time loaded = base::Time::FromMillisecondsSinceUnixEpoch(5000);
-  const base::Time ended = loaded + base::Seconds(60);
+// With the clock set back, a list was written in the future. One build settles
+// that too.
+TEST(UBlockBridgeTest, AListFromTheFutureIsBuiltOnce) {
+  const base::Time now = base::Time::FromMillisecondsSinceUnixEpoch(50000);
   UBlockSnapshot snapshot;
   snapshot.filter_lists.resize(1);
-  UBlockFilterList& list = snapshot.filter_lists[0];
-  list.enabled = true;
-  const auto misses = [&](std::optional<base::Time> end = std::nullopt) {
-    return FiltersMissAList(snapshot, loaded, end);
-  };
-  // Never downloaded, so there is nothing to build it from.
-  EXPECT_FALSE(misses());
-  EXPECT_FALSE(misses(ended));
-
-  // Downloaded for the first time, and uBO has none of its filters.
-  list.written = loaded + base::Seconds(1);
-  EXPECT_TRUE(misses());
-  EXPECT_TRUE(misses(ended));
-  // An empty list has none either: one reload settles it.
-  list.written = loaded;
-  EXPECT_FALSE(misses());
-
-  // A newer copy of a list it had before.
-  list.entry_count = 7;
-  list.written = ended - base::Seconds(1);
-  EXPECT_FALSE(misses());
-  EXPECT_FALSE(misses(ended));
-  // The same, but after the update that fetched it had ended.
-  list.written = ended + base::Seconds(1);
-  EXPECT_FALSE(misses());
-  EXPECT_TRUE(misses(ended));
-  list.enabled = false;
-  EXPECT_FALSE(misses(ended));
+  snapshot.filter_lists[0].enabled = true;
+  snapshot.filter_lists[0].written = now + base::Hours(1);
+  EXPECT_TRUE(FiltersMissAList(snapshot, now));
+  EXPECT_TRUE(ListsAreStored(snapshot, now));
+  EXPECT_FALSE(FiltersMissAList(snapshot, ListsBuiltAt(snapshot, now)));
 }
 
 TEST(UBlockBridgeTest, OnlyListsInUseAreDue) {

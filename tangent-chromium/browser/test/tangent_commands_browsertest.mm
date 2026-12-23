@@ -3158,11 +3158,11 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
   EXPECT_TRUE(says(@"Filter lists updated"));
   EXPECT_TRUE(pressable());
 
+  // It says so once the list is in the filters, and not before.
+  EXPECT_EQ(bridge->snapshot().net_filter_count, 2);
+
   // This one comes after uBlock has built its filters, and uBlock builds them
-  // no second time by itself. The count is the old one until the recount.
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return bridge->snapshot().net_filter_count == 2; }))
-      << bridge->snapshot().net_filter_count;
+  // no second time by itself.
   control_test::Frames(400);
   at_rest = [Find(window, button) accessibilityFrame];
   InUBlock(R"(
@@ -3175,9 +3175,7 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
   InUBlock(R"(await io.put('easylist',
       '! Title: T\n||a.example^\n||b.example^\n||c.example^\n');)");
   EXPECT_TRUE(says(@"Filter lists updated"));
-  EXPECT_TRUE(base::test::RunUntil(
-      [&] { return bridge->snapshot().net_filter_count == 4; }))
-      << bridge->snapshot().net_filter_count;
+  EXPECT_EQ(bridge->snapshot().net_filter_count, 4);
   control_test::Frames(400);
   at_rest = [Find(window, button) accessibilityFrame];
 

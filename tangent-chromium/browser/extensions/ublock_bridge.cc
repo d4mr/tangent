@@ -56,13 +56,10 @@ constexpr base::TimeDelta kUpdatePollInterval = base::Seconds(1);
 constexpr base::TimeDelta kUpdateLimit = base::Minutes(10);
 // How long a list may still arrive after uBO has called the update ended.
 constexpr base::TimeDelta kLateListLimit = base::Seconds(5);
-// uBO builds its filters from the new lists after the update has ended. It
-// drops the old ones first, and its counts start from 0 again.
-constexpr base::TimeDelta kRecountDelay = base::Seconds(5);
-// On its own schedule uBO fetches one list after the other, at most 5 seconds
-// apart, and builds its filters after the last. A list written longer ago than
-// this is in them, or was left out.
-constexpr base::TimeDelta kFiltersSettle = base::Seconds(10);
+// uBO marks a list as written before it has stored and compiled it, which takes
+// seconds for the largest (30 MB), and fetches its lists at most 5 seconds
+// apart. Filters built sooner can still have the copy from before.
+constexpr base::TimeDelta kListsStored = base::Seconds(10);
 // While Settings shows the lists, how often it asks about those still due, and
 // for how long after the last one arrived.
 constexpr base::TimeDelta kWatchInterval = base::Seconds(5);
@@ -431,9 +428,14 @@ std::optional<UBlockUpdateOutcome> SettledOutcomeOfListUpdate(
     base::Time started,
     const std::set<std::string>& due,
     bool offline,
-    base::TimeDelta since_end) {
+    base::TimeDelta since_end,
+    base::Time loaded) {
   const UBlockUpdateOutcome outcome =
       OutcomeOfListUpdate(snapshot, started, due, offline);
+  if (outcome == UBlockUpdateOutcome::kUpdated &&
+      FiltersMissAList(snapshot, loaded)) {
+    return std::nullopt;
+  }
   if (outcome != UBlockUpdateOutcome::kFailed || offline ||
       since_end >= kLateListLimit) {
     return outcome;
@@ -448,21 +450,18 @@ std::optional<UBlockUpdateOutcome> SettledOutcomeOfListUpdate(
   return std::nullopt;
 }
 
-bool FiltersSettled(const UBlockSnapshot& snapshot,
-                    base::Time loaded,
-                    base::Time now) {
-  const base::Time newest = NewestListWrite(snapshot);
-  return newest <= loaded || now - newest >= kFiltersSettle;
+bool FiltersMissAList(const UBlockSnapshot& snapshot, base::Time loaded) {
+  return NewestListWrite(snapshot) > loaded;
 }
 
-bool FiltersMissAList(const UBlockSnapshot& snapshot,
-                      base::Time loaded,
-                      std::optional<base::Time> ended) {
-  return std::ranges::any_of(
-      snapshot.filter_lists, [&](const UBlockFilterList& list) {
-        return list.enabled && list.written > loaded &&
-               (list.entry_count == 0 || (ended && list.written > *ended));
-      });
+bool ListsAreStored(const UBlockSnapshot& snapshot, base::Time now) {
+  const base::Time newest = NewestListWrite(snapshot);
+  return newest > now || now - newest >= kListsStored;
+}
+
+base::Time ListsBuiltAt(const UBlockSnapshot& snapshot, base::Time now) {
+  const base::Time newest = NewestListWrite(snapshot);
+  return newest > now ? newest : now - kListsStored;
 }
 
 base::DictValue SerializeUBlockSnapshot(const UBlockSnapshot& s) {
@@ -968,10 +967,8 @@ void UBlockBridge::FinishListUpdate(UBlockUpdateOutcome outcome) {
   ForgetListUpdate();
   snapshot_.update_outcome = outcome;
   snapshot_.update_finished = base::Time::Now();
-  update_poll_timer_.Start(FROM_HERE, kRecountDelay,
-                           base::BindOnce(&UBlockBridge::FetchLists,
-                                          base::Unretained(this),
-                                          ListsRequest::kRecount));
+  // The lists it did fetch may not be in the filters yet.
+  WatchListsLater();
 }
 
 void UBlockBridge::FailListUpdate() {
@@ -998,20 +995,34 @@ void UBlockBridge::WatchLists() {
   Refresh();
 }
 
+void UBlockBridge::WatchListsLater() {
+  watch_timer_.Start(FROM_HERE, kWatchInterval,
+                     base::BindOnce(&UBlockBridge::FetchLists,
+                                    base::Unretained(this),
+                                    ListsRequest::kState));
+}
+
 void UBlockBridge::ReloadFilters() {
   reloading_filters_ = true;
+  const base::Time built = ListsBuiltAt(snapshot_, base::Time::Now());
   base::DictValue request;
   request.Set("what", "reloadAllFilters");
   SendRequest("dashboard", std::move(request),
               base::BindOnce(
-                  [](base::WeakPtr<UBlockBridge> self, const base::Value&) {
-                    if (self) {
-                      self->reloading_filters_ = false;
-                      self->filters_loaded_ = base::Time::Now();
+                  [](base::WeakPtr<UBlockBridge> self, base::Time built,
+                     const base::Value&) {
+                    if (!self) {
+                      return;
+                    }
+                    self->reloading_filters_ = false;
+                    self->filters_loaded_ = built;
+                    if (self->update_started_ && self->update_acknowledged_) {
+                      self->PollListUpdate();
+                    } else {
                       self->FetchAllState();
                     }
                   },
-                  weak_factory_.GetWeakPtr()));
+                  weak_factory_.GetWeakPtr(), built));
 }
 
 void UBlockBridge::FetchLists(ListsRequest why) {
@@ -1033,27 +1044,13 @@ void UBlockBridge::OnLists(ListsRequest why, const base::Value& response) {
   // update is followed only a poll's answer decides that.
   ParseUBlockLists(response.GetDict(), &snapshot_);
   const bool ubo_updating = snapshot_.is_updating;
-  const base::Time wall_now = base::Time::Now();
-  // The recount asks when uBO has had its time to build the filters.
-  const bool settled =
-      !update_started_ && !update_poll_timer_.IsRunning() &&
-      !reloading_filters_ && !ubo_updating &&
-      (why == ListsRequest::kRecount ||
-       FiltersSettled(snapshot_, filters_loaded_, wall_now));
-  if (settled) {
-    std::optional<base::Time> ended;
-    if (update_ended_) {
-      ended = wall_now - (base::TimeTicks::Now() - *update_ended_);
-      update_ended_.reset();
-    }
-    if (FiltersMissAList(snapshot_, filters_loaded_, ended)) {
-      ReloadFilters();
-    } else if (why == ListsRequest::kRecount) {
-      filters_loaded_ = wall_now;
-    }
+  const bool missing = FiltersMissAList(snapshot_, filters_loaded_);
+  if (missing && !ubo_updating && !reloading_filters_ &&
+      ListsAreStored(snapshot_, base::Time::Now())) {
+    ReloadFilters();
   }
   // Until then uBO may be half through building them, or about to.
-  if (net_filters > 0 && (!settled || reloading_filters_)) {
+  if (net_filters > 0 && (missing || reloading_filters_ || ubo_updating)) {
     snapshot_.net_filter_count = net_filters;
     snapshot_.cosmetic_filter_count = cosmetic_filters;
   }
@@ -1074,13 +1071,20 @@ void UBlockBridge::OnLists(ListsRequest why, const base::Value& response) {
       outcome = SettledOutcomeOfListUpdate(
           snapshot_, *update_started_,
           update_due_.value_or(std::set<std::string>()),
-          net::NetworkChangeNotifier::IsOffline(), now - *update_ended_);
+          net::NetworkChangeNotifier::IsOffline(), now - *update_ended_,
+          filters_loaded_);
     }
     if (outcome) {
       FinishListUpdate(*outcome);
     } else {
       snapshot_.is_updating = true;
-      ScheduleUpdatePoll();
+      if (reloading_filters_) {
+        // Its answer polls. Until then uBO counts filters half built.
+        update_answer_timer_.Start(FROM_HERE, UpdateAnswerLimitForTesting(),
+                                   this, &UBlockBridge::FailListUpdate);
+      } else {
+        ScheduleUpdatePoll();
+      }
     }
   } else if (update_started_) {
     snapshot_.is_updating = true;
@@ -1104,13 +1108,9 @@ void UBlockBridge::OnLists(ListsRequest why, const base::Value& response) {
     watch_until_ = ticks + kWatchLimit;
   }
   // An update and a reload ask again by themselves.
-  if (!update_started_ && !update_poll_timer_.IsRunning() &&
-      !reloading_filters_ &&
-      (!settled || (watch_until_ > ticks && !DueLists(snapshot_).empty()))) {
-    watch_timer_.Start(FROM_HERE, kWatchInterval,
-                       base::BindOnce(&UBlockBridge::FetchLists,
-                                      base::Unretained(this),
-                                      ListsRequest::kState));
+  if (!update_started_ && !reloading_filters_ &&
+      (missing || (watch_until_ > ticks && !DueLists(snapshot_).empty()))) {
+    WatchListsLater();
   }
   NotifyObservers();
 }
