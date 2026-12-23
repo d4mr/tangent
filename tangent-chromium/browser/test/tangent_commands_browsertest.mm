@@ -2965,23 +2965,30 @@ IN_PROC_BROWSER_TEST_F(TangentWheelTest, TheSidebarScrollsLikeAWebPage) {
     }
   }
   SelectTab(first);
+  // A row says "Untitled" until its page has loaded.
+  for (int i = 0; i < host->tab_strip_model()->count(); ++i) {
+    ASSERT_TRUE(content::WaitForLoadStop(
+        host->tab_strip_model()->GetWebContentsAt(i)));
+  }
   NSWindow *window = WindowOf(view_);
-  control_test::Find(window, @"Address");
-  control_test::Frames(1500);
   // Over the middle of a row, wherever the sidebar is.
-  Rows rows;
-  std::set<std::string> twice;
   NSRect row = NSZeroRect;
-  Collect(window,
-          [&](NSString *name, NSRect frame) {
-            if (![name containsString:@"Row "]) {
-              return false;
-            }
-            row = frame;
-            return true;
-          },
-          rows, twice);
-  ASSERT_FALSE(NSIsEmptyRect(row));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    Rows rows;
+    std::set<std::string> twice;
+    Collect(
+        window,
+        [&](NSString *name, NSRect frame) {
+          if (![name containsString:@"Row "]) {
+            return false;
+          }
+          row = frame;
+          return true;
+        },
+        rows, twice);
+    return rows.size() > 4;
+  }));
+  control_test::Frames(700);
   const NSPoint at = [window
       convertPointFromScreen:NSMakePoint(NSMidX(row), NSMidY(window.frame))];
   ASSERT_NO_FATAL_FAILURE(
