@@ -211,11 +211,14 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
       style = "body{margin:0;font:20px/1.5 system-ui;color:#fff;";
       style += url == "/black"
                    ? "background:#000}"
-                   : "background:#c33 url(/picture) center/cover fixed}";
+                   : "background:#c33}"
+                     "img{position:fixed;inset:0;width:100%;height:100%;"
+                     "object-fit:cover;z-index:-1}";
       style +=
           "main{max-width:900px;margin:40px auto;padding:0 40px}"
           "h1{font-size:56px;line-height:1.1}";
-      body = "<main><h1>Notes from the valley</h1>";
+      body = url == "/black" ? "" : "<img src=/picture>";
+      body += "<main><h1>Notes from the valley</h1>";
       for (int i = 0; i < 24; ++i) {
         body += kRiver;
       }
@@ -240,6 +243,14 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
                           "</title><style>" +
                           style + "</style>" + body);
     return response;
+  }
+
+  // Whether the page has painted: a large picture is decoded after the load.
+  void AwaitPaint() {
+    EXPECT_TRUE(content::ExecJs(page_, R"(
+      Promise.all([...document.querySelectorAll('img')].map(i => i.decode()))
+          .then(() => new Promise(done => requestAnimationFrame(
+              () => requestAnimationFrame(done)))))"));
   }
 
   // A space of its own, dark or light, showing `path`, with a folder of links.
@@ -287,6 +298,9 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
     ASSERT_TRUE(
         base::test::RunUntil([&] { return Find(window_, @"Walks") != nil; }));
     Rest();
+    if (getenv("TANGENT_GLASS_PICTURE")) {
+      AwaitPaint();
+    }
     Frames(700);
   }
 
@@ -545,11 +559,9 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Pictures) {
       PointAtFolder();
       Await([&] { return FolderRect(); });
       save(@"folder");
+      Rest();
       Allow(RequestType::kGeolocation);
       Await([&] { return PromptRect(); });
-      save(@"folder-and-permission");
-      Rest();
-      Frames(700);
       save(@"permission");
 
       ASSERT_NO_FATAL_FAILURE(Show(path, light));
@@ -565,7 +577,7 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Pictures) {
       Frames(500);
       save(@"notice");
       Notice("");
-      ASSERT_TRUE(view_->HandleBrowserCommand(IDC_FIND));
+      chrome::ExecuteCommand(browser(), IDC_FIND);
       Frames(900);
       save(@"find");
     }
@@ -615,7 +627,7 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Cost) {
         page_->IsBeingVisiblyCaptured());
   };
   measure("none");
-  ASSERT_TRUE(view_->HandleBrowserCommand(IDC_FIND));
+  chrome::ExecuteCommand(browser(), IDC_FIND);
   measure("find");
   controls_->Key(ui::VKEY_ESCAPE);
   measure("none-again");
