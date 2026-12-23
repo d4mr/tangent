@@ -575,6 +575,7 @@ fn link_row_with_icon(craft: &Craft, leading: El, title: &str, detail: &str, key
         .cursor(Cursor::Pointer)
         .role(Role::Link)
         .label(title)
+        .focusable()
         .on_press(on_press)
         .child(leading)
         .child(row_text(title, detail))
@@ -681,9 +682,9 @@ fn choice_card(craft: &Craft, label: &str, chosen: bool, enabled: bool, body: El
     let shell = if !enabled {
         shell.opacity(0.5).disabled(true)
     } else if chosen {
-        shell.cursor(Cursor::Pointer).on_press(on_press)
+        shell.cursor(Cursor::Pointer).focusable().on_press(on_press)
     } else {
-        shell.cursor(Cursor::Pointer).hover(move |s| s.fill(pane_hover(&c))).press_scale(0.99).pressed(move |s| s.fill(pane_press(&c))).on_press(on_press)
+        shell.cursor(Cursor::Pointer).hover(move |s| s.fill(pane_hover(&c))).press_scale(0.99).pressed(move |s| s.fill(pane_press(&c))).focusable().on_press(on_press)
     };
     shell.animate_look(motion::SNAPPY).child(body)
 }
@@ -729,6 +730,7 @@ fn theme_row(craft: &Craft, model: &SettingsModel, host: &Rc<Host>) -> El {
     let customize = push_button(craft, Weight::Quiet, 28.0, button_label("Customize…"))
         .key("settings-open-theme")
         .label("Customize Space Theme")
+        .focusable()
         .on_press(move |_| open.request(RootRequest::OpenThemePicker));
     setting_row(
         "Space Theme",
@@ -1128,6 +1130,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         push_button(&craft, Weight::Raised, 28.0, button_label("Make Default"))
             .key("settings-make-default-browser")
             .label("Set Tangent as Default Browser")
+            .focusable()
             .on_press(move |_| send_setting(&h, "set_default_browser", "true"))
     };
     let default_browser_row = setting_row(
@@ -1190,6 +1193,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
                 push_button(&craft, Weight::Quiet, 28.0, button_label("Change…"))
                     .key("settings-choose-download-dir")
                     .label("Change download folder")
+                    .focusable()
                     .on_press(move |_| send_setting(&choose_dl, "choose_download_dir", "")),
             ),
     );
@@ -1287,6 +1291,7 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
     )
     .key("settings-add-search-engine")
     .label("Add custom search engine")
+    .focusable()
     .on_press(move |act| {
         draft_name.set(act, String::new());
         draft_keyword.set(act, String::new());
@@ -1345,6 +1350,7 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
             .key("settings-search-engine-submit")
             .label("Add custom search engine")
             .opacity(if url_valid { 1.0 } else { 0.45 })
+            .focusable()
             .on_press(move |act| {
                 if !url_valid {
                     return;
@@ -1365,6 +1371,7 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         let cancel_btn = push_button(&craft, Weight::Quiet, 30.0, button_label("Cancel"))
             .key("settings-search-engine-cancel")
             .label("Cancel")
+            .focusable()
             .on_press(move |act| {
                 adding.set(act, false);
                 act.blur();
@@ -1418,6 +1425,7 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                     push_button(&craft, Weight::Quiet, 26.0, button_label("Remove"))
                         .key(format!("settings-remove-engine-{}", engine.id))
                         .label(format!("Remove {}", engine.name))
+                        .focusable()
                         .on_press(move |_| send_setting(&rm_host, "remove_search_engine", rm_id.clone())),
                 );
             }
@@ -1445,6 +1453,7 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                     .hover(move |s| s.fill(c.wash.rest))
                     .pressed(move |s| s.fill(c.wash.hover))
                     .animate_look(motion::SNAPPY)
+                    .focusable()
                     .on_press(move |_| send_setting(&select_host, "default_search_engine", select_id.clone()));
             }
             r
@@ -1562,6 +1571,7 @@ fn space_card(cx: &Cx, craft: &Craft, space: &SettingsSpace, host: &Rc<Host>) ->
             .role(Role::Button)
             .label(format!("Switch to {}", space.name))
             // The tab stays where it is, in its own space.
+            .focusable()
             .on_press(move |_| switch_to.request(RootRequest::SwitchSpace(id)))
     };
     let trailing = if space.active { active_pill(cx.theme()) } else { mark(Mark::Caret, 13.0, Ink::Faint) };
@@ -1578,12 +1588,14 @@ fn spaces_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> 
     let new_space = push_button(&craft, Weight::Raised, 30.0, row().gap(6.0).align(Align::Center).child(mark(Mark::Plus, 12.0, Ink::Primary)).child(button_label("New Space")))
         .key("settings-new-space")
         .label("New Space")
+        .focusable()
         .on_press(move |_| create.request(RootRequest::Command(Command::NewSpace)));
     // The active space's own tile on the button: what Customize will change.
     let tile = model.spaces.iter().find(|space| space.active).map(|space| space_tile(&craft, space, 18.0));
     let customize = push_button(&craft, Weight::Quiet, 30.0, row().gap(7.0).align(Align::Center).children(tile).child(button_label("Customize Theme…")))
         .key("settings-open-theme")
         .label("Customize Space Theme")
+        .focusable()
         .on_press(move |_| retheme.request(RootRequest::OpenThemePicker));
     let summary = column()
         .grow()
@@ -1739,6 +1751,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
     )
     .key("settings-new-profile")
     .label("New Profile")
+    .focusable()
     .on_press(move |act| {
         renaming_key.set(act, None);
         new_name.set(act, String::new());
@@ -1811,6 +1824,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
             .key("settings-profile-create-submit")
             .label("Create Profile")
             .opacity(if can_create { 1.0 } else { 0.45 })
+            .focusable()
             .on_press(move |act| {
                 let trimmed = current_new.trim().to_string();
                 if !trimmed.is_empty() {
@@ -1823,6 +1837,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
         let cancel_btn = push_button(&craft, Weight::Quiet, 30.0, button_label("Cancel"))
             .key("settings-profile-create-cancel")
             .label("Cancel")
+            .focusable()
             .on_press(move |act| {
                 creating.set(act, false);
                 new_name.set(act, String::new());
@@ -1908,6 +1923,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                     .key(format!("settings-profile-save-{}", profile.key))
                     .label("Save name")
                     .opacity(if can_save { 1.0 } else { 0.45 })
+                    .focusable()
                     .on_press(move |act| {
                         let trimmed = draft_val.trim().to_string();
                         if !trimmed.is_empty() {
@@ -1922,6 +1938,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                 let cancel_btn = push_button(&craft, Weight::Quiet, 28.0, button_label("Cancel"))
                     .key(format!("settings-profile-cancel-{}", profile.key))
                     .label("Cancel rename")
+                    .focusable()
                     .on_press(move |act| {
                         renaming_key.set(act, None);
                         act.blur();
@@ -1966,6 +1983,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                 let rename_btn = push_button(&craft, Weight::Quiet, 28.0, button_label("Rename"))
                     .key(format!("settings-profile-rename-{}", profile.key))
                     .label(format!("Rename {}", profile.name))
+                    .focusable()
                     .on_press(move |act| {
                         creating.set(act, false);
                         rename_draft.set(act, rename_seed.clone());
@@ -1981,6 +1999,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                         push_button(&craft, Weight::Quiet, 28.0, button_label("Delete"))
                             .key(format!("settings-profile-delete-{}", profile.key))
                             .label(format!("Delete {}", profile.name))
+                            .focusable()
                             .on_press(move |_| {
                                 del_host.request(RootRequest::ProfileAction(ProfileActionRequest::Delete {
                                     profile_key: del_key.clone(),
@@ -2031,6 +2050,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                             .cursor(Cursor::Pointer)
                             .role(Role::Button)
                             .label(format!("Switch to {}", sp.name))
+                            .focusable()
                             .on_press(move |_| switch_host.request(RootRequest::SwitchSpace(sid)))
                     };
                     chip.child(space_tile(&craft, sp, 16.0))
@@ -2105,6 +2125,7 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                             .hover(move |s| s.fill(if c.dark { Paint::white(0.10) } else { Paint::black(0.08) }))
                             .press_scale(0.96).pressed(move |s| s.fill(if c.dark { Paint::white(0.15) } else { Paint::black(0.12) }))
                             .animate_look(motion::SNAPPY)
+                            .focusable()
                             .on_press(move |_| {
                                 rebind_host.request(RootRequest::ProfileAction(ProfileActionRequest::SetSpaceProfile {
                                     space_id: sid,
@@ -2418,6 +2439,7 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                     push_button(&craft, Weight::Quiet, 26.0, button_label("Remove"))
                         .key(format!("settings-webkit-remove-{host_display}"))
                         .label(format!("Remove {host_display} from WebKit"))
+                        .focusable()
                         .on_press(move |_| send_setting(&rm_host, "remove_webkit_origin", &rm_origin)),
                 )
         })
@@ -2477,6 +2499,7 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         .key("settings-webkit-add-site")
         .label("Add site to Always Open in WebKit")
         .opacity(if can_add { 1.0 } else { 0.45 })
+        .focusable()
         .on_press(move |act| {
             let val = draft_for_btn.trim().to_string();
             if !val.is_empty() {
@@ -2530,6 +2553,7 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                 .cursor(Cursor::Pointer)
                 .role(Role::Button)
                 .label(format!("Always open {label} in WebKit"))
+                .focusable()
                 .on_press(move |_| send_setting(&h, "add_webkit_origin", url))
                 .child(text(format!("+ {label}")).font_size(11.5).weight(500.0).ink(Ink::Quiet));
             chips = chips.child(pill);
@@ -3053,6 +3077,7 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                 .label(format!("{} filter lists", filter_group_label(&group_key)))
                 .hover(move |s| s.fill(c.wash.rest))
                 .pressed(move |s| s.fill(c.wash.hover))
+                .focusable()
                 .on_press(move |act| {
                     let cur = expanded_group.get(act);
                     expanded_group.set(act, if cur == toggle_group { String::new() } else { toggle_group.clone() });
@@ -3083,6 +3108,7 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                             push_button(&craft, Weight::Quiet, 24.0, button_label("Remove"))
                                 .key(format!("settings-adblock-remove-list-{}", item.key))
                                 .label(format!("Remove custom filter list {}", item.title))
+                                .focusable()
                                 .on_press(move |_| send_setting(&rm_host, "adblock_remove_filter_list", &rm_key)),
                         );
                     }
@@ -3159,6 +3185,7 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                 .key("settings-adblock-import-list-btn")
                 .label("Import custom filter list URL")
                 .opacity(if can_import { 1.0 } else { 0.45 })
+                .focusable()
                 .on_press(move |act| {
                     let val = import_val_for_btn.trim().to_string();
                     if val.starts_with("https://") || val.starts_with("http://") {
@@ -3195,6 +3222,7 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                     push_button(&craft, Weight::Quiet, 26.0, button_label("Remove"))
                         .key(format!("settings-adblock-trusted-remove-{directive}"))
                         .label(format!("Remove {directive} from trusted sites"))
+                        .focusable()
                         .on_press(move |_| send_setting(&rm_host, "adblock_remove_trusted_site", &rm_val)),
                 )
         })
@@ -3254,6 +3282,7 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                     .key("settings-adblock-add-trusted-site")
                     .label("Add trusted site to uBlock Origin allowlist")
                     .opacity(if can_add_trusted { 1.0 } else { 0.45 })
+                    .focusable()
                     .on_press(move |act| {
                         let val = trusted_for_btn.trim().to_string();
                         if !val.is_empty() {
@@ -3304,12 +3333,14 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                 push_button(&craft, Weight::Quiet, 28.0, button_label("Cancel"))
                     .key("settings-adblock-reset-cancel")
                     .label("Cancel resetting uBlock Origin")
+                    .focusable()
                     .on_press(move |act| confirm_reset.set(act, false)),
             )
             .child(
                 push_button(&craft, Weight::Raised, 28.0, button_label("Confirm Reset"))
                     .key("settings-adblock-reset-confirm")
                     .label("Confirm resetting uBlock Origin to defaults")
+                    .focusable()
                     .on_press(move |act| {
                         confirm_reset.set(act, false);
                         send_setting(&reset_host, "adblock_reset_settings", "true");
@@ -3319,6 +3350,7 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
         push_button(&craft, Weight::Quiet, 28.0, button_label("Reset to Defaults…"))
             .key("settings-adblock-reset")
             .label("Reset uBlock Origin to default settings")
+            .focusable()
             .on_press(move |act| confirm_reset.set(act, true))
     };
     let storage_detail = if ab.storage_used_bytes > 0 {
@@ -3355,6 +3387,7 @@ fn surface_card(craft: &Craft, icon: &str, title: &str, detail: &str, on_press: 
         .cursor(Cursor::Pointer)
         .role(Role::Link)
         .label(title)
+        .focusable()
         .on_press(on_press)
         .child(icon_well(craft, icon, 38.0))
         .child(
@@ -3442,6 +3475,7 @@ fn proxy_url_row(
         .label(format!("Save {title}"))
         .opacity(if can_save { 1.0 } else { 0.45 })
         .disabled(!can_save)
+        .focusable()
         .on_press(move |act| {
             let val = draft_for_save.trim().to_string();
             if !val.is_empty() {
@@ -3464,6 +3498,7 @@ fn proxy_url_row(
         let clear_btn = push_button(craft, Weight::Quiet, 32.0, button_label("Clear"))
             .key(format!("{key_prefix}-clear"))
             .label(format!("Clear {title}"))
+            .focusable()
             .on_press(move |act| {
                 send_setting(&clear_host, setting_key, "");
                 draft.set(act, String::new());
@@ -3957,18 +3992,19 @@ fn about_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) 
         .align(Align::Center)
         .child(emblem(cx, if roomy { 84.0 } else { 52.0 }))
         .child(name)
-        .child(version_pill(cx, &model.about, "settings-version-pill"));
+        .child(version_pill(cx, &model.about, "settings-version-pill").focusable());
 
     let open_about = host.clone();
     let about_sheet = push_button(&craft, Weight::Quiet, 32.0, button_label("About Tangent…"))
         .key("settings-open-about")
         .label("Open About Tangent")
+        .focusable()
         .on_press(move |_| open_about.request(RootRequest::OpenAbout));
     let report = rows(
         &craft,
         14.0,
         [
-            setting_row("Bug Report", "This build, its engines and the session's size, ready to paste.", diagnostics_button(cx, &model.about, "settings-copy-diagnostics")),
+            setting_row("Bug Report", "This build, its engines and the session's size, ready to paste.", diagnostics_button(cx, &model.about, "settings-copy-diagnostics").focusable()),
             setting_row("About Tangent", "The compact sheet the Tangent menu opens.", about_sheet),
         ],
     );
@@ -4226,7 +4262,7 @@ mod tests {
 
     use secant_kit::chrome::page_plate;
 
-    use super::super::secant_about::tests::{host, snapshot, themes};
+    use super::super::secant_about::tests::{host, missed_by_tab, snapshot, themes};
     use super::*;
     use crate::state::CrashReports;
 
@@ -4773,6 +4809,48 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// What the pointer can press Tab reaches, in every section and with every
+    /// control that shows only after a press or for some people.
+    #[test]
+    fn tab_reaches_every_control_of_every_section() {
+        let mut full = model();
+        let settings = &mut full.browser_settings;
+        settings.crash_reports = Some(CrashReports::default());
+        settings.safe_browsing = Some(true);
+        settings.dns_over_https_mode = "secure".into();
+        settings.dns_over_https_templates = "https://dns.example/query".into();
+        settings.webkit_origins = vec!["https://video.example".into()];
+        settings.search_engines.push(crate::state::SearchEngineOption {
+            id: "custom:1".into(), name: "Wiki".into(), keyword: "wiki".into(), url_hint: "wiki.example".into(), is_default: false, is_custom: true,
+        });
+        let adblock = &mut settings.adblock;
+        adblock.cloud_storage_supported = true;
+        adblock.cname_uncloak_supported = true;
+        adblock.ui_accent_custom = true;
+        adblock.no_large_media = true;
+        adblock.trusted_sites = vec!["trusted.example".into()];
+        adblock.filter_lists.push(crate::state::AdblockFilterList {
+            key: "https://lists.example/own.txt".into(), title: "Own list".into(), group: "custom".into(), enabled: true, is_custom: true, ..adblock.filter_lists[0].clone()
+        });
+        let mut missed = Vec::new();
+        for (window, compact) in [(WINDOW, false), (LEAST, true)] {
+            let model = SettingsModel { island: island(window, SIDEBAR), ..full.clone() };
+            let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), model, window);
+            for section in SettingsSection::GROUPS.into_iter().flat_map(|(_, sections)| sections.iter().copied()) {
+                open_in(&mut ui, window, section);
+                missed.extend(missed_by_tab(&mut ui, window).into_iter().map(|control| format!("{section:?}, compact {compact}: {control}")));
+                if section == SettingsSection::AdBlocker && ui.focus_key("settings-adblock-reset") {
+                    ui.input(Input::KeyDown { key: secant::Key::Enter, modifiers: secant::Modifiers::NONE, repeat: false });
+                    ui.input(Input::KeyUp { key: secant::Key::Enter, modifiers: secant::Modifiers::NONE });
+                    ui.settle(window.0, window.1, 1.0 / 60.0, 30);
+                    assert!(ui.rect_of_key("settings-adblock-reset-confirm").is_some());
+                    missed.extend(missed_by_tab(&mut ui, window).into_iter().map(|control| format!("Reset, compact {compact}: {control}")));
+                }
+            }
+        }
+        assert!(missed.is_empty(), "{missed:#?}");
     }
 
     /// A low window scrolls to its last sections.

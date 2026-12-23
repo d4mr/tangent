@@ -746,6 +746,30 @@ pub(super) mod tests {
         println!("{}", path.display());
     }
 
+    /// Walk Tab once around `ui`, and name every control the pointer can press
+    /// that the walk did not stop at. The plate of a search box counts by the
+    /// field in it, which is all a press on the plate leads to.
+    pub(in super::super) fn missed_by_tab(ui: &mut Ui, size: (f32, f32)) -> Vec<String> {
+        use secant::a11y::{Bridge, accesskit::Action};
+        let mut bridge = Bridge::new();
+        let mut reached = Vec::new();
+        loop {
+            ui.input(Input::KeyDown { key: secant::Key::Tab, modifiers: secant::Modifiers::NONE, repeat: false });
+            ui.settle(size.0, size.1, 1.0 / 60.0, 4);
+            let focus = bridge.full(ui).focus;
+            if reached.contains(&focus) {
+                break;
+            }
+            reached.push(focus);
+        }
+        let nodes = bridge.full(ui).nodes;
+        let fields: Vec<_> = nodes.iter().filter(|(id, node)| reached.contains(id) && node.supports_action(Action::SetValue)).map(|(id, _)| *id).collect();
+        let pressable = nodes.into_iter().filter(|(_, node)| node.supports_action(Action::Click) && !node.is_disabled());
+        let (stops, missed): (Vec<_>, Vec<_>) = pressable.partition(|(id, node)| reached.contains(id) || node.children().iter().any(|child| fields.contains(child)));
+        assert!(!stops.is_empty(), "the walk reached no control at all");
+        missed.into_iter().map(|(_, node)| format!("{:?} {:?}", node.role(), node.label())).collect()
+    }
+
     fn model(webkit_active: bool) -> AboutModel {
         AboutModel { channel: Channel::Stable, version: "0.1.0".into(), build: None, arch: "Apple Silicon", webkit_active, space_count: 3, tab_count: 12 }
     }
