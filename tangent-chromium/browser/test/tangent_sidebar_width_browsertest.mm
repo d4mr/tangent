@@ -8,6 +8,8 @@
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_run_loop_timeout.h"
+#include "base/uuid.h"
+#include "content/public/test/browser_test_utils.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
 #include "tangent/browser/ui/sidebar_width.h"
@@ -117,7 +119,22 @@ IN_PROC_BROWSER_TEST_F(TangentSidebarWidthTest, ADraggedWidthStays) {
 // the compositor draws no frame and says nothing about one. Waiting for that
 // left the page standing until the button came up.
 IN_PROC_BROWSER_TEST_F(TangentSidebarWidthTest, ThePageFollowsTheWholeDrag) {
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const auto tab = AddTab(host, true, GURL("data:text/html,<p>Page</p>"));
+  SelectSpace(space);
+  SelectTab(tab);
+  auto* page = view_->transplant_controller()->pane_contents(0);
+  ASSERT_TRUE(page);
+  ASSERT_TRUE(content::WaitForLoadStop(page));
+  // Only a window that is on screen draws frames.
+  NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  window.level = NSFloatingWindowLevel;
+  [window orderFront:nil];
   Frames(400);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return view_->GetTangentLayout()->pages_settled(); }));
   const auto follows = [&] {
     return base::test::RunUntil([&] {
       return view_->transplant_controller()->pane_host_view(0)->bounds().x() ==
