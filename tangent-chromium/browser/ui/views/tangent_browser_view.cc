@@ -1165,11 +1165,12 @@ void TangentBrowserView::OnTabStripModelChanged(
     }
   }
   // A routed Chromium command executes against the permanent hidden Browser
-  // that owns the displayed space. Once its selection settles, reconcile each
+  // that owns the displayed space (in Incognito the window itself, whose links
+  // land here too). Once its selection settles, reconcile each
   // viewport committed to that exact host from the host model itself. This is
   // the other half of generic command routing: individual shortcuts do not
   // carry their own attachment/empty-state/selection choreography.
-  if (headless_home_browser_ &&
+  if (HostsSpaceTabs() &&
       (selection.active_tab_changed() ||
        change.type() == TabStripModelChange::kReplaced) &&
       !TangentSavedTabBridge::IsFavoriteTransactionProjectionSuppressed()) {

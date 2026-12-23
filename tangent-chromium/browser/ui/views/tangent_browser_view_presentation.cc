@@ -379,8 +379,12 @@ void TangentBrowserView::OnPresentationRefreshed(
   tabs_projection_->SyncPeeks();
 }
 
+bool TangentBrowserView::HostsSpaceTabs() const {
+  return headless_home_browser_ || IsEphemeralViewportBrowser(browser());
+}
+
 void TangentBrowserView::ScheduleHostViewportPresentationReconcile() {
-  if (!headless_home_browser_ || browser()->tab_strip_model()->closing_all() ||
+  if (!HostsSpaceTabs() || browser()->tab_strip_model()->closing_all() ||
       IsCloseCommitted(browser()) || browser_shutdown::HasShutdownStarted()) {
     return;
   }
@@ -393,7 +397,7 @@ void TangentBrowserView::ScheduleHostViewportPresentationReconcile() {
       FROM_HERE,
       base::BindOnce(
           [](base::WeakPtr<TangentBrowserView> home_view) {
-            if (!home_view || !home_view->headless_home_browser_ ||
+            if (!home_view || !home_view->HostsSpaceTabs() ||
                 home_view->browser()->tab_strip_model()->closing_all() ||
                 IsCloseCommitted(home_view->browser()) ||
                 browser_shutdown::HasShutdownStarted()) {
@@ -404,8 +408,9 @@ void TangentBrowserView::ScheduleHostViewportPresentationReconcile() {
                  DisplayContextRegistry::GetInstance()->All()) {
               TangentBrowserView* candidate =
                   ForBrowser(viewport.viewport_browser);
-              if (!candidate || candidate == home_view.get() ||
-                  !candidate->gpui_handle_ ||
+              // An Incognito window finds itself here; a hidden host has no
+              // chrome and never does.
+              if (!candidate || !candidate->gpui_handle_ ||
                   !candidate->transplant_controller_) {
                 continue;
               }

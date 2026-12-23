@@ -2012,6 +2012,98 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
   ExpectSystemInvariants();
 }
 
+// An Incognito window hosts its own tabs. It never followed Chromium to a tab
+// opened in front, so a link's new tab stayed out of sight while Cmd+R reloaded
+// it. The regular window is the measure.
+IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
+                       AWindowShowsTheTabThatOpensInFront) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const GURL page_url("data:text/html,<a target=_blank href='" +
+                      embedded_test_server()->GetURL("/title1.html").spec() +
+                      "' style='position:fixed;inset:0'>link</a>");
+  const auto shown = [&](TangentBrowserView *view) {
+    return service_->DisplayedContents(view->viewport_id());
+  };
+  const auto shows = [&](TangentBrowserView *view,
+                         content::WebContents *contents) {
+    return base::test::RunUntil([&] { return shown(view) == contents; });
+  };
+  const auto check = [&](TangentBrowserView *view) {
+    NSWindow *window = WindowOf(view);
+    window.level = NSFloatingWindowLevel;
+    [window orderFront:nil];
+    Browser *host = service_->CommittedSpaceBrowser(view->viewport_id());
+    ASSERT_TRUE(host);
+    TabStripModel *tabs = host->tab_strip_model();
+    ASSERT_EQ(tabs->count(), 0);
+    AddTab(host, /*foreground=*/true, page_url);
+    content::WebContents *page = tabs->GetWebContentsAt(0);
+    ASSERT_TRUE(shows(view, page));
+    ASSERT_TRUE(content::WaitForLoadStop(page));
+    const auto press_link = [&](int modifiers) {
+      control_test::Frames(400);
+      const int before = tabs->count();
+      content::SimulateMouseClickAt(page, modifiers,
+                                    blink::WebMouseEvent::Button::kLeft,
+                                    gfx::Point(200, 200));
+      ASSERT_TRUE(
+          base::test::RunUntil([&] { return tabs->count() == before + 1; }));
+    };
+
+    // The new tab comes to the front, and the commands act on it.
+    ASSERT_NO_FATAL_FAILURE(press_link(0));
+    content::WebContents *front = tabs->GetActiveWebContents();
+    ASSERT_NE(front, page);
+    ASSERT_TRUE(shows(view, front));
+    ASSERT_TRUE(content::WaitForLoadStop(front));
+    ASSERT_TRUE(content::ExecJs(front, "window.old = true"));
+    ASSERT_TRUE(content::ExecJs(page, "window.old = true"));
+    ASSERT_NO_FATAL_FAILURE(PressMenuItem(view, IDC_RELOAD));
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return !front->IsLoading() &&
+             content::EvalJs(front, "!window.old") == true;
+    }));
+    EXPECT_EQ(content::EvalJs(page, "!!window.old"), true);
+    control_test::CommandW(window);
+    ASSERT_TRUE(base::test::RunUntil([&] { return tabs->count() == 1; }));
+    ASSERT_TRUE(shows(view, page));
+
+    // Command and the link open it behind the page.
+    ASSERT_NO_FATAL_FAILURE(press_link(blink::WebInputEvent::kMetaKey));
+    control_test::Frames(400);
+    EXPECT_EQ(shown(view), page);
+    EXPECT_EQ(tabs->GetActiveWebContents(), page);
+
+    // Closing the front tab shows the next one.
+    control_test::CommandW(window);
+    ASSERT_TRUE(base::test::RunUntil([&] { return tabs->count() == 1; }));
+    EXPECT_TRUE(shows(view, tabs->GetWebContentsAt(0)));
+  };
+
+  ASSERT_TRUE(ShowEmptySpace(browser()->GetProfile()));
+  {
+    SCOPED_TRACE("regular window");
+    ASSERT_NO_FATAL_FAILURE(check(view_));
+  }
+  content::WebContents *regular = shown(view_);
+  TangentBrowserView *first = OpenedBy([&] { PressIncognitoKey(view_); });
+  ASSERT_TRUE(first);
+  {
+    SCOPED_TRACE("Incognito window");
+    ASSERT_NO_FATAL_FAILURE(check(first));
+  }
+  content::WebContents *secret = shown(first);
+  TangentBrowserView *second = OpenedBy([&] { PressIncognitoKey(first); });
+  ASSERT_TRUE(second);
+  {
+    SCOPED_TRACE("second Incognito window");
+    ASSERT_NO_FATAL_FAILURE(check(second));
+  }
+  EXPECT_EQ(shown(first), secret);
+  EXPECT_EQ(shown(view_), regular);
+  ExpectSystemInvariants();
+}
+
 // The dialog's page sits in a hidden space host, whose BrowserView is never a
 // visible element. Stock Chromium insists on that element when the dialog is
 // cancelled and after history is deleted, and would stop the whole browser.

@@ -760,7 +760,10 @@ class TangentBrowserView : public BrowserView,
   // projections. This is the only normal tab-strip transition path that may
   // change the native attachment — through the presentation backend.
   void ReconcileCommittedPresentationFromHost();
-  // For a HIDDEN HOST view only: posts one deferred task that calls
+  // Whether this view's own tab strip is where a space keeps its tabs: a
+  // hidden host, or an Incognito window, which hosts its one space itself.
+  bool HostsSpaceTabs() const;
+  // For a view that HostsSpaceTabs() only: posts one deferred task that calls
   // ReconcileCommittedPresentationFromHost on every viewport whose committed
   // presentation is this exact host (or, when this host is a per-profile
   // FAVORITES host, whose displayed favorite instance lives in it). Shared
