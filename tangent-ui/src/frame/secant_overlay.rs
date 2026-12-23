@@ -255,8 +255,9 @@ const DRAWN_PAGES: [(&str, fn(&str) -> bool); 5] = [
 /// control, so Tab goes on into the page. Nothing shows there.
 const PAGE_START: &str = "drawn-page-start";
 
-fn page_start(page: DrawnPage) -> El {
+fn page_start(page: DrawnPage, panel: &'static str) -> El {
     el().key(PAGE_START)
+        .page_keys(panel)
         .left(0.0)
         .top(0.0)
         .width(0.0)
@@ -702,38 +703,38 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         // UNDER the sidebar resize handle, Peek, Spaces Overview, page-drop
         // targets, prompt cards, and every floating chrome overlay.
         // In a split two pages can show; the active one's start stands before it.
-        let start = |root: El, is: bool| match overlay.drawn_page {
-            Some(page) if is => root.child(page_start(page)),
+        let start = |root: El, is: bool, panel| match overlay.drawn_page {
+            Some(page) if is => root.child(page_start(page, panel)),
             _ => root,
         };
         let is = |page: DrawnPage| overlay.drawn_page == Some(page);
         if let Some((rect, bar, model)) = &overlay.saved_data {
-            root = start(root, overlay.drawn_page.is_some_and(DrawnPage::is_saved_data));
+            root = start(root, overlay.drawn_page.is_some_and(DrawnPage::is_saved_data), super::secant_saved_data::PANEL);
             root = root.child(super::secant_saved_data::element(cx, model.as_deref(), host, *rect, *bar));
         }
         if let Some(settings) = &overlay.settings {
-            root = start(root, is(DrawnPage::SETTINGS));
+            root = start(root, is(DrawnPage::SETTINGS), super::secant_settings::PANEL);
             let facts = (Through(host.clone()), settings.clone(), overlay.width, overlay.height);
             root = root.child(cx.memo(SETTINGS_VIEW, facts, |cx, (host, settings, width, height)| {
                 super::secant_settings::element(cx, settings, &host.0, *width, *height)
             }));
         }
         if let Some(extensions) = &overlay.extensions {
-            root = start(root, is(DrawnPage::EXTENSIONS));
+            root = start(root, is(DrawnPage::EXTENSIONS), super::secant_extensions::PANEL);
             let facts = (Through(host.clone()), extensions.clone(), overlay.width, overlay.height);
             root = root.child(cx.memo(EXTENSIONS_VIEW, facts, |cx, (host, extensions, width, height)| {
                 super::secant_extensions::element(cx, extensions, &host.0, *width, *height)
             }));
         }
         if let Some(dev) = &overlay.dev {
-            root = start(root, is(DrawnPage::DEVELOPER));
+            root = start(root, is(DrawnPage::DEVELOPER), super::secant_dev::PANEL);
             let facts = (Through(host.clone()), dev.clone());
             root = root.child(cx.memo(DEV_VIEW, facts, |cx, (host, dev)| {
                 super::secant_dev::element(cx, dev, &host.0)
             }));
         }
         if let Some((rect, has_top_bar, catalog)) = &overlay.surfaces_gallery {
-            root = start(root, is(DrawnPage::SURFACES));
+            root = start(root, is(DrawnPage::SURFACES), super::secant_surfaces::GALLERY_PANEL);
             root = root.child(super::secant_surfaces::preview_gallery_in_pane(cx, host, *rect, *has_top_bar, catalog));
         }
     }

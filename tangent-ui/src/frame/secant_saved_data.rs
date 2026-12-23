@@ -4,7 +4,7 @@
 use super::secant_about::{
     Craft, Mark, Weight, button_label, card, mark, push_button, raised, recessed, rule,
 };
-use super::secant_settings::{page_craft, page_radii, page_rim};
+use super::secant_settings::{move_keyboard, page_craft, page_radii, page_rim};
 use super::secant_sidebar::{Host, RootRequest};
 use crate::commands::SavedData;
 use secant::prelude::*;
@@ -279,6 +279,15 @@ fn symbol(m: &Model, item: &Entry) -> Glyph {
     }
 }
 
+const ADD_ADDRESS: &str = "saved-add-address";
+const EDIT_ADDRESS: &str = "saved-edit-address";
+
+/// Open the editor for the address at `index`, the keyboard in its first field.
+fn edit_address(act: &mut Act, editor: State<Option<usize>>, index: usize) {
+    editor.set(act, Some(index));
+    move_keyboard(act, &format!("{FIELD_PREFIX}{}", CONTACT_FIELDS[0].0));
+}
+
 const CONTACT_FIELDS: [(&str, &str); 10] = [
     ("name", "Full name"),
     ("company", "Organization"),
@@ -409,8 +418,8 @@ fn address_editor(
         .label("Cancel editing")
         .focusable()
         .on_press(move |act| {
-            act.blur();
             editor.set(act, None);
+            move_keyboard(act, if adding { ADD_ADDRESS } else { EDIT_ADDRESS });
         });
     column()
         .fill_width()
@@ -611,9 +620,10 @@ fn details(
         detail = detail.child(
             row().fill_width().padding_xy(0., 16.).child(
                 push_button(c, Weight::Quiet, 34., button_label("Edit Address"))
+                    .key(EDIT_ADDRESS)
                     .label("Edit Address")
                     .focusable()
-                    .on_press(move |act| editor.set(act, Some(index))),
+                    .on_press(move |act| edit_address(act, editor, index)),
             ),
         );
     }
@@ -912,6 +922,7 @@ fn manager(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32, draggable: b
         header = header.window_drag();
     }
     let mut page = column()
+        .keeps_focus_inside()
         .width(width)
         .fill_height()
         .gap(if width < 420. { 14. } else { 24. })
@@ -949,9 +960,10 @@ fn manager(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32, draggable: b
         }
         page = page.child(actions.child(if m.category == "addresses" {
             push_button(&c, Weight::Raised, 34., button_label("Add Address"))
+                .key(ADD_ADDRESS)
                 .label("Add Address")
                 .focusable()
-                .on_press(move |act| editor.set(act, Some(count)))
+                .on_press(move |act| edit_address(act, editor, count))
         } else {
             let edit = if passwords {
                 "Manage Passwords"
@@ -985,7 +997,7 @@ fn manager(cx: &mut Cx, m: &Model, host: &Rc<Host>, w: f32, h: f32, draggable: b
 fn sample(category: &str, status: &str) -> Model {
     let rows = match category {
         "addresses" => vec![
-            ("Ada Example", "1 Example Street", "ada@example.test"),
+            ("Ada Patel", "1 Example Street", "ada@example.test"),
             ("Studio", "2 Example Street", ""),
         ],
         "payments" => vec![
@@ -1263,7 +1275,7 @@ mod tests {
         model.rows[0].contact.insert("country".into(), "IN".into());
         model.rows[0]
             .contact
-            .insert("name".into(), "Ada Example".into());
+            .insert("name".into(), "Ada Patel".into());
         let (mut ui, host) = build(themes().next().unwrap().1, model, size);
         click(&mut ui, size, "Add Address");
         click(&mut ui, size, "Save Address");
@@ -1284,7 +1296,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(draft["index"], 0);
-        assert_eq!(draft["contact"]["name"], "Ada Example");
+        assert_eq!(draft["contact"]["name"], "Ada Patel");
     }
 
     #[test]

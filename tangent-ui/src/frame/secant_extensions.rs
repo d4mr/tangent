@@ -1100,13 +1100,13 @@ pub(crate) fn element(
     };
 
     let scroll = column()
-        .key(scroll_key)
+        .key(scroll_key.clone())
         .fill_width()
         .grow()
         .align(Align::Center)
         .padding_sides([plan.gutter, 6.0, plan.gutter, 40.0])
         .scroll()
-        .child(column().key("extensions-measure").width(plan.measure).child(body));
+        .child(column().key("extensions-measure").width(plan.measure).keeps_focus_inside().child(body));
     let detail = column().grow().min_width(0.0).fill_height().child(header).child(scroll);
 
     let [x, y, width, height] = plan.rect;
@@ -1139,6 +1139,7 @@ pub(crate) fn element(
         .fill(Paint::Clear)
         .role(Role::Group)
         .label("Tangent Extensions")
+        .page_keys(scroll_key)
         .child(
             row()
                 .grow()
@@ -1374,6 +1375,29 @@ mod tests {
                 assert!(ui.diagnostics().is_empty(), "{name} dev={dev}: {:?}", ui.diagnostics());
                 assert_eq!(rect(&ui, PANEL), island(WINDOW, SIDEBAR));
             }
+        }
+    }
+
+    /// Removing an extension moves the cards after it up, across the rows of
+    /// the grid: the keyboard goes to the next card, not to the page's start.
+    #[test]
+    fn the_keyboard_goes_to_the_neighbour_of_a_removed_extension() {
+        #[derive(Clone, Default)]
+        struct Gone(Vec<&'static str>);
+        let host = host();
+        let view_host = host.clone();
+        let mut ui = crate::frame::brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
+            let gone = cx.read::<Gone>().0.clone();
+            let mut model = sample_model(false);
+            model.extensions.retain(|ext| !gone.contains(&ext.id.as_str()));
+            element(cx, &model, &view_host, WINDOW.0, WINDOW.1)
+        });
+        ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 30);
+        for (id, next) in [("darkreader456", "devext789"), ("devext789", "ublock123")] {
+            assert!(ui.focus_key(&format!("ext-remove-{id}")), "{id}");
+            ui.update::<Gone>(|gone| gone.0.push(id));
+            ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 30);
+            assert!(ui.focused_path().is_some_and(|path| path.contains(&format!("ext-card-{next}"))), "after {id}: {:?}", ui.focused_path());
         }
     }
 
