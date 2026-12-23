@@ -38,6 +38,18 @@ pub(crate) struct Entry {
     pub split_stacked: bool,
     /// True when another Tangent window currently displays this tab.
     pub in_other_window: bool,
+    /// The Peek open over this saved tab, shown here or parked: what its
+    /// favourite tile's badge draws. Only saved tabs hold one.
+    pub peek: Option<PeekBadge>,
+}
+
+/// The badge of an open Peek: the peeked page's icon, and before there is
+/// one, whether the page is still loading.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PeekBadge {
+    Icon(Png),
+    Loading,
+    Blank,
 }
 
 /// A row of the Saved section: a saved tab or a folder, at its depth.
@@ -166,6 +178,7 @@ impl SidebarModel {
                 split_group: tab.map_or(0, |tab| tab.split_group),
                 split_stacked: tab.is_some_and(|tab| tab.split_group != 0 && tab.split_stacked),
                 in_other_window: tab.is_some_and(|tab| tab.in_other_window),
+                peek: None,
             }
         };
         let saved = |index: usize| {
@@ -187,6 +200,11 @@ impl SidebarModel {
                 split_group: 0,
                 split_stacked: false,
                 in_other_window: tab.is_some_and(|tab| tab.in_other_window),
+                peek: row.has_peek.then(|| match &row.peek_favicon_png {
+                    Some(png) => PeekBadge::Icon(png.clone()),
+                    None if row.peek_is_loading => PeekBadge::Loading,
+                    None => PeekBadge::Blank,
+                }),
             }
         };
         let favorites = state

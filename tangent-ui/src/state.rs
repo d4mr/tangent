@@ -1930,9 +1930,14 @@ pub struct WindowState {
     /// Active drag of the 8pt gap divider between the page and extension side
     /// panel: `(anchor_x, start_width)`.
     pub extension_side_panel_drag: Option<(f32, f32)>,
-    /// Attached Peek detail for this viewport. Parked and Opening Peeks are
-    /// absent while their row badges remain.
+    /// The Peek this viewport shows, Opening or attached. A parked Peek is
+    /// absent while its row badges remain. Written by
+    /// [`WindowState::set_peek`].
     pub peek: Option<PeekSnapshot>,
+    /// The generation of the last Peek this window saw OPENING. A Peek that
+    /// first arrives here Live was opened earlier and parked, or in another
+    /// window: it is placed, not opened, and has no opening motion.
+    pub(crate) peek_opened: u64,
     /// How far the content island has receded to sit a Peek above it: 0.0 is
     /// flush with the frame gutters, 1.0 is fully receded. The frame's Peek
     /// clock writes it; `content_island_rect` is the only reader. It is
@@ -2142,6 +2147,7 @@ impl WindowState {
             extension_side_panel_pending_close: false,
             extension_side_panel_drag: None,
             peek: None,
+            peek_opened: 0,
             peek_recede: 0.0,
             empty_state: false,
             fullscreen: false,
@@ -3689,6 +3695,26 @@ impl WindowState {
         let find_row = if self.peek_find().is_some() { PEEK_FIND_ROW_HEIGHT } else { 0.0 };
         let notice = if self.peek_notice().is_some() { PEEK_NOTICE_HEIGHT } else { 0.0 };
         (PEEK_BAR_HEIGHT + find_row + notice) as i32
+    }
+
+    /// Take the host's Peek for this viewport; whether anything changed.
+    pub(crate) fn set_peek(&mut self, peek: Option<PeekSnapshot>) -> bool {
+        if self.peek == peek {
+            return false;
+        }
+        if let Some(opening) = peek.as_ref().filter(|peek| peek.is_opening) {
+            self.peek_opened = opening.generation;
+        }
+        self.peek = peek;
+        true
+    }
+
+    /// Whether the Peek over `anchor` still exists, shown here or not: its
+    /// favourite's row says so. A Peek that left this viewport is PARKED
+    /// while this holds, and has ended (dismissed, promoted, retired) once it
+    /// doesn't. The host clears both in one publication.
+    pub(crate) fn anchor_has_peek(&self, anchor: &TabKey) -> bool {
+        self.saved_tabs.iter().any(|row| row.has_peek && row.tab_key.as_ref() == Some(anchor))
     }
 
     pub fn peek_notice(&self) -> Option<(crate::surfaces::SurfaceId, &crate::surfaces::InfoBar)> {

@@ -226,6 +226,7 @@ impl BrowserFrame {
             peek_close: None,
             peek_open_clock: AnimClock::new(),
             peek_open_generation: 0,
+            peek_anchor: None,
             peek_origin: None,
             peek_first_frame_logged: 0,
             last_presentation: None,
@@ -449,16 +450,20 @@ pub struct BrowserFrame {
     /// (the host keeps the page attached because the dismiss event is held
     /// here until the melt ends), then the stored event is emitted once and
     /// the host retires the record. Cleared when the snapshot goes away or
-    /// changes generation.
+    /// changes generation; a Peek parked before the melt ended is dismissed
+    /// then and there, since the close was asked for.
     peek_close: Option<PeekClose>,
     /// The Peek's growth out of the link that opened it. Keyed by generation
     /// so a second Peek replaces the first's animation instead of inheriting
     /// its finished clock and appearing fully grown. The growth runs at most
-    /// once per generation: a park stops (and un-stamps) the clock, and an
-    /// unstamped clock reads progress 1.0, so a reattach under the SAME
-    /// generation is settled by rule.
+    /// once per generation, and only in the window that saw it open
+    /// ([`WindowState::peek_opened`]): a park stops (and un-stamps) the clock,
+    /// and an unstamped clock reads progress 1.0, so a placed Peek is settled
+    /// by rule.
     peek_open_clock: AnimClock,
     peek_open_generation: u64,
+    /// The favourite whose Peek the last frame showed.
+    peek_anchor: Option<crate::state::TabKey>,
     /// The current Peek's link background, keyed by the PNG bytes it was
     /// sampled from, so the growth does not re-decode a PNG every tick.
     peek_origin: Option<PeekOrigin>,
@@ -2021,9 +2026,13 @@ impl BrowserFrame {
         // A close melt in flight (`peek_close`) belongs to exactly one
         // snapshot generation: if the snapshot is gone or a different Peek is
         // showing, the melt is over. While it runs, the recede target is 0
-        // on the MELT's clock shape (220ms ease-in), so the island comes
-        // back in sync with the card.
+        // on the MELT's clock shape, so the island comes back in sync with
+        // the card.
+        //
+        // Only an opening and an ending move. A Peek that parks or comes back
+        // lands at once, in this frame, so the recede is read again.
         let peek_motion = self.advance_peek_motion(peeks.as_ref(), peek_recede);
+        let peek_recede = self.state.borrow().peek_recede;
         let closing = self.peek_close.is_some();
 
         // One scoped snapshot drives every draft projection in this frame.
@@ -2198,10 +2207,33 @@ impl BrowserFrame {
         peeks: Option<&PeekSnapshot>,
         peek_recede: f32,
     ) -> PeekMotion {
+        // Gone from this viewport and gone for good are two facts. The
+        // snapshot says the first; the favourite's row says whether the Peek
+        // still exists, and is only parked.
+        let parked = match (&self.peek_anchor, peeks) {
+            (Some(anchor), None) => self.state.borrow().anchor_has_peek(anchor),
+            (Some(anchor), Some(peek)) if peek.anchor != *anchor => self.state.borrow().anchor_has_peek(anchor),
+            _ => false,
+        };
+        self.peek_anchor = peeks.map(|peek| peek.anchor.clone());
         if let Some(close) = &self.peek_close
             && peeks.map(|peek| peek.generation) != Some(close.generation)
         {
+            if parked {
+                self.finish_peek_close();
+            }
             self.peek_close = None;
+        }
+        // A new arrival grows only if this window saw it open.
+        if let Some(peek) = peeks
+            && self.peek_open_generation != peek.generation
+        {
+            self.peek_open_generation = peek.generation;
+            if self.state.borrow().peek_opened == peek.generation {
+                self.peek_open_clock.start();
+            } else {
+                self.peek_open_clock.stop();
+            }
         }
         let closing = self.peek_close.is_some();
         let peek_target = if peeks.is_some() && !closing {
@@ -2209,7 +2241,15 @@ impl BrowserFrame {
         } else {
             0.0
         };
-        if self.peek_recede_to != peek_target {
+        // The island moves for an opening, a melt and an ending. A placed
+        // Peek (its growth clock never started, or was stopped by the park)
+        // and a parked one leave nothing to move, not even a melt's rest.
+        let moves = closing || if peeks.is_some() { self.peek_open_clock.started().is_some() } else { !parked };
+        if !moves && (parked || self.peek_recede_to != peek_target) {
+            self.peek_recede_to = peek_target;
+            self.peek_clock.stop();
+            self.state.borrow_mut().peek_recede = peek_target;
+        } else if self.peek_recede_to != peek_target {
             self.peek_recede_from = peek_recede;
             self.peek_recede_to = peek_target;
             self.peek_recede_ms = if closing {
@@ -2220,9 +2260,9 @@ impl BrowserFrame {
             self.peek_recede_closing = closing;
             self.peek_clock.start();
         }
-        // Peek growth clock: armed on the generation edge, alive only while
-        // it is still moving. A frame with no snapshot (park, dismissal in
-        // decay) ends this generation's growth outright: `stop` clears the
+        // Peek growth clock: armed on the generation edge above, alive only
+        // while it is still moving. A frame with no snapshot (park, dismissal
+        // in decay) ends this generation's growth outright: `stop` clears the
         // stamp, and an unstamped clock reads progress 1.0, so a later
         // reattach under the SAME generation renders settled BY RULE — not
         // because the old stamp happens to be older than the open.
@@ -2245,10 +2285,6 @@ impl BrowserFrame {
                 }
             }
             Some(peek) => {
-                if self.peek_open_generation != peek.generation {
-                    self.peek_open_generation = peek.generation;
-                    self.peek_open_clock.start();
-                }
                 // The open timeline: the recede starts at
                 // once (its clock is armed above); the card appears after
                 // the lead and grows on the spring from there. With no

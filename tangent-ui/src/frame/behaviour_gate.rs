@@ -39,6 +39,7 @@ use crate::theme::SpaceTheme;
 use crate::ui_types::size;
 
 mod frame_work;
+mod parked_peek;
 
 // ---- scripts -------------------------------------------------------------------
 
@@ -1179,249 +1180,7 @@ fn read_log(path: &std::path::Path) -> Option<Vec<String>> {
     std::fs::read_to_string(path).ok().map(|text| text.lines().map(str::to_string).collect())
 }
 
-// ---- known differences ---------------------------------------------------------------
-
-/// A place where GPUI was wrong and the port does the intended thing
-///: the one list of them. For each, GPUI's own
-/// log stays checked in as it was (`expected/<script>.txt`), and the log the
-/// port is held to is `expected/<script>.intended.txt`.
-pub(super) struct KnownDifference {
-    pub script: &'static str,
-    /// What the port does instead.
-    pub intended: &'static str,
-}
-
-const PALETTE_SELECTS_ALL: &str = "the address opens selected, as palette.rs intends: typing replaces it";
-
-const POPUP_OWNS_OUTSIDE_CLICKS: &str = "the extension popup suspends window dragging until it closes";
-
-pub(super) const KNOWN_DIFFERENCES: &[KnownDifference] = &[
-    KnownDifference { script: "keyboard_walk", intended: "Tab reaches saved folder headers and the Downloads button" },
-    KnownDifference { script: "folder", intended: "disclosure waits for the profile preference push" },
-    KnownDifference { script: "extension_popup_dismiss", intended: POPUP_OWNS_OUTSIDE_CLICKS },
-    KnownDifference { script: "extension_popup_from_site_menu", intended: POPUP_OWNS_OUTSIDE_CLICKS },
-    KnownDifference { script: "extension_popup_resize_and_close", intended: POPUP_OWNS_OUTSIDE_CLICKS },
-    KnownDifference { script: "extension_popup_right_click", intended: POPUP_OWNS_OUTSIDE_CLICKS },
-    KnownDifference { script: "rebind_notice", intended: "the notice takes its own press, which was the page's, and claims its place over it" },
-    KnownDifference { script: "profile_sheet_rebind", intended: "the notice claims its place over the page" },
-    KnownDifference { script: "history_search", intended: "History searches the full page and opens the returned result" },
-    KnownDifference { script: "history_navigate", intended: "History arrows navigate loaded visits on the page" },
-    KnownDifference { script: "history_delete", intended: "History confirms removal of all visits to a selected URL" },
-    KnownDifference { script: "history_dismiss", intended: "History closes with Done or Escape without a scrim" },
-    KnownDifference {
-        script: "command_bar_navigate",
-        intended: PALETTE_SELECTS_ALL,
-    },
-    KnownDifference {
-        script: "command_bar_switch_tab",
-        intended: PALETTE_SELECTS_ALL,
-    },
-];
-
-/// Where GPUI was wrong and was fixed in GPUI (secant-port), so both
-/// sides now do the intended thing and the logs carry no difference: the
-/// record of them, `(scripts, what GPUI did, the fix)`. Not copied by the
-/// port; nothing here is checked.
-pub(super) const GPUI_FIXES: &[(&str, &str, &str)] = &[
-    (
-        "prompt_http_auth",
-        "Tab in the HTTP auth card's username field did nothing: the single-line input passes its Tab binding on and nothing took it",
-        "surfaces.rs: the username field's IndentInline (Tab) focuses the password field, the password field's OutdentInline \
-         (Shift-Tab) the username",
-    ),
-    (
-        "prompt_feedback",
-        "the feedback card's two text areas had no accessible name",
-        "surfaces.rs: each is named by its visible label (What were you trying to do? / What did you expect to happen?)",
-    ),
-    (
-        "prompt_find",
-        "Enter in the find field sent find_next and then find with the unchanged text (the input reports a change on Enter); \
-         Chromium's FindTabHelper reads a repeated find (find_match, same text, no new session) as one more find-next, so \
-         Enter advanced the match twice",
-        "surfaces.rs: the find field sends a query only when it differs from the one Chromium holds (FindField::changes_query)",
-    ),
-    (
-        "command_bar_navigate, command_bar_switch_tab, command_bar_command",
-        "Enter in the command bar sent palette_query with the unchanged text after palette_closed: the host restarted its \
-         AutocompleteController (all providers, a search-suggest fetch) after StopPaletteAutocomplete, for a bar that is gone",
-        "palette.rs: a change with the text the palette already holds is not a new query",
-    ),
-    (
-        "site_menu",
-        "the site menu's panel, its rows and its text buttons (Manage, Reset) had no accessible name",
-        "menus.rs: the panel is the Site controls dialog, a row (a switch or a group) is named by its title, a text button \
-         by its words",
-    ),
-    (
-        "space_create, space_create_keys, space_create_cancel",
-        "the new space's draft had no accessible names: not the sheet, the icon button, the profile picker and its menu, the \
-         theme row, Create Space or Cancel",
-        "space_ftux.rs: the sheet is the Create a Space dialog; Choose Icon, Profile (its value the profile, expanded with the \
-         menu), About Profiles, Choose a Theme, Create Space and Cancel are buttons, disabled as they are; the menu is \
-         Profiles, its rows menu items (the chosen one selected) and New Profile…",
-    ),
-    (
-        "rename_tab, rename_saved, rename_folder, rename_space",
-        "the inline rename field had no accessible name",
-        "sidebar.rs: the rename input is named Rename",
-    ),
-    (
-        "profile_sheet_create, profile_sheet_error, profile_sheet_cancel, profile_sheet_rebind",
-        "the Create a Profile sheet had no accessible names: not the dialog, its field, Cancel or Create Profile",
-        "space_ftux.rs: the sheet is the Create a Profile dialog, its field named by its placeholder; Cancel and Create Profile \
-         (Creating… while it runs) are buttons, disabled as they are",
-    ),
-    (
-        "site_menu_tooltips",
-        "a tooltip was a bare label with no accessible role, so it could not be told from the page's text",
-        "components.rs: the tooltip is a Tooltip named by its words",
-    ),
-    (
-        "icon_picker_choose, icon_picker_tabs, icon_picker_clear, icon_picker_dismiss",
-        "the space icon picker had no accessible names: not the panel, its tabs, Remove Icon, the emoji groups or any result",
-        "spaces.rs: the panel is the Choose an Icon dialog, its results a named list of buttons (the chosen one selected); the \
-         tabs and groups are buttons, selected as they are",
-    ),
-    (
-        "theme_picker_presets, theme_picker_appearance, theme_picker_seeds, theme_picker_field, theme_picker_depth, theme_picker_knob, theme_picker_glass",
-        "the theme picker had no accessible names: not the panel, the theme's name, the appearances, the disc or its pucks, the seed controls, the wave, the presets, the knob or the slider",
-        "theme_picker.rs: the panel is the Theme dialog, its name a status, its pressable controls buttons (chosen ones selected) and its three drag surfaces named groups",
-    ),
-    (
-        "theme_picker_dismiss",
-        "a right press inside the theme picker also reached whatever lay under the panel, so it could open the menu of a hidden row",
-        "theme_picker.rs: the open panel stops the right button",
-    ),
-    (
-        "icon_picker_dismiss",
-        "a right press inside the icon picker also reached whatever lay under the panel, so it could open the menu of a hidden row",
-        "spaces.rs: the panel closes on the right button and stops it there",
-    ),
-    (
-        "rebind_notice",
-        "the profile rebind notice had no accessible name or role, though a press on it dismisses it",
-        "space_ftux.rs: the pill is a button named by its message",
-    ),
-    (
-        "media_chip, media_chip_paused",
-        "the sidebar's media chip had no accessible names: not its artwork, which goes to the playing tab, nor its controls",
-        "spaces.rs: Go to <title>, Previous track, Play or Pause and Next track are buttons",
-    ),
-    (
-        "split_pair",
-        "a split pair's unsplit control had no accessible role or name",
-        "sidebar/rows.rs: the control is a button named Unsplit <top tab>",
-    ),
-    (
-        "library_remove",
-        "Cmd-Backspace while a download row was armed was swallowed by the search InputState's DeleteToBeginningOfLine binding \
-         instead of removing the armed download",
-        "library.rs: capture DeleteToBeginningOfLine on the search field wrapper when an item is armed (selection > 0) and \
-         route it to downloads_key",
-    ),
-    (
-        "library_sections",
-        "clicking a section tab on the Library rail stole focus onto the tab via chrome_control's default mouse-down focus \
-         after set_library_section focused the search field, so typing immediately after clicking Media was lost; and clicking \
-         Clear search called set_value without notifying downloads_search_changed, leaving the query and clear button stuck",
-        "library.rs: prevent_default on the rail tab's mouse-down so search keeps focus while keyboard Tab navigation stays; \
-         call downloads_search_changed(\"\") when Clear search runs",
-    ),
-    (
-        "history_search, history_navigate, history_delete, history_dismiss",
-        "the History panel, its visit rows and its delete buttons had no accessible roles or names",
-        "history.rs: the panel is the History dialog, each visit row is a named button (selected when armed), and each delete \
-         button is named Delete <title>",
-    ),
-    (
-        "extension_popup_dismiss, extension_popup_right_click, extension_popup_resize_and_close, extension_popup_from_site_menu",
-        "the extension popup's panel had no accessible role or name",
-        "extension_popup.rs: the panel is the Extension popup dialog",
-    ),
-    (
-        "devtools_divider_drag, devtools_divider_below, devtools_divider_menu, devtools_divider_two_panes, \
-         devtools_divider_missed_release, devtools_divider_panel_closes",
-        "the docked DevTools dividers had no accessible role or name",
-        "devtools_divider.rs: each divider is a named splitter (Resize DevTools, or the second pane's), in a DevTools dividers \
-         group named only while it holds one",
-    ),
-    (
-        "reading_list_open, reading_list_mark, reading_list_remove, reading_list_collapse",
-        "the Reading List section, its header, rows, mark-read and remove controls and its more row had no accessible role or name",
-        "sections.rs: the section is the Reading list group, its header a button with its expanded state, a row a button named \
-         by its title, the controls Mark <title> as read/unread and Remove <title> from Reading list, the overflow N more",
-    ),
-    (
-        "spaces_overview_keys, spaces_overview_header_key, spaces_overview_new_space, spaces_overview_header, spaces_overview_saved, \
-         spaces_overview_folder, spaces_overview_tab, spaces_overview_drag, spaces_overview_escape",
-        "the Spaces overview, its columns, headers, rows and New Space had no accessible role or name",
-        "library_overview.rs: the stage is the Spaces group, a column a group named by its space, its header and rows buttons by \
-         name and title, and New Space a button",
-    ),
-    (
-        "spaces_overview_keys, spaces_overview_header_key, spaces_overview_new_space, spaces_overview_escape",
-        "Library · Spaces took no keys at all: opening the section blurred the window, and with no focus GPUI's key dispatch stops at \
-         its tree's root, short of the frame's key listener, so the arrows, Enter and Escape did nothing",
-        "library.rs: Spaces hands the keyboard to the root (SidebarEvent::FocusRoot), whose key router gives it to the overview",
-    ),
-    (
-        "spaces_overview_escape",
-        "under Reduce Motion the stage still moved on its spring's next frame loop tick, so the first frame showed its start state",
-        "library_overview.rs: under Reduce Motion the reveal goes to its target at once, as AnimClock's contract has it",
-    ),
-    (
-        "peek_close_control, peek_promote_control",
-        "the Peek's two margin controls had no accessibility role, name or press: assistive technology could not close or \
-         promote a Peek",
-        "frame.rs: peek_margin_control is a named Button with an AT press, and takes no Tab stop, so the keyboard walk is unchanged",
-    ),
-    (
-        "swipe_holds_the_region",
-        "a long sidebar list jumped vertically as a swipe began: the scroll region took the swipe's first horizontal delta as \
-         vertical travel (GPUI maps a cross-axis delta onto the only scrolling axis unless told not to)",
-        "sidebar.rs: the region scrolls with restrict_scroll_to_axis",
-    ),
-    (
-        "peek_copy_link",
-        "Copy link in the Peek's bar copied the window's page URL, not the Peek's",
-        "top_bar.rs: copy_url copies the address of the bar it is pressed on",
-    ),
-    (
-        "spaces_overview_tab",
-        "a right or middle press on the Spaces stage fell through to the Library panel under it and moved focus to the sidebar",
-        "library_overview.rs: the stage takes the press of every button",
-    ),
-];
-
-/// Where the two sides differ for a reason that is neither's bug, and how
-/// the gate compares instead: `(scripts, the cause, what the gate logs)`.
-/// No GPUI change; the scripts must exist, as for [`GPUI_FIXES`].
-pub(super) const GPUI_NOTES: &[(&str, &str, &str)] = &[(
-    "space_create, space_create_keys",
-    "GPUI's input component does not report a disabled state to assistive technology (its InputAccessibility carries no \
-     disabled), so the draft's name field reads enabled while the space is created; Secant's reports it disabled. A fix \
-     belonged in that component, which this repo does not carry",
-    "a text field's names are logged without the disabled state",
-), (
-    "top_bar_page_info",
-    "GPUI small-text width (no optical size). CoreText is the reference and Secant measures as CoreText. The gate's GPUI side \
-     measured with GPUI's test NoopTextSystem besides (every glyph 0.6 em: \"150%\" at 10 pt is 24 wide, \"beta.example\" at \
-     11 pt 79.2), so the site marker's x differs by the text before it",
-    "the page-info anchor is logged by where it sits (on the site marker, the marker inside the address group, the group \
-     centred between the clusters), each side by its own measurements, not by its x",
-)];
-
-fn known_difference(script: &str) -> Option<&'static KnownDifference> {
-    KNOWN_DIFFERENCES.iter().find(|known| known.script == script)
-}
-
-fn intended_path(name: &str) -> std::path::PathBuf {
-    expected_path(name).with_extension("intended.txt")
-}
-
-/// The log the port is held to: the intended one where GPUI is known to
-/// be wrong, the blessed one everywhere else.
+/// The log `name` is held to in this build.
 pub(super) fn held_to(name: &str) -> Option<Vec<String>> {
     let mut want = expected(name)?;
     // The fixtures record a build without a configured sync service.
@@ -3034,17 +2793,24 @@ pub(super) fn peek_snapshot(origin: Option<crate::state::ViewportRect>) -> crate
     }
 }
 
+/// Opens a Peek as the host does: Opening on the click, then Live.
+fn open_peek(state: &mut WindowState, origin: Option<crate::state::ViewportRect>) {
+    let live = peek_snapshot(origin);
+    state.set_peek(Some(crate::state::PeekSnapshot { is_opening: true, ..live.clone() }));
+    state.set_peek(Some(live));
+}
+
 /// The page, with a settled Peek attached over it.
 pub(super) fn peek_seed(state: &mut WindowState) {
     page_seed(state);
-    state.peek = Some(peek_snapshot(None));
+    open_peek(state, None);
     state.peek_presentation_callback = Some(peek_report_sink);
 }
 
 /// The page, with a Peek that grew from a link.
 pub(super) fn peek_origin_seed(state: &mut WindowState) {
     page_seed(state);
-    state.peek = Some(peek_snapshot(Some((400, 300, 120, 24, 4))));
+    open_peek(state, Some((400, 300, 120, 24, 4)));
     state.peek_presentation_callback = Some(peek_report_sink);
 }
 

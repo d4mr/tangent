@@ -1917,15 +1917,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_peek(window: *mut c_void, info:
                         security_level: crate::state::SecurityLevel::from_host(info.security_level),
                     })
                 };
-                let changed = {
-                    let mut state = handle.state.borrow_mut();
-                    if state.peek == snapshot {
-                        false
-                    } else {
-                        state.peek = snapshot;
-                        true
-                    }
-                };
+                let changed = handle.state.borrow_mut().set_peek(snapshot);
                 if changed {
                     frame::notify_window(&handle);
                 }

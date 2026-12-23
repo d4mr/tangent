@@ -29,7 +29,7 @@ use super::secant_overlay::Through;
 use super::secant_rename::RenameModel;
 use super::secant_sidebar_edge::{EdgeModel, SidebarResize};
 use super::sections::{READING_LIST_LABEL, ReadingListPress, ReadingListProjection, ReadingListRow, reading_mark_label, reading_remove_label};
-use super::sidebar_model::{Entry, EntryId, SavedEntry, SidebarModel};
+use super::sidebar_model::{Entry, EntryId, PeekBadge, SavedEntry, SidebarModel};
 use super::top_bar::{NavVerb, pane_nav_event};
 use crate::commands::Command;
 use super::drag::{favorite_drop_anchor, today_reorder_anchor};
@@ -937,6 +937,17 @@ fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: 
     }
 }
 
+/// The open Peek's badge. An icon that can't be drawn stands as the globe,
+/// as a tab's own does.
+fn peek_badge(badge: &PeekBadge) -> secant_kit::chrome::PeekBadge {
+    use secant_kit::chrome::PeekBadge as Drawn;
+    match badge {
+        PeekBadge::Icon(png) => super::secant_favicons::bitmap(png).map_or(Drawn::Blank, Drawn::Icon),
+        PeekBadge::Loading => Drawn::Loading,
+        PeekBadge::Blank => Drawn::Blank,
+    }
+}
+
 /// A favourite tile. A plain press activates it as the button comes up
 /// (a saved favourite) or selects its tab; Command on a loaded saved
 /// favourite demotes its instance to an ordinary tab.
@@ -958,6 +969,7 @@ fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chr
         .selected(entry.active || entry.multi_selected)
         .loading(entry.loading)
         .in_other_window(entry.in_other_window)
+        .peek(entry.peek.as_ref().map(peek_badge))
         .audio(audio(entry))
         .on_audio(move |_| match &mute_id {
             EntryId::Live(target) => mute.emit(HostEvent::TabMuteToggled { target: target.clone() }),
@@ -3162,6 +3174,7 @@ mod favicon_tests {
             split_group: 0,
             split_stacked: false,
             in_other_window: false,
+            peek: None,
         }
     }
 

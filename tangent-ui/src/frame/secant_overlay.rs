@@ -1769,9 +1769,11 @@ impl OverlayRoot {
         let handled = handled && !(kind == 1 && std::mem::take(&mut self.overview_pressed));
         // A window-level drag's moves leave the pointer to the host too.
         let handled = handled && !(kind == 2 && self.sidebar.as_ref().is_some_and(|host| host.chrome_drag_live()));
-        // A press no control took, outside the Peek, dismisses it: GPUI's
-        // root listener, under every control that stops the press.
-        if kind == 0 && button == 0 && !handled
+        // A press on nothing, outside the Peek, dismisses it. `handled` only
+        // says whether the host may use the event too: a tab row or favourite
+        // tile leaves it to the host and is a control all the same, whose own
+        // command may park the Peek.
+        if kind == 0 && button == 0 && !handled && !self.ui.press_on_control()
             && let Some(host) = &self.sidebar
         {
             host.press_outside_peek(x as f32, y as f32);
