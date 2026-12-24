@@ -82,6 +82,15 @@
 }
 @end
 
+// A window that stays where it is put.
+@interface TangentGlassDesktopWindow : NSPanel
+@end
+@implementation TangentGlassDesktopWindow
+- (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen*)screen {
+  return frame;
+}
+@end
+
 namespace tangent::presentation_test {
 namespace {
 
@@ -595,14 +604,18 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
     return picture;
   }
 
-  // Puts a window of its own behind the browser's, 60 points larger all round.
+  // Fills the display behind the browser's window.
   void PutBehind(NSArray<NSColor*>* columns, NSImage* picture = nil) {
-    const NSRect frame = NSInsetRect(window_.frame, -60, -60);
+    const NSRect frame = window_.screen.frame;
     if (!desktop_) {
-      desktop_ = [[NSWindow alloc] initWithContentRect:frame
-                                             styleMask:NSWindowStyleMaskBorderless
-                                               backing:NSBackingStoreBuffered
-                                                 defer:NO];
+      desktop_ = [[TangentGlassDesktopWindow alloc]
+          initWithContentRect:frame
+                    styleMask:NSWindowStyleMaskBorderless |
+                              NSWindowStyleMaskNonactivatingPanel
+                      backing:NSBackingStoreBuffered
+                        defer:NO];
+      desktop_.level = window_.level;
+      desktop_.hidesOnDeactivate = NO;
       desktop_.releasedWhenClosed = NO;
       desktop_.ignoresMouseEvents = YES;
       desktop_.contentView = [[TangentGlassDesktop alloc] init];
@@ -612,8 +625,9 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
     view.columns = columns;
     view.picture = picture;
     view.needsDisplay = YES;
-    [desktop_ orderFront:nil];
+    [desktop_ orderWindow:NSWindowBelow relativeTo:window_.windowNumber];
     Frames(500);
+    EXPECT_TRUE(NSEqualRects(desktop_.frame, frame));
   }
 
   // Bare sidebar, below its rows and above the Spaces' icons.
@@ -684,7 +698,7 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
 
   base::test::ScopedFeatureList features_;
   NSWindow* __strong window_ = nil;
-  NSWindow* __strong desktop_ = nil;
+  NSPanel* __strong desktop_ = nil;
   raw_ptr<content::WebContents> page_ = nullptr;
   std::unique_ptr<control_test::ChromeControl> controls_;
   std::unique_ptr<IdentityDialogController> sign_in_;
@@ -1074,8 +1088,8 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, TheSidebarIsGlassOverTheDesktop) {
 
     // An edge behind the middle of the bare part, from black to white.
     const NSRect bare = BareSidebar();
-    const NSRect behind = NSInsetRect(window_.frame, -60, -60);
-    const int parts = 400;
+    const NSRect behind = window_.screen.frame;
+    const int parts = 1000;
     NSMutableArray* columns = [NSMutableArray array];
     for (int i = 0; i < parts; ++i) {
       const double x = NSMinX(behind) + NSWidth(behind) * (i + 0.5) / parts;
@@ -1133,7 +1147,10 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Sidebar) {
           if (NSString* path = PathFor([NSString
                   stringWithFormat:@"%@-%s-%@-%@", what, tint.name,
                                    light ? @"light" : @"dark", ground])) {
-            Write(TakeScreen(NSInsetRect(window_.frame, -40, -40)), path);
+            Write(TakeScreen(NSIntersectionRect(
+                      NSInsetRect(window_.frame, -30, -30),
+                      window_.screen.visibleFrame)),
+                  path);
           }
         };
         save(@"sidebar");
