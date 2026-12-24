@@ -762,7 +762,15 @@ impl Theme {
         // intended L unless that L fails its floor on THIS surface, and is
         // otherwise pushed away from the surface, never past the level above
         // it, so the ramp keeps its order and primary stays the strongest ink.
-        let surface_l = Oklch::from_hsla(frame_base).l;
+        //
+        // On thin dark glass that surface is the glass over a mid-grey
+        // desktop, not the opaque colour: over a white one the quiet words of
+        // a near-black Space would drown.
+        let surface_l = if dark {
+            FrameFinish::resolve(1, true).seen_l(frame_base, (secant_kit::host_band(true).0 + secant_kit::host_band(true).1) * 0.5)
+        } else {
+            Oklch::from_hsla(frame_base).l
+        };
         // The bar is LC_UI_MIN, not LC_NORMAL_TEXT. A mid-lightness surface
         // physically cannot carry Lc 60 — at L 0.525 even pure black tops out
         // near 39 — which is exactly why the flip trigger is documented
@@ -1563,6 +1571,11 @@ pub struct FrameFinish {
     pub floor_share: f32,
 }
 
+/// The strongest channel a dark frame's tint is raised to on thin glass: about
+/// that of a floating card's tint, so that a bright desktop leaves the sidebar
+/// as dark as a white page leaves a card.
+const THIN_TINT_MAX: f32 = 0.52;
+
 impl FrameFinish {
     fn resolve(seed_count: usize, dark: bool) -> Self {
         let (angle_deg, drift_l, drift_c, drift_h) = match (seed_count, dark) {
@@ -1614,9 +1627,10 @@ impl FrameFinish {
     /// (`target = cover·tint + (1 − cover)·floor`, per encoded sRGB channel,
     /// where the compositor blends) keeps the depth exact on a black desktop
     /// and lets a bright wallpaper warm it. Thin glass can't carry a strong
-    /// colour whole: its tint is then the brightest of that hue, and the frame
-    /// darker on black, but never another colour. Opaque and light frames are
-    /// returned untouched; `floor_share` fades the solve across a dark↔light
+    /// colour whole: the light it adds for a black desktop it adds over a white
+    /// one too, under the words. So the tint stops at [`THIN_TINT_MAX`], and the
+    /// frame is darker on black, but never another colour. Opaque and light
+    /// frames are returned untouched; `floor_share` fades the solve across a dark↔light
     /// travel.
     fn tint(self, target: Hsla) -> Hsla {
         let cover = target.a;
@@ -1626,13 +1640,25 @@ impl FrameFinish {
         let floor = (1.0 - cover) * dark_backdrop_floor();
         let (r, g, b) = hsl_to_rgb(target.h, target.s, target.l);
         let wanted = [r, g, b].map(|c| ((c - floor) / cover).max(0.0));
-        let most = wanted.into_iter().fold(1.0, f32::max);
+        let most = wanted.into_iter().fold(f32::EPSILON, f32::max);
+        let kept = (THIN_TINT_MAX.max(r).max(g).max(b) / most).min(1.0);
         let [r, g, b] = [0, 1, 2].map(|i| {
             let c = [r, g, b][i];
-            c + (wanted[i] / most - c) * self.floor_share
+            c + (wanted[i] * kept - c) * self.floor_share
         });
         let (h, s, l) = rgb_to_hsl(r, g, b);
         Hsla { h, s, l, a: cover }
+    }
+
+    /// The Oklab lightness of the frame `target` where the host's blur has
+    /// lightness `backdrop_l`.
+    fn seen_l(self, target: Hsla, backdrop_l: f32) -> f32 {
+        let tint = self.tint(target);
+        let under = oklch::linear_to_srgb(backdrop_l.powi(3));
+        let (r, g, b) = hsl_to_rgb(tint.h, tint.s, tint.l);
+        let [r, g, b] = [r, g, b].map(|c| tint.a * c + (1.0 - tint.a) * under);
+        let (h, s, l) = rgb_to_hsl(r, g, b);
+        Oklch::from_hsla(Hsla { h, s, l, a: 1.0 }).l
     }
 }
 
@@ -2786,6 +2812,19 @@ mod tests {
             let (h, s, l) = rgb_to_hsl(r, g, b);
             let turned = oklch::hue_delta(hue(Hsla { h, s, l, a: 1.0 }), hue(theme.frame_base)).abs();
             assert!(turned < 6.0, "{hex:08x}: the hue turned by {turned}");
+        }
+    }
+
+    /// The sidebar's words read over the brightest desktop the host lets
+    /// through, in the default Space and in strongly coloured ones.
+    #[test]
+    fn words_read_on_thin_dark_glass_over_a_white_desktop() {
+        for hex in [0x0f0f21ff, 0x3b2a5cff, 0x1d4a2fff, 0x5e3517ff, 0x544913ff] {
+            let theme = glass(SpaceTheme { seed_colors: vec![hsla_from_rgba_u32(hex).unwrap()], ..SpaceTheme::default_dark() }, 0.46);
+            let on = theme.frame_finish.seen_l(theme.frame_base, secant_kit::host_band(true).1);
+            let lc = |ink: Hsla| oklch::lc_approx(Oklch::from_hsla(ink).l, on).abs();
+            let words = [theme.text_primary, theme.text_secondary, theme.text_muted].map(lc);
+            assert!(words[0] >= 70.0 && words[1] >= 55.0 && words[2] >= oklch::LC_UI_MIN, "{hex:08x} on {on:.2}: {words:.0?}");
         }
     }
 
