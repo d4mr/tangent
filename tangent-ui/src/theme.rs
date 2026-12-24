@@ -1608,22 +1608,30 @@ impl FrameFinish {
     /// The color to paint at `target.a` so that, over the dark host's backdrop
     /// floor, the composite IS `target`.
     ///
-    /// The host clamps a dark window's blurred backdrop up to a floor, so a raw
-    /// `target` at partial cover composites toward that near-black and the
-    /// frame grows darker and greyer as Glass rises. Solving the blend (`target
-    /// = cover·tint + (1 − cover)·floor`, per encoded sRGB channel, where the
-    /// compositor blends) keeps the depth exact on a black desktop and lets a
-    /// bright wallpaper warm it. Opaque and light frames are returned
-    /// untouched; `floor_share` fades the solve across a dark↔light travel.
+    /// The host clamps a dark window's blurred backdrop up to a floor, so a
+    /// raw `target` at partial cover composites toward that near-black and
+    /// the frame grows darker and greyer as Glass rises. Solving the blend
+    /// (`target = cover·tint + (1 − cover)·floor`, per encoded sRGB channel,
+    /// where the compositor blends) keeps the depth exact on a black desktop
+    /// and lets a bright wallpaper warm it. Thin glass can't carry a strong
+    /// colour whole: its tint is then the brightest of that hue, and the frame
+    /// darker on black, but never another colour. Opaque and light frames are
+    /// returned untouched; `floor_share` fades the solve across a dark↔light
+    /// travel.
     fn tint(self, target: Hsla) -> Hsla {
         let cover = target.a;
         if self.floor_share <= 0.0 || cover >= 1.0 || cover <= 0.0 {
             return target;
         }
         let floor = (1.0 - cover) * dark_backdrop_floor();
-        let solve = |c: f32| c + (((c - floor) / cover).clamp(0.0, 1.0) - c) * self.floor_share;
         let (r, g, b) = hsl_to_rgb(target.h, target.s, target.l);
-        let (h, s, l) = rgb_to_hsl(solve(r), solve(g), solve(b));
+        let wanted = [r, g, b].map(|c| ((c - floor) / cover).max(0.0));
+        let most = wanted.into_iter().fold(1.0, f32::max);
+        let [r, g, b] = [0, 1, 2].map(|i| {
+            let c = [r, g, b][i];
+            c + (wanted[i] / most - c) * self.floor_share
+        });
+        let (h, s, l) = rgb_to_hsl(r, g, b);
         Hsla { h, s, l, a: cover }
     }
 }
@@ -2765,6 +2773,20 @@ mod tests {
         assert_channels(over(tint, [floor; 3]), [15.0, 15.0, 33.0], 0.5, "over black");
         let orange = [99.0 / 255.0, 41.0 / 255.0, 0.0];
         assert_channels(over(tint, orange), [88.0, 45.0, 32.0], 1.0, "over orange");
+    }
+
+    /// A strongly coloured Space keeps its hue where thin glass can't carry
+    /// all of its colour: violet is never mauve.
+    #[test]
+    fn a_strong_colour_keeps_its_hue_on_thin_glass() {
+        for hex in [0x3b2a5cff, 0x1d4a2fff, 0x5e3517ff, 0x544913ff] {
+            let theme = glass(SpaceTheme { seed_colors: vec![hsla_from_rgba_u32(hex).unwrap()], ..SpaceTheme::default_dark() }, 0.46);
+            let [r, g, b] = over(theme.frame_paint().stops[0].1, [dark_backdrop_floor(); 3]).map(|c| c / 255.0);
+            let hue = |color: Hsla| Oklch::from_hsla(color).h_deg;
+            let (h, s, l) = rgb_to_hsl(r, g, b);
+            let turned = oklch::hue_delta(hue(Hsla { h, s, l, a: 1.0 }), hue(theme.frame_base)).abs();
+            assert!(turned < 6.0, "{hex:08x}: the hue turned by {turned}");
+        }
     }
 
     /// Opaque glass and light themes paint the target itself.

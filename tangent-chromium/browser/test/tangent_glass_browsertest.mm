@@ -1085,6 +1085,10 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, TheSidebarIsGlassOverTheDesktop) {
         over_orange[2]);
     EXPECT_GT(mean(over_white) - mean(over_black), 50);
     EXPECT_GT(over_orange[0], over_orange[2] + 20);
+    if (!light) {
+      // #3b2a5c stays violet: its blue is 1.56 times its red.
+      EXPECT_GT(over_black[2], 1.35 * over_black[0]);
+    }
 
     // An edge behind the middle of the bare part, from black to white.
     const NSRect bare = BareSidebar();
