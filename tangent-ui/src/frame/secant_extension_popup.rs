@@ -43,7 +43,9 @@ pub(crate) fn element(cx: &mut Cx, model: &ExtensionPopupProjection, host: &Rc<H
         .top(model.top)
         .padding(PAGE_INSET)
         .radius(model.panel_radius)
-        .floating_glass(cx, 3)
+        .squircle()
+        .material(cx, secant_kit::Material::Thick)
+        .floating(cx, 3)
         // A press on the glass around the page is the panel's own.
         .press_keeps_focus()
         .on_press_down(|_| {})

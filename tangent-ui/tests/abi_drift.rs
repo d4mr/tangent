@@ -21,7 +21,6 @@ use std::time::SystemTime;
 
 const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
-const BACKDROP_H: &str = include_str!("../../tangent-chromium/browser/ui/views/tangent_backdrop_luminance.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
@@ -290,19 +289,6 @@ fn default_translucency_agrees_across_the_boundary() {
         .parse()
         .expect("the draft's default translucency is a float literal");
     assert_eq!(host, draft);
-}
-
-/// The desktop behind the window is blurred by the host as much as the page
-/// behind a card is by the kit.
-#[test]
-fn the_backdrops_blur_is_the_cards() {
-    let header = strip_c_comments(BACKDROP_H);
-    let number = |name: &str| -> f32 {
-        let (_, rest) = header.split_once(&format!("{name} = ")).expect("the header names the blur");
-        rest.split_once(';').unwrap().0.trim_end_matches('f').parse().expect("a float literal")
-    };
-    assert_eq!(number("kDarkBackdropBlur"), secant_kit::chrome::frame_blur(true));
-    assert_eq!(number("kLightBackdropBlur"), secant_kit::chrome::frame_blur(false));
 }
 
 /// The command table's ids, modifier bits and menus: the host

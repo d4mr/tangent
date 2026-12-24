@@ -1166,20 +1166,20 @@ void TangentBrowserView::OnEventSiteMenuGlass(const base::DictValue& event) {
       event.FindDouble("w").value_or(0.0), event.FindDouble("h").value_or(0.0));
   const double corner_radius = event.FindDouble("corner_radius").value_or(0.0);
 
+  // HYBRID backdrop: AppKit's glass cannot sample Chromium's remote-CAContext
+  // web content, so an overlay over a page would show the page sharp through
+  // its tint. Captured page frames streamed into the overlay supply the
+  // in-window page blur. They paint only over the web-content region, so the
+  // panel keeps supplying glass wherever the overlay stays transparent (sidebar
+  // slack, desktop show-through). The frame is cleared on hide only: clearing it
+  // while visible would flash the sharp page before the first capture arrives.
+  // This event also fires on every GEOMETRY change (the palette sends its rect
+  // again as its row count grows or shrinks); the capture projection leaves a
+  // running capture of the same page alone.
   overlay_glass_visible_ = visible;
   overlay_glass_rect_ = visible ? rect : gfx::RectF();
-  WindowSetOverlayGlassGpuiMac(gpui_handle_, visible, rect, corner_radius);
-}
-
-void TangentBrowserView::OnEventPageUnderGlass(const base::DictValue& event) {
-  // HYBRID backdrop: AppKit's glass cannot sample
-  // Chromium's remote-CAContext web content, so overlays over a page showed
-  // the page SHARP through their tint. Captured page frames streamed into
-  // the overlay supply the in-window page blur, over the web-content region
-  // only. The frame is cleared once no glass is left: clearing it earlier
-  // would flash the sharp page.
-  page_under_glass_wanted_ = event.FindBool("wanted").value_or(false);
   SyncContentFrameCapture();
+  WindowSetOverlayGlassGpuiMac(gpui_handle_, visible, rect, corner_radius);
 }
 
 void TangentBrowserView::OnEventThemeBackdrop(const base::DictValue& event) {

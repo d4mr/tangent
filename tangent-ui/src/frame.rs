@@ -69,7 +69,6 @@ mod library_overview;
 mod menus;
 pub(crate) mod overlay_glass;
 mod page_identity;
-mod page_tone;
 mod palette;
 mod pasteboard;
 pub(crate) mod secant_about;
@@ -2092,6 +2091,7 @@ impl BrowserFrame {
             // `Transient` read through `is_live()`. A bare stored
             // `bool`/`Option` whose clear rides a skippable event could latch
             // every window-drag zone empty for a whole session.
+            //
             // A Peek makes the probed strip geometry a lie twice over: the
             // recede slides the very chrome the probes measured (in-flight
             // both ways), and while attached/scrimmed a press there must
@@ -2366,9 +2366,6 @@ impl BrowserFrame {
                 }
             }
         };
-        if overlay_glass::solid() {
-            self.theme = std::mem::take(&mut self.theme).solid();
-        }
         // Mirror the resolved tokens into the shared cell for child entities
         // (borrow scoped to this statement — nothing may dispatch under it).
         *self.theme_shared.borrow_mut() = self.theme.clone();
@@ -2713,7 +2710,7 @@ mod draft_presentation_tests {
                 );
                 // The card still lets the desktop through.
                 assert!(
-                    (island.a - secant_kit::chrome::frame_cover(appearance.is_dark(), glass)).abs() < 1e-6,
+                    (island.a - (1.0 - 0.82 * glass)).abs() < 1e-6,
                     "{appearance:?} at glass {glass}: plate must keep the Glass alpha"
                 );
             }

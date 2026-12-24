@@ -581,12 +581,6 @@ pub enum HostEvent {
         h: f32,
         corner_radius: f32,
     },
-    /// Whether any glass over the page area shows, and so whether the host
-    /// captures the island's pages for it to blur. The only word on that:
-    /// [`HostEvent::SiteMenuGlass`] says where a panel takes the pointer.
-    PageUnderGlass {
-        wanted: bool,
-    },
     /// Live interpolated behind-window backdrop parameters (`translucency` and
     /// continuous `light_weight` in `0.0..=1.0`: `0.0` dark clamp, `1.0` light
     /// clamp) so space swipes and color travels never snap on release/commit.
@@ -1399,7 +1393,6 @@ mod tests {
             .unwrap(),
             r#"{"type":"site_menu_glass","visible":true,"x":400.0,"y":96.0,"w":560.0,"h":320.0,"corner_radius":16.0}"#
         );
-        assert_eq!(HostEvent::PageUnderGlass { wanted: true }.to_json().unwrap(), r#"{"type":"page_under_glass","wanted":true}"#);
         // The Peek and demotion events, exactly as C++ reads them: the peek
         // commands are FLAT top-level fields (ParsePeekCommandTarget),
         // favorite_demoted is a NESTED tab target (ParseTabTarget).

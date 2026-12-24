@@ -4,7 +4,7 @@
 //! press does is held by the behavioural gate.
 //!
 //! The look is the About sheet's craft ([`Craft`]): each card is a sheet of
-//! floating glass under one light from above, headed by a line mark for what
+//! Thick glass under one light from above, headed by a line mark for what
 //! it is about, with what it concerns set in a recess and its answers
 //! under that. Colour is spent on the one filled answer (the space's
 //! accent, deep enough for white words), on what is selected, and on amber
@@ -34,7 +34,7 @@ use secant::color::gamut_max_chroma;
 use secant::prelude::*;
 use secant::theme::Theme;
 use secant_kit::chrome::{Glyph, LOADER_PERIOD, glyph};
-use secant_kit::Kit;
+use secant_kit::{Kit, Material, Themed};
 
 use super::secant_about::{Craft, Mark, ico, live_dot, mark, ph, raised, recessed, rule};
 use super::secant_catalog::CatalogPage;
@@ -259,9 +259,32 @@ fn caution(dark: bool) -> Oklch {
     if dark { Oklch::new(0.83, 0.13, 80.0) } else { Oklch::new(0.56, 0.115, 68.0) }
 }
 
+/// The sheet's tint over what its glass blurs. Over a page the overlay has
+/// no pixels to blur unless a panel asks for the page's capture, and Thick
+/// glass's own tint would let a quarter of the raw page through sharp; this
+/// one is deep enough that the card reads as one frosted sheet over
+/// anything, and still takes a breath of colour from what is behind it.
+/// Where the host says glass has nothing behind it (`frost`), it closes
+/// further, as the kit's materials do.
+fn ground(theme: &Theme, lift: f32, frost: bool) -> Paint {
+    let h = theme.seed().h_deg;
+    if theme.dark {
+        let l = 0.215 + lift;
+        Paint::Raw(Oklch::new(l, (theme.surface.c * 1.2).min(0.85 * gamut_max_chroma(l, h)), h), if frost { 0.96 } else { 0.88 })
+    } else {
+        Paint::Raw(Oklch::new(0.97 + lift * 0.3, (theme.surface.c * 0.7).min(0.03), h), if frost { 0.96 } else { 0.90 })
+    }
+}
+
+/// Make `el` a sheet of the cards' glass, `level` steps above the page.
+pub(super) fn glazed(el: El, cx: &Cx, level: u8) -> El {
+    let ground = ground(cx.theme(), 0.0, cx.frost_fallback());
+    el.squircle().clip().material(cx, Material::Thick).fill(ground).floating(cx, level)
+}
+
 /// A card's shell: a dialog named by its heading.
 fn sheet(cx: &Cx, key: String, label: &str) -> El {
-    column().key(key).fill_width().padding(PAD).gap(12.0).radius(RADIUS).floating_glass(cx, 4).role(Role::Dialog).label(label.to_string())
+    glazed(column().key(key).fill_width().padding(PAD).gap(12.0).radius(RADIUS), cx, 4).role(Role::Dialog).label(label.to_string())
 }
 
 fn shell(cx: &Cx, id: SurfaceId, label: &str) -> El {
@@ -576,13 +599,12 @@ fn link(wire: &Wire, id: SurfaceId, action: SurfaceAction, choices: Vec<u64>, wo
         .focusable()
         .native_cursor(Cursor::Pointer)
         .group("surface-link")
-        .shrink(1.0)
         .pressed(|s| s.opacity(0.62))
-        .child(text(words.to_string()).font_size(12.5).line_height(1.35).ink(Ink::Accent).wrap().shrink(1.0))
+        .child(text(words.to_string()).font_size(12.5).line_height(1.35).ink(Ink::Accent).wrap())
         .child(el().left(0.).right(0.).bottom(0.).height(1.).fill(Ink::Accent)
             .opacity(0.).group_hover("surface-link", |s| s.opacity(1.))
             .decorative().pass_through());
-    row().fill_width().child(press_down(button, answer(wire, id, action, choices)))
+    row().child(press_down(button, answer(wire, id, action, choices)))
 }
 
 // --- The cards ----------------------------------------------------------------
@@ -609,14 +631,14 @@ fn permission_card(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &PermissionPromp
 /// A permission Chromium marked quiet: one line that opens into the full
 /// card on a press (re-arming it, in the root).
 fn quiet_permission(cx: &Cx, wire: &Wire, id: SurfaceId, prompt: &PermissionPrompt) -> El {
-    let wash = Craft::of(cx.theme()).wash;
+    let theme = cx.theme().clone();
+    let frost = cx.frost_fallback();
     let asked = prompt.requests.first().map(request_line);
     let name = asked.as_ref().map_or(crate::icons::SHIELD, |(name, _)| name);
     let label = asked.as_ref().map_or_else(|| "Use a permission".to_string(), |(_, words)| words.clone());
     let words = format!("{} asked to {}", prompt.origin, label.to_lowercase());
-    row().key(card_key(id)).fill_width().min_height(36.0).padding_xy(12.0, 9.0).gap(9.0).align(Align::Center).radius(13.0)
-        .floating_glass(cx, 3)
-        .hover(move |s| s.fill(wash.rest))
+    glazed(row().key(card_key(id)).fill_width().min_height(36.0).padding_xy(12.0, 9.0).gap(9.0).align(Align::Center).radius(13.0), cx, 3)
+        .hover(move |s| s.fill(ground(&theme, 0.035, frost)))
         .press_scale(0.99).pressed(|s| s.opacity(0.82))
         .animate_look(motion::SNAPPY)
         .role(Role::Button)
@@ -913,11 +935,7 @@ fn chip_card(cx: &Cx, wire: &Wire, id: SurfaceId, chip: &ContentChip) -> El {
         .child(chevron(open));
     // No corner X: the chip goes when Chromium's icon would. Closed, it is
     // the one line; open, that line heads the bubble under it.
-    let card = column()
-        .key(card_key(id))
-        .fill_width()
-        .radius(if open { RADIUS } else { 13.0 })
-        .floating_glass(cx, if open { 4 } else { 3 })
+    let card = glazed(column().key(card_key(id)).fill_width().radius(if open { RADIUS } else { 13.0 }), cx, if open { 4 } else { 3 })
         .role(Role::Dialog)
         .label(heading)
         .child(header);
@@ -998,7 +1016,7 @@ fn infobar_card(cx: &Cx, wire: &Wire, id: SurfaceId, infobar: &InfoBar) -> El {
     };
     let mut under = column().fill_width().gap(4.0).children(message);
     if let Some(words) = &infobar.link {
-        under = under.child(link(wire, id, SurfaceAction::FollowLink, Vec::new(), words));
+        under = under.child(row().child(link(wire, id, SurfaceAction::FollowLink, Vec::new(), words)));
     }
     let under = (infobar.title.is_some() || infobar.link.is_some()).then_some(under.margin_sides([0.0, 2.0, 0.0, 0.0]));
     let close = infobar.closeable.then(|| dismiss(&craft, wire, id));
@@ -1059,8 +1077,8 @@ fn auth_card(cx: &mut Cx, wire: &Wire, id: SurfaceId, auth: &HttpAuth) -> El {
         );
     }
     if let Some(saved) = &auth.saved {
-        // The saved credential is the one-press answer: it stands out in the
-        // theme's tint, above the fields for any other.
+        // The saved credential is the one-press answer: a plate raised off
+        // the card, above the fields for any other.
         let words = format!("Sign in as {}", saved.username);
         let who = Span::new("Sign in as ".len()..words.len()).ink(Ink::Primary).weight(600.0);
         let (over, down) = (craft.plate_hover, craft.plate_press);
@@ -1109,7 +1127,7 @@ fn auth_card(cx: &mut Cx, wire: &Wire, id: SurfaceId, auth: &HttpAuth) -> El {
 /// what the user types is theirs.
 fn find_card(cx: &mut Cx, wire: &Wire, id: SurfaceId, find: &Find) -> El {
     let controls = find_row(cx, wire, id, find);
-    column().key(card_key(id)).fill_width().padding(6.0).radius(13.0).floating_glass(cx, 4).role(Role::Dialog).label("Find in page").child(controls)
+    glazed(column().key(card_key(id)).fill_width().padding(6.0).radius(13.0), cx, 4).role(Role::Dialog).label("Find in page").child(controls)
 }
 
 /// The find controls both presentations share: a card's, and the Peek
@@ -2310,28 +2328,6 @@ mod tests {
         assert!(host.take_requests().is_empty());
         press(&mut ui, (400.0, 600.0), "Add extension");
         assert_eq!(host.take_requests(), [RootRequest::AnswerSurface { id, action: SurfaceAction::Allow, choices: Vec::new() }]);
-    }
-
-    /// A site's address can be long, and the words with it: they take
-    /// another line and stay inside the card.
-    #[test]
-    fn a_long_link_wraps_inside_its_card() {
-        let host = host();
-        let words = "Always allow https://a-rather-long-name.example.test:61444 to open links of this type in the associated app";
-        let (cards, _, facts) = sample_gallery_cards();
-        let mut card = cards.into_iter().find(|card| matches!(&card.facts, SurfaceFacts::InfoBar(bar) if bar.link.is_some())).unwrap();
-        let SurfaceFacts::InfoBar(bar) = &mut card.facts else { unreachable!() };
-        bar.link = Some(words.into());
-        let key = card_key(card.id);
-        let model = PromptsModel { columns: vec![((20.0, 20.0, GALLERY_CARD), vec![card])], facts, leading_first: true };
-        let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &host));
-        ui.frame_at(400.0, 600.0, 10.0);
-        let [x, _, w, _] = ui.rect_of_key(&key).unwrap();
-        let tree = ui.tree_json();
-        let link = tree["nodes"].as_array().unwrap().iter().find(|node| node["text"] == words).unwrap();
-        let [left, _, width, height] = [0, 1, 2, 3].map(|side| link["rect"][side].as_f64().unwrap() as f32);
-        assert!(left + width <= x + w - PAD + 1.0, "{link}");
-        assert!(height > 25.0 && link.get("spills").is_none(), "one line can't hold it: {link}");
     }
 
     #[test]

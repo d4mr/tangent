@@ -557,7 +557,7 @@ TangentBrowserView::CapturedSurface::~CapturedSurface() = default;
 
 std::vector<content::WebContents*> TangentBrowserView::GlassCaptureTargets() {
   // The captured pages are a projection: every web surface the viewport's
-  // island displays while any glass is up over it, nothing otherwise.
+  // island displays while a glass overlay is up over it, nothing otherwise.
   // It follows the workspace's presentation, never a tab strip: in the host
   // model the viewport shell's strip holds no tabs, so a capture re-targeted
   // only on its active-tab change would keep streaming the previous page over
@@ -565,7 +565,7 @@ std::vector<content::WebContents*> TangentBrowserView::GlassCaptureTargets() {
   // RemoteActive, an unverified attachment and draft mode own no page to
   // sample; the blur samples the empty-state frost.
   std::vector<content::WebContents*> targets;
-  if (!page_under_glass_wanted_ || space_draft_generation_ ||
+  if (!overlay_glass_visible_ || space_draft_generation_ ||
       ProjectCommittedSurface() != CommittedSurface::kContent) {
     return targets;
   }

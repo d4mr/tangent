@@ -22,10 +22,10 @@ namespace tangent {
 // S is the Rec. 709 luma saturation matrix. It fixes neutrals, so the endpoints
 // above still hold. Dark uses 1.6 to give back the color lost when
 // StripBlurLayerColor removed AppKit's own saturation; without it the squeezed
-// wallpaper reads as gray, and light as much, as a light card does to the
-// page under it. Saturated colors leave [0, 1] before CoreAnimation clamps
-// them, so the bands over the whole RGB cube are swept facts (see the unit
-// test), not corollaries of the endpoints.
+// wallpaper reads as gray. Light stays at 1.0, the identity. Saturated colors
+// leave [0, 1] before CoreAnimation clamps them, so the dark band over the
+// whole RGB cube is a swept fact (see the unit test), not a corollary of the
+// endpoints.
 struct BackdropLuminanceMap {
   float gain;
   float offset;
@@ -35,19 +35,7 @@ struct BackdropLuminanceMap {
 inline constexpr BackdropLuminanceMap kDarkBackdropLuminance{0.38195f, 0.00662f,
                                                              1.6f};
 inline constexpr BackdropLuminanceMap kLightBackdropLuminance{
-    0.47458f, 0.52542f, 1.6f};
-
-// How far the desktop is blurred, in points: as the page is behind a floating
-// card, so that the window's frame is the same glass (docs/materials.md). The
-// kit owns the numbers; tangent-ui/tests/abi_drift.rs compares them.
-inline constexpr float kDarkBackdropBlur = 11.0f;
-inline constexpr float kLightBackdropBlur = 13.0f;
-
-constexpr float BackdropBlurLerp(float light_weight) {
-  const float t = light_weight < 0.0f ? 0.0f
-                                      : (light_weight > 1.0f ? 1.0f : light_weight);
-  return kDarkBackdropBlur + (kLightBackdropBlur - kDarkBackdropBlur) * t;
-}
+    0.47458f, 0.52542f, 1.0f};
 
 constexpr BackdropLuminanceMap BackdropLuminanceFor(bool is_light) {
   return is_light ? kLightBackdropLuminance : kDarkBackdropLuminance;

@@ -192,8 +192,6 @@ fn laptop(sky: &Bitmap, dark: bool) -> El {
 
 fn control(cx: &mut Cx, part: Part, sky: &Bitmap) -> El {
     let mut c = Craft::of(cx.theme());
-    // These stand on the page's sky, not on a panel.
-    c.raises = true;
     let dark = c.dark;
     let choose = |d, l| if dark { d } else { l };
     let body = match part {

@@ -394,7 +394,10 @@ fn profile_menu(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>, open: bool, ar
         .key(MENU)
         .padding(model.sm)
         .radius(model.panel_radius)
-        .floating_glass(cx, 3)
+        .squircle()
+        .clip()
+        .material(cx, secant_kit::Material::Thick)
+        .floating(cx, 3)
         .role(Role::Menu)
         .label(ftux::DRAFT_PROFILE_MENU_LABEL);
     for (key, name, chosen) in &model.draft.profiles {
@@ -539,7 +542,7 @@ mod tests {
                     .child(element(cx, &model, &host).left(8.0).top(0.0).width(255.0))
                     .children(menu_layer(cx, &model, &host));
                 if show_sheet {
-                    scene = scene.child(secant_profile_sheet::element(cx, &sheet, &host));
+                    scene = scene.child(secant_profile_sheet::element(cx, &sheet, &host, true));
                 }
                 over_wallpaper(dark, scene)
             });

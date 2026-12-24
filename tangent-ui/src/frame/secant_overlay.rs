@@ -22,11 +22,9 @@ use std::sync::Arc;
 
 use secant::prelude::*;
 use secant::Rounding;
-use secant_kit::Kit;
 
 use super::agent_overlay::{AgentOverlayPaint, Mark};
 use super::host_now;
-use super::page_tone::{self, CardTone, over_page};
 use super::secant_host::{HostLayer, Schedule, Tick, host_frame, paint, report};
 use super::drag_regions::{self, ChromeGeometry, DragRegionUi, probe_keys};
 use super::secant_sidebar::{self, SidebarHost, flyouts};
@@ -113,10 +111,6 @@ pub(crate) struct OverlayPaint {
     /// A Peek is attached: its keys are live, card shown or not.
     pub peek_attached: bool,
     pub agent: AgentOverlayPaint,
-    /// Where the page shows, window points.
-    pub page_area: [f32; 4],
-    /// Whether the web page there is dark, before a picture of it is.
-    pub page_dark: super::page_tone::Guess,
     /// The kit theme the chrome wears: the frame's resolved theme (a draft, a
     /// swipe's blend and a slide included).
     pub theme: Option<ThemeSpec>,
@@ -404,16 +398,9 @@ impl OverlayPaint {
         let icon_picker = if state.fullscreen { None } else { facts.icon_picker.clone() };
         let profile_sheet = facts.profile_sheet.clone().map(|sheet| super::secant_profile_sheet::ProfileSheetModel::capture(sheet, theme));
         let agent = AgentOverlayPaint::capture(state, theme);
-        let page = state.page_rect();
         let prompts = (!state.fullscreen).then(|| super::secant_surfaces::PromptsModel::capture(state, &facts.prompts));
         let peek = facts.peek.as_ref().and_then(|frame| super::secant_peek::PeekModel::capture(state, theme, frame));
         let peek_attached = state.peek.is_some();
-        // Under a Peek a card shows the Peek's dimming, not the page.
-        let page_dark = (drawn_page.is_none() && landing.is_none() && remote_active.is_none() && !state.empty_state && !peek_attached)
-            .then(|| state.url_bar_color.is_some_and(|color| {
-                let color = crate::ui_types::Rgba::from(color);
-                super::page_tone::is_dark(color.r, color.g, color.b)
-            }));
         let webkit_active = state.page_engine == crate::state::PageEngine::WebKit && !state.empty_state;
         let about = (!state.fullscreen && state.about_open).then(|| super::secant_about::AboutModel::capture(state));
         let settings = settings_pane.map(|_| super::secant_settings::SettingsModel::capture(state));
@@ -432,7 +419,7 @@ impl OverlayPaint {
         let site_menu_from_lock = state.site_menu_from_lock;
         let download_notice = state.download_arrival.filter(|a| a.after_hold)
             .map(|_| super::surfaces::card_column(crate::surfaces::Pane::Leading, &state.page_layout()));
-        Self { checking_mail: facts.checking_mail && !state.fullscreen, download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, drawn_page, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, page_area: [page.0 as f32, page.1 as f32, page.2 as f32, page.3 as f32], page_dark, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { checking_mail: facts.checking_mail && !state.fullscreen, download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, drawn_page, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -486,9 +473,8 @@ pub(crate) struct PageBackdrop {
 
 /// The page under the glass this frame: `Some` only while a glass panel is
 /// on screen. With none, nothing is painted and the real page shows through.
-/// And whether it comes together with the first panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct PageUnderGlass(pub Option<PageBackdrop>, pub bool);
+pub(crate) struct PageUnderGlass(pub Option<PageBackdrop>);
 
 /// One captured frame as [`PageSlot`] reads it: the identities of its buffer
 /// and its `IOSurface`, and where it lands.
@@ -555,7 +541,7 @@ impl PageSlot {
             Some(texture) => texture,
             None => {
                 let (width, height) = next.size;
-                let wanted = self.page.map_or_else(|| ExternalTexture::new(width, height).opaque().under_glass(), |page| page.texture.with_size(width, height));
+                let wanted = self.page.map_or_else(|| ExternalTexture::new(width, height).opaque(), |page| page.texture.with_size(width, height));
                 match bind(&wanted, next.surface) {
                     Ok(texture) => {
                         self.surface = next.surface;
@@ -581,7 +567,7 @@ impl PageSlot {
 /// while it scrolls. With no page this is an empty box, so every other
 /// surface keeps its place in the tree (and its focus) as a panel comes and
 /// goes.
-fn page_element(page: Option<PageBackdrop>, at_once: bool) -> El {
+fn page_element(page: Option<PageBackdrop>) -> El {
     let Some(PageBackdrop { texture: frame, page: [x, y, width, height], buffer: [bx, by, bw, bh] }) = page else {
         return el().pass_through().decorative();
     };
@@ -593,23 +579,8 @@ fn page_element(page: Option<PageBackdrop>, at_once: bool) -> El {
         .clip()
         .pass_through()
         .decorative()
-        .child(
-            // Into glass that is already up, over the time a panel takes to
-            // appear: beside the panel it lies on its own live self and shows
-            // nothing. With a panel that appears now, it is there at once.
-            texture(&frame)
-                .left(bx - x)
-                .top(by - y)
-                .size(bw, bh)
-                .fit(Fit::Stretch)
-                .decorative()
-                .enter(move |s| s.opacity(if at_once { 1.0 } else { 0.0 }))
-                .animate_look(PAGE_IN),
-        )
+        .child(texture(&frame).left(bx - x).top(by - y).size(bw, bh).fit(Fit::Stretch).decorative())
 }
-
-/// How the captured page comes in under the glass.
-const PAGE_IN: Spring = Spring::new(0.14, 0.0);
 
 /// The host a remembered surface was built to act through. Its handlers
 /// hold it, so another host is another build.
@@ -634,21 +605,6 @@ const SETTINGS_VIEW: &str = "chrome-settings";
 const EXTENSIONS_VIEW: &str = "chrome-extensions";
 const DEV_VIEW: &str = "chrome-dev";
 
-/// [`over_page`] for a card that is not always there.
-fn card_over_page(cx: &mut Cx, guess: page_tone::Guess, card: impl FnOnce(&mut Cx) -> Option<El>) -> Option<El> {
-    let was_open = cx.read::<CardTone>().is_open();
-    let mut shown = false;
-    let el = over_page(cx, guess, |cx| {
-        let card = card(cx);
-        shown = card.is_some();
-        card.unwrap_or_else(el)
-    });
-    if !shown {
-        cx.read::<CardTone>().set_open(was_open);
-    }
-    shown.then_some(el)
-}
-
 /// The root: every surface, in z-order.
 ///
 /// The root is built whenever any fact of the window changes and on every
@@ -658,10 +614,8 @@ fn card_over_page(cx: &mut Cx, guess: page_tone::Guess, card: impl FnOnce(&mut C
 /// read itself changed (its states, the clock while it animates, a drag).
 /// Otherwise its nodes are last build's, kept as they are.
 pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
-    let PageUnderGlass(page, at_once) = *cx.read::<PageUnderGlass>();
-    cx.read::<CardTone>().begin();
-    let page_dark = overlay.page_dark;
-    let mut root = stack().fill_width().fill_height().child(page_element(page, at_once));
+    let page = cx.read::<PageUnderGlass>().0;
+    let mut root = stack().fill_width().fill_height().child(page_element(page));
     let host = cx.read::<SidebarHost>().0.clone();
     let preview = super::secant_page_drop::preview(cx, overlay);
     if let Some(host) = &host {
@@ -771,64 +725,64 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         if overlay.download_notice.is_some() && overlay.can_clear_tab_selection()
             && overlay.onboarding.is_none() && overlay.overview.is_none() && overlay.rebind.is_none()
         {
-            root = root.children(card_over_page(cx, page_dark, |cx| flyouts::approval_notice(cx, overlay)));
+            root = root.children(flyouts::approval_notice(cx, overlay));
         }
         if overlay.allows_sidebar_hover() {
-            root = root.children(card_over_page(cx, page_dark, |cx| flyouts::layer(cx, host, overlay)));
+            root = root.children(flyouts::layer(cx, host, overlay));
         }
         if overlay.checking_mail && overlay.peek.is_none() {
-            use super::secant_about::button_label;
+            use super::secant_about::{Craft, Weight, button_label, push_button};
             use crate::commands::{Command, ServicePage};
             let account = host.clone();
             let label = "Enter sign-in code";
-            root = root.child(over_page(cx, page_dark, |cx| {
-                let wash = secant_kit::wash(cx.theme());
-                row()
+            // Unlike a sheet, the button can sit over arbitrary page colors.
+            let mut craft = Craft::of(cx.theme());
+            if craft.dark {
+                craft.plate = Paint::rgb8(42, 43, 55);
+                craft.plate_hover = Paint::rgb8(66, 68, 86);
+                craft.plate_press = Paint::rgb8(28, 29, 38);
+            } else {
+                craft.plate = Paint::rgb8(246, 246, 252);
+                craft.plate_hover = Paint::rgb8(223, 225, 246);
+                craft.plate_press = Paint::rgb8(204, 208, 236);
+            }
+            let face = row()
+                .gap(7.)
+                .align(Align::Center)
+                .child(icon(&secant_kit::chrome::glyph(secant_kit::chrome::Glyph::Mail))
+                    .size(16., 16.).ink(Ink::Primary).decorative())
+                .child(button_label(label).decorative());
+            root = root.child(
+                push_button(&craft, Weight::Raised, 36., face)
                     .key(RESUME_ACCOUNT)
-                    .role(Role::Button)
+                    .press_scale(1.)
+                    .native_cursor(Cursor::Pointer)
                     .label(label)
                     .right(16.)
                     .bottom(16.)
-                    .height(36.)
-                    .padding_xy(14., 0.)
-                    .gap(7.)
-                    .align(Align::Center)
-                    .radius(10.)
-                    .floating_glass(cx, 3)
-                    .hover(move |s| s.fill(wash.hover))
-                    .pressed(move |s| s.fill(wash.press))
-                    .animate_look(secant::motion::SNAPPY)
-                    .native_cursor(Cursor::Pointer)
                     .focusable()
                     .focus_ring(true)
-                    .child(icon(&secant_kit::chrome::glyph(secant_kit::chrome::Glyph::Mail))
-                        .size(16., 16.).ink(Ink::Primary).decorative())
-                    .child(button_label(label).decorative())
                     .on_press(move |_| account.request(secant_sidebar::RootRequest::Command(
                         Command::Service(ServicePage::Account),
-                    )))
-            }));
+                    ))),
+            );
         }
         if let Some(model) = &overlay.overview {
             root = root.child(super::secant_library_overview::element(cx, model, host, overlay.width, overlay.height));
         }
         if let Some(model) = &overlay.prompts {
-            root = root.child(if model.keys().is_empty() {
-                super::secant_surfaces::element(cx, model, host)
-            } else {
-                over_page(cx, page_dark, |cx| super::secant_surfaces::element(cx, model, host))
-            });
+            root = root.child(super::secant_surfaces::element(cx, model, host));
         }
     }
     root = root.child(agent_element(&overlay.agent));
     if let (Some(menu), Some(host)) = (&overlay.back_history, &host) {
-        root = root.children(card_over_page(cx, page_dark, |cx| super::secant_back_history::element(cx, menu, host, overlay.width, overlay.height)));
+        root = root.children(super::secant_back_history::element(cx, menu, host, overlay.width, overlay.height));
     }
     if let (Some(menu), Some(host)) = (&overlay.site_menu, &host) {
-        root = root.child(over_page(cx, page_dark, |cx| super::secant_site_menu::element(cx, menu, host)));
+        root = root.child(super::secant_site_menu::element(cx, menu, host));
     }
     if let (Some(model), Some(host)) = (&overlay.translation, &host) {
-        root = root.child(over_page(cx, page_dark, |cx| super::secant_translation::element(cx, model, host, overlay.width, overlay.height)));
+        root = root.child(super::secant_translation::element(cx, model, host, overlay.width, overlay.height));
     }
     if let (Some(popup), Some(host)) = (&overlay.extension_popup, &host) {
         root = root.child(super::secant_extension_popup::element(cx, popup, host));
@@ -839,7 +793,7 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         root = root.child(menu);
     }
     if let (Some(palette), Some(host)) = (&overlay.command_bar, &host) {
-        root = root.child(over_page(cx, page_dark, |cx| secant_command_bar::element(cx, palette, host, overlay.width)));
+        root = root.child(secant_command_bar::element(cx, palette, host, overlay.width));
     }
     if let (Some(picker), Some(host)) = (&overlay.theme_picker, &host) {
         root = root.child(super::secant_theme_picker::element(cx, picker, host));
@@ -848,17 +802,17 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         root = root.child(super::secant_icon_picker::element(cx, picker, host));
     }
     if let (Some(sheet), Some(host)) = (&overlay.profile_sheet, &host) {
-        root = root.child(super::secant_profile_sheet::element(cx, sheet, host));
+        root = root.child(super::secant_profile_sheet::element(cx, sheet, host, overlay.draft.is_some()));
     }
     if let (Some(history), Some(host)) = (&overlay.history, &host) {
         root = root.child(super::secant_history::element(cx, history, host, overlay.width));
     }
     // Over History too, whose presses it can answer.
     if let (Some(rebind), Some(host)) = (&overlay.rebind, &host) {
-        root = root.child(over_page(cx, page_dark, |cx| super::secant_rebind_notice::element(cx, rebind, host)));
+        root = root.child(super::secant_rebind_notice::element(cx, rebind, host));
     }
     if let (Some(about), Some(host)) = (&overlay.about, &host) {
-        root = root.child(over_page(cx, page_dark, |cx| super::secant_about::element(cx, about, host)));
+        root = root.child(super::secant_about::element(cx, about, host));
     }
     if let (Some(_), Some(host)) = (&overlay.about, &host) {
         let host = host.clone();
@@ -1137,13 +1091,10 @@ pub(crate) struct OverlayRoot {
     page: Option<PageBackdrop>,
     /// The page as last given to the tree: on screen only under glass.
     page_shown: Option<PageBackdrop>,
-    /// Where the pages lie in the window.
-    page_area: [f32; 4],
-    /// Light or dark glass for the cards over them.
-    tone: page_tone::Decider,
-    page_dark: page_tone::Guess,
-    /// The glass is drawn solid (`overlay_glass::solid`).
-    solid_glass: bool,
+    /// Whether the active page is a live WebKit tab (no IOSurface capture).
+    webkit_active: bool,
+    /// Last `FrostFallback` state provided to Secant's tree.
+    frost_fallback: bool,
     /// The focused control when last laid out: a move shows on the next frame.
     focus_seen: Option<String>,
     /// The fonts for [`KEY_SYMBOLS`] are loaded.
@@ -1216,8 +1167,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        let tone = page_tone::Decider::attach(&mut ui);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, library_menu_open: None, library_menu_radius: 0.0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, half_pressed: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, feedback_was_open: false, feedback_was_composing: false, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, page_area: [0.0; 4], tone, page_dark: None, solid_glass: false, focus_seen: None, key_fonts: false, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, half_pressed: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -1226,7 +1176,7 @@ impl OverlayRoot {
         let reduced = super::anim::reduce_motion();
         let changed = reduced != self.ui.reduced_motion();
         self.ui.set_reduced_motion(reduced);
-        self.follow_solid_glass() || changed
+        changed
     }
 
     /// Take the window's drag zones: from now on they are cut from this root's
@@ -1326,49 +1276,11 @@ impl OverlayRoot {
             .or_else(|| self.ui.rect_of_key(super::secant_remote_active::CARD).map(|rect| (rect, super::secant_remote_active::CARD_RADIUS)))
     }
 
-    /// Tell the host where the frontmost glass panel is, and whether any
-    /// glass wants the page under it.
+    /// Tell the host where the frontmost glass panel is.
     fn publish_glass(&self) {
         if let Some((cell, bridge)) = &self.glass {
-            super::overlay_glass::publish(cell, bridge, self.frontmost_glass().filter(|_| !self.card_waits()));
-            super::overlay_glass::want_page(cell, bridge, self.glass_over_page() || self.card_waits());
+            super::overlay_glass::publish(cell, bridge, self.frontmost_glass());
         }
-    }
-
-    /// Nothing of this window is on screen: no page is captured for it.
-    fn release_page(&self) {
-        if let Some((cell, bridge)) = &self.glass {
-            super::overlay_glass::want_page(cell, bridge, false);
-        }
-    }
-
-    /// Whether the last frame drew any glass over the page area: read off
-    /// the scene, so a panel cannot be forgotten, and one that is leaving
-    /// counts until it is gone. A Peek's page and its dimming lie between
-    /// the page and this layer, so with one up no glass shows the page.
-    fn glass_over_page(&self) -> bool {
-        let [px, py, pw, ph] = self.page_area;
-        !self.peek_attached
-            && self.ui.scene().quads().filter(|quad| quad.backdrop.is_some_and(|fx| !fx.is_identity())).any(|quad| {
-                let [x, y, w, h] = quad.xf.bounds(quad.rect);
-                w > 0.0 && h > 0.0 && x < px + pw && x + w > px && y < py + ph && y + h > py
-            })
-    }
-
-    /// A card over the page waits for a picture of it, unseen.
-    fn card_waits(&self) -> bool {
-        self.ui.held_panes().iter().any(|&pane| page_tone::overlap(pane, self.page_area).is_some())
-    }
-
-    /// A card waits, over the page or not: the next frame shows it, or asks
-    /// again.
-    fn card_is_held(&self) -> bool {
-        !self.ui.held_panes().is_empty()
-    }
-
-    /// Decide the open cards' tone, once it can be. Whether that is a frame.
-    fn follow_tone(&mut self, now: f64, frame: Option<&crate::state::ContentFrame>) -> bool {
-        self.tone.follow(&mut self.ui, self.page_area, self.page_dark, now, |pane| page_tone::dark_under(frame?, pane))
     }
 
     /// The captured page this root may show behind its glass.
@@ -1379,22 +1291,19 @@ impl OverlayRoot {
     /// Whether a new captured frame shows: it is on screen, or a panel is
     /// waiting for it.
     fn page_shows(&self) -> bool {
-        self.page_shown.is_some() || self.glass_over_page()
+        self.page_shown.is_some() || self.frontmost_glass().is_some()
     }
 
-    /// Solid panels for someone who asked macOS for less transparency or more
-    /// contrast. (Without a picture of the page glass is closed too, by the
-    /// Space's own colour under it, and stays glass for when one comes.)
-    /// Whether it changed.
-    fn follow_solid_glass(&mut self) -> bool {
-        let solid = super::overlay_glass::solid();
-        let changed = solid != self.solid_glass;
-        if changed {
-            self.solid_glass = solid;
-            self.ui.set_backdrop_opaque_fallback(solid);
-            self.ui.provide(secant_kit::FrostFallback(solid));
+    /// Keep Secant's glass frost fallback synced: on WebKit tabs there is no
+    /// captured page texture (`page_shown` is `None`), so glass panels switch
+    /// to a high-opacity frosted acrylic surface instead of leaking raw text.
+    fn sync_frost_fallback(&mut self) {
+        let wanted = self.webkit_active && self.page_shown.is_none();
+        if wanted != self.frost_fallback {
+            self.frost_fallback = wanted;
+            self.ui.set_backdrop_opaque_fallback(wanted);
+            self.ui.provide(secant_kit::FrostFallback(wanted));
         }
-        changed
     }
 
     /// Decide this frame's page from this frame's layout, before it is
@@ -1403,17 +1312,17 @@ impl OverlayRoot {
     /// no stale frame over it until the host's clear lands.
     fn gate_page(&mut self, now: f64) {
         if self.page.is_none() && self.page_shown.is_none() {
+            self.sync_frost_fallback();
             return;
         }
         let (width, height) = self.size;
-        let glass_was_up = self.glass_over_page();
         host_frame(&mut self.ui, width as f64, height as f64, now);
-        let wanted = self.page.filter(|_| self.glass_over_page());
+        let wanted = self.page.filter(|_| self.frontmost_glass().is_some());
         if wanted != self.page_shown {
-            let at_once = if self.page_shown.is_some() { self.ui.read::<PageUnderGlass>().1 } else { !glass_was_up };
             self.page_shown = wanted;
-            self.ui.provide(PageUnderGlass(wanted, at_once));
+            self.ui.provide(PageUnderGlass(wanted));
         }
+        self.sync_frost_fallback();
     }
 
     /// Give the sidebar the window's state and bridge to act through.
@@ -1757,8 +1666,8 @@ impl OverlayRoot {
             self.ui.set_backdrop_under(paint_spec.backdrop_under);
             self.backdrop_under = paint_spec.backdrop_under;
         }
-        self.page_area = paint_spec.page_area;
-        self.page_dark = paint_spec.page_dark;
+        self.webkit_active = paint_spec.webkit_active;
+        self.sync_frost_fallback();
         let sidebar_width = paint_spec.sidebar.as_ref().map(|sidebar| sidebar.presence.width);
         let sidebar_resized = self.sidebar_width.is_some() && sidebar_width.is_some() && sidebar_width != self.sidebar_width;
         let window_resized = self.size != (0.0, 0.0) && (paint_spec.width, paint_spec.height) != self.size;
@@ -2492,11 +2401,10 @@ impl SecantOverlay {
             paint_spec.height = h as f32;
             self.set_size_and_scale(w, h, self.layer.scale());
         }
-        let Self { root, schedule, layer, held_frame, .. } = self;
+        let Self { root, schedule, layer, .. } = self;
         let visible = visible && !layer.is_occluded();
         schedule.set_visible(visible);
         if !visible {
-            root.release_page();
             layer.trim();
             return super::SurfaceReport::default();
         }
@@ -2527,22 +2435,15 @@ impl SecantOverlay {
             layer.remove_texture(&film.texture);
         }
         let visit = paint_spec.sidebar_extras.scroll_visit;
-        if root.follow_tone(now, held_frame.as_ref()) {
-            schedule.invalidate();
-        }
         let tick = tick_root(root, schedule, paint_spec, now, |ui, now| layer.present(ui, now));
         if layer.tracing() && tick == Tick::Presented {
             super::secant_host::trace::sidebar(root.read_ui(), visit);
-        }
-        if root.card_is_held() {
-            schedule.invalidate();
         }
         report(tick, schedule.demand(now))
     }
 
     pub(crate) fn set_hidden(&mut self) {
         self.schedule.set_visible(false);
-        self.root.release_page();
         self.layer.trim();
     }
 
@@ -2637,7 +2538,6 @@ impl OverlayAccess {
 
 #[cfg(test)]
 mod tests {
-    use secant_kit::Kit;
     use std::rc::Rc;
 
     use super::*;
@@ -2697,8 +2597,6 @@ mod tests {
         let theme = Theme::default_dark();
         OverlayPaint {
             checking_mail: false,
-            page_area: [250.0, 0.0, 950.0, 800.0],
-            page_dark: None,
             sidebar: None,
             drawn_page: None,
             arrival: None,
@@ -3148,20 +3046,19 @@ mod tests {
         let open = panel.clone();
         let mut root = OverlayRoot::with_ui(Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
             let page = cx.read::<PageUnderGlass>().0;
-            let mut tree = stack().fill_width().fill_height().child(page_element(page, false));
+            let mut tree = stack().fill_width().fill_height().child(page_element(page));
             if open.get() {
-                tree = tree.child(el().left(50.0).top(50.0).size(100.0, 100.0).floating_glass(cx, 4));
+                tree = tree.child(el().key(PALETTE_PANEL).left(50.0).top(50.0).size(100.0, 100.0));
             }
             tree
         }));
-        let paint = || OverlayPaint { page_area: [10.0, 10.0, 300.0, 200.0], ..OverlayPaint::default() };
-        root.layout(paint(), 400.0, 300.0, 1.0);
+        root.layout(OverlayPaint::default(), 400.0, 300.0, 1.0);
         let page = PageBackdrop { texture: ExternalTexture::new(800, 600).opaque(), page: [10.0, 10.0, 300.0, 200.0], buffer: [10.0, 10.0, 300.0, 200.0] };
         root.set_page(Some(page));
         let mut schedule = Schedule::default();
         let mut tick = |root: &mut OverlayRoot, now: f64| {
             schedule.invalidate();
-            tick_root(root, &mut schedule, paint(), now, |ui, now| {
+            tick_root(root, &mut schedule, OverlayPaint::default(), now, |ui, now| {
                 host_frame(ui, 400.0, 300.0, now);
                 ui.rect_of_key("captured-page").is_some()
             })
@@ -3174,157 +3071,6 @@ mod tests {
         panel.set(false);
         root.ui().update::<PageUnderGlass>(|_| {});
         assert_eq!(tick(&mut root, 1.3), Tick::Skipped, "the closing frame already shows the live page");
-    }
-
-    /// The host captures the page for as long as any glass is drawn over it,
-    /// whatever that glass belongs to: not for a panel beside the page, not
-    /// under a Peek, and not for a window that is off screen.
-    #[test]
-    fn the_page_is_wanted_while_glass_lies_over_it() {
-        let left = Rc::new(Cell::new(None::<f32>));
-        let at = left.clone();
-        let mut root = OverlayRoot::with_ui(Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
-            cx.read::<PageUnderGlass>();
-            let panel = at.get().map(|x| {
-                el().key("panel").left(x).top(50.0).size(100.0, 100.0).floating_glass(cx, 4).exit(|s| s.opacity(0.0)).animate_look(PAGE_IN)
-            });
-            stack().fill_width().fill_height().children(panel)
-        }));
-        let paint = |peek_attached| OverlayPaint { page_area: [150.0, 10.0, 240.0, 280.0], peek_attached, ..OverlayPaint::default() };
-        let wanted = |root: &mut OverlayRoot, x: Option<f32>, peek: bool, now: f64| {
-            left.set(x);
-            root.ui().update::<PageUnderGlass>(|_| {});
-            root.provide(paint(peek));
-            host_frame(root.ui(), 400.0, 300.0, now);
-            root.glass_over_page()
-        };
-        assert!(!wanted(&mut root, None, false, 1.0));
-        assert!(!wanted(&mut root, Some(20.0), false, 1.1), "beside the page");
-        assert!(wanted(&mut root, Some(100.0), false, 1.2), "partly over it");
-        assert!(!wanted(&mut root, Some(100.0), true, 1.3), "a Peek lies between");
-        assert!(wanted(&mut root, Some(200.0), false, 1.4));
-        assert!(wanted(&mut root, None, false, 1.41), "leaving, it is still glass over the page");
-        assert!(!wanted(&mut root, None, false, 3.0), "gone");
-    }
-
-    /// With less transparency asked of macOS a panel is solid, no page is
-    /// captured for it, and it is glass again when that is taken back.
-    #[test]
-    fn a_panel_is_solid_where_macos_is_asked_for_less_transparency() {
-        let mut root = OverlayRoot::with_ui(Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, |cx| {
-            stack().fill_width().fill_height().child(el().key("panel").left(50.0).top(50.0).size(100.0, 100.0).floating_glass(cx, 4))
-        }));
-        let paint = OverlayPaint { page_area: [0.0, 0.0, 400.0, 300.0], backdrop_under: Some([1.0, 0.0, 0.0]), ..OverlayPaint::default() };
-        root.provide(paint);
-        let mut now = 1.0;
-        let mut headless = secant::gpu::Headless::new().expect("a GPU");
-        for solid in [false, true, false] {
-            super::super::overlay_glass::set_solid(solid);
-            assert_eq!(root.follow_solid_glass(), now > 1.0, "a change is owed a frame");
-            now += 0.1;
-            host_frame(root.ui(), 400.0, 300.0, now);
-            assert_eq!(root.glass_over_page(), !solid);
-            let [r, g, _, a] = headless.render(root.ui().scene(), 400.0, 300.0, 1.0).unwrap().pixel(100, 100);
-            assert_eq!(a, 255, "nothing sharp shows through, with no picture of the page either");
-            assert_eq!(r > g + 40, !solid, "what lies under it colours glass and not the solid panel: {r} {g}");
-        }
-        super::super::overlay_glass::set_solid(false);
-    }
-
-    /// In a light Space over a dark page, from the first frame the cards are
-    /// asked for to the last: nothing is seen before the tone is known, and
-    /// the first thing seen is dark glass with the page under it. The tone
-    /// then holds while the page changes, a second card takes it, and it is
-    /// asked for again once all are closed.
-    #[test]
-    fn cards_open_in_the_tone_of_the_page_under_them_and_keep_it() {
-        use super::super::content_frame_tests::painted;
-        let light = ThemeSpec { seed: Seed::new(0.9, 0.7, 265.0), appearance: Appearance::Light };
-        let page = (0.0, 0.0, 1280.0, 800.0);
-        let (dark, bright) = (painted(page, |_, _| [20, 24, 30]), painted(page, |_, _| [250, 250, 250]));
-        let host = super::super::secant_about::tests::host();
-        let mut root = OverlayRoot::new(2.0);
-        root.set_size(1280.0, 800.0);
-        root.sidebar = Some(host.clone());
-        root.ui.provide(SidebarHost(Some(host)));
-        let mut schedule = Schedule::default();
-        let texture = PageBackdrop { texture: ExternalTexture::new(800, 600).opaque(), page: [0.0, 0.0, 1280.0, 800.0], buffer: [0.0, 0.0, 1280.0, 800.0] };
-        let paint = |account: bool, notice: bool, page_dark: page_tone::Guess| OverlayPaint {
-            page_area: [0.0, 0.0, 1280.0, 800.0],
-            page_dark,
-            theme: Some(light),
-            checking_mail: account,
-            rebind: notice.then(|| super::super::secant_rebind_notice::RebindModel {
-                message: "Work now opens in this profile".into(), top: 60.0, right: 16.0, max_width: 400.0, padding: 12.0, gap: 6.0,
-            }),
-            width: 1280.0,
-            height: 800.0,
-            ..OverlayPaint::default()
-        };
-        // As `SecantOverlay::tick`. The panes drawn, light or dark by how
-        // their glass takes the page, and whether the page was under them.
-        let mut now = 1.0;
-        let mut tick = |root: &mut OverlayRoot, paint: OverlayPaint, frame: Option<&crate::state::ContentFrame>| {
-            now += 1.0 / 120.0;
-            root.set_page(frame.map(|_| texture));
-            root.follow_tone(now, frame);
-            schedule.invalidate();
-            tick_root(root, &mut schedule, paint, now, |ui, now| {
-                host_frame(ui, 1280.0, 800.0, now);
-                true
-            });
-            let panes: Vec<bool> = root.ui.scene().quads().filter_map(|quad| quad.backdrop).map(|fx| !fx.lifted).collect();
-            let page = root.ui.scene().prims.iter().find_map(|prim| if let secant::scene::Prim::Texture(t) = prim { Some(t.opacity) } else { None });
-            (panes, page)
-        };
-        for _ in 0..3 {
-            assert_eq!(tick(&mut root, paint(true, false, Some(false)), None), (vec![], None), "unseen");
-            assert!(root.card_waits(), "and a picture is asked for");
-        }
-        assert_eq!(tick(&mut root, paint(true, false, Some(false)), Some(&dark)), (vec![true], Some(1.0)), "dark at once, on its page");
-        for _ in 0..30 {
-            assert_eq!(tick(&mut root, paint(true, false, Some(false)), Some(&bright)).0, [true], "held while the page changes");
-        }
-        assert_eq!(tick(&mut root, paint(true, true, Some(false)), Some(&bright)).0, [true, true], "a second card takes it, without waiting");
-        for _ in 0..200 {
-            tick(&mut root, paint(false, false, Some(false)), None);
-        }
-        assert_eq!(tick(&mut root, paint(false, true, Some(true)), None).0, [false; 0]);
-        assert_eq!(tick(&mut root, paint(false, true, Some(true)), Some(&bright)).0, [false], "asked again: light over a light page");
-        for _ in 0..200 {
-            tick(&mut root, paint(false, false, Some(true)), None);
-        }
-        // No picture comes: the page's own colour, after a moment.
-        let waited = (0..20).take_while(|_| tick(&mut root, paint(true, false, Some(true)), None).0.is_empty()).count();
-        assert!((5..=8).contains(&waited), "about 50 ms: {waited} frames");
-        assert_eq!(tick(&mut root, paint(true, false, Some(true)), None).0, [true]);
-        for _ in 0..200 {
-            tick(&mut root, paint(false, false, None), None);
-        }
-        assert_eq!(tick(&mut root, paint(true, false, None), None).0, [false], "no web page: light, without waiting");
-        assert_eq!(tick(&mut root, paint(true, false, Some(true)), Some(&dark)).0, [false], "and stays so when one comes");
-    }
-
-    /// The captured page comes into the glass over a moment, so a capture
-    /// that arrives late does not flash in the panel.
-    #[test]
-    fn the_captured_page_fades_into_the_glass() {
-        let page = PageBackdrop { texture: ExternalTexture::new(800, 600).opaque(), page: [0.0, 0.0, 400.0, 300.0], buffer: [0.0, 0.0, 400.0, 300.0] };
-        let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
-            let page = cx.read::<PageUnderGlass>().0;
-            stack().fill_width().fill_height().child(page_element(page, false))
-        });
-        let mut now = 1.0;
-        host_frame(&mut ui, 400.0, 300.0, now);
-        ui.provide(PageUnderGlass(Some(page), false));
-        let mut seen = Vec::new();
-        for _ in 0..40 {
-            now += 1.0 / 120.0;
-            host_frame(&mut ui, 400.0, 300.0, now);
-            seen.push(ui.scene().prims.iter().find_map(|prim| if let secant::scene::Prim::Texture(t) = prim { Some(t.opacity) } else { None }).unwrap_or(0.0));
-        }
-        assert!(seen[0] < 0.2 && seen.windows(2).all(|w| w[1] - w[0] < 0.25), "in steps: {seen:?}");
-        assert_eq!(*seen.last().unwrap(), 1.0, "and then whole, with no group left to draw");
     }
 
     /// With DevTools docked the page view holds only part of the island: the
@@ -3342,7 +3088,7 @@ mod tests {
             let facts = PageFacts::of(&super::super::content_frame_tests::frame(rect));
             let page = PageBackdrop { texture: ExternalTexture::new(800, 600).opaque(), page: facts.page, buffer: facts.buffer };
             let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |_| {
-                stack().fill_width().fill_height().child(page_element(Some(page), false))
+                stack().fill_width().fill_height().child(page_element(Some(page)))
             });
             host_frame(&mut ui, 1400.0, 900.0, 1.0);
             let expected = [rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32];

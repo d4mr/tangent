@@ -102,7 +102,6 @@ python3 scripts/build_ui_live_dylib_guard_test.py
 python3 scripts/reset_tangent_state_test.py
 python3 scripts/run_tangent_test.py
 python3 scripts/check_signin_surfaces_absent_test.py
-python3 scripts/check_floating_glass_test.py
 if [[ "$(uname -s)" == Darwin ]]; then
     "$SCRIPT_DIR/test-account-sheet.sh"
 fi

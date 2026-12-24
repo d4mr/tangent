@@ -6,7 +6,6 @@ use crate::frame::{
 };
 use crate::state::{DownloadKind, DownloadRow, DownloadState, LibrarySection};
 use secant::list::{VirtualList, virtual_list};
-use secant_kit::Kit;
 
 pub(crate) const STATUS: &str = "download-status";
 pub(crate) const PANEL: &str = "sidebar-hover-panel";
@@ -158,11 +157,27 @@ const PANEL_PADDING: f32 = 6.0;
 const RESULT_HEIGHT: f32 = 44.0;
 
 fn shell(cx: &Cx, target: Trigger) -> El {
+    let dark = cx.theme().dark;
     column()
         .key(PANEL)
         .radius(13.0)
-        .floating_glass(cx, 4)
+        .squircle()
+        .fill(Paint::Raw(
+            Oklch::new(
+                if dark { 0.235 } else { 0.985 },
+                0.012,
+                cx.theme().seed().h_deg,
+            ),
+            0.99,
+        ))
+        .hairline(if dark {
+            Paint::white(0.16)
+        } else {
+            Paint::black(0.13)
+        })
+        .shadow(Shadow::drop(6.0, 24.0).paint(Paint::black(if dark { 0.42 } else { 0.19 })))
         .padding(PANEL_PADDING)
+        .clip()
         .on_hover(move |act, over| hover(act, target.clone(), over))
         .on_press_outside(dismiss)
         .on_press_through(|_| {})
@@ -171,8 +186,7 @@ fn shell(cx: &Cx, target: Trigger) -> El {
 }
 
 fn item(cx: &Cx, name: &str, subtitle: &str, mark: El) -> El {
-    // On the glass, not on the frame, whose light rows lift towards white.
-    let wash = secant_kit::wash(cx.theme());
+    let g = glaze(cx);
     row()
         .fill_width()
         .height(RESULT_HEIGHT)
@@ -183,8 +197,8 @@ fn item(cx: &Cx, name: &str, subtitle: &str, mark: El) -> El {
         .native_cursor(Cursor::Pointer)
         .role(Role::Button)
         .label(name.to_owned())
-        .hover(move |s| s.fill(wash.rest))
-        .pressed(move |s| s.fill(wash.press))
+        .hover(move |s| s.fill(g.row_hover))
+        .pressed(|s| s.fill(Tok::Press))
         .child(mark)
         .child(
             column()
@@ -316,7 +330,7 @@ pub(crate) fn approval_notice(cx: &mut Cx, paint: &OverlayPaint) -> Option<El> {
             .child(text(dl.filename.clone()).font_size(13.).weight(550.).ink(Ink::Primary).truncate())
             .child(text(transfer_detail(dl)).font_size(12.).ink(Ink::Quiet).truncate())
             .children(progress(dl)));
-    Some(body.floating_glass(cx, 4)
+    Some(crate::frame::secant_surfaces::glazed(body, cx, 4)
         .pass_through().exit(|s| s.opacity(0.)).animate_look(REVEAL))
 }
 
@@ -407,7 +421,7 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     let mut refresh = 60;
-    let wash = secant_kit::wash(cx.theme());
+    let g = glaze(cx);
     // The last file to arrive sits closest to the tray. Each row rises a
     // little farther than the one beneath it, then settles at its own slot.
     let visible_rows = (height / FILE_ROW).ceil() as usize;
@@ -443,8 +457,8 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
             .label(dl.filename.clone())
             .focusable()
             .radius(10.0)
-            .hover(move |s| s.fill(wash.rest))
-            .pressed(move |s| s.fill(wash.press))
+            .hover(move |s| s.fill(g.row_hover))
+            .pressed(|s| s.fill(Tok::Press))
             .on_press(move |act| {
                 dismiss(act);
                 if complete {
@@ -586,7 +600,7 @@ fn folder(
                     });
                 let mut result = item(cx, title, &site, favicon).key(format!("folder-result-{i}"));
                 if i == index {
-                    result = result.fill(secant_kit::wash(cx.theme()).selected);
+                    result = result.fill(glaze(cx).row_selected);
                 }
                 column().child(result.on_press(move |act| activate(act, &host, &key, &target)))
             },

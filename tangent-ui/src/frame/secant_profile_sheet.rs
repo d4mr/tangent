@@ -10,12 +10,12 @@ use std::rc::Rc;
 
 use crate::ui_types::Hsla;
 use secant::prelude::*;
-use secant_kit::{Finish, Kit, Themed};
+use secant_kit::{Finish, Kit, Material, Themed};
 
 use super::secant_host::paint;
 use super::secant_sidebar::{Host, RootRequest};
 use super::secant_space_draft::{FIELD_RADIUS, name_input};
-use super::secant_surfaces::sunk;
+use super::secant_surfaces::{glazed, sunk};
 use super::space_ftux::{PROFILE_CANCEL_LABEL, PROFILE_CREATE_LABEL, PROFILE_CREATING_LABEL, PROFILE_NAME_LABEL, PROFILE_SHEET_NOTE, PROFILE_SHEET_TITLE, ProfilePress, ProfileSheetProjection};
 use crate::components::BUTTON_HEIGHT;
 use crate::theme::Theme;
@@ -80,7 +80,7 @@ fn button(cx: &Cx, label: &str, primary: bool, enabled: bool, press: ProfilePres
     base.cursor(Cursor::Pointer).press_scale(0.97).on_press_down(move |_| host.request(RootRequest::Profile(press.clone())))
 }
 
-pub(crate) fn element(cx: &mut Cx, model: &ProfileSheetModel, host: &Rc<Host>) -> El {
+pub(crate) fn element(cx: &mut Cx, model: &ProfileSheetModel, host: &Rc<Host>, over_draft: bool) -> El {
     let sheet = &model.sheet;
     let name = cx.state(&format!("profile-name-{}", sheet.generation), String::new);
     let (edit, submit) = (host.clone(), host.clone());
@@ -99,11 +99,15 @@ pub(crate) fn element(cx: &mut Cx, model: &ProfileSheetModel, host: &Rc<Host>) -
         .justify(Justify::End)
         .child(button(cx, PROFILE_CANCEL_LABEL, false, !sheet.creating, ProfilePress::Cancel, host))
         .child(button(cx, create_label, true, !sheet.creating && !sheet.name_empty, ProfilePress::Submit, host));
-    let mut panel = column()
-        .width(model.width)
-        .padding(model.padding)
-        .radius(PANEL_RADIUS)
-        .floating_glass(cx, 4)
+    let panel = column().width(model.width).padding(model.padding).radius(PANEL_RADIUS);
+    // The space draft hides the page. A rebind may instead sit above a
+    // live page with no capture, so use the prompt cards' denser frosting.
+    let panel = if over_draft {
+        panel.squircle().clip().material(cx, Material::Thick).floating(cx, 4)
+    } else {
+        glazed(panel, cx, 4)
+    };
+    let mut panel = panel
         .role(Role::Dialog)
         .label(PROFILE_SHEET_TITLE)
         .child(text(PROFILE_SHEET_TITLE).font_size(model.title).weight(700.0).ink(Ink::Primary).decorative())
@@ -140,7 +144,7 @@ mod tests {
         let sheet = ProfileSheetProjection { generation: 1, creating: false, name_empty: true, error: None };
         let model = ProfileSheetModel::capture(sheet, &Theme::default_dark());
         let (_, spec) = themes().next().unwrap();
-        let mut ui = Ui::new(spec, move |cx| element(cx, &model, &host));
+        let mut ui = Ui::new(spec, move |cx| element(cx, &model, &host, true));
         ui.frame(900.0, 640.0, 0.0);
         assert!(ui.focus_key(FIELD));
         ui.input(Input::Commit { text: "Work".into() });
@@ -158,32 +162,34 @@ mod tests {
     #[test]
     fn profile_sheet_has_frosted_glass_and_a_local_name_well() {
         for (_, spec) in themes().take(2) {
-            let host = host();
-            let sheet = ProfileSheetProjection { generation: 1, creating: false, name_empty: true, error: None };
-            let model = ProfileSheetModel::capture(sheet, &Theme::default_dark());
-            let mut ui = Ui::new(spec, move |cx| element(cx, &model, &host));
-            ui.frame(900.0, 640.0, 0.0);
-            let panel = ui.scene().quads().find(|q| q.backdrop.is_some()).expect("frosted glass");
-            assert!(panel.squircle && panel.radii == [PANEL_RADIUS; 4]);
-            let rect = ui.rect_of_key(FIELD).unwrap();
-            let well = |ui: &Ui| {
-                let q = ui.scene().quads().find(|q| q.rect == rect).expect("name well");
-                assert!(q.squircle && q.radii == [FIELD_RADIUS; 4]);
-                let dark = spec.appearance == Appearance::Dark;
-                assert_eq!(ui.scene().shadows_of(q).iter().any(|s| s.inset), dark);
-                if !dark {
-                    assert!(q.border_gradient.is_none());
-                }
-                q.color
-            };
-            let rest = well(&ui);
-            ui.input(Input::PointerMove { x: 12.0, y: 12.0 });
-            ui.frame(900.0, 640.0, 0.5);
-            assert_eq!(well(&ui), rest, "hovering the scrim");
-            let (x, y) = ui.find_label(PROFILE_NAME_LABEL).unwrap();
-            ui.input(Input::PointerMove { x, y });
-            ui.frame(900.0, 640.0, 0.5);
-            assert_ne!(well(&ui), rest, "hovering the field");
+            for over_draft in [true, false] {
+                let host = host();
+                let sheet = ProfileSheetProjection { generation: 1, creating: false, name_empty: true, error: None };
+                let model = ProfileSheetModel::capture(sheet, &Theme::default_dark());
+                let mut ui = Ui::new(spec, move |cx| element(cx, &model, &host, over_draft));
+                ui.frame(900.0, 640.0, 0.0);
+                let panel = ui.scene().quads().find(|q| q.backdrop.is_some()).expect("frosted glass");
+                assert!(panel.squircle && panel.radii == [PANEL_RADIUS; 4]);
+                let rect = ui.rect_of_key(FIELD).unwrap();
+                let well = |ui: &Ui| {
+                    let q = ui.scene().quads().find(|q| q.rect == rect).expect("name well");
+                    assert!(q.squircle && q.radii == [FIELD_RADIUS; 4]);
+                    let dark = spec.appearance == Appearance::Dark;
+                    assert_eq!(ui.scene().shadows_of(q).iter().any(|s| s.inset), dark);
+                    if !dark {
+                        assert!(q.border_gradient.is_none());
+                    }
+                    q.color
+                };
+                let rest = well(&ui);
+                ui.input(Input::PointerMove { x: 12.0, y: 12.0 });
+                ui.frame(900.0, 640.0, 0.5);
+                assert_eq!(well(&ui), rest, "hovering the scrim");
+                let (x, y) = ui.find_label(PROFILE_NAME_LABEL).unwrap();
+                ui.input(Input::PointerMove { x, y });
+                ui.frame(900.0, 640.0, 0.5);
+                assert_ne!(well(&ui), rest, "hovering the field");
+            }
         }
     }
 }

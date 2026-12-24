@@ -6,7 +6,7 @@
 //! This file also holds the craft vocabulary the sheet shares with Tangent
 //! Settings ([`super::secant_settings`]): the neutral surfaces a sheet of
 //! Thick glass is furnished with ([`Craft`]: cards resting in it, recesses
-//! cut into it, plates tinted onto it, all under one light from above), the
+//! cut into it, plates raised off it, all under one light from above), the
 //! Tangent emblem, and the copy confirmation. Colour is spent only on the
 //! emblem (the app's own mark), the theme's accent on what is on, and the
 //! dot of an engine that is drawing the tab.
@@ -17,7 +17,7 @@ use secant::prelude::*;
 use secant::text::Span;
 use secant::theme::Theme;
 use secant_kit::chrome::{Glaze, Glyph, glaze, glyph, phosphor};
-use secant_kit::{Kit, Wash, wash};
+use secant_kit::{Kit, Material, Wash, wash};
 
 use super::secant_sidebar::{Host, RootRequest};
 use crate::state::WindowState;
@@ -163,10 +163,7 @@ pub(super) struct Craft {
     /// The resting and hovered fill for a control on the sheet.
     pub well: Paint,
     pub well_hover: Paint,
-    /// Whether what stands out here is raised. On a page it is; on a floating
-    /// panel, which is the raised layer itself, it is tinted and lies flat.
-    pub raises: bool,
-    /// What stands out: at rest, under the pointer, pressed.
+    /// A plate raised off the sheet: at rest, under the pointer, pressed.
     pub plate: Paint,
     pub plate_hover: Paint,
     pub plate_press: Paint,
@@ -180,28 +177,18 @@ impl Craft {
     pub(super) fn of(theme: &Theme) -> Self {
         let dark = theme.dark;
         let pick = |on_dark: Paint, on_light: Paint| if dark { on_dark } else { on_light };
-        // On light glass the accent is nearly black and would wash out to
-        // grey, so its hue is taken at the depth the filled answer has.
-        let hue = if dark {
-            theme.accent
-        } else {
-            let (l, h) = (0.55, theme.accent.h_deg);
-            Oklch::new(l, theme.accent.c.clamp(0.09, 0.14).min(0.9 * secant::color::gamut_max_chroma(l, h)), h)
-        };
-        let tint = |on_dark: f32, on_light: f32| Paint::Raw(hue, if dark { on_dark } else { on_light });
         Craft {
             dark,
-            raises: false,
             wash: wash(theme),
             glaze: glaze(theme),
             card: pick(Paint::white(0.045), Paint::white(0.58)),
             card_rim: pick(Paint::white(0.075), Paint::black(0.065)),
             well: pick(Paint::black(0.24), Paint::black(0.045)),
             well_hover: pick(Paint::black(0.32), Paint::black(0.075)),
-            plate: tint(0.22, 0.18),
-            plate_hover: tint(0.30, 0.26),
-            plate_press: tint(0.16, 0.32),
-            tint: tint(0.22, 0.18),
+            plate: pick(Paint::white(0.115), Paint::white(0.96)),
+            plate_hover: pick(Paint::white(0.15), Paint::white(1.0)),
+            plate_press: pick(Paint::white(0.09), Paint::black(0.04)),
+            tint: Paint::Raw(theme.accent, if dark { 0.22 } else { 0.14 }),
         }
     }
 
@@ -233,12 +220,9 @@ pub(super) fn recessed(el: El, craft: &Craft) -> El {
     }
 }
 
-/// Make `el` stand out: on a page the plate's fill, its lit rim and the
-/// small shadow that sets it down; on a floating panel the tint alone.
+/// Raise `el` off the sheet: the plate's fill, its lit rim and the small
+/// shadow that sets it down.
 pub(super) fn raised(el: El, craft: &Craft) -> El {
-    if !craft.raises {
-        return el.fill(craft.plate);
-    }
     el.fill(craft.plate)
         .hairline(raised_rim(craft.dark))
         .border_place(BorderPlace::Inside)
@@ -692,7 +676,10 @@ pub(crate) fn element(cx: &mut Cx, model: &AboutModel, host: &Rc<Host>) -> El {
         .padding_sides([16.0, 30.0, 16.0, 16.0])
         .align(Align::Center)
         .radius(PANEL_RADIUS)
-        .floating_glass(cx, 5)
+        .squircle()
+        .clip()
+        .material(cx, Material::Thick)
+        .floating(cx, 5)
         .role(Role::Dialog)
         .label("About Tangent")
         // Tab stays on the sheet: what is behind it is out of reach.

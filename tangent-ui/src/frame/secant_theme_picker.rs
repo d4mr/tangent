@@ -408,15 +408,18 @@ fn field(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
     if picker.can_add {
         right = right.child(corner(Glyph::Plus, THEME_ADD_LABEL, ThemePress::AddSeed));
     } else {
-        // Keep `+` anchored in the bottom-right slot as a disabled flat pill
+        // Keep `+` anchored in the bottom-right slot as a disabled glassy pill
         // when the 3-colour cap is reached so `-` never jumps under the cursor.
         let tip_theme = cx.theme().clone();
+        let dark = cx.theme().dark;
         let disabled_add = column()
             .size(28.0, 28.0)
             .align(Align::Center)
             .justify(Justify::Center)
             .radius(14.0)
-            .fill(secant_kit::wash(cx.theme()).rest)
+            .material(cx, secant_kit::Material::Thin)
+            .fill(if dark { Paint::white(0.06) } else { Paint::white(0.35) })
+            .shadow(Shadow::drop(0.0, 2.0).paint(Paint::black(if dark { 0.24 } else { 0.08 })))
             .opacity(0.36)
             .cursor(Cursor::Default)
             .tooltip(move || secant_kit::tooltip(&tip_theme, "Maximum 3 colours").layer(Place::TOOLTIP))
@@ -683,7 +686,9 @@ pub(crate) fn element(cx: &mut Cx, model: &ThemePickerModel, host: &Rc<Host>) ->
         .padding(model.xl)
         .gap(model.xl)
         .radius(model.radius)
-        .floating_glass(cx, 3)
+        .squircle()
+        .material(cx, secant_kit::Material::Thick)
+        .floating(cx, 3)
         .opacity(picker.visibility)
         .child(parts);
     // No backdrop, so a press outside the panel still lands on what is under

@@ -250,10 +250,15 @@ inline std::string TypedEvent(std::string type) {
   return EventJson(std::move(event));
 }
 
-inline std::string PageUnderGlassEvent(bool wanted) {
+inline std::string SiteMenuGlassEvent(bool visible) {
   base::DictValue event;
-  event.Set("type", "page_under_glass");
-  event.Set("wanted", wanted);
+  event.Set("type", "site_menu_glass");
+  event.Set("visible", visible);
+  event.Set("x", visible ? 600.0 : 0.0);
+  event.Set("y", visible ? 42.0 : 0.0);
+  event.Set("w", visible ? 296.0 : 0.0);
+  event.Set("h", visible ? 320.0 : 0.0);
+  event.Set("corner_radius", visible ? 12.0 : 0.0);
   return EventJson(std::move(event));
 }
 

@@ -766,9 +766,7 @@ impl Zones {
                 Some("transient_ui_closed") => self.transient_open = false,
                 _ => {}
             }
-            // How a panel is painted, not what it does: which glass wants the
-            // page is held by `the_page_is_wanted_while_glass_lies_over_it`.
-            if parsed["type"] == "theme_backdrop" || parsed["type"] == "page_under_glass" {
+            if parsed["type"] == "theme_backdrop" {
                 continue;
             }
             if parsed["type"] == "site_menu_glass" {
@@ -4162,7 +4160,7 @@ fn translation_panel_tracks_the_icon_and_waits_for_the_renderer() {
     driver.settle();
     let check_tip = |driver: &mut SecantDriver| {
         let [x, y, w, h] = driver.rect_of_key("page-translation").unwrap();
-        let [ax, ay, aw, _] = driver.rect_of_key("pointer").unwrap();
+        let [ax, ay, aw, _] = driver.rect_of_key("translation-arrow").unwrap();
         assert!((ax + aw / 2. - x - w / 2.).abs() <= 0.5, "button {x} {w}, tip {ax} {aw}");
         assert!((ay - y - h).abs() <= 2.);
     };
