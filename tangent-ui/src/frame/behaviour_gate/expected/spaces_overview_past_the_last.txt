@@ -1,4 +1,4 @@
-script spaces_overview_new_space
+script spaces_overview_past_the_last
 mount
   zones present
   model sidebar width 200
@@ -24,13 +24,16 @@ step 0: command Downloads
   zones cleared
   focus TextInput "Search"
 step 1: click Tab "Spaces"
-  took down false, up false
-  claims 1
+  took down false, up true
   event {"type":"keyboard_claim_changed","claimed":true}
+  claims 1
   names - TabList "Spaces"
   names - Tab "Work" selected
   names - Tab "Home"
   names + Group "Spaces"
+  names + Button "Back"
+  names + TextInput "Filter spaces and tabs"
+  names + Button "+ New Space" disabled
   names + Group "Work"
   names + Button "Work"
   names + Button "Docs"
@@ -42,13 +45,38 @@ step 1: click Tab "Spaces"
   names + Button "Gamma"
   names + Group "Home"
   names + Button "Home"
-  names + Button "New Space"
   focus Window
 step 2: key right
-  took key false
+  took key true
+  focus Button "Work"
 step 3: key right
-  took key false
+  took key true
+  focus Button "Home"
 step 4: key right
-  took key false
+  took key true
 step 5: key enter
-  took key false
+  took key true
+  event {"type":"space_selected","space_id":"00000000-0000-0000-0000-00000000040e"}
+  event {"type":"downloads_closed"}
+  event {"type":"keyboard_claim_changed","claimed":false}
+  claims 0
+  zones present
+  names - Group "Spaces"
+  names - Button "Back"
+  names - TextInput "Filter spaces and tabs"
+  names - Button "+ New Space" disabled
+  names - Group "Work"
+  names - Button "Work"
+  names - Button "Docs"
+  names - Button "Mail"
+  names - Button "Notes"
+  names - Button "Reading"
+  names - Button "Alpha"
+  names - Button "Beta"
+  names - Button "Gamma"
+  names - Group "Home"
+  names - Button "Home"
+  names + TabList "Spaces"
+  names + Tab "Work" selected
+  names + Tab "Home"
+  focus Window
