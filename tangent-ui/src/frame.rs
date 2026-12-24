@@ -2366,6 +2366,9 @@ impl BrowserFrame {
                 }
             }
         };
+        if overlay_glass::solid() {
+            self.theme = std::mem::take(&mut self.theme).solid();
+        }
         // Mirror the resolved tokens into the shared cell for child entities
         // (borrow scoped to this statement — nothing may dispatch under it).
         *self.theme_shared.borrow_mut() = self.theme.clone();
@@ -2710,7 +2713,7 @@ mod draft_presentation_tests {
                 );
                 // The card still lets the desktop through.
                 assert!(
-                    (island.a - (1.0 - 0.82 * glass)).abs() < 1e-6,
+                    (island.a - secant_kit::chrome::frame_cover(appearance.is_dark(), glass)).abs() < 1e-6,
                     "{appearance:?} at glass {glass}: plate must keep the Glass alpha"
                 );
             }

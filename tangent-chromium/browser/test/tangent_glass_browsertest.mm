@@ -62,6 +62,26 @@
 }
 @end
 
+// What lies behind the window: columns of colour, or a picture.
+@interface TangentGlassDesktop : NSView
+@property(nonatomic, copy) NSArray<NSColor*>* columns;
+@property(nonatomic, strong) NSImage* picture;
+@end
+@implementation TangentGlassDesktop
+- (void)drawRect:(NSRect)dirty {
+  const NSRect all = self.bounds;
+  if (self.picture) {
+    [self.picture drawInRect:all];
+    return;
+  }
+  const CGFloat wide = NSWidth(all) / self.columns.count;
+  for (NSUInteger i = 0; i < self.columns.count; ++i) {
+    [self.columns[i] setFill];
+    NSRectFill(NSMakeRect(i * wide, 0, wide, NSHeight(all)));
+  }
+}
+@end
+
 namespace tangent::presentation_test {
 namespace {
 
@@ -100,6 +120,17 @@ CGImageRef Shoot(CGRect rect, CGWindowID window) {
       reinterpret_cast<Capture>(dlsym(RTLD_DEFAULT, "CGWindowListCreateImage"));
   return capture ? capture(rect, kCGWindowListOptionIncludingWindow, window,
                            kCGWindowImageBoundsIgnoreFraming)
+                 : nullptr;
+}
+
+// Everything on screen in `rect`: the window and what shows through it.
+CGImageRef ShootScreen(CGRect rect) {
+  using Capture = CGImageRef (*)(CGRect, CGWindowListOption, CGWindowID,
+                                 CGWindowImageOption);
+  static auto capture =
+      reinterpret_cast<Capture>(dlsym(RTLD_DEFAULT, "CGWindowListCreateImage"));
+  return capture ? capture(rect, kCGWindowListOptionOnScreenOnly,
+                           kCGNullWindowID, kCGWindowImageBestResolution)
                  : nullptr;
 }
 
@@ -263,6 +294,8 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
     sign_in_.reset();
     page_ = nullptr;
     controls_.reset();
+    [desktop_ close];
+    desktop_ = nil;
     TangentWorkspacePresentationTest::TearDownOnMainThread();
   }
 
@@ -336,14 +369,18 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
   }
 
   // A space of its own, dark or light, showing `path`, with a folder of links.
-  void Show(const std::string& path, bool light, const Tint& tint = kViolet) {
+  // `glass` is the theme picker's Glass control, 0 being solid.
+  void Show(const std::string& path,
+            bool light,
+            const Tint& tint = kViolet,
+            double glass = 0.0) {
     sign_in_.reset();
     const std::string space =
         base::Uuid::GenerateRandomV4().AsLowercaseString();
     base::test::TestFuture<Status> added;
     service_->AddSpaceForTesting(space, profile_key_, "Valley", "",
                                  {light ? tint.light : tint.dark}, 0.1,
-                                 light ? 1 : 0, 0.0, added.GetCallback());
+                                 light ? 1 : 0, glass, added.GetCallback());
     ASSERT_EQ(added.Get(), Status::kOk);
     auto host = TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
         space, browser()->GetProfile());
@@ -549,6 +586,58 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
     EXPECT_GT(picture.width, 0);
     return picture;
   }
+  Picture TakeScreen(NSRect part) {
+    const CGRect rect = FromTop(part);
+    CGImageRef image = ShootScreen(rect);
+    Picture picture = Read(image, rect);
+    CGImageRelease(image);
+    EXPECT_GT(picture.width, 0);
+    return picture;
+  }
+
+  // Puts a window of its own behind the browser's, 60 points larger all round.
+  void PutBehind(NSArray<NSColor*>* columns, NSImage* picture = nil) {
+    const NSRect frame = NSInsetRect(window_.frame, -60, -60);
+    if (!desktop_) {
+      desktop_ = [[NSWindow alloc] initWithContentRect:frame
+                                             styleMask:NSWindowStyleMaskBorderless
+                                               backing:NSBackingStoreBuffered
+                                                 defer:NO];
+      desktop_.releasedWhenClosed = NO;
+      desktop_.ignoresMouseEvents = YES;
+      desktop_.contentView = [[TangentGlassDesktop alloc] init];
+    }
+    [desktop_ setFrame:frame display:NO];
+    auto* view = static_cast<TangentGlassDesktop*>(desktop_.contentView);
+    view.columns = columns;
+    view.picture = picture;
+    view.needsDisplay = YES;
+    [desktop_ orderFront:nil];
+    Frames(500);
+  }
+
+  // Bare sidebar, below its rows and above the Spaces' icons.
+  NSRect BareSidebar() {
+    return NSMakeRect(NSMinX(window_.frame) + 12, NSMinY(window_.frame) + 90,
+                      150, 120);
+  }
+  // Its colour, red, green and blue.
+  std::array<double, 3> SidebarColour() {
+    const Picture picture = TakeScreen(BareSidebar());
+    std::array<double, 3> sum{};
+    for (int y = 0; y < picture.height; ++y) {
+      for (int x = 0; x < picture.width; ++x) {
+        for (int c = 0; c < 3; ++c) {
+          sum[c] += picture.Channel(x, y, c);
+        }
+      }
+    }
+    for (double& v : sum) {
+      v /= double(picture.width) * picture.height;
+    }
+    return sum;
+  }
+
   Calm Look(NSRect card) {
     return CalmestPlace(Take(card),
                         CGRectMake(0, 0, NSWidth(card), NSHeight(card)));
@@ -595,6 +684,7 @@ class TangentGlassTest : public TangentWorkspacePresentationTest {
 
   base::test::ScopedFeatureList features_;
   NSWindow* __strong window_ = nil;
+  NSWindow* __strong desktop_ = nil;
   raw_ptr<content::WebContents> page_ = nullptr;
   std::unique_ptr<control_test::ChromeControl> controls_;
   std::unique_ptr<IdentityDialogController> sign_in_;
@@ -951,6 +1041,111 @@ IN_PROC_BROWSER_TEST_F(TangentGlassTest, ReducedTransparencyMakesCardsSolid) {
     AskForApp();
     Await([&] { return PromptRect(); });
     Save([@"solid-alert-" stringByAppendingString:tone]);
+  }
+}
+
+// The sidebar is the glass of a card, over the desktop: what is behind the
+// window shows through it as strongly, and is blurred as much. With "Reduce
+// transparency" nothing does.
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, TheSidebarIsGlassOverTheDesktop) {
+  NSColor* black = [NSColor colorWithSRGBRed:0 green:0 blue:0 alpha:1];
+  NSColor* white = [NSColor colorWithSRGBRed:1 green:1 blue:1 alpha:1];
+  NSColor* orange = [NSColor colorWithSRGBRed:0.95 green:0.5 blue:0.2 alpha:1];
+  const auto mean = [](const std::array<double, 3>& c) {
+    return (c[0] + c[1] + c[2]) / 3;
+  };
+  for (bool light : {false, true}) {
+    SCOPED_TRACE(light ? "light" : "dark");
+    ASSERT_NO_FATAL_FAILURE(Show("/white", light, kViolet, 0.46));
+    PutBehind(@[ black ]);
+    const auto over_black = SidebarColour();
+    PutBehind(@[ white ]);
+    const auto over_white = SidebarColour();
+    PutBehind(@[ orange ]);
+    const auto over_orange = SidebarColour();
+    LOG(INFO) << base::StringPrintf(
+        "Glass sidebar over black %.0f %.0f %.0f, white %.0f %.0f %.0f, "
+        "orange %.0f %.0f %.0f",
+        over_black[0], over_black[1], over_black[2], over_white[0],
+        over_white[1], over_white[2], over_orange[0], over_orange[1],
+        over_orange[2]);
+    EXPECT_GT(mean(over_white) - mean(over_black), 50);
+    EXPECT_GT(over_orange[0], over_orange[2] + 20);
+
+    // An edge behind the middle of the bare part, from black to white.
+    const NSRect bare = BareSidebar();
+    const NSRect behind = NSInsetRect(window_.frame, -60, -60);
+    const int parts = 400;
+    NSMutableArray* columns = [NSMutableArray array];
+    for (int i = 0; i < parts; ++i) {
+      const double x = NSMinX(behind) + NSWidth(behind) * (i + 0.5) / parts;
+      [columns addObject:x < NSMidX(bare) ? black : white];
+    }
+    PutBehind(columns);
+    const Picture edge = TakeScreen(bare);
+    std::vector<double> across(edge.width);
+    for (int x = 0; x < edge.width; ++x) {
+      for (int y = 0; y < edge.height; ++y) {
+        across[x] += edge.Channel(x, y, 1) / double(edge.height);
+      }
+    }
+    const double from = across.front(), to = across.back();
+    int first = 0, last = 0;
+    for (int x = 0; x < edge.width; ++x) {
+      const double part = (across[x] - from) / (to - from);
+      first = part < 0.1 ? x : first;
+      last = part < 0.9 ? x : last;
+    }
+    const double wide = (last - first) / edge.scale;
+    LOG(INFO) << "Glass sidebar edge " << wide << " points wide";
+    // A gaussian of 11 to 13 points spreads it over 28 to 33.
+    EXPECT_GT(wide, 18);
+    EXPECT_LT(wide, 45);
+  }
+
+  base::apple::ScopedObjCClassSwizzler plain(
+      [NSWorkspace class], [TangentPlainWorkspace class],
+      @selector(accessibilityDisplayShouldReduceTransparency));
+  WindowSetActiveGpuiMac(view_->gpui_handle(), true);
+  ASSERT_NO_FATAL_FAILURE(Show("/white", false, kViolet, 0.46));
+  PutBehind(@[ black ]);
+  const double solid = mean(SidebarColour());
+  PutBehind(@[ white ]);
+  EXPECT_NEAR(mean(SidebarColour()), solid, 1.5);
+}
+
+// The whole window over a desktop of many colours, a white and a black one,
+// for a person to look at. TANGENT_GLASS_PICTURE is the first.
+IN_PROC_BROWSER_TEST_F(TangentGlassTest, MANUAL_Sidebar) {
+  NSColor* black = [NSColor colorWithSRGBRed:0 green:0 blue:0 alpha:1];
+  NSColor* white = [NSColor colorWithSRGBRed:1 green:1 blue:1 alpha:1];
+  NSString* file =
+      NSProcessInfo.processInfo.environment[@"TANGENT_GLASS_PICTURE"];
+  NSImage* picture = file ? [[NSImage alloc] initWithContentsOfFile:file] : nil;
+  for (bool light : {false, true}) {
+    for (const Tint& tint : kTints) {
+      ASSERT_NO_FATAL_FAILURE(Show("/white", light, tint, 0.46));
+      for (NSString* ground in @[ @"colour", @"white", @"black" ]) {
+        const bool colour = [ground isEqual:@"colour"];
+        PutBehind(@[ [ground isEqual:@"white"] ? white : black ],
+                  colour ? picture : nil);
+        const auto save = [&](NSString* what) {
+          if (NSString* path = PathFor([NSString
+                  stringWithFormat:@"%@-%s-%@-%@", what, tint.name,
+                                   light ? @"light" : @"dark", ground])) {
+            Write(TakeScreen(NSInsetRect(window_.frame, -40, -40)), path);
+          }
+        };
+        save(@"sidebar");
+        if (colour) {
+          PointAtFolder();
+          Await([&] { return FolderRect(); });
+          save(@"sidebar-folder");
+          Rest();
+          Frames(400);
+        }
+      }
+    }
   }
 }
 

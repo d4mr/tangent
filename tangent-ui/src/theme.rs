@@ -475,7 +475,7 @@ pub struct Theme {
     pub backdrop_lightness: f32,
     /// Stored glass strength (the ONE material knob), clamped to 0..=1.
     /// The WINDOW derives from it: the frame paints its tint at
-    /// `1 − 0.82·strength` and the sidebar rides the frame exactly. Floating
+    /// `secant_kit::chrome::frame_cover` and the sidebar rides the frame exactly. Floating
     /// overlays (palette / menus / picker) are PINNED and do not ride it —
     /// see resolve step 4b.
     pub translucency: f32,
@@ -685,14 +685,17 @@ impl Theme {
         // host's colourless gaussian backdrop), not from a tint.
         let tinted_stops: Vec<Hsla> = seeds.iter().map(|(seed, _)| seed.to_hsla()).collect();
 
-        // 1c) Frame glass: ONE unclamped tint curve. Zero translucency is
-        // exactly alpha 1, preserving the opaque render byte-for-byte; the
-        // slider's full range maps linearly to alpha 1 -> 0.18. The 0.18 tint
-        // floor lives ON THE CURVE (its max), not in any per-theme contrast
-        // clamp: the backdrop is a pure colorless gaussian blur (the host's
-        // TangentBlurredView), and the BLUR is the legibility mechanism. The
-        // oklch contrast module is for ink polarity (1b above).
-        let frame_alpha = 1.0 - 0.82 * translucency;
+        // 1c) Frame glass — ONE unclamped tint curve. Zero translucency is
+        //     exactly alpha 1, preserving the opaque render byte-for-byte; at
+        //     the default the frame has the cover of a floating card's glass
+        //     (docs/materials.md). The least tint lives ON THE CURVE
+        //     (its max), not in any per-theme contrast clamp: with the
+        //     backdrop now a pure colorless gaussian blur (the host's
+        //     TangentBlurredView), the BLUR is the legibility mechanism —
+        //     Warp's model — and the old per-theme minimum-alpha floors and
+        //     scrims are gone. The oklch contrast module stays for ink
+        //     polarity (1b above); only its alpha-clamping application died.
+        let frame_alpha = secant_kit::chrome::frame_cover(dark, translucency);
 
         // The painted stop list is the perceptual path between the seeds, not
         // the seeds alone — see [`perceptual_knots`]. Every knot carries the
@@ -1310,6 +1313,18 @@ impl Theme {
         ]
     }
 
+    /// This theme with a frame that lets nothing through: for someone who
+    /// asked macOS for less transparency or more contrast.
+    pub fn solid(mut self) -> Self {
+        self.translucency = 0.0;
+        self.viewport_top_bg.a = 1.0;
+        self.frame_base.a = 1.0;
+        for stop in &mut self.frame_stops {
+            stop.a = 1.0;
+        }
+        self
+    }
+
     /// Elevation for the complete page card: black at 0.25, 3pt radius, (0,
     /// 1pt) offset, zero spread. Painted by the underlay's island plate and by
     /// miniature island previews.
@@ -1351,9 +1366,10 @@ impl Theme {
     pub fn page_plate(&self) -> Hsla {
         let (r, g, b) = hsl_to_rgb(self.frame_base.h, self.frame_base.s, self.frame_base.l);
         let (h, s, l) = rgb_to_hsl(r * 0.90 + 0.10, g * 0.90 + 0.10, b * 0.90 + 0.10);
-        // Carry the frame's ALPHA through: `frame_base` encodes the Glass knob
-        // as `1.0 - 0.82 * translucency`, and the plate lightening is a change
-        // of COLOUR, never of transparency.
+        // Carry the frame's ALPHA through. `frame_base` encodes the Glass knob
+        // as its alpha, and hardcoding 1.0 here made the
+        // empty page fully opaque -- the plate lightening is a change of
+        // COLOUR, never of transparency.
         hsla(h, s, l, self.frame_base.a)
     }
 
@@ -1780,7 +1796,6 @@ fn on_accent(accent: Hsla) -> Hsla {
     if contrast(dark) >= contrast(light) { dark } else { light }
 }
 
-/// WCAG relative luminance of an HSL color (0 = black, 1 = white).
 pub fn relative_luminance(color: Hsla) -> f32 {
     let (r, g, b) = hsl_to_rgb(color.h, color.s, color.l);
     fn linearize(c: f32) -> f32 {
@@ -2735,13 +2750,13 @@ mod tests {
     }
 
     /// Midnight at the default glass: exactly its own color over a black
-    /// desktop, and a warm espresso-plum over a saturated orange wallpaper
+    /// desktop, and the wallpaper's own warm brown over a saturated orange one
     /// (as the host's clamp delivers it).
     #[test]
     fn the_dark_tint_reproduces_the_target_over_the_floor() {
         let theme = glass(SpaceTheme::default_dark(), 0.46);
         let cover = theme.frame_base.a;
-        assert!((cover - 0.6228).abs() < 1e-4);
+        assert!((cover - 0.2417).abs() < 1e-4);
         assert_eq!(hsla_to_rgb_hex(theme.frame_base), "#0f0f21");
         let tint = theme.frame_paint().stops[0].1;
         assert_eq!(tint.a, cover, "the solve keeps the cover");
@@ -2749,7 +2764,7 @@ mod tests {
         let floor = dark_backdrop_floor();
         assert_channels(over(tint, [floor; 3]), [15.0, 15.0, 33.0], 0.5, "over black");
         let orange = [99.0 / 255.0, 41.0 / 255.0, 0.0];
-        assert_channels(over(tint, orange), [0x34 as f32, 0x1e as f32, 0x20 as f32], 1.0, "over orange");
+        assert_channels(over(tint, orange), [88.0, 45.0, 32.0], 1.0, "over orange");
     }
 
     /// Opaque glass and light themes paint the target itself.
@@ -2798,12 +2813,12 @@ mod tests {
             ..SpaceTheme::default_dark()
         });
         assert_eq!(glass.translucency, 1.0);
-        assert!((glass.frame_base.a - 0.18).abs() < 1e-6);
+        assert!((glass.frame_base.a - 0.10).abs() < 1e-6);
         assert!(
             glass
                 .frame_stops
                 .iter()
-                .all(|stop| (stop.a - 0.18).abs() < 1e-6)
+                .all(|stop| (stop.a - 0.10).abs() < 1e-6)
         );
         // The material knob moves ALPHA and nothing else: a deep theme stays
         // exactly as deep at full glass, so the RGB is required to be identical
@@ -2813,6 +2828,10 @@ mod tests {
             hsla_to_rgb_hex(opaque.frame_base),
             "the material knob must change opacity only, never colour"
         );
+        // Solid is the frame at no glass.
+        let solid = glass.solid();
+        assert_eq!((solid.translucency, &solid.frame_stops, solid.frame_paint()), (0.0, &opaque.frame_stops, opaque.frame_paint()));
+        assert_eq!((solid.frame_base, solid.viewport_top_bg), (opaque.frame_base, opaque.viewport_top_bg));
     }
 
     #[test]
@@ -2886,7 +2905,7 @@ mod tests {
             translucency: 1.0,
             ..slate.space_theme()
         });
-        assert!((glass.frame_base.a - 0.18).abs() < 1e-6);
+        assert!((glass.frame_base.a - 0.10).abs() < 1e-6);
     }
 
     #[test]
@@ -2927,9 +2946,10 @@ mod tests {
         };
         let theme = Theme::resolve(&input);
         // The default is flat, so this is the exact material painted by both
-        // top bands. Composite it over the hostile bright-wallpaper pole.
+        // top bands. Composite it over the brightest the host lets a white
+        // desktop be.
         let material = theme.frame_color_at(0.03);
-        let effective_bg_l = oklch::effective_l(Oklch::from_hsla(material).l, material.a, 1.0);
+        let effective_bg_l = oklch::effective_l(Oklch::from_hsla(material).l, material.a, secant_kit::host_band(true).1);
         let ink = theme.strip_ink(material);
         for (label, color) in [("top-bar ink", ink.text), ("URL placeholder", ink.muted)] {
             let lc = oklch::lc_approx(Oklch::from_hsla(color).l, effective_bg_l).abs();

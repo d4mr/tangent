@@ -1199,7 +1199,7 @@ mod tests {
 
         let resolved = crate::theme::Theme::resolve(&draft.theme);
         assert_eq!(resolved.translucency, DRAFT_DEFAULT_TRANSLUCENCY);
-        assert!((resolved.frame_base.a - (1.0 - 0.82 * DRAFT_DEFAULT_TRANSLUCENCY)).abs() < 1e-6);
+        assert!((resolved.frame_base.a - secant_kit::chrome::frame_cover(true, DRAFT_DEFAULT_TRANSLUCENCY)).abs() < 1e-6);
     }
 
     #[test]

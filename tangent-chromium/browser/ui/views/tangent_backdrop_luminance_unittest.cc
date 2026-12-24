@@ -91,7 +91,7 @@ TEST(TangentBackdropLuminanceTest, DarkThemeStaysInsideItsBand) {
 }
 
 TEST(TangentBackdropLuminanceTest, MatrixIsRowOrderedAndLeavesAlphaAlone) {
-  const BackdropLuminanceMap map = kLightBackdropLuminance;
+  constexpr BackdropLuminanceMap map{0.47458f, 0.52542f, 1.0f};
   const std::array<float, 20> m = BackdropLuminanceMatrix(map);
   for (int row = 0; row < 3; ++row) {
     for (int column = 0; column < 4; ++column) {
@@ -163,6 +163,30 @@ TEST(TangentBackdropLuminanceTest, DarkMatrixKeepsTheRgbCubeInsideItsBand) {
   EXPECT_LE(highest, 0.500 + kEpsilon);
   // The sweep has to reach the clamp, or it says nothing about saturation.
   EXPECT_GT(clamped_samples, 0);
+}
+
+TEST(TangentBackdropLuminanceTest, LightMatrixKeepsTheRgbCubeInsideItsBand) {
+  constexpr int kSteps = 40;  // 41 samples per axis.
+  const std::array<float, 20> m =
+      BackdropLuminanceMatrix(BackdropLuminanceFor(/*is_light=*/true));
+  double lowest = 1.0;
+  for (int r = 0; r <= kSteps; ++r) {
+    for (int g = 0; g <= kSteps; ++g) {
+      for (int b = 0; b <= kSteps; ++b) {
+        const Rgb in{r / double{kSteps}, g / double{kSteps},
+                     b / double{kSteps}};
+        lowest = std::min(lowest, ToOklab(ApplyClamped(m, in)).l);
+      }
+    }
+  }
+  EXPECT_GE(lowest, 0.620 - kEpsilon);
+}
+
+TEST(TangentBackdropLuminanceTest, TheBlurTravelsWithTheLight) {
+  EXPECT_EQ(BackdropBlurLerp(-1.0f), kDarkBackdropBlur);
+  EXPECT_EQ(BackdropBlurLerp(0.0f), kDarkBackdropBlur);
+  EXPECT_EQ(BackdropBlurLerp(0.5f), 12.0f);
+  EXPECT_EQ(BackdropBlurLerp(1.0f), kLightBackdropBlur);
 }
 
 TEST(TangentBackdropLuminanceTest, DarkMatrixKeepsOrangeWarm) {

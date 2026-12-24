@@ -118,6 +118,32 @@ bool IsBackdropClampFilter(id filter, Class filter_class) {
          [[filter valueForKey:@"name"] isEqual:kBackdropClampFilterName];
 }
 
+bool IsGaussian(id filter, Class filter_class) {
+  return [filter isKindOfClass:filter_class] &&
+         [[[filter valueForKey:@"type"] description]
+             isEqualToString:@"gaussianBlur"];
+}
+
+// Blurs the desktop as much as a floating card blurs its page. AppKit's own
+// radius for this material is about three times that.
+void ApplyBackdropBlur(CALayer* backdrop, Class filter_class, float radius) {
+  for (id filter in [backdrop filters]) {
+    if (!IsGaussian(filter, filter_class) ||
+        std::abs([[filter valueForKey:@"inputRadius"] floatValue] - radius) <
+            0.01f) {
+      continue;
+    }
+    NSString* path =
+        [NSString stringWithFormat:@"filters.%@.inputRadius",
+                                   [filter valueForKey:@"name"]];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [backdrop setValue:@(radius) forKeyPath:path];
+    [CATransaction commit];
+    return;
+  }
+}
+
 // Keeps exactly one clamp on the CABackdropLayer, directly after its gaussian
 // so it squeezes the blurred output. Idempotent: commits nothing when the right
 // matrix is already in place, because this runs on every AppKit layer update.
@@ -135,6 +161,8 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
     logged = true;
     return true;
   }
+  ApplyBackdropBlur(backdrop, filter_class,
+                    tangent::BackdropBlurLerp(light_weight));
 
   const std::array<float, 20> matrix = tangent::BackdropLuminanceMatrix(
       tangent::BackdropLuminanceLerp(light_weight));
@@ -151,9 +179,7 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
   NSUInteger insert_at = [kept count];
   for (NSUInteger index = 0; index < [kept count]; ++index) {
     id filter = [kept objectAtIndex:index];
-    if ([filter isKindOfClass:filter_class] &&
-        [[[filter valueForKey:@"type"] description]
-            isEqualToString:@"gaussianBlur"]) {
+    if (IsGaussian(filter, filter_class)) {
       insert_at = index + 1;
     }
   }
@@ -204,10 +230,11 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
     // The material picks the backdrop RECIPE, and only its blur survives
     // updateLayer's strip — so it must be one that carries the full gaussian.
     // GPUI's Selection choice is a within-window highlight material with a
-    // near-zero blur radius: behind a window it gives translucency with no
-    // frosting, so other windows stay legible through the frame.
-    // UnderWindowBackground is the AppKit material designed for behind-window
-    // sampling and carries the standard heavy blur.
+    // near-zero blur radius: behind-window it produced translucency with no
+    // frosting, so other windows stayed crisply legible through the frame
+    //. UnderWindowBackground is the
+    // AppKit material designed for behind-window sampling and carries a real
+    // gaussian, whose radius ApplyBackdropBlur sets to the glass's.
     [self setMaterial:NSVisualEffectMaterialUnderWindowBackground];
     [self setState:NSVisualEffectStateActive];
   }
