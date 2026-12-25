@@ -290,6 +290,8 @@ tangent::PopulateClosedTabSpace -> tabs::TabInterface::GetBrowserWindowInterface
 # Finds the hidden host of the page that opens a pop-up, never the window a person sees.
 tangent::PopupOpenerHost -> tabs::TabInterface::GetBrowserWindowInterface
 tangent::ProductionProjectionSource::Derive -> TabStripModel::active_index
+# Names the space whose host holds a tab. A host without a space, or a tab not in its strip, is searched for in every space.
+tangent::ProductionProjectionSource::HostSpaceOf -> tabs::TabInterface::GetBrowserWindowInterface
 tangent::QualifyAnchor -> tabs::TabInterface::GetBrowserWindowInterface
 tangent::SelectedTab -> extensions::WindowController::GetBrowserWindowInterface
 tangent::ShouldUseCloseTabAccelerator -> BrowserCollection::FindBrowserWithWindow

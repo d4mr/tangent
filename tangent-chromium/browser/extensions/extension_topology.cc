@@ -39,6 +39,11 @@ ExtensionTopology::DerivedWindowState::operator=(const DerivedWindowState&) =
     default;
 ExtensionTopology::DerivedWindowState::~DerivedWindowState() = default;
 
+std::optional<SpaceUuid> ExtensionTopology::ProjectionSource::HostSpaceOf(
+    content::WebContents* contents) {
+  return std::nullopt;
+}
+
 ExtensionTopology::EmittedProjectionCache::EmittedProjectionCache() = default;
 ExtensionTopology::EmittedProjectionCache::EmittedProjectionCache(
     const EmittedProjectionCache&) = default;
@@ -211,6 +216,18 @@ ExtensionTopology::WindowForSpaceAndProfile(const SpaceUuid& space_id,
   return std::nullopt;
 }
 
+std::optional<LogicalWindowId> ExtensionTopology::IndexedWindowId(
+    const SpaceUuid& space_id,
+    Profile* profile) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto window = window_index_.find(space_id);
+  if (window == window_index_.end() || !profile ||
+      window->second.profile.get() != profile) {
+    return std::nullopt;
+  }
+  return window->second.id;
+}
+
 std::vector<LogicalWindowSnapshot> ExtensionTopology::WindowsForProfile(
     Profile* profile) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -278,8 +295,11 @@ std::optional<ExtensionTopology::IndexedIds> ExtensionTopology::LookupIndexedIds
     return std::nullopt;
   }
   const auto& tab = tab_index_.at(key->second);
+  // A discard moves the durable identity to other contents.
+  const base::Uuid* uuid = TangentTabId::Get(contents);
   if (tab.contents.get() != contents || !tab.profile ||
-      tab.profile.get() != window->second.profile.get()) {
+      tab.profile.get() != window->second.profile.get() || !uuid ||
+      *uuid != key->second.tab_id.value()) {
     return std::nullopt;
   }
   return IndexedIds{tab.extension_tab_id, window->second.id};
@@ -291,18 +311,66 @@ std::optional<LogicalTabSnapshot> ExtensionTopology::TabForContents(
   if (!contents || !source_) {
     return std::nullopt;
   }
-  for (const SpaceUuid& space_id : source_->Spaces()) {
+  const auto find_in =
+      [&](const SpaceUuid& space_id) -> std::optional<LogicalTabSnapshot> {
     std::optional<EmittedProjectionCache> projection = ProjectSpace(space_id);
-    if (!projection) {
-      continue;
-    }
-    for (LogicalTabSnapshot& tab : projection->tabs) {
-      if (tab.contents.get() == contents) {
-        return std::move(tab);
+    if (projection) {
+      for (LogicalTabSnapshot& tab : projection->tabs) {
+        if (tab.contents.get() == contents) {
+          return std::move(tab);
+        }
       }
+    }
+    return std::nullopt;
+  };
+  // A tab is in one space only, so the space of its host answers alone.
+  if (const std::optional<SpaceUuid> space = source_->HostSpaceOf(contents)) {
+    if (std::optional<LogicalTabSnapshot> tab = find_in(*space)) {
+      return tab;
+    }
+  }
+  for (const SpaceUuid& space_id : source_->Spaces()) {
+    if (std::optional<LogicalTabSnapshot> tab = find_in(space_id)) {
+      return tab;
     }
   }
   return std::nullopt;
+}
+
+std::optional<ExtensionTopology::IndexedIds> ExtensionTopology::IdsForContents(
+    content::WebContents* contents) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!contents || !source_) {
+    return std::nullopt;
+  }
+  if (const std::optional<SpaceUuid> space = source_->HostSpaceOf(contents)) {
+    if (std::optional<IndexedIds> ids = LookupIndexedIds(contents, *space)) {
+      return ids;
+    }
+  }
+  const std::optional<LogicalTabSnapshot> tab = TabForContents(contents);
+  return tab ? std::make_optional(
+                   IndexedIds{tab->extension_tab_id, tab->window_id})
+             : std::nullopt;
+}
+
+content::WebContents* ExtensionTopology::ContentsForTab(ExtensionTabId tab_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto key = tab_by_extension_id_.find(tab_id);
+  if (key == tab_by_extension_id_.end() || !source_) {
+    return nullptr;
+  }
+  if (content::WebContents* contents =
+          tab_index_.at(key->second).contents.get()) {
+    const std::optional<SpaceUuid> space = source_->HostSpaceOf(contents);
+    const std::optional<IndexedIds> ids =
+        space ? LookupIndexedIds(contents, *space) : std::nullopt;
+    if (ids && ids->tab == tab_id) {
+      return contents;
+    }
+  }
+  const std::optional<LogicalTabSnapshot> tab = TabByKey(key->second);
+  return tab ? tab->contents.get() : nullptr;
 }
 
 std::vector<LogicalTabSnapshot> ExtensionTopology::TabsForWindow(

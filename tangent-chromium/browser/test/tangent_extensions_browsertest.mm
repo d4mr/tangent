@@ -3,6 +3,23 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include <map>
+#include <memory>
+#include <random>
+
+#include "chrome/browser/ui/tabs/tab_model.h"
+
+namespace tangent {
+
+class ExtensionTopologyTestAccess {
+ public:
+  static ExtensionTopology::ProjectionSource* Source() {
+    return ExtensionTopology::GetInstance()->source_;
+  }
+};
+
+}  // namespace tangent
+
 namespace tangent::presentation_test {
 
 // Every mutation an extension makes through a hidden host's tab list reaches
@@ -35,6 +52,138 @@ std::string GatewayRefusal(TabListMutation mutation) {
                                              /*tab_is_displayed=*/false)
                          .refusal);
 }
+
+// Counts the tabs that production derives. Without hosts every lookup searches
+// every space.
+class CountingSource final : public ExtensionTopology::ProjectionSource {
+ public:
+  CountingSource() {
+    // The first lookup installs the production source.
+    TangentExtensionApi::LogicalTabId(nullptr);
+    production_ = ExtensionTopologyTestAccess::Source();
+    ExtensionTopology::GetInstance()->SetProjectionSource(this);
+  }
+  ~CountingSource() override {
+    ExtensionTopology::GetInstance()->SetProjectionSource(production_);
+  }
+
+  std::vector<SpaceUuid> Spaces() override { return production_->Spaces(); }
+  std::optional<ExtensionTopology::DerivedWindowState> Derive(
+      const SpaceUuid& space_id) override {
+    auto state = production_->Derive(space_id);
+    derived_tabs_ += state ? state->tabs.size() : 0;
+    return state;
+  }
+  std::optional<SpaceUuid> HostSpaceOf(
+      content::WebContents* contents) override {
+    return knows_hosts_ ? production_->HostSpaceOf(contents) : std::nullopt;
+  }
+
+  void set_knows_hosts(bool knows_hosts) { knows_hosts_ = knows_hosts; }
+  size_t TakeDerivedTabs() { return std::exchange(derived_tabs_, 0u); }
+
+ private:
+  raw_ptr<ExtensionTopology::ProjectionSource> production_ = nullptr;
+  bool knows_hosts_ = true;
+  size_t derived_tabs_ = 0;
+};
+
+// Compares what extensions are told about every page of the process, and about
+// `detached`, with the windows and tabs enumerated in full.
+void ExpectLookupsMatchTheEnumeration(
+    const std::vector<content::WebContents*>& detached = {}) {
+  std::vector<content::WebContents*> pages = detached;
+  std::vector<std::pair<BrowserWindowInterface*, int>> hosts;
+  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    auto* controller =
+        extensions::BrowserExtensionWindowController::From(window);
+    if (controller && GetInternalBrowserRole(window->GetSessionID().id()) ==
+                          InternalBrowserRole::kSpace) {
+      hosts.emplace_back(window,
+                         TangentExtensionApi::LogicalWindowId(controller));
+    }
+    TabStripModel* model = BrowserForInterface(window)->tab_strip_model();
+    for (int i = 0; i < model->count(); ++i) {
+      pages.push_back(model->GetWebContentsAt(i));
+    }
+  }
+  struct Answer {
+    int tab = -1;
+    int window = -1;
+    content::WebContents* found = nullptr;
+    extensions::api::tabs::Tab object;
+  };
+  // Every lookup before the enumeration, which refreshes the index.
+  std::vector<Answer> answers;
+  std::set<Profile*> profiles;
+  auto* topology = ExtensionTopology::GetInstance();
+  for (content::WebContents* page : pages) {
+    Answer& answer = answers.emplace_back();
+    answer.tab = TangentExtensionApi::LogicalTabId(page);
+    answer.window = TangentExtensionApi::LogicalWindowId(page);
+    answer.found = topology->ContentsForTab(ExtensionTabId(answer.tab));
+    TangentExtensionApi::OverrideTab(page, &answer.object);
+    profiles.insert(Profile::FromBrowserContext(page->GetBrowserContext()));
+  }
+  for (const auto& [host, id] : hosts) {
+    const SpaceUuid space(base::Uuid::ParseLowercase(
+        GetInternalBrowserInfo(host->GetSessionID().id())->space_id));
+    if (const auto window =
+            topology->WindowForSpaceAndProfile(space, host->GetProfile())) {
+      EXPECT_EQ(id, window->id.value());
+    }
+  }
+  std::map<content::WebContents*, LogicalTabSnapshot> listed;
+  for (Profile* profile : profiles) {
+    for (const LogicalWindowSnapshot& window :
+         topology->WindowsForProfile(profile)) {
+      for (LogicalTabSnapshot& tab : topology->TabsForWindow(window.id)) {
+        content::WebContents* contents = tab.contents.get();
+        listed.emplace(contents, std::move(tab));
+      }
+    }
+  }
+  for (size_t i = 0; i < pages.size(); ++i) {
+    SCOPED_TRACE(pages[i]->GetVisibleURL());
+    const Answer& answer = answers[i];
+    const auto tab = listed.find(pages[i]);
+    if (tab == listed.end()) {
+      EXPECT_EQ(answer.tab, -1);
+      EXPECT_EQ(answer.window, -1);
+      EXPECT_FALSE(answer.found);
+      EXPECT_FALSE(answer.object.id);
+      continue;
+    }
+    EXPECT_EQ(answer.tab, tab->second.extension_tab_id.value());
+    EXPECT_EQ(answer.window, tab->second.window_id.value());
+    EXPECT_EQ(answer.found, pages[i]);
+    EXPECT_EQ(answer.object.id, tab->second.extension_tab_id.value());
+    EXPECT_EQ(answer.object.window_id, tab->second.window_id.value());
+    EXPECT_EQ(answer.object.index, static_cast<int>(tab->second.index));
+    EXPECT_EQ(answer.object.active, tab->second.active);
+  }
+}
+
+// Compares in the middle of every change to a tab strip too.
+class LookupChecker : public TabStripModelObserver {
+ public:
+  void OnTabStripModelChanged(TabStripModel* model,
+                              const TabStripModelChange& change,
+                              const TabStripSelectionChange&) override {
+    std::vector<content::WebContents*> detached;
+    if (const auto* removed = change.GetRemove()) {
+      for (const auto& tab : removed->contents) {
+        detached.push_back(tab.contents);
+      }
+    }
+    ++changes_;
+    ExpectLookupsMatchTheEnumeration(detached);
+  }
+  int changes() const { return changes_; }
+
+ private:
+  int changes_ = 0;
+};
 
 }  // namespace
 
@@ -709,6 +858,201 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(tab->GetDict().FindInt("windowId"), space_window);
   EXPECT_EQ(tab->GetDict().FindBool("active"), true);
   ASSERT_TRUE(service_->FindSpace(hostless_space)->host);
+  ExpectSystemInvariants();
+}
+
+// Chromium asks for the tab's IDs about six times for each frame that loads,
+// whether or not an extension listens. That must not search other spaces.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       LoadedFrameDerivesNoOtherSpace) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  Browser* crowded =
+      AddBoundSpace(base::Uuid::GenerateRandomV4().AsLowercaseString());
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space_id);
+  ASSERT_TRUE(crowded && host);
+  const std::string tab = AddTab(host, true);
+  SelectSpace(space_id);
+  SelectTab(tab);
+  content::WebContents* page = service_->Resolve(TabTarget(tab)).contents;
+  ASSERT_TRUE(page);
+  ASSERT_TRUE(content::NavigateToURL(
+      page, embedded_test_server()->GetURL("/title1.html")));
+
+  CountingSource source;
+  const auto derived_by_a_frame = [&] {
+    source.TakeDerivedTabs();
+    EXPECT_TRUE(content::ExecJs(page, R"JS(
+      new Promise(loaded => {
+        const frame = document.createElement('iframe');
+        frame.onload = loaded;
+        frame.src = '/title1.html';
+        document.body.appendChild(frame);
+      }).then(() => true))JS"));
+    EXPECT_TRUE(content::WaitForLoadStop(page));
+    return source.TakeDerivedTabs();
+  };
+  for (const size_t tabs : {1u, 100u, 300u}) {
+    SCOPED_TRACE(tabs);
+    while (crowded->tab_strip_model()->count() < static_cast<int>(tabs)) {
+      ASSERT_NO_FATAL_FAILURE(
+          AddTabWithId(crowded, base::Uuid::GenerateRandomV4()));
+    }
+    base::RunLoop().RunUntilIdle();
+    source.set_knows_hosts(false);
+    EXPECT_GE(derived_by_a_frame(), 6 * tabs);
+    // Only the object of the tab needs its own space, which has one tab.
+    source.set_knows_hosts(true);
+    EXPECT_LE(derived_by_a_frame(), 4u);
+  }
+}
+
+// A host can name a space it no longer serves, and a tab can name a host it is
+// not in yet. Neither tab is in a window an extension can see.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionsSeeNoTabOutsideALiveSpaceHost) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space_id);
+  ASSERT_TRUE(host);
+  TabStripModel* model = host->tab_strip_model();
+  AddTab(host, true);
+  content::WebContents* page = TangentTabId::FindInModel(
+      model, base::Uuid::ParseLowercase(AddTab(host, false)));
+  ASSERT_TRUE(page);
+  const int id = TangentExtensionApi::LogicalTabId(page);
+  ASSERT_GT(id, 0);
+  ExpectLookupsMatchTheEnumeration();
+
+  const workspace::HostHandle handle = *service_->FindSpace(space_id)->host;
+  base::test::TestFuture<Status> unbound;
+  service_->UnbindHost(space_id, handle, unbound.GetCallback());
+  ASSERT_EQ(unbound.Get(), Status::kOk);
+  EXPECT_EQ(TangentExtensionApi::LogicalTabId(page), -1);
+  ExpectLookupsMatchTheEnumeration();
+  base::test::TestFuture<Status> bound;
+  service_->BindHost(space_id, profile_key_, handle, bound.GetCallback());
+  ASSERT_EQ(bound.Get(), Status::kOk);
+  EXPECT_EQ(TangentExtensionApi::LogicalTabId(page), id);
+
+  auto tab =
+      std::make_unique<tabs::TabModel>(model->DetachWebContentsAtForInsertion(
+                                           model->GetIndexOfWebContents(page)),
+                                       model);
+  ASSERT_EQ(tab->GetBrowserWindowInterface(), host);
+  EXPECT_EQ(TangentExtensionApi::LogicalTabId(page), -1);
+  ExpectLookupsMatchTheEnumeration({page});
+  model->AppendTab(std::move(tab), /*foreground=*/false);
+  EXPECT_EQ(TangentExtensionApi::LogicalTabId(page), id);
+  ExpectLookupsMatchTheEnumeration();
+  ExpectSystemInvariants();
+}
+
+// Random opens, closes, reorders, moves, selections and splits, with a
+// displayed favorite, a Peek, a second profile and an Incognito window.
+IN_PROC_BROWSER_TEST_F(TangentPeekNavigationBrowserTest,
+                       ExtensionLookupsMatchTheEnumeration) {
+  AttachedPeek peek;
+  ASSERT_NO_FATAL_FAILURE(AttachPeek(&peek));
+  const std::string favorite =
+      TangentTabId::GetOrCreate(peek.anchor).AsLowercaseString();
+  ExpectLookupsMatchTheEnumeration();
+  ASSERT_NO_FATAL_FAILURE(DismissPeek(peek));
+
+  Profile* other = CreateProfile(u"Other");
+  ASSERT_TRUE(other);
+  Browser* other_host = AddBoundSpaceForProfile(
+      base::Uuid::GenerateRandomV4().AsLowercaseString(), other);
+  ASSERT_TRUE(other_host);
+  AddTab(other_host, true);
+  auto* incognito = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(BrowserForInterface(
+          CreateIncognitoBrowser(browser()->GetProfile()))));
+  ASSERT_TRUE(incognito);
+  incognito->InitializeWorkspaceViewportForTesting();
+
+  LookupChecker checker;
+  struct Space {
+    std::string id;
+    raw_ptr<Browser> host;
+    std::vector<std::string> tabs;
+  };
+  std::vector<Space> spaces;
+  for (int i = 0; i < 2; ++i) {
+    const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    Browser* host = AddBoundSpace(id);
+    ASSERT_TRUE(host);
+    host->tab_strip_model()->AddObserver(&checker);
+    spaces.push_back({id, host, {AddTab(host, true), AddTab(host, false)}});
+  }
+  SelectSpace(spaces[0].id);
+  SelectTab(spaces[0].tabs[0]);
+  size_t shown = 0;
+  bool favorite_shown = false;
+
+  for (unsigned seed = 1; seed <= 2; ++seed) {
+    std::minstd_rand random(seed);
+    const auto pick = [&](size_t count) { return random() % count; };
+    for (int step = 0; step < 60; ++step) {
+      const size_t action = pick(8);
+      SCOPED_TRACE(base::StringPrintf("seed %u, step %d, action %zu", seed,
+                                      step, action));
+      const size_t from = pick(2);
+      Space& space = spaces[from];
+      const size_t chosen = pick(space.tabs.size());
+      const std::string tab = space.tabs[chosen];
+      base::test::TestFuture<TabSelectionOutcome> done;
+      if (action < 2) {
+        space.tabs.push_back(AddTab(space.host, /*foreground=*/false));
+      } else if (action == 2 && space.tabs.size() > 2) {
+        ASSERT_TRUE(service_->CloseTab(TabTarget(tab)));
+        space.tabs.erase(space.tabs.begin() + chosen);
+      } else if (action == 3) {
+        service_->ReorderTab(
+            TabTarget(tab),
+            static_cast<int>(pick(space.host->tab_strip_model()->count())));
+      } else if (action == 4 && space.tabs.size() > 2) {
+        // A tab on screen stays where it is.
+        if (service_->TryMoveTabBetweenSpacesSynchronously(
+                space.id, spaces[1 - from].id, tab, 0u) ==
+            workspace::ExternalSavedRowMoveOutcome::kCommitted) {
+          space.tabs.erase(space.tabs.begin() + chosen);
+          spaces[1 - from].tabs.push_back(tab);
+        }
+      } else if (action == 5) {
+        SelectSpace(space.id);
+        shown = from;
+        SelectTab(tab);
+        favorite_shown = false;
+      } else if (action == 6 && !favorite_shown) {
+        // Refused when the tab is already on screen.
+        service_->CreateSplit(
+            view_->viewport_id(),
+            TabTarget(spaces[shown].tabs[pick(spaces[shown].tabs.size())]),
+            done.GetCallback());
+        ASSERT_TRUE(done.Wait());
+      } else if (action == 7) {
+        SelectTab(favorite);
+        favorite_shown = true;
+      }
+      ExpectLookupsMatchTheEnumeration();
+      base::RunLoop().RunUntilIdle();
+      ExpectLookupsMatchTheEnumeration();
+      if (HasFailure()) {
+        return;
+      }
+    }
+  }
+  EXPECT_GT(checker.changes(), 20);
+
+  // The old host closes with its tabs after the space has its new one.
+  base::test::TestFuture<RebindSpaceProfileResult> rebound;
+  service_->RebindSpaceProfile(
+      spaces[1].id, other->GetBaseName().AsUTF8Unsafe(), rebound.GetCallback());
+  spaces[1].host = nullptr;
+  ASSERT_EQ(rebound.Get().outcome, RebindOutcome::kCommitted);
+  ExpectLookupsMatchTheEnumeration();
   ExpectSystemInvariants();
 }
 
