@@ -7,7 +7,7 @@ Upstream license: GNU General Public License v3.0 or later (see LICENSE.txt)
 Upstream source: https://github.com/gorhill/uBlock (tag 1.77.4)
 
 Modified by: The Tangent Authors
-Modification dates: 2026-12-16 and 2026-12-21
+Modification dates: 2026-12-16, 2026-12-21 and 2026-12-25
 
 Summary of modifications applied during Tangent Browser packaging:
 1. manifest.json
@@ -35,6 +35,9 @@ Summary of modifications applied during Tangent Browser packaging:
      only when a listener registers onDOMChanged (such as procedural cosmetic
      filters or the cosmetic logger), with automatic fallback to
      MutationObserver.
+5. js/background.js (modified)
+   - Set the default of "prefetchingDisabled" to false. The setting still turns
+     prefetching off.
 
 Corresponding Source (GPLv3 §6):
 This modified uBlock Origin component is licensed under GPL-3.0-or-later.

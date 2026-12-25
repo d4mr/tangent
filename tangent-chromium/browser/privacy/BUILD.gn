@@ -14,15 +14,33 @@ source_set("tracking_param_stripper") {
   ]
 }
 
+source_set("page_prefetch") {
+  sources = [
+    "page_prefetch.h",
+    "page_prefetch.mm",
+  ]
+
+  public_deps = [ "//url" ]
+
+  deps = [
+    ":tracking_param_stripper",
+    "//net",
+  ]
+
+  frameworks = [ "Foundation.framework" ]
+}
+
 source_set("unit_tests") {
   testonly = true
 
   sources = [
+    "page_prefetch_unittest.cc",
     "tangent_fingerprint_runtime_unittest.cc",
     "tracking_param_stripper_unittest.cc",
   ]
 
   deps = [
+    ":page_prefetch",
     ":tracking_param_stripper",
     "//base",
     "//tangent/common:privacy_runtime",

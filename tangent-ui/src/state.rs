@@ -829,7 +829,7 @@ impl Default for AdblockSettingsSnapshot {
             tooltips_disabled: false,
             advanced_user_enabled: false,
             privacy_settings_supported: true,
-            prefetching_disabled: true,
+            prefetching_disabled: false,
             hyperlink_auditing_disabled: true,
             webrtc_ip_address_hidden: false,
             can_leak_local_ip_addresses: false,

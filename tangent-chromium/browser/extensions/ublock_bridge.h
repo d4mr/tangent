@@ -107,7 +107,7 @@ struct UBlockSnapshot {
 
   // Privacy settings (uBO userSettings / browserSettings).
   bool privacy_settings_supported = true;
-  bool prefetching_disabled = true;
+  bool prefetching_disabled = false;
   bool hyperlink_auditing_disabled = true;
   bool webrtc_ip_address_hidden = false;
   bool can_leak_local_ip_addresses = false;
