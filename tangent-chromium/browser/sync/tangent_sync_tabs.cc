@@ -10,6 +10,7 @@
 #include "base/task/current_thread.h"
 #include "base/task/task_observer.h"
 #include "base/test/bind.h"
+#include "base/test/power_monitor_test.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
@@ -108,7 +109,6 @@ TEST_F(TangentSyncTabs, PrivateAndUnsafePagesAreNotShared) {
   ASSERT_EQ(pages.size(), 1u);
   EXPECT_EQ(*pages[0].GetDict().FindString("url"), "http://public.test/");
   strip.CloseAllTabs();
-  reporter.Changed();
   tasks.RunUntilIdle();
   ASSERT_EQ(reports.size(), 2u);
   EXPECT_TRUE(reports[1].FindList("tabs")->empty());
@@ -317,103 +317,7 @@ TEST_F(TangentSyncTabs, SwitchingTabsChangesNoReport) {
   EXPECT_EQ(reports[1], reports[0]);
 }
 
-class TangentTabPace : public TangentSyncTabs {
- protected:
-  TangentTabPace() : TangentSyncTabs(Time::MOCK_TIME) {}
-
-  void Title(int number) {
-    content::WebContentsTester::For(strip.GetWebContentsAt(0))
-        ->SetTitle(u"Title " + base::NumberToString16(number));
-    strip.NotifyTabChanged(strip.GetTabAtIndex(0), TabChangeType::kAll);
-  }
-  std::string LastTitle() {
-    return *reports.back().FindList("tabs")->front().GetDict().FindString(
-        "title");
-  }
-};
-
-TEST_F(TangentTabPace, ATickingTitleIsReportedEvery30Seconds) {
-  Add("https://clock.test/");
-  TabReporter reporter(strip, "study", Capture());
-  reporter.Loaded();
-  tasks.RunUntilIdle();
-  ASSERT_EQ(reports.size(), 1u);
-
-  tasks.FastForwardBy(base::Minutes(1));
-  for (int i = 1; i <= 100; ++i) {
-    Title(i);
-    tasks.FastForwardBy(base::Milliseconds(600));
-    if (i == 2) {
-      // After a quiet time a change takes a second.
-      ASSERT_EQ(reports.size(), 2u);
-      EXPECT_EQ(LastTitle(), "Title 2");
-    }
-  }
-  EXPECT_EQ(reports.size(), 3u);
-  tasks.FastForwardBy(base::Seconds(30));
-  EXPECT_EQ(reports.size(), 4u);
-  EXPECT_EQ(LastTitle(), "Title 100");
-
-  // Nothing changes, so nothing is reported.
-  tasks.FastForwardBy(base::Hours(1));
-  EXPECT_EQ(reports.size(), 4u);
-
-  // The account asks again when a space has joined, and doesn't wait.
-  Title(101);
-  reporter.Changed();
-  tasks.RunUntilIdle();
-  EXPECT_EQ(reports.size(), 5u);
-  tasks.FastForwardBy(base::Minutes(1));
-  EXPECT_EQ(reports.size(), 5u);
-}
-
-TEST_F(TangentTabPace, WhatIsNotReportedDelaysNoAddress) {
-  Add("https://one.test/");
-  Add("https://two.test/");
-  TabReporter reporter(strip, "study", Capture());
-  reporter.Loaded();
-  tasks.FastForwardBy(base::Minutes(1));
-  ASSERT_EQ(reports.size(), 1u);
-  strip.ActivateTabAt(1 - strip.active_index());
-  strip.NotifyTabChanged(strip.GetTabAtIndex(0), TabChangeType::kLoadingOnly);
-  tasks.FastForwardBy(base::Seconds(5));
-  EXPECT_EQ(reports.size(), 1u);
-  Add("https://three.test/");
-  tasks.FastForwardBy(base::Seconds(1));
-  ASSERT_EQ(reports.size(), 2u);
-  EXPECT_EQ(reports[1].FindList("tabs")->size(), 3u);
-}
-
-TEST_F(TangentTabPace, QuittingSendsTheWholeListThatWaits) {
-  base::ScopedClosureRunner reset(
-      base::BindOnce(&browser_shutdown::ResetShutdownGlobalsForTesting));
-  Add("https://one.test/");
-  Add("https://two.test/");
-  TabReporter reporter(strip, "study", Capture());
-  reporter.Loaded();
-  tasks.RunUntilIdle();
-  Title(1);
-  browser_shutdown::SetTryingToQuit(true);
-  tasks.FastForwardBy(base::Minutes(1));
-  EXPECT_EQ(reports.size(), 1u);
-
-  // A page asked to stay, so the list that waited goes out as usual.
-  browser_shutdown::ResetShutdownGlobalsForTesting();
-  tasks.FastForwardBy(base::Seconds(30));
-  ASSERT_EQ(reports.size(), 2u);
-  EXPECT_EQ(LastTitle(), "Title 1");
-
-  Title(2);
-  browser_shutdown::SetTryingToQuit(true);
-  strip.CloseAllTabs();
-  ASSERT_EQ(reports.size(), 3u);
-  EXPECT_EQ(LastTitle(), "Title 2");
-  EXPECT_EQ(reports[2].FindList("tabs")->size(), 2u);
-  tasks.FastForwardBy(base::Minutes(1));
-  EXPECT_EQ(reports.size(), 3u);
-}
-
-TEST_F(TangentTabPace, SplitAndLabelAreOneReport) {
+TEST_F(TangentSyncTabs, SplitAndLabelAreOneReport) {
   auto* page = Add("https://left.test/");
   Add("https://right.test/");
   TabReporter reporter(strip, "study", Capture());
@@ -426,7 +330,7 @@ TEST_F(TangentTabPace, SplitAndLabelAreOneReport) {
                       split_tabs::SplitTabVisualData(
                           split_tabs::SplitTabLayout::kStacked, 0.375),
                       split_tabs::SplitTabCreatedSource::kToolbarButton);
-  tasks.FastForwardBy(base::Seconds(30));
+  tasks.RunUntilIdle();
   ASSERT_EQ(reports.size(), 2u);
   const auto& groups = *reports[1].FindList("tabs");
   ASSERT_EQ(groups.size(), 1u);
@@ -440,6 +344,197 @@ TEST_F(TangentTabPace, SplitAndLabelAreOneReport) {
   ASSERT_TRUE(left.FindString("label"));
   EXPECT_EQ(*left.FindString("label"), "Read later");
   EXPECT_EQ(*members[1].GetDict().FindString("url"), "https://right.test/");
+}
+
+// Titles and icons that change all the time are held back, and nothing else.
+class TangentTabPace : public TangentSyncTabs {
+ protected:
+  TangentTabPace() : TangentSyncTabs(Time::MOCK_TIME) {}
+
+  void Changed(TabChangeType type = TabChangeType::kAll) {
+    strip.NotifyTabChanged(strip.GetTabAtIndex(0), type);
+  }
+  void Title(int number) {
+    content::WebContentsTester::For(strip.GetWebContentsAt(0))
+        ->SetTitle(u"Title " + base::NumberToString16(number));
+    Changed();
+  }
+  // Two titles after a quiet time. The first is reported and the second held.
+  void HoldTitle(int number) {
+    tasks.FastForwardBy(base::Minutes(1));
+    Title(number - 1);
+    tasks.RunUntilIdle();
+    ASSERT_EQ(Last("title"), "Title " + base::NumberToString(number - 1));
+    Title(number);
+    tasks.RunUntilIdle();
+    ASSERT_EQ(Last("title"), "Title " + base::NumberToString(number - 1));
+  }
+  std::string Last(const char* field) {
+    return *reports.back().FindList("tabs")->front().GetDict().FindString(
+        field);
+  }
+};
+
+TEST_F(TangentTabPace, ATickingTitleIsReportedEvery30Seconds) {
+  Add("https://clock.test/");
+  TabReporter reporter(strip, "study", Capture());
+  reporter.Loaded();
+  tasks.FastForwardBy(base::Minutes(1));
+  ASSERT_EQ(reports.size(), 1u);
+  for (int i = 1; i <= 100; ++i) {
+    Title(i);
+    tasks.FastForwardBy(base::Milliseconds(600));
+    if (i == 1) {
+      ASSERT_EQ(reports.size(), 2u);
+    }
+  }
+  EXPECT_EQ(reports.size(), 4u);
+  EXPECT_EQ(Last("title"), "Title 100");
+  tasks.FastForwardBy(base::Hours(1));
+  EXPECT_EQ(reports.size(), 4u);
+}
+
+TEST_F(TangentTabPace, WhatAPersonDoesIsReportedAtOnce) {
+  auto* page = Add("https://one.test/");
+  TangentTabId::GetOrCreate(page);
+  TabReporter reporter(strip, "study", Capture());
+  reporter.Loaded();
+  auto at_once = [&](const char* what, base::FunctionRef<void()> act) {
+    SCOPED_TRACE(what);
+    ASSERT_NO_FATAL_FAILURE(HoldTitle(2));
+    const size_t before = reports.size();
+    act();
+    tasks.RunUntilIdle();
+    EXPECT_EQ(reports.size(), before + 1);
+    // The held title went with it.
+    tasks.FastForwardBy(base::Minutes(1));
+    EXPECT_EQ(reports.size(), before + 1);
+  };
+  auto* tester = content::WebContentsTester::For(page);
+  at_once("address", [&] {
+    tester->NavigateAndCommit(GURL("https://two.test/"));
+    Changed();
+  });
+  EXPECT_EQ(Last("url"), "https://two.test/");
+  at_once("address while loading", [&] {
+    tester->NavigateAndCommit(GURL("https://three.test/"));
+    Changed(TabChangeType::kLoadingOnly);
+  });
+  EXPECT_EQ(Last("url"), "https://three.test/");
+  at_once("name", [&] {
+    ASSERT_TRUE(TangentTabId::SetCustomTitle(page, "Read later"));
+    Changed();
+  });
+  EXPECT_EQ(Last("label"), "Read later");
+  at_once("open", [&] { Add("https://new.test/"); });
+  EXPECT_EQ(reports.back().FindList("tabs")->size(), 2u);
+  at_once("move", [&] { strip.MoveWebContentsAt(1, 0, false); });
+  EXPECT_EQ(Last("url"), "https://new.test/");
+  at_once("close", [&] { strip.DetachAndDeleteWebContentsAt(0); });
+  EXPECT_EQ(reports.back().FindList("tabs")->size(), 1u);
+}
+
+TEST_F(TangentTabPace, ANewPagesTitleIsNotHeld) {
+  auto* page = Add("https://one.test/");
+  TabReporter reporter(strip, "study", Capture());
+  reporter.Loaded();
+  tasks.FastForwardBy(base::Minutes(1));
+  content::WebContentsTester::For(page)->NavigateAndCommit(
+      GURL("https://two.test/"));
+  Changed();
+  tasks.FastForwardBy(base::Seconds(1));
+  ASSERT_EQ(reports.size(), 2u);
+  Title(1);
+  tasks.RunUntilIdle();
+  EXPECT_EQ(reports.size(), 3u);
+  EXPECT_EQ(Last("title"), "Title 1");
+}
+
+TEST_F(TangentTabPace, SelectingAndLoadingReportNothing) {
+  Add("https://one.test/");
+  Add("https://two.test/");
+  TabReporter reporter(strip, "study", Capture());
+  reporter.Loaded();
+  tasks.FastForwardBy(base::Minutes(1));
+  ASSERT_EQ(reports.size(), 1u);
+  strip.ActivateTabAt(1 - strip.active_index());
+  Changed(TabChangeType::kLoadingOnly);
+  tasks.FastForwardBy(base::Minutes(1));
+  EXPECT_EQ(reports.size(), 1u);
+}
+
+TEST_F(TangentTabPace, SleepHoldsNothingBack) {
+  base::test::ScopedPowerMonitorTestSource power;
+  Add("https://one.test/");
+  TabReporter reporter(strip, "study", Capture());
+  reporter.Loaded();
+  ASSERT_NO_FATAL_FAILURE(HoldTitle(2));
+  power.GenerateSuspendEvent();
+  tasks.RunUntilIdle();
+  EXPECT_EQ(Last("title"), "Title 2");
+  const size_t before = reports.size();
+  power.GenerateResumeEvent();
+  tasks.FastForwardBy(base::Minutes(1));
+  EXPECT_EQ(reports.size(), before);
+}
+
+TEST_F(TangentTabPace, TheNextConnectionStartsWithTheWholeList) {
+  Add("https://one.test/");
+  auto reporter = std::make_unique<TabReporter>(strip, "study", Capture());
+  reporter->Loaded();
+  ASSERT_NO_FATAL_FAILURE(HoldTitle(2));
+  reporter = std::make_unique<TabReporter>(strip, "study", Capture());
+  reporter->Loaded();
+  tasks.RunUntilIdle();
+  EXPECT_EQ(Last("title"), "Title 2");
+}
+
+TEST_F(TangentTabPace, QuittingSendsTheWholeListThatWaits) {
+  base::ScopedClosureRunner reset(
+      base::BindOnce(&browser_shutdown::ResetShutdownGlobalsForTesting));
+  Add("https://one.test/");
+  Add("https://two.test/");
+  TabReporter reporter(strip, "study", Capture());
+  reporter.Loaded();
+  ASSERT_NO_FATAL_FAILURE(HoldTitle(2));
+  size_t before = reports.size();
+  browser_shutdown::SetTryingToQuit(true);
+  tasks.FastForwardBy(base::Minutes(1));
+  EXPECT_EQ(reports.size(), before);
+
+  // A page asked to stay.
+  browser_shutdown::ResetShutdownGlobalsForTesting();
+  tasks.FastForwardBy(base::Seconds(30));
+  ASSERT_EQ(reports.size(), before + 1);
+  EXPECT_EQ(Last("title"), "Title 2");
+
+  // The last things before quitting are a title and a new tab.
+  for (bool opens : {false, true}) {
+    TabStripModel other(&delegate, &profile);
+    TabReporter last(other, "other", Capture());
+    auto page =
+        content::WebContentsTester::CreateTestWebContents(&profile, nullptr);
+    auto* tester = content::WebContentsTester::For(page.get());
+    tester->NavigateAndCommit(GURL("https://last.test/"));
+    if (!opens)
+      other.AppendWebContents(std::move(page), true);
+    last.Loaded();
+    tasks.FastForwardBy(base::Seconds(10));
+    before = reports.size();
+    tester->SetTitle(u"Last");
+    if (opens)
+      other.AppendWebContents(std::move(page), true);
+    else
+      other.NotifyTabChanged(other.GetTabAtIndex(0), TabChangeType::kAll);
+    browser_shutdown::SetTryingToQuit(true);
+    other.CloseAllTabs();
+    ASSERT_EQ(reports.size(), before + 1);
+    EXPECT_EQ(Last("url"), "https://last.test/");
+    EXPECT_EQ(Last("title"), "Last");
+    tasks.FastForwardBy(base::Minutes(1));
+    EXPECT_EQ(reports.size(), before + 1);
+    browser_shutdown::ResetShutdownGlobalsForTesting();
+  }
 }
 }  // namespace
 }  // namespace tangent
