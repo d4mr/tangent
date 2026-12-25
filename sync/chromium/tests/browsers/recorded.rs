@@ -1592,6 +1592,50 @@ fn a_page_of_earlier_history_is_stored_whole_or_not_at_all() {
     assert_eq!(account(&store).len(), 3);
 }
 
+/// The browser offers its changes in pages, too, and an interrupted one again.
+#[test]
+fn a_page_of_changes_is_stored_whole_or_not_at_all() {
+    let long = "x".repeat(600_000);
+    for t in [Type::Visits, Type::Forms, Type::Preferences, Type::ProtectedPreferences, Type::Payments, Type::Extensions, Type::ExtensionData, Type::Words] {
+        let mut s = if t == Type::Visits { visits().0 } else { Store::new(t) };
+        let entry = |i: i64, text: &str| {
+            let (name, value) = match t {
+                Type::Visits => (String::new(), Value::Null),
+                Type::Forms => (format!("q\n{i}{text}"), json!({"used":START})),
+                Type::Preferences => (format!("setting\nx-chromium.s{i}"), json!({"":text})),
+                Type::ProtectedPreferences => (format!("permission\nx-chromium.file-system-write-guard\nhttps://{i}.example\n*"), json!({"state":"allow"})),
+                Type::Payments => (format!("card\n50000000-0000-4000-8000-00000000000{i}"), json!({"number":NUMBER, "nickname":text})),
+                Type::Extensions => (format!("{}{}", "a".repeat(31), ["a", "b", "c", "d"][i as usize]), json!({"store":"chrome"})),
+                Type::ExtensionData => (format!("ext\n{i}"), json!({"data":text})),
+                _ => (format!("word{i}"), json!({"":true})),
+            };
+            let contents = if t == Type::Visits { visit("test", i, &format!("https://{i}.example/{text}")) } else { types::write(t, &name, &value).unwrap() };
+            Entity { hash: t.hash(&types::tag(t, &name, &contents)), contents, version: -1, time: START, ..Entity::default() }
+        };
+        let account = |s: &Store| t.kinds().iter().flat_map(|kind| s.engine.list(kind, &s.shared).unwrap()).collect::<Vec<_>>();
+        let old = entry(0, "");
+        let version = s.bridge.commit(&mut s.engine, PROFILE, t, vec![old.clone()], START).unwrap().number;
+        let before = account(&s);
+        assert_eq!(before.len(), 1, "{t:?}");
+        let mut page = vec![entry(1, ""), Entity { deleted: true, version, time: START + 1, ..old }, entry(3, "")];
+        // Nothing in the others can be that long.
+        let too_large = !matches!(t, Type::ProtectedPreferences | Type::Extensions | Type::Words);
+        if too_large {
+            page.insert(1, entry(2, &long));
+        }
+        let full = format!("CREATE TEMP TRIGGER full BEFORE INSERT ON app_shown WHEN NEW.local = '{}' BEGIN SELECT RAISE(ABORT, 'full'); END", page.last().unwrap().hash);
+        s.engine.db().execute_batch(&full).unwrap();
+        assert!(s.bridge.commit(&mut s.engine, PROFILE, t, page.clone(), START + 1).is_err());
+        assert_eq!(account(&s), before, "{t:?}");
+        s.engine.db().execute_batch("DROP TRIGGER full").unwrap();
+        s.bridge.commit(&mut s.engine, PROFILE, t, page.clone(), START + 1).unwrap();
+        let after = account(&s);
+        assert_eq!((after.len(), after.contains(&before[0])), (2, false), "{t:?}");
+        let lost = s.engine.lost_edits().unwrap().len();
+        assert_eq!(lost, usize::from(too_large && matches!(t, Type::Preferences | Type::Payments | Type::ExtensionData)), "{t:?}");
+    }
+}
+
 /// In a record, a visit here names the device of the account. Chromium has another name for it, which stays the same when that one changes.
 #[test]
 fn a_visit_here_is_from_this_device() {

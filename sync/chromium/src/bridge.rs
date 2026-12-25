@@ -534,12 +534,7 @@ impl Bridge {
         if t == Type::Bookmarks {
             self.doubt_last_updates(engine, profile, &entities)?;
         }
-        let store = |engine: &mut Engine| self.store_changes(engine, profile, &shared, t, entities, now);
-        if matches!(t, Type::Bookmarks | Type::Passwords | Type::VisitDeletions | Type::Profiles | Type::Spaces | Type::Addresses | Type::SearchEngines) {
-            engine.together(store)
-        } else {
-            store(engine)
-        }
+        engine.together(|engine| self.store_changes(engine, profile, &shared, t, entities, now))
     }
 
     fn store_changes(&self, engine: &mut Engine, profile: &str, shared: &str, t: Type, entities: Vec<Entity>, now: i64) -> Result<Committed, Error> {
