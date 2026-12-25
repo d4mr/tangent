@@ -5,6 +5,7 @@
 //! Contents stay sealed on disk with the same key as on the server.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, Savepoint, Transaction, params};
 use serde::Deserialize;
@@ -26,6 +27,10 @@ const TO_SEND: &str = "waiting AND id NOT IN (SELECT id FROM newer)";
 /// Each device divides its time into parts this long, in milliseconds. History, forms and repeated changes of a cookie or of the open tabs wait for the end
 /// of a part, and then go in one upload.
 const PATIENCE: i64 = 300_000;
+/// Cookies are recorded through a second connection, which gives up after five seconds. So long work stops writing once in a while. SQLite tries again
+/// at least every 100 ms, and a shorter break could pass unnoticed.
+const TURN: Duration = Duration::from_secs(1);
+const BREAK: Duration = Duration::from_millis(120);
 
 #[derive(Debug, PartialEq)]
 pub enum Progress {
@@ -83,6 +88,8 @@ pub struct Engine {
     pub(crate) patience: i64,
     /// What is changed meanwhile may wait that long, except deletions.
     pub(crate) unhurried: bool,
+    /// Since when nobody else can write, in [`Engine::in_turns`].
+    turn: Instant,
 }
 
 /// One item on its way to the server.
@@ -154,7 +161,7 @@ impl Engine {
              CREATE TEMP TRIGGER IF NOT EXISTS tree_removed AFTER DELETE ON items WHEN old.kind IN ('item','space','profile')
                BEGIN INSERT OR REPLACE INTO tree_changes SELECT profile, '' FROM tree_readers; END;",
         )?;
-        let mut engine = Engine { db, session, choice, format: FORMAT, confirmed: HashSet::new(), local: Local::new(), patience: PATIENCE, unhurried: false };
+        let mut engine = Engine { db, session, choice, format: FORMAT, confirmed: HashSet::new(), local: Local::new(), patience: PATIENCE, unhurried: false, turn: Instant::now() };
         let account: Option<Vec<u8>> = engine.state("account")?;
         match account {
             Some(a) if a != engine.session.account.0 => return Err(OTHER_ACCOUNT),
@@ -406,13 +413,29 @@ impl Engine {
     }
 
     /// Makes one write to the disk out of many edits, which would each wait for it. After an error, none of them is stored. `edits` can only call what
-    /// an edit by itself needs.
+    /// an edit by itself needs, and [`Engine::applied`].
     pub fn together<T>(&mut self, edits: impl FnOnce(&mut Engine) -> Result<T, Error>) -> Result<T, Error> {
         self.db.execute_batch("BEGIN")?;
         let done = edits(self).and_then(|result| {
             self.db.execute_batch("COMMIT")?;
             Ok(result)
         });
+        self.finish(done)
+    }
+
+    /// For work that can take long. It first reads what it needs, and calls [`Engine::take_turn`] before it writes and then often. After an error, only
+    /// what was done since the last turn began is certain not to be stored.
+    pub fn in_turns<T>(&mut self, edits: impl FnOnce(&mut Engine) -> Result<T, Error>) -> Result<T, Error> {
+        let done = edits(self).and_then(|result| {
+            if !self.db.is_autocommit() {
+                self.db.execute_batch("COMMIT")?;
+            }
+            Ok(result)
+        });
+        self.finish(done)
+    }
+
+    fn finish<T>(&mut self, done: Result<T, Error>) -> Result<T, Error> {
         if done.is_err() && !self.db.is_autocommit() {
             self.db.execute_batch("ROLLBACK")?;
         }
@@ -420,6 +443,21 @@ impl Engine {
             self.read_everything()?; // the rollback also undid the request from unseal
         }
         done
+    }
+
+    /// Only where the process could end without harm. If this turn was long, it stores everything up to here and lets others write.
+    pub fn take_turn(&mut self) -> Result<(), Error> {
+        if !self.db.is_autocommit() {
+            if self.turn.elapsed() < TURN {
+                return Ok(());
+            }
+            self.db.execute_batch("COMMIT")?;
+            std::thread::sleep(BREAK);
+        }
+        // Now, not at the first write: if a cookie came in after something was read, SQLite would refuse that.
+        self.db.execute_batch("BEGIN IMMEDIATE")?;
+        self.turn = Instant::now();
+        Ok(())
     }
 
     /// Several edits and `also` in one transaction. They're sent in this order, so nobody sees a later one without the earlier ones.
@@ -686,12 +724,16 @@ impl Engine {
         (c.key.clone(), self.digest(&[&json!(c).to_string()]))
     }
 
-    pub(crate) fn applied_with(&self, seen: &[(Key, [u8; 16])], also: impl FnOnce(&Transaction) -> Result<(), Error>) -> Result<(), Error> {
-        let tx = self.db.unchecked_transaction()?;
+    pub(crate) fn applied_with(&mut self, seen: &[(Key, [u8; 16])], also: impl FnOnce(&Connection) -> Result<(), Error>) -> Result<(), Error> {
+        let mut same = Vec::new();
         for (key, digest) in seen {
             if self.get(key)?.is_some_and(|c| self.receipt(&c).1 == *digest) {
-                tx.execute("UPDATE items SET fresh = 0 WHERE id = ?", [key.id(&self.session.master).0])?;
+                same.push(key.id(&self.session.master));
             }
+        }
+        let tx = self.db.savepoint()?;
+        for id in same {
+            tx.execute("UPDATE items SET fresh = 0 WHERE id = ?", [id.0])?;
         }
         also(&tx)?;
         Ok(tx.commit()?)
