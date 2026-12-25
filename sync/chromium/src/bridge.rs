@@ -1789,13 +1789,13 @@ impl Bridge {
             let mut find = engine.db().prepare_cached(&format!("{ITEM_BY_NAME} {FIRST}"))?;
             return Ok(find.query_row(params![profile, name, GONE], known).optional()?);
         }
-        let mut find = engine.db().prepare_cached(&format!("{KNOWN} AND name = ? {FIRST}"))?;
+        let mut find = engine.db().prepare_cached(&format!("{BY_NAME} {FIRST}"))?;
         Ok(find.query_row(params![profile, part, name, GONE], known).optional()?)
     }
 
     fn all(&self, engine: &Engine, profile: &str, part: &str, only_again: bool) -> Result<Vec<Known>, Error> {
-        let mut find = engine.db().prepare_cached(&format!("{KNOWN} AND (digest IS NULL OR NOT ?)"))?;
-        Ok(find.query_map(params![profile, part, only_again], known)?.collect::<Result<_, _>>()?)
+        let mut find = engine.db().prepare_cached(if only_again { AGAIN } else { KNOWN })?;
+        Ok(find.query_map([profile, part], known)?.collect::<Result<_, _>>()?)
     }
 }
 
@@ -1880,6 +1880,10 @@ fn show(
 // A stable query plan can use item_names only when the predicate is explicit.
 const ITEM_BY_NAME: &str = "SELECT local, name, digest, called, tab, number FROM app_shown WHERE profile = ? AND part = 'item' AND name = ?";
 const KNOWN: &str = "SELECT local, name, digest, called, tab, number FROM app_shown WHERE profile = ? AND part = ?";
+// By itself SQLite reads the whole part by its primary key. [`Bridge::open`] makes both indexes, and in both, rows that are otherwise equal come
+// in the order of `local`, as in the table.
+const BY_NAME: &str = "SELECT local, name, digest, called, tab, number FROM app_shown INDEXED BY app_by_name WHERE profile = ? AND part = ? AND name = ?";
+const AGAIN: &str = "SELECT local, name, digest, called, tab, number FROM app_shown INDEXED BY app_again WHERE profile = ? AND part = ? AND digest IS NULL";
 
 fn known(row: &Row) -> rusqlite::Result<Known> {
     Ok(Known { local: row.get(0)?, name: row.get(1)?, digest: row.get(2)?, called: row.get(3)?, tab: row.get(4)?, number: row.get(5)? })
@@ -2028,6 +2032,90 @@ pub fn new_local_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::ffi;
+    use tangent_sync::crypto::Master;
+    use tangent_sync::{Choice, Device, Session};
+
+    fn opened() -> (Engine, Bridge) {
+        let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: vec![] };
+        let mut engine = Engine::open(Connection::open_in_memory().unwrap(), session, Choice::default()).unwrap();
+        let bridge = Bridge::open(&mut engine, "test", "1").unwrap();
+        (engine, bridge)
+    }
+
+    /// What all statements of this connection have done so far.
+    fn steps(db: &Connection) -> i64 {
+        let mut all = 0;
+        unsafe {
+            let mut statement = ffi::sqlite3_next_stmt(db.handle(), std::ptr::null_mut());
+            while !statement.is_null() {
+                all += i64::from(ffi::sqlite3_stmt_status(statement, ffi::SQLITE_STMTSTATUS_VM_STEP, 0));
+                statement = ffi::sqlite3_next_stmt(db.handle(), statement);
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn finding_a_row_costs_the_same_among_many() {
+        let work = |rows: usize| {
+            let (engine, bridge) = opened();
+            for part in ["visit", "password", "item"] {
+                for i in 0..rows {
+                    show(engine.db(), "home", part, &format!("{i:06}"), &format!("name {i}"), Some(&[2]), 1, "", None).unwrap();
+                }
+                show(engine.db(), "home", part, "again", "given again", None, 1, "", None).unwrap();
+            }
+            ["visit", "password", "item"].map(|part| {
+                let start = steps(engine.db());
+                assert_eq!(bridge.by_name(&engine, "home", part, "name 7").unwrap().unwrap().local, "000007");
+                assert!(bridge.by_name(&engine, "home", part, "nothing").unwrap().is_none());
+                let named = steps(engine.db());
+                assert_eq!(bridge.all(&engine, "home", part, true).unwrap().len(), 1);
+                [named - start, steps(engine.db()) - named]
+            })
+        };
+        assert_eq!(work(30), work(3000));
+    }
+
+    #[test]
+    fn an_index_finds_the_same_rows_in_the_same_order() {
+        // As they were before they named an index.
+        let by_name = format!("{KNOWN} AND name = ? ORDER BY digest IS ?, number DESC LIMIT 1");
+        let again = format!("{KNOWN} AND (digest IS NULL OR NOT ?)");
+        let row = |k: Known| (k.local, k.name, k.digest, k.called, k.tab, k.number);
+        let mut seed = 1_u32;
+        let mut roll = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % n
+        };
+        let (engine, bridge) = opened();
+        let db = engine.db();
+        for _ in 0..200 {
+            db.execute("DELETE FROM app_shown", []).unwrap();
+            // Few names, digests and numbers, so most rows share all three with others.
+            for i in 0..60 {
+                let (profile, part) = (["", "home"][roll(2) as usize], ["visit", "space"][roll(2) as usize]);
+                let digest = [None, Some(GONE), Some(OWN), Some(&[7, 7][..])][roll(4) as usize];
+                let tab = (roll(3) == 0).then_some("tab");
+                show(db, profile, part, &format!("{:03}", roll(500)), &format!("name {}", roll(4)), digest, roll(3).into(), &format!("{i}"), tab).unwrap();
+            }
+            for (profile, part) in [("", "visit"), ("", "space"), ("home", "visit"), ("home", "space")] {
+                for name in 0..5 {
+                    let name = format!("name {name}");
+                    let before = db.prepare(&by_name).unwrap().query_row(params![profile, part, name, GONE], known).optional().unwrap();
+                    assert_eq!(bridge.by_name(&engine, profile, part, &name).unwrap().map(row), before.map(row));
+                }
+                for only_again in [false, true] {
+                    let before: Vec<_> = db.prepare(&again).unwrap().query_map(params![profile, part, only_again], known).unwrap().map(|k| row(k.unwrap())).collect();
+                    let now: Vec<_> = bridge.all(&engine, profile, part, only_again).unwrap().into_iter().map(row).collect();
+                    assert_eq!(now, before);
+                }
+            }
+        }
+    }
 
     #[test]
     fn only_what_moved_gets_a_new_order() {
