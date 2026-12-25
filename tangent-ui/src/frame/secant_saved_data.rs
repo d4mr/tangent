@@ -24,8 +24,10 @@ const RESULT_PITCH: f32 = RESULT_HEIGHT + RESULT_GAP;
 /// Where the first result starts: under the list's own start.
 const RESULTS_TOP: f32 = 1. + RESULT_GAP;
 /// Lists from this many results on hold only the rows in sight and those the
-/// keyboard can go to next, unless a screen reader is on.
-const WINDOWED: usize = 40;
+/// keyboard can go to next. For a client that reads the accessibility tree the
+/// others are there too, without what is drawn in them. A shorter list is
+/// quick to build whole, and then costs less to scroll.
+const WINDOWED: usize = 300;
 /// How far the keyboard can get before the next frame builds more rows.
 const REACH: usize = 3;
 
@@ -804,31 +806,34 @@ fn entries(
         .scroll()
         .gap(RESULT_GAP)
         .child(el().key("saved-results-start").height(1.));
-    let built = if results.len() < WINDOWED || every_row {
-        (0..results.len()).collect()
-    } else {
+    let built = (results.len() >= WINDOWED).then(|| {
         let at = |entry: Option<usize>| results.iter().position(|i| Some(*i) == entry);
         let window = cx.scroll_window(RESULTS, 6. * RESULT_PITCH);
         built_rows(results.len(), window, [at(current), at(near.get(cx))])
-    };
+    });
     // As tall as the rows it stands for, and the gaps between them.
-    let skipped = |rows: usize| {
+    let spacer = |rows: usize| {
         (rows > 0).then(|| {
             el().height(rows as f32 * RESULT_PITCH - RESULT_GAP)
                 .pass_through()
                 .decorative()
         })
     };
-    let mut next = 0;
-    for at in built {
-        list = list.children(skipped(at - next));
-        next = at + 1;
-        let index = results[at];
+    let mut skipped = 0;
+    for (at, &index) in results.iter().enumerate() {
+        let drawn = built
+            .as_ref()
+            .is_none_or(|rows| rows.binary_search(&at).is_ok());
+        if !drawn && !every_row {
+            skipped += 1;
+            continue;
+        }
+        list = list.children(spacer(std::mem::take(&mut skipped)));
         let item = &m.rows[index];
         let active = split && current == Some(index);
         let wash = c.wash;
         let mask = hide();
-        let line = row()
+        let mut entry = row()
             .key(format!("saved-entry-{index}"))
             .fill_width()
             .height(RESULT_HEIGHT)
@@ -841,47 +846,52 @@ fn entries(
             .role(Role::Button)
             .selected(active)
             .label(format!("Open {}", item.title))
-            .child(line(symbol(m, item), 18., Ink::Quiet))
-            .child(
-                column()
-                    .grow()
-                    .min_width(0.)
-                    .gap(4.)
-                    .child(
-                        text(item.title.clone())
-                            .weight(575.)
-                            .font_size(14.)
-                            .ink(Ink::Primary)
-                            .truncate(),
-                    )
-                    .child(
-                        text(item.detail.clone())
-                            .font_size(12.5)
-                            .ink(Ink::Quiet)
-                            .truncate(),
-                    ),
-            )
             .focusable()
-            .on_focus_change(move |act, inside| {
-                if inside {
-                    near.set(act, Some(index));
-                }
-            })
             .on_press(move |act| {
                 mask(act);
                 choice.set(act, Some(index));
             });
+        if built.is_some() {
+            entry = entry.on_focus_change(move |act, inside| {
+                if inside {
+                    near.set(act, Some(index));
+                }
+            });
+        }
+        if !drawn {
+            list = list.child(entry);
+            continue;
+        }
+        let entry = entry.child(line(symbol(m, item), 18., Ink::Quiet)).child(
+            column()
+                .grow()
+                .min_width(0.)
+                .gap(4.)
+                .child(
+                    text(item.title.clone())
+                        .weight(575.)
+                        .font_size(14.)
+                        .ink(Ink::Primary)
+                        .truncate(),
+                )
+                .child(
+                    text(item.detail.clone())
+                        .font_size(12.5)
+                        .ink(Ink::Quiet)
+                        .truncate(),
+                ),
+        );
         list = list.child(if active {
-            raised(line, c)
+            raised(entry, c)
         } else {
-            let mut line = line.hover(move |s| s.fill(wash.hover));
+            let mut entry = entry.hover(move |s| s.fill(wash.hover));
             if !split {
-                line = line.child(mark(Mark::Caret, 12., Ink::Quiet));
+                entry = entry.child(mark(Mark::Caret, 12., Ink::Quiet));
             }
-            line
+            entry
         });
     }
-    list = list.children(skipped(results.len() - next));
+    list = list.children(spacer(skipped));
     let mut master = column().fill_height().gap(10.).min_width(0.).child(search);
     if split {
         master = master.width((width * 0.38).clamp(264., 365.));
@@ -1506,7 +1516,7 @@ mod tests {
             ui.frame_at(size.0, size.1, 2.1);
             (typed, most(&ui))
         };
-        assert_eq!(work(5000), work(100));
+        assert_eq!(work(5000), work(WINDOWED));
         // The list is as long as if every row were built.
         for n in [WINDOWED - 1, WINDOWED, 1000] {
             let (ui, _) = build(themes().next().unwrap().1, long(n), size);
@@ -1517,7 +1527,7 @@ mod tests {
     #[test]
     fn a_screen_reader_is_told_of_every_row() {
         for every_row in [false, true] {
-            let (sink, model) = (host(), long(200));
+            let (sink, model) = (host(), long(400));
             let mut ui = super::super::brand::ui(themes().next().unwrap().1, move |cx| {
                 element(
                     cx,
@@ -1529,17 +1539,17 @@ mod tests {
                 )
             });
             ui.frame_at(1120., 720., 1.);
-            let built = (0..200)
+            let built = (0..400)
                 .filter(|i| ui.rect_of_key(&format!("saved-entry-{i}")).is_some())
                 .count();
-            assert_eq!(built == 200, every_row, "{built} rows");
+            assert_eq!(built == 400, every_row, "{built} rows");
         }
     }
 
     #[test]
     fn the_arrows_reach_rows_that_were_not_built() {
         let size = (1120., 720.);
-        let (mut ui, _) = build(themes().next().unwrap().1, long(300), size);
+        let (mut ui, _) = build(themes().next().unwrap().1, long(400), size);
         click(&mut ui, size, "Search saved data");
         for i in 1..60 {
             press(&mut ui, size, Key::Down, Modifiers::NONE);
@@ -1562,36 +1572,39 @@ mod tests {
     }
 
     #[test]
-    fn tab_walks_every_row_and_keeps_its_place() {
+    fn tab_walks_the_rows_and_keeps_its_place() {
         for size in [(1120., 720.), (380., 560.)] {
-            let (mut ui, _) = build(themes().next().unwrap().1, long(120), size);
+            let (mut ui, _) = build(themes().next().unwrap().1, long(400), size);
             click(&mut ui, size, "Search saved data");
             let on = |ui: &Ui| ui.focused_key().map(str::to_string);
             // Tab enters at the first row wherever the list is.
             wheel(&mut ui, size, -3000.);
-            for i in 0..120 {
+            for i in 0..40 {
                 press(&mut ui, size, Key::Tab, Modifiers::NONE);
                 assert_eq!(on(&ui), Some(format!("saved-entry-{i}")));
                 assert!(in_sight(&ui, i), "{i}");
             }
+            // The last row lets go of it, and takes it back.
+            assert!(ui.focus_key("saved-entry-399"));
+            ui.settle(size.0, size.1, 1. / 60., 300);
             press(&mut ui, size, Key::Tab, Modifiers::NONE);
             assert!(!on(&ui).is_some_and(|key| key.starts_with("saved-entry-")));
             press(&mut ui, size, Key::Tab, Modifiers::SHIFT);
-            assert_eq!(on(&ui).as_deref(), Some("saved-entry-119"));
+            assert_eq!(on(&ui).as_deref(), Some("saved-entry-399"));
             // Scrolling the row away leaves the keyboard on it.
-            wheel(&mut ui, size, 9000.);
-            assert!(!in_sight(&ui, 119));
-            assert_eq!(on(&ui).as_deref(), Some("saved-entry-119"));
+            wheel(&mut ui, size, 90000.);
+            assert!(!in_sight(&ui, 399));
+            assert_eq!(on(&ui).as_deref(), Some("saved-entry-399"));
             press(&mut ui, size, Key::Tab, Modifiers::SHIFT);
-            assert_eq!(on(&ui).as_deref(), Some("saved-entry-118"));
-            assert!(in_sight(&ui, 118));
+            assert_eq!(on(&ui).as_deref(), Some("saved-entry-398"));
+            assert!(in_sight(&ui, 398));
         }
     }
 
     #[test]
     fn going_back_shows_the_row_that_was_open() {
         let size = (380., 560.);
-        let (mut ui, _) = build(themes().next().unwrap().1, long(300), size);
+        let (mut ui, _) = build(themes().next().unwrap().1, long(400), size);
         wheel(&mut ui, size, -200. * RESULT_PITCH);
         assert!(in_sight(&ui, 202));
         click(&mut ui, size, "Open site-202.example");
@@ -1609,7 +1622,7 @@ mod tests {
     #[test]
     fn a_search_ends_where_its_results_do() {
         let size = (1120., 720.);
-        let (mut ui, _) = build(themes().next().unwrap().1, long(300), size);
+        let (mut ui, _) = build(themes().next().unwrap().1, long(400), size);
         wheel(&mut ui, size, -9000.);
         click(&mut ui, size, "Search saved data");
         ui.input(Input::Commit {

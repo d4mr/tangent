@@ -125,6 +125,9 @@ pub(crate) struct OverlayPaint {
     /// back glass panels, so they render the frosted acrylic fallback).
     pub webkit_active: bool,
     pub saved_data: Option<([f32; 4], bool, Option<Rc<super::secant_saved_data::Model>>)>,
+    /// Something outside asked for this window's accessibility tree
+    /// ([`OverlayRoot::tree_asked`]).
+    pub tree_asked: bool,
     /// The floating About Tangent popup, while open.
     pub about: Option<super::secant_about::AboutModel>,
     /// The full-window Tangent Settings modal, while open.
@@ -419,7 +422,7 @@ impl OverlayPaint {
         let site_menu_from_lock = state.site_menu_from_lock;
         let download_notice = state.download_arrival.filter(|a| a.after_hold)
             .map(|_| super::surfaces::card_column(crate::surfaces::Pane::Leading, &state.page_layout()));
-        Self { checking_mail: facts.checking_mail && !state.fullscreen, download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, drawn_page, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { checking_mail: facts.checking_mail && !state.fullscreen, download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, drawn_page, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, tree_asked: false, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -602,19 +605,8 @@ const TOP_BAR_VIEW: &str = "chrome-top-bar";
 const SIDEBAR_VIEW: &str = "chrome-sidebar";
 const RESUME_ACCOUNT: &str = "resume-account";
 const SETTINGS_VIEW: &str = "chrome-settings";
-const SAVED_DATA_VIEW: &str = "chrome-saved-data";
 const EXTENSIONS_VIEW: &str = "chrome-extensions";
 const DEV_VIEW: &str = "chrome-dev";
-
-/// Which push of the saved data a view was built from. It neither reads nor
-/// keeps the data.
-struct SavedDataModel(std::rc::Weak<super::secant_saved_data::Model>);
-
-impl PartialEq for SavedDataModel {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-}
 
 /// The root: every surface, in z-order.
 ///
@@ -675,12 +667,8 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         let is = |page: DrawnPage| overlay.drawn_page == Some(page);
         if let Some((rect, bar, model)) = &overlay.saved_data {
             root = start(root, overlay.drawn_page.is_some_and(DrawnPage::is_saved_data), super::secant_saved_data::PANEL);
-            // Only which model it is, never what it holds: a new one replaces
-            // the last one here at once, and with it a password on show.
-            let facts = (Through(host.clone()), model.as_ref().map(Rc::downgrade).map(SavedDataModel), *rect, *bar, overlay.sidebar_extras.assistive_navigation);
-            root = root.child(cx.memo(SAVED_DATA_VIEW, facts, |cx, (host, _, rect, bar, every_row)| {
-                super::secant_saved_data::element(cx, model.as_deref(), &host.0, *rect, *bar, *every_row)
-            }));
+            let every_row = overlay.tree_asked || overlay.sidebar_extras.assistive_navigation;
+            root = root.child(super::secant_saved_data::element(cx, model.as_deref(), host, *rect, *bar, every_row));
         }
         if let Some(settings) = &overlay.settings {
             root = start(root, is(DrawnPage::SETTINGS), super::secant_settings::PANEL);
@@ -1115,6 +1103,10 @@ pub(crate) struct OverlayRoot {
     focus_seen: Option<String>,
     /// The fonts for [`KEY_SYMBOLS`] are loaded.
     key_fonts: bool,
+    /// Set for good once a client asks for the accessibility tree: a screen
+    /// reader, voice control or a tool. A list then names all its rows.
+    /// Shared, as it is asked while the root is busy too.
+    tree_asked: Rc<Cell<bool>>,
     /// The text an input method is composing, as it sent it. The field's own
     /// reads redact a secure field, so this is what confirming commits.
     composing: Option<String>,
@@ -1183,7 +1175,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, half_pressed: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, half_pressed: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, key_fonts: false, tree_asked: Rc::default(), composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -1629,9 +1621,16 @@ impl OverlayRoot {
         &self.ui
     }
 
+    /// As when a client asks for the accessibility tree ([`OverlayAccess`]).
+    #[cfg(test)]
+    pub(crate) fn ask_for_tree(&self) {
+        self.tree_asked.set(true);
+    }
+
     /// Resolve layout and opening identity before scheduling. Compare,
     /// supply and commit the same snapshot, even on an input-only tick.
     fn resolve(&self, mut paint_spec: OverlayPaint) -> OverlayPaint {
+        paint_spec.tree_asked = self.tree_asked.get();
         if let Some(model) = &mut paint_spec.sidebar_extras.rename {
             model.serial = self.rename_serial + u64::from(self.rename.as_ref() != Some(&model.rename));
         }
@@ -2510,8 +2509,13 @@ impl OverlayAccess {
     /// `view` must be the live chrome NSView, holding no other adapter.
     pub(crate) unsafe fn attach(view: NonNull<c_void>, overlay: &Rc<RefCell<SecantOverlay>>, wake: Arc<crate::frame_wake::FrameWake>) -> Self {
         let root = Rc::downgrade(overlay);
-        // Never blocks and never wakes anything: a busy root lends nothing.
+        let (tree_asked, wanted) = (overlay.borrow().root.tree_asked.clone(), wake.clone());
+        // Never blocks: a busy root lends nothing. The first to ask gets the
+        // tree as it is, and a frame that names every row.
         let lend = move |read: &mut dyn FnMut(&Ui, f64)| {
+            if !tree_asked.replace(true) {
+                wanted.request();
+            }
             let Some(root) = root.upgrade() else { return };
             let Ok(root) = root.try_borrow() else { return };
             read(root.read_ui(), root.scale());
@@ -2657,6 +2661,7 @@ mod tests {
             backdrop_under: None,
             webkit_active: false,
             saved_data: None,
+            tree_asked: false,
             about: None,
             settings: None,
             extensions: None,
