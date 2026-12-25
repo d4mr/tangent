@@ -167,6 +167,7 @@ describe("with a dashboard", () => {
 
   const pause = (time: number) => new Promise((done) => setTimeout(done, time));
   const inspect = (account: Account) => server.hook("inspect", { account: account.id });
+  const unload = (account: Account) => server.miniflare!.unsafeEvictDurableObject("server", "AccountObject", { name: account.id, webSockets: "hibernate" });
   const row = (account: Account) => db.prepare("SELECT * FROM accounts_summary WHERE account_id = ?").bind(account.id).first<any>();
   /** The row once these are in it. Nothing waits for it to be written. */
   async function rowWith(account: Account, wanted: object): Promise<any> {
@@ -275,6 +276,56 @@ describe("with a dashboard", () => {
       await server.hook("alarm", { account: account.id });
       const final = await rowWith(account, { upload_count: 8 });
       close(final.last_active_at, Date.now() + 60 * MINUTE); // The alarm isn't a device.
+    });
+
+    test("is written no more often when the object is unloaded between calls", async () => {
+      const account = await client.signUp();
+      const first = await rowWith(account, { upload_count: 0 });
+      ok(await account.upload(0, [record()]));
+      await unload(account);
+      await server.hook("clock", { ahead: 14 * MINUTE });
+      ok(await account.upload(1, [record()]));
+      assert.deepEqual(await settled(account), first);
+      // The object stays loaded, and what counts is how old the row is, not when it was looked at.
+      await server.hook("clock", { ahead: 16 * MINUTE });
+      ok(await account.download());
+      close((await rowWith(account, { upload_count: 2 })).updated_at, Date.now() + 16 * MINUTE);
+
+      await unload(account);
+      await account.addDevice();
+      await rowWith(account, { device_count: 2 });
+      await unload(account);
+      await server.hook("clock", { ahead: 32 * MINUTE });
+      ok(await account.upload(2, [record()]));
+      close((await rowWith(account, { upload_count: 3 })).updated_at, Date.now() + 32 * MINUTE);
+
+      await unload(account);
+      await db.prepare("DELETE FROM accounts_summary WHERE account_id = ?").bind(account.id).run();
+      ok(await account.download());
+      await rowWith(account, { upload_count: 3, device_count: 2 });
+    });
+
+    test("doesn't miss a change of the account behind a device that syncs", async () => {
+      const account = await client.signUp();
+      await rowWith(account, { device_count: 1 });
+      // The upload's write waits for the first sign-in's, and the second sign-in needs it to happen.
+      await server.hook("index", { broken: false, slow: 300 });
+      await account.addDevice();
+      ok(await account.upload(0, [record()]));
+      await account.addDevice();
+      await rowWith(account, { device_count: 3, upload_count: 1 });
+
+      for (const [left, between] of [[2, async () => {}], [1, () => unload(account)]] as const) {
+        await server.hook("index", { broken: true, slow: 0 });
+        const { devices } = (await inspect(account)).facts;
+        const { id } = devices.find((device: any) => device.out === null && device.id !== account.device.id);
+        ok(await account.as(account.device, "POST", "/v1/devices/sign-out", { devices: [id], proofs: { password: account.password.login } }));
+        assert.equal((await settled(account)).device_count, left + 1);
+        await between();
+        await server.hook("index", { broken: false, slow: 0 });
+        ok(await account.download());
+        await rowWith(account, { device_count: left });
+      }
     });
 
     test("holds nobody up, and nothing breaks without its database", async () => {
