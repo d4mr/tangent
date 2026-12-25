@@ -23,6 +23,7 @@ use secant_kit::chrome::{Glaze, Glyph, glaze, glyph, phosphor};
 use super::anim::{FADE_MS, eased_out_cubic};
 use super::library::{self as lib, LibraryEmpty, LibraryItem, LibraryPress, LibraryProjection, LiveDownload, RowDetail};
 use super::secant_host::{frame_fill, paint};
+use super::secant_overlay::Through;
 use super::secant_sidebar::{Host, RootRequest};
 use crate::host_event::DownloadCommand;
 use crate::state::{DownloadKind, LibrarySection, MediaPicture};
@@ -36,6 +37,22 @@ const TEXT: f32 = crate::components::MENU_ROW_TEXT;
 const CONTROL: f32 = crate::components::ROW_CONTROL_SIZE;
 const CONTROL_GAP: f32 = 2.0;
 const SHOW_MORE_H: f32 = 36.0;
+
+// Downloads' measures: where a row is follows from them, built or not.
+const ROW_H: f32 = 50.0;
+/// The line between two rows of a day's card.
+const RULE_H: f32 = 1.0;
+/// Between a header and its card, a section's cards, and two sections.
+const HEADER_GAP: f32 = 5.0;
+const LIVE_GAP: f32 = 6.0;
+const SECTION_GAP: f32 = 10.0;
+const LIST_TOP: f32 = 2.0;
+const HEADER_TEXT: f32 = 11.0;
+const LIVE_H: f32 = 68.5;
+/// Lists with more rows than this hold only those near the view.
+const WINDOWED: usize = 40;
+/// How far beyond the view rows are built.
+const OVERSCAN: f32 = 6.0 * (ROW_H + RULE_H);
 
 /// The Library for one window, with the measures it is drawn at.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,6 +76,8 @@ pub(crate) struct LibraryModel {
     pub accent: Hsla,
     /// A paused download's progress.
     pub muted: Hsla,
+    /// VoiceOver and Switch Control walk every download.
+    pub assistive_navigation: bool,
 }
 
 impl LibraryModel {
@@ -77,6 +96,7 @@ impl LibraryModel {
             hover: theme.surface_hover,
             accent: theme.accent,
             muted: theme.text_muted,
+            assistive_navigation: super::ASSISTIVE_NAVIGATION.get(),
         }
     }
 }
@@ -128,7 +148,10 @@ pub(crate) fn slide(cx: &mut Cx, model: &LibraryModel, strip: El, host: &Rc<Host
             el().left(-shift).top(0.0).size(window_width, model.height).fill(frame_fill(&model.card)).grain(model.card.grain),
         ));
     }
-    let mut panel = element(cx, model, host);
+    // The slide moves the panel. It is not built again for that.
+    let mut still = model.clone();
+    (still.lib.shift, still.visible_width) = (0.0, 0.0);
+    let mut panel = cx.memo("library-panel", (Through(host.clone()), still), |cx, (host, model)| element(cx, model, &host.0));
     if !model.lib.interactive {
         // Leaving: a picture of itself.
         panel = panel.disabled(true).pass_through();
@@ -153,14 +176,14 @@ fn control_icon(command: DownloadCommand) -> Option<secant::vector::Icon> {
 
 /// A button per command the host accepts for this download right now, and
 /// nothing else. Each press is its own.
-fn download_controls(model: &LibraryModel, host: &Rc<Host>, id: u32, filename: &str, commands: &[DownloadCommand]) -> El {
+fn download_controls(look: &RowLook, host: &Rc<Host>, id: u32, filename: &str, commands: &[DownloadCommand]) -> El {
     let mut controls = row().gap(CONTROL_GAP).align(Align::Center);
     for command in commands {
         let command = *command;
-        let hover = paint(model.hover);
+        let hover = paint(look.hover);
         let mut control = column()
             .size(CONTROL, CONTROL)
-            .radius(model.radius_md)
+            .radius(look.radius_md)
             .squircle()
             .align(Align::Center)
             .justify(Justify::Center)
@@ -680,80 +703,7 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
 
     let body = match &l.empty {
         Some(empty) => empty_state(cx, model, empty, g, dark),
-        None => {
-            let mut list = column().key("library-list").fill_width().grow().scroll().gap(10.0).padding_sides([0.0, 2.0, 0.0, 10.0]);
-
-            // Live / In-Progress downloads in elevated `glaze` cards with glint progress bar.
-            if !l.live.is_empty() {
-                let mut live_sec = column()
-                    .fill_width()
-                    .gap(6.0)
-                    .child(text("In Progress").font_size(11.0).weight(600.0).ink(Ink::Quiet).padding_sides([4.0, 0.0, 0.0, 0.0]));
-                for dl in &l.live {
-                    live_sec = live_sec.child(live_card(cx, model, host, dl, g, dark));
-                }
-                list = list.child(live_sec);
-            }
-
-            // Group completed items by their day header into translucent `glaze` cards.
-            let mut current_header: Option<String> = None;
-            let mut current_rows: Vec<El> = Vec::new();
-            let flush_group = |list: El, hdr: Option<String>, rows: Vec<El>| -> El {
-                if rows.is_empty() {
-                    return list;
-                }
-                let mut card = column()
-                    .fill_width()
-                    .radius(13.0)
-                    .squircle()
-                    .fill(if dark { g.tile } else { g.tile_selected })
-                    .hairline(rim(dark, 0.85))
-                    .shadow(Shadow::drop(1.5, 6.0).paint(g.contact))
-                    .clip();
-                for (ri, r) in rows.into_iter().enumerate() {
-                    if ri > 0 {
-                        card = card.child(
-                            row()
-                                .fill_width()
-                                .height(1.0)
-                                .padding_sides([52.0, 0.0, 10.0, 0.0])
-                                .child(el().grow().height(1.0).fill(g.rule))
-                                .decorative(),
-                        );
-                    }
-                    card = card.child(r);
-                }
-                let mut sec = column().fill_width().gap(5.0);
-                if let Some(label) = hdr {
-                    sec = sec.child(text(label).font_size(11.0).weight(600.0).ink(Ink::Quiet).padding_sides([4.0, 0.0, 0.0, 0.0]));
-                }
-                list.child(sec.child(card))
-            };
-
-            for item in &l.items {
-                match item {
-                    LibraryItem::Header(label, _) => {
-                        let rows = std::mem::take(&mut current_rows);
-                        list = flush_group(list, current_header.take(), rows);
-                        current_header = Some(label.clone());
-                    }
-                    LibraryItem::Row { id, filename, detail, kind, armed, icon, commands, removable } => {
-                        // A view of its own knows when the keyboard is in the row.
-                        current_rows.push(cx.scope(format!("library-row-{id}"), |cx| {
-                            download_row(cx, model, host, g, dark, *id, filename, detail, *kind, *armed, icon.as_ref(), commands, *removable)
-                        }));
-                    }
-                    LibraryItem::Tile { .. } => {}
-                }
-            }
-            let rows = std::mem::take(&mut current_rows);
-            list = flush_group(list, current_header.take(), rows);
-
-            if let Some(label) = &l.show_more {
-                list = list.child(show_more(model, host, label));
-            }
-            list
-        }
+        None => download_list(cx, model, host, g, dark),
     };
 
     column()
@@ -763,6 +713,120 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
         .child(search_el)
         .children(chips_el)
         .child(body)
+}
+
+/// The live downloads, and a card for each day. A long list holds only the
+/// rows near the view and those Tab goes to from where the keyboard is: its
+/// row's neighbours, the first and the last. The others leave their room, so
+/// every card is as tall as it is with all of them.
+fn download_list(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark: bool) -> El {
+    let l = &model.lib;
+    let scale = cx.pixel_scale();
+    let header_h = (HEADER_TEXT * secant::text::LINE_HEIGHT * scale).ceil() / scale;
+    let header = |label: &str| text(label.to_string()).font_size(HEADER_TEXT).weight(600.0).ink(Ink::Quiet).padding_sides([4.0, 0.0, 0.0, 0.0]);
+    let mut list = column().key("library-list").fill_width().grow().scroll().gap(SECTION_GAP).padding_sides([0.0, LIST_TOP, 0.0, 10.0]);
+    let mut top = LIST_TOP;
+
+    // Live / In-Progress downloads in elevated `glaze` cards with glint progress bar.
+    if !l.live.is_empty() {
+        let mut live_sec = column().key("library-live").fill_width().gap(LIVE_GAP).child(header("In Progress"));
+        for dl in &l.live {
+            live_sec = live_sec.child(live_card(cx, model, host, dl, g, dark));
+        }
+        list = list.child(live_sec);
+        top += header_h + l.live.len() as f32 * (LIVE_GAP + LIVE_H) + SECTION_GAP;
+    }
+
+    let ids: Vec<u32> = l.items.iter().filter_map(|item| if let LibraryItem::Row { id, .. } = item { Some(*id) } else { None }).collect();
+    let focused = cx.state("library-focused-row", || None::<u32>);
+    let window = (ids.len() > WINDOWED && !model.assistive_navigation).then(|| {
+        let focused = focused.get(cx).and_then(|id| ids.iter().position(|row| *row == id));
+        (cx.scroll_window("library-list", OVERSCAN), focused)
+    });
+    let built = |at: usize, top: f32| {
+        window.as_ref().is_none_or(|(view, focused)| {
+            let ends = at == 0 || at + 1 == ids.len();
+            ends || (top + ROW_H > view.start && top < view.end) || focused.is_some_and(|focused| focused.abs_diff(at) <= 1)
+        })
+    };
+    let room = |height: f32| el().fill_width().height(height).pass_through().decorative();
+    let look = RowLook { g, dark, hover: model.hover, radius_md: model.radius_md };
+
+    // Group completed items by their day header into translucent `glaze` cards.
+    let mut at = 0;
+    let mut days: Vec<&str> = Vec::new();
+    for day in l.items.chunk_by(|_, next| !matches!(next, LibraryItem::Header(..))) {
+        let (label, rows) = match day {
+            [LibraryItem::Header(label, _), rows @ ..] => (label.as_str(), rows),
+            rows => ("", rows),
+        };
+        if rows.is_empty() {
+            continue;
+        }
+        // By its day, so a section arriving above leaves the keyboard in its
+        // row. A list out of order has a day more than once.
+        let again = days.iter().filter(|day| **day == label).count();
+        days.push(label);
+        let mut sec = column().key(format!("library-day-{label}-{again}")).fill_width().gap(HEADER_GAP);
+        if !label.is_empty() {
+            sec = sec.child(header(label));
+            top += header_h + HEADER_GAP;
+        }
+        let mut card = column()
+            .key("card")
+            .fill_width()
+            .radius(13.0)
+            .squircle()
+            .fill(if dark { g.tile } else { g.tile_selected })
+            .hairline(rim(dark, 0.85))
+            .shadow(Shadow::drop(1.5, 6.0).paint(g.contact))
+            .clip();
+        let mut left_out = 0.0;
+        for (ri, item) in rows.iter().enumerate() {
+            let LibraryItem::Row { id, .. } = item else { continue };
+            let rule = if ri > 0 { RULE_H } else { 0.0 };
+            if built(at, top + rule) {
+                if left_out > 0.0 {
+                    card = card.child(room(std::mem::take(&mut left_out)));
+                }
+                if ri > 0 {
+                    card = card.child(
+                        row()
+                            .fill_width()
+                            .height(RULE_H)
+                            .padding_sides([52.0, 0.0, 10.0, 0.0])
+                            .child(el().grow().height(RULE_H).fill(g.rule))
+                            .decorative(),
+                    );
+                }
+                // A view of its own knows when the keyboard is in the row.
+                let id = *id;
+                card = card.child(cx.memo(format!("library-row-{id}"), (Through(host.clone()), item.clone(), look), |cx, (host, item, look)| {
+                    download_row(cx, &host.0, look, item).on_focus_change(move |act, inside| {
+                        if inside {
+                            focused.set(act, Some(id));
+                        } else if focused.get(&*act) == Some(id) {
+                            focused.set(act, None);
+                        }
+                    })
+                }));
+            } else {
+                left_out += rule + ROW_H;
+            }
+            top += rule + ROW_H;
+            at += 1;
+        }
+        if left_out > 0.0 {
+            card = card.child(room(left_out));
+        }
+        list = list.child(sec.child(card));
+        top += SECTION_GAP;
+    }
+
+    if let Some(label) = &l.show_more {
+        list = list.child(show_more(model, host, label));
+    }
+    list
 }
 
 fn live_card(cx: &Cx, model: &LibraryModel, host: &Rc<Host>, dl: &LiveDownload, g: Glaze, dark: bool) -> El {
@@ -848,22 +912,19 @@ fn detail_line(detail: &RowDetail) -> El {
         .child(part(&detail.rest))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn download_row(
-    cx: &Cx,
-    model: &LibraryModel,
-    host: &Rc<Host>,
+/// What every row is drawn with.
+#[derive(Clone, Copy, PartialEq)]
+struct RowLook {
     g: Glaze,
     dark: bool,
-    id: u32,
-    filename: &str,
-    detail: &RowDetail,
-    kind: DownloadKind,
-    armed: bool,
-    png: Option<&crate::state::Png>,
-    commands: &[DownloadCommand],
-    removable: bool,
-) -> El {
+    hover: Hsla,
+    radius_md: f32,
+}
+
+fn download_row(cx: &Cx, host: &Rc<Host>, look: &RowLook, item: &LibraryItem) -> El {
+    let LibraryItem::Row { id, filename, detail, kind, armed, icon: png, commands, removable } = item else { return el() };
+    let (id, kind, armed, removable) = (*id, *kind, *armed, *removable);
+    let RowLook { g, dark, .. } = *look;
     let group = format!("library-row-{id}");
     let on_card = OnCard::of(cx.theme(), g);
     let controls_room = if commands.is_empty() { 0.0 } else { commands.len() as f32 * 24.0 + (commands.len() - 1) as f32 * 4.0 };
@@ -887,7 +948,7 @@ fn download_row(
 
     let mut line = row()
         .fill_width()
-        .height(50.0)
+        .height(ROW_H)
         .padding_xy(10.0, 0.0)
         .gap(10.0)
         .align(Align::Center)
@@ -895,7 +956,7 @@ fn download_row(
         .role(Role::Button)
         .label(filename.to_string())
         .pressed(move |s| s.fill(on_card.press))
-        .child(thumb(kind, png, 32.0, dark))
+        .child(thumb(kind, png.as_ref(), 32.0, dark))
         .child(words);
     if !gives_way {
         line = line.child(el().size(controls_room + between + remove_room, 24.0));
@@ -909,9 +970,9 @@ fn download_row(
     };
     let line = on_down(line, ask(host, LibraryPress::Open(id)));
 
-    let mut over = stack().fill_width().height(50.0).group(&group).child(line);
+    let mut over = stack().fill_width().height(ROW_H).group(&group).child(line);
     if !commands.is_empty() {
-        over = over.child(download_controls(model, host, id, filename, commands).right(10.0 + remove_room + between).top((50.0 - CONTROL) / 2.0));
+        over = over.child(download_controls(look, host, id, filename, commands).right(10.0 + remove_room + between).top((ROW_H - CONTROL) / 2.0));
     }
     // Around the button, because a group's hover replaces the element's own.
     let shown = |button: El| row().opacity(if keys { 1.0 } else { 0.0 }).group_hover(&group, |s| s.opacity(1.0)).child(button);
@@ -1399,6 +1460,260 @@ mod tests {
             }
             assert_eq!(held.iter().filter(|held| **held).count(), 2, "{held:?}");
         }
+    }
+
+    /// The Library's panel over a model a test may change. `whole` builds
+    /// every row, as for VoiceOver.
+    #[derive(Clone, Default)]
+    struct Shown(Option<LibraryModel>);
+
+    struct Long {
+        ui: Ui,
+        state: Rc<RefCell<crate::state::WindowState>>,
+        frame: BrowserFrame,
+        width: f32,
+        whole: bool,
+    }
+
+    const LONG_H: f32 = 620.0;
+
+    fn long_row(id: u32) -> DownloadRow {
+        let failed = id % 9 == 4;
+        DownloadRow {
+            id, filename: format!("file {id}.{}", ["pdf", "zip", "png", "dmg"][id as usize % 4]), kind: "File".into(), host: "example.com".into(),
+            // Newest first. Some months have one, some many.
+            time_unix_sec: 1_700_000_000 - i64::from(id) * 600 - i64::from(id / 40) * 20_000_000 - i64::from((id % 40).min(4)) * 3_000_000,
+            icon_png: None, received_bytes: 4096, total_bytes: Some(4096),
+            state: if failed { DownloadState::Interrupted } else { DownloadState::Complete },
+            actions: crate::state::DownloadActions { retry: failed, ..Default::default() },
+        }
+    }
+
+    fn live_row(id: u32) -> DownloadRow {
+        DownloadRow {
+            state: DownloadState::InProgress, received_bytes: 1024,
+            actions: crate::state::DownloadActions { pause: true, cancel: true, ..Default::default() },
+            ..long_row(id)
+        }
+    }
+
+    impl Long {
+        fn new(rows: u32, live: u32, (width, scale): (f32, f32), look: Appearance, whole: bool) -> Self {
+            let (mut frame, state) = test_frame::mount(|state| {
+                state.sidebar_width = width.into();
+                state.downloads_list = (1..=rows).map(long_row).collect();
+                state.active_downloads = (0..live).map(|n| live_row(9000 + n)).collect();
+                state.downloads_total = rows as usize + 7;
+            });
+            frame.open_library(LibrarySection::Downloads);
+            state.borrow_mut().library.as_mut().unwrap().sample_at(1.0);
+            let host = Host::new(state.clone(), HostBridge::for_window(state.clone()));
+            let mut ui = Ui::new(PALETTES[0].spec(look), move |cx| match &cx.read::<Shown>().0 {
+                Some(model) => element(cx, model, &host),
+                None => el(),
+            });
+            ui.set_reduced_motion(true);
+            ui.set_pixel_scale(scale);
+            let mut long = Self { ui, state, frame, width, whole };
+            long.push();
+            long
+        }
+
+        /// Shows the window's state as it is now.
+        fn push(&mut self) {
+            let lib = self.frame.sidebar.library_projection().unwrap();
+            let mut model = LibraryModel::capture(lib, &Theme::default_dark(), self.width, self.width, LONG_H);
+            model.assistive_navigation = self.whole;
+            self.ui.provide(Shown(Some(model)));
+            self.rest();
+        }
+
+        fn rest(&mut self) {
+            assert!(self.ui.settle(self.width, LONG_H, 0.016, 400) < 400);
+        }
+
+        fn scroll(&mut self, dy: f32) {
+            self.ui.input(Input::Scroll { x: 190., y: 400., dx: 0., dy: -dy, precise: true, phase: secant::ScrollPhase::Wheel });
+            self.rest();
+        }
+
+        fn tab(&mut self, shift: bool) -> String {
+            let modifiers = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
+            self.ui.input(Input::KeyDown { key: Key::Tab, modifiers, repeat: false });
+            self.focus()
+        }
+
+        fn focus(&self) -> String {
+            self.ui.focused_path().unwrap_or_default().to_string()
+        }
+
+        fn offset(&self) -> secant::ScrollState {
+            self.ui.scroll_state("library-list").unwrap()
+        }
+
+        fn has(&self, id: u32) -> bool {
+            self.ui.rect_of_key(&format!("library-row-{id}")).is_some()
+        }
+
+        fn rows(&self) -> usize {
+            (1..=1000).filter(|id| self.has(*id)).count()
+        }
+    }
+
+    /// With its rows near the view alone, the list draws what it draws with
+    /// all of them, wherever it is scrolled, and is as long.
+    #[test]
+    fn a_long_list_looks_as_if_every_row_were_built() {
+        let mut gpu = secant::gpu::Headless::new().expect("a GPU");
+        let mut differ = |part: &Long, whole: &Long, scale: f32| {
+            let [part, whole] = [part, whole].map(|list| gpu.render(list.ui.scene(), list.width, LONG_H, scale).unwrap());
+            part.rgba.chunks(4).zip(whole.rgba.chunks(4)).filter(|(part, whole)| part != whole).count()
+        };
+        for (look, size, live) in [
+            (Appearance::Dark, (382., 2.), 0),
+            (Appearance::Light, (382., 2.), 2),
+            (Appearance::Dark, (crate::state::LIBRARY_MIN_WIDTH, 1.), 3),
+            (Appearance::Light, (WIDEST, 1.5), 1),
+        ] {
+            let mut part = Long::new(300, live, size, look, false);
+            let mut whole = Long::new(300, live, size, look, true);
+            assert_eq!(whole.rows(), 300);
+            let mut far = 0.0;
+            // By a little, across a day's end, far past the built rows, to
+            // the end and back.
+            for dy in [0.0, 37.0, 180.0, 333.0, 2911.0, 5050.0, 1.0e6, -90.0, -4001.0, -1.0e6] {
+                part.scroll(dy);
+                whole.scroll(dy);
+                let what = format!("{look:?} {size:?} at {}", whole.offset().offset);
+                assert_eq!(part.offset(), whole.offset(), "{what}");
+                assert_eq!(differ(&part, &whole, size.1), 0, "{what}: pixels that differ");
+                assert!(part.rows() <= 32, "{what}: {} rows", part.rows());
+                // The pointer on a row in view, and on nothing.
+                for at in [Input::PointerMove { x: 120., y: 330. }, Input::PointerLeave] {
+                    for list in [&mut part, &mut whole] {
+                        list.ui.input(at.clone());
+                        list.rest();
+                    }
+                    assert_eq!(differ(&part, &whole, size.1), 0, "{what}, {at:?}: pixels that differ");
+                }
+                far = whole.offset().offset.max(far);
+            }
+            assert!(far > 10_000.0);
+            // One kind of them, and the window's theme changes, in the middle.
+            for list in [&mut part, &mut whole] {
+                list.frame.sidebar.set_filter(Some(DownloadKind::Pdf));
+                list.push();
+                list.scroll(1500.0);
+            }
+            assert_eq!(part.offset(), whole.offset());
+            assert_eq!(whole.rows(), 75);
+            assert!(part.rows() <= 32);
+            assert_eq!(differ(&part, &whole, size.1), 0, "{look:?} {size:?}, filtered");
+            let other = if look == Appearance::Dark { Appearance::Light } else { Appearance::Dark };
+            for list in [&mut part, &mut whole] {
+                list.ui.set_theme(PALETTES[0].spec(other));
+                list.rest();
+            }
+            assert_eq!(differ(&part, &whole, size.1), 0, "{look:?} {size:?}, in the other theme");
+        }
+    }
+
+    /// Tab goes from stop to stop of every row, built or not, both ways, and
+    /// takes the list along.
+    #[test]
+    fn tab_walks_every_row_of_a_long_list() {
+        let walk = |whole: bool, shift: bool| {
+            let mut list = Long::new(90, 1, (382., 2.), Appearance::Dark, whole);
+            let mut stops = Vec::new();
+            for _ in 0..240 {
+                stops.push(list.tab(shift));
+                list.ui.frame(382., LONG_H, 0.016);
+            }
+            stops
+        };
+        for shift in [false, true] {
+            let whole = walk(true, shift);
+            let rows = (1..=90).filter(|id| whole.iter().any(|stop| stop.contains(&format!("/library-row-{id}/")))).count();
+            assert_eq!(rows, 90);
+            assert_eq!(walk(false, shift), whole);
+        }
+    }
+
+    /// The keyboard stays in its row when that scrolls out of view, when
+    /// another download is removed and when new ones arrive above, and goes on
+    /// from there.
+    #[test]
+    fn a_long_list_keeps_the_keyboard_and_its_place() {
+        let mut list = Long::new(200, 0, (382., 2.), Appearance::Dark, false);
+        while !list.focus().contains("/library-row-6/") {
+            list.tab(false);
+            list.rest();
+        }
+        let held = list.focus();
+        list.scroll(6000.0);
+        let place = list.offset();
+        assert_eq!(list.focus(), held);
+        assert!(list.has(6) && !list.has(12));
+
+        // Progress, and rows added at the end, move nothing.
+        list.state.borrow_mut().active_downloads = vec![live_row(9000)];
+        list.push();
+        assert_eq!((list.focus(), list.offset().offset), (held.clone(), place.offset));
+        list.state.borrow_mut().active_downloads[0].received_bytes += 512;
+        list.state.borrow_mut().downloads_list.extend((201..=400).map(long_row));
+        list.push();
+        assert_eq!((list.focus(), list.offset().offset), (held.clone(), place.offset));
+        assert!(list.offset().max > place.max + 200.0 * ROW_H);
+        assert!(list.rows() <= 32);
+
+        // One arrives on top, one beside the row leaves.
+        list.state.borrow_mut().downloads_list.insert(0, DownloadRow { id: 999, time_unix_sec: 1_700_000_500, ..long_row(1) });
+        list.state.borrow_mut().downloads_list.retain(|row| row.id != 7);
+        list.push();
+        assert_eq!(list.focus(), held);
+        let next = std::iter::repeat_with(|| list.tab(false)).find(|stop| !stop.contains("/library-row-6/")).unwrap();
+        assert!(next.contains("/library-row-8/"), "{next}");
+        list.rest();
+        let [_, y, _, h] = list.ui.rect_of_key("library-row-8").unwrap();
+        assert!(y >= 0.0 && y + h <= LONG_H, "{y}");
+
+        // Its own row leaves: nothing holds the keyboard in the list.
+        list.state.borrow_mut().downloads_list.retain(|row| row.id != 8);
+        list.push();
+        assert_eq!(list.focus(), "");
+    }
+
+    /// A row far down opens, arms and offers its menu as one at the top does.
+    #[test]
+    fn a_row_scrolled_to_takes_presses_and_shows_as_armed() {
+        let mut list = Long::new(300, 0, (382., 2.), Appearance::Dark, false);
+        for _ in 0..150 {
+            list.frame.sidebar.downloads_key("down", false);
+        }
+        list.push();
+        assert_eq!(list.offset().offset, 0.0);
+        let mut plain = Long::new(300, 0, (382., 2.), Appearance::Dark, false);
+        list.scroll(1.0e6);
+        plain.scroll(1.0e6);
+        let up = |list: &mut Long| {
+            while !list.has(150) {
+                list.scroll(-400.0);
+            }
+            let [_, y, ..] = list.ui.rect_of_key("library-row-150").unwrap();
+            list.scroll(y - 300.0);
+        };
+        up(&mut list);
+        up(&mut plain);
+        assert_eq!(list.offset(), plain.offset());
+        assert!(list.ui.scene() != plain.ui.scene(), "the armed row doesn't show");
+
+        test_frame::take_events();
+        let (x, y) = list.ui.find_label(&long_row(150).filename).unwrap();
+        for down in [true, false] {
+            list.ui.input(Input::PointerButton { x, y, button: Button::Secondary, down, clicks: 1, modifiers: Modifiers::NONE });
+        }
+        list.rest();
+        assert_eq!(test_frame::take_events(), [r#"{"type":"downloads_context_requested","id":150}"#]);
     }
 
     /// Return on the focused Remove button removes the download.
