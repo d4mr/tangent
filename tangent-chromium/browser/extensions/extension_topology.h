@@ -176,6 +176,11 @@ class ExtensionTopology : public ProfileObserver {
     virtual std::vector<SpaceUuid> Spaces() = 0;
     virtual std::optional<DerivedWindowState> Derive(
         const SpaceUuid& space_id) = 0;
+    // The space whose live host holds `contents` in its tab strip now, so
+    // that Derive of this space lists it. Nullopt means unknown, never "in no
+    // space": the caller searches every space.
+    virtual std::optional<SpaceUuid> HostSpaceOf(
+        content::WebContents* contents);
   };
 
   static ExtensionTopology* GetInstance();
@@ -207,6 +212,10 @@ class ExtensionTopology : public ProfileObserver {
   std::optional<LogicalWindowSnapshot> WindowForSpaceAndProfile(
       const SpaceUuid& space_id,
       Profile* profile);
+  // The ID of that window if it has one, without deriving the space. Only for
+  // a caller that knows `space_id` has a live host under `profile`.
+  std::optional<LogicalWindowId> IndexedWindowId(const SpaceUuid& space_id,
+                                                 Profile* profile) const;
   std::vector<LogicalWindowSnapshot> WindowsForProfile(Profile* profile);
   std::optional<LogicalTabSnapshot> TabByUuid(Profile* profile,
                                               const TangentTabUuid& tab_id);
@@ -220,6 +229,11 @@ class ExtensionTopology : public ProfileObserver {
                                              const SpaceUuid& space) const;
   std::optional<LogicalTabSnapshot> TabForContents(
       content::WebContents* contents);
+  // The integer IDs of TabForContents, and the page of TabByExtensionId.
+  // Extension code asks for these several times per loaded frame. For a tab in
+  // a live space host they come from the index and derive no space.
+  std::optional<IndexedIds> IdsForContents(content::WebContents* contents);
+  content::WebContents* ContentsForTab(ExtensionTabId tab_id);
   std::vector<LogicalTabSnapshot> TabsForWindow(LogicalWindowId window_id);
 
  private:

@@ -8,12 +8,14 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "base/functional/bind.h"
 #include "base/test/test_file_util.h"
+#include "base/memory/raw_ref.h"
 #include "base/run_loop.h"
 #include "base/uuid.h"
 #include "chrome/test/base/testing_profile.h"
@@ -1111,6 +1113,290 @@ TEST_F(ExtensionTopologyTest, DisplayedFavoriteAppendsAsActiveTab) {
   ASSERT_EQ(after->tabs.size(), 1u);
   EXPECT_EQ(after->active_tab, after->tabs[0]);
   EXPECT_GE(CountEvents(Kind::kTabRemoved), 1u);
+}
+
+// Knows which space's host holds a tab, as the production source does, and
+// counts the tabs of every space it derives.
+class HostedSource final : public ExtensionTopology::ProjectionSource {
+ public:
+  explicit HostedSource(FakeProjectionSource& spaces) : spaces_(spaces) {}
+
+  std::vector<SpaceUuid> Spaces() override { return spaces_->Spaces(); }
+
+  std::optional<DerivedWindowState> Derive(const SpaceUuid& space_id) override {
+    std::optional<DerivedWindowState> state = spaces_->Derive(space_id);
+    derived_tabs_ += state ? state->tabs.size() : 0;
+    return state;
+  }
+
+  std::optional<SpaceUuid> HostSpaceOf(
+      content::WebContents* contents) override {
+    if (knows_hosts_) {
+      for (const SpaceUuid& space_id : spaces_->Spaces()) {
+        const std::optional<DerivedWindowState> state =
+            spaces_->Derive(space_id);
+        for (const DerivedTabFacts& tab : state->tabs) {
+          // A displayed favorite lives in the favorites host.
+          if (tab.contents == contents && !tab.is_favorite) {
+            return space_id;
+          }
+        }
+      }
+    }
+    return std::nullopt;
+  }
+
+  // Without it every lookup searches every space.
+  void set_knows_hosts(bool knows_hosts) { knows_hosts_ = knows_hosts; }
+  size_t TakeDerivedTabs() { return std::exchange(derived_tabs_, 0u); }
+
+ private:
+  const raw_ref<FakeProjectionSource> spaces_;
+  bool knows_hosts_ = true;
+  size_t derived_tabs_ = 0;
+};
+
+class ExtensionTopologyLookupTest : public ExtensionTopologyTest {
+ protected:
+  void SetUp() override {
+    ExtensionTopologyTest::SetUp();
+    topology_->SetProjectionSource(&hosted_);
+  }
+
+  HostedSource hosted_{source_};
+};
+
+// Chromium asks for a tab's IDs at least nine times while one frame loads. The
+// work must not grow with the tabs of other spaces, and the IDs alone must
+// derive nothing.
+TEST_F(ExtensionTopologyLookupTest, LoadedFrameDerivesNoOtherSpace) {
+  const SpaceUuid others(
+      base::Uuid::ParseLowercase("00000000-0000-4000-8000-000000000001"));
+  const SpaceUuid own(
+      base::Uuid::ParseLowercase("00000000-0000-4000-8000-000000000002"));
+  content::WebContents* page = CreateWebContents();
+  AddTab(AddSpaceForTesting(own), page);
+  DerivedWindowState& state = AddSpaceForTesting(others);
+  for (const size_t tabs : {1u, 100u, 300u}) {
+    while (state.tabs.size() + 1 < tabs) {
+      AddTab(state, CreateWebContents());
+    }
+    topology_->EmitDiffs();
+    const auto load_frame = [&] {
+      std::optional<ExtensionTopology::IndexedIds> ids;
+      // Five for webNavigation events, two for the port of a content script.
+      for (int i = 0; i < 7; ++i) {
+        ids = topology_->IdsForContents(page);
+        EXPECT_TRUE(ids);
+      }
+      EXPECT_EQ(topology_->ContentsForTab(ids->tab), page);
+      EXPECT_EQ(hosted_.TakeDerivedTabs(),
+                hosted_.HostSpaceOf(page) ? 0u : 8 * tabs);
+      const std::optional<LogicalTabSnapshot> tab =
+          topology_->TabForContents(page);
+      ASSERT_TRUE(tab);
+      EXPECT_EQ(tab->extension_tab_id, ids->tab);
+      EXPECT_EQ(tab->window_id, ids->window);
+      EXPECT_EQ(hosted_.TakeDerivedTabs(),
+                hosted_.HostSpaceOf(page) ? 1u : tabs);
+    };
+    hosted_.TakeDerivedTabs();
+    hosted_.set_knows_hosts(false);
+    load_frame();
+    hosted_.set_knows_hosts(true);
+    load_frame();
+  }
+}
+
+// The index is only as fresh as the last projection. Each of these changes the
+// answer before the next one.
+TEST_F(ExtensionTopologyLookupTest, IndexedIdsNeverOutliveTheFactsBehindThem) {
+  const SpaceUuid space = NewSpaceUuid();
+  DerivedWindowState& state = AddSpaceForTesting(space);
+  content::WebContents* first = CreateWebContents();
+  AddTab(state, first);
+  topology_->EmitDiffs();
+  const std::optional<ExtensionTopology::IndexedIds> before =
+      topology_->IdsForContents(first);
+  ASSERT_TRUE(before);
+
+  // A tab no projection has seen.
+  content::WebContents* second = CreateWebContents();
+  AddTab(state, second);
+  const std::optional<ExtensionTopology::IndexedIds> fresh =
+      topology_->IdsForContents(second);
+  ASSERT_TRUE(fresh);
+  EXPECT_NE(fresh->tab, before->tab);
+  EXPECT_EQ(fresh->window, before->window);
+
+  // Another space's window.
+  const SpaceUuid other_space = NewSpaceUuid();
+  AddTab(AddSpaceForTesting(other_space), first);
+  state.tabs.erase(state.tabs.begin());
+  const std::optional<ExtensionTopology::IndexedIds> moved =
+      topology_->IdsForContents(first);
+  ASSERT_TRUE(moved);
+  EXPECT_EQ(moved->tab, before->tab);
+  EXPECT_NE(moved->window, before->window);
+  EXPECT_EQ(topology_->ContentsForTab(before->tab), first);
+
+  // A tab in no space.
+  source_.Upsert(other_space).tabs.clear();
+  EXPECT_FALSE(topology_->IdsForContents(first));
+  EXPECT_EQ(topology_->ContentsForTab(before->tab), nullptr);
+
+  // The space has another profile now: extensions see a new window.
+  content::WebContents* third = CreateWebContents(&other_profile_);
+  DerivedWindowState& elsewhere =
+      AddSpaceForTesting(NewSpaceUuid(), &other_profile_);
+  AddTab(elsewhere, third);
+  topology_->EmitDiffs();
+  elsewhere.tabs.clear();
+  EXPECT_EQ(topology_->IndexedWindowId(other_space, &profile_), moved->window);
+  EXPECT_FALSE(topology_->IndexedWindowId(other_space, &other_profile_));
+  AddTab(AddSpaceForTesting(other_space, &other_profile_), third);
+  const std::optional<ExtensionTopology::IndexedIds> rebound =
+      topology_->IdsForContents(third);
+  ASSERT_TRUE(rebound);
+  EXPECT_NE(rebound->window, moved->window);
+  EXPECT_EQ(topology_->IndexedWindowId(other_space, &other_profile_),
+            rebound->window);
+  EXPECT_FALSE(topology_->IndexedWindowId(other_space, &profile_));
+  EXPECT_NE(rebound->tab, before->tab);
+
+  // `replacement` already has IDs of its own when it takes over the identity
+  // of `second`.
+  content::WebContents* replacement = CreateWebContents();
+  AddTab(state, replacement);
+  const std::optional<ExtensionTopology::IndexedIds> own =
+      topology_->IdsForContents(replacement);
+  ASSERT_TRUE(own);
+  ASSERT_TRUE(TangentTabId::Migrate(second, replacement));
+  state.tabs.erase(state.tabs.begin());
+  const std::optional<ExtensionTopology::IndexedIds> migrated =
+      topology_->IdsForContents(replacement);
+  ASSERT_TRUE(migrated);
+  EXPECT_EQ(migrated->tab, fresh->tab);
+  EXPECT_EQ(topology_->ContentsForTab(fresh->tab), replacement);
+  EXPECT_EQ(topology_->ContentsForTab(own->tab), nullptr);
+}
+
+// Random opens, closes, moves, reorders, discards, favorites and removed
+// spaces. After a few of them, with or without an event in between, the
+// lookups must answer what a search of every space answers.
+TEST_F(ExtensionTopologyLookupTest, IndexedLookupsMatchTheFullSearch) {
+  for (unsigned seed = 1; seed <= 20; ++seed) {
+    SCOPED_TRACE(seed);
+    std::minstd_rand random(seed);
+    const auto pick = [&](size_t count) { return random() % count; };
+    std::vector<SpaceUuid> spaces;
+    for (int i = 0; i < 4; ++i) {
+      spaces.push_back(NewSpaceUuid());
+      AddSpaceForTesting(spaces.back(), i == 3 ? &other_profile_ : &profile_);
+    }
+    std::vector<std::unique_ptr<content::WebContents>> tabs;
+    std::vector<ExtensionTabId> seen;
+    const auto space_of = [&](content::WebContents* contents) {
+      for (const SpaceUuid& space_id : source_.Spaces()) {
+        DerivedWindowState& state = source_.Upsert(space_id);
+        for (size_t i = 0; i < state.tabs.size(); ++i) {
+          if (state.tabs[i].contents == contents) {
+            return std::make_pair(&state, i);
+          }
+        }
+      }
+      return std::make_pair(static_cast<DerivedWindowState*>(nullptr),
+                            size_t{0});
+    };
+    const auto change = [&] {
+      const size_t action = pick(10);
+      const SpaceUuid space_id = spaces[pick(spaces.size())];
+      Profile* profile =
+          space_id == spaces.back() ? &other_profile_ : &profile_;
+      if (action < 3 || tabs.empty()) {
+        tabs.push_back(CreateOwnedWebContents(profile));
+        AddTab(AddSpaceForTesting(space_id, profile), tabs.back().get());
+        return;
+      }
+      const size_t chosen = pick(tabs.size());
+      content::WebContents* contents = tabs[chosen].get();
+      auto [state, index] = space_of(contents);
+      if (action == 3) {
+        if (state) {
+          state->tabs.erase(state->tabs.begin() + index);
+        }
+        tabs.erase(tabs.begin() + chosen);
+      } else if (action == 4) {
+        // Every tab of the space is without a window until it is moved.
+        source_.Remove(space_id);
+      } else if (action == 5 && state) {
+        std::unique_ptr<content::WebContents> replacement =
+            CreateOwnedWebContents(
+                Profile::FromBrowserContext(contents->GetBrowserContext()));
+        contents->AboutToBeDiscarded(replacement.get());
+        state->tabs[index].contents = replacement.get();
+        tabs[chosen] = std::move(replacement);
+      } else if (action == 6 && state) {
+        state->tabs[index].is_favorite = !state->tabs[index].is_favorite;
+      } else if (action == 7 && state) {
+        std::swap(state->tabs[index], state->tabs[pick(state->tabs.size())]);
+      } else if (contents->GetBrowserContext() == profile) {
+        // A move, or a detach that has not reached its next host.
+        if (state) {
+          state->tabs.erase(state->tabs.begin() + index);
+        }
+        if (action < 9) {
+          AddTab(AddSpaceForTesting(space_id, profile), contents);
+        }
+      }
+    };
+    for (int step = 0; step < 60 && !HasFailure(); ++step) {
+      for (size_t i = pick(3) + 1; i > 0; --i) {
+        change();
+      }
+      if (pick(2)) {
+        topology_->EmitDiffs();
+      }
+      // First every indexed answer. A full search refreshes the index.
+      std::vector<std::optional<ExtensionTopology::IndexedIds>> ids;
+      std::vector<std::optional<LogicalTabSnapshot>> found;
+      std::vector<content::WebContents*> pages;
+      for (const ExtensionTabId tab_id : seen) {
+        pages.push_back(topology_->ContentsForTab(tab_id));
+      }
+      for (const auto& contents : tabs) {
+        ids.push_back(topology_->IdsForContents(contents.get()));
+        found.push_back(topology_->TabForContents(contents.get()));
+      }
+      hosted_.set_knows_hosts(false);
+      for (size_t i = 0; i < seen.size(); ++i) {
+        const std::optional<LogicalTabSnapshot> tab =
+            topology_->TabByExtensionId(seen[i]);
+        EXPECT_EQ(pages[i], tab ? tab->contents.get() : nullptr);
+      }
+      for (size_t i = 0; i < tabs.size(); ++i) {
+        const std::optional<LogicalTabSnapshot> tab =
+            topology_->TabForContents(tabs[i].get());
+        EXPECT_EQ(ids[i].has_value(), tab.has_value());
+        EXPECT_EQ(found[i].has_value(), tab.has_value());
+        if (tab && ids[i] && found[i]) {
+          EXPECT_EQ(ids[i]->tab, tab->extension_tab_id);
+          EXPECT_EQ(ids[i]->window, tab->window_id);
+          EXPECT_EQ(found[i]->extension_tab_id, tab->extension_tab_id);
+          EXPECT_EQ(found[i]->window_id, tab->window_id);
+          EXPECT_EQ(found[i]->index, tab->index);
+          EXPECT_EQ(found[i]->is_favorite, tab->is_favorite);
+          if (!std::ranges::contains(seen, tab->extension_tab_id)) {
+            seen.push_back(tab->extension_tab_id);
+          }
+        }
+      }
+      hosted_.set_knows_hosts(true);
+    }
+    source_.Clear();
+    tabs.clear();
+    topology_->EmitDiffs();
+  }
 }
 
 // The one classification every mutation of a Tangent logical Browser's tab list
