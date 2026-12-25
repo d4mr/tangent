@@ -52,6 +52,8 @@ it has confirmed, a server version and a modification time per entry. The count 
 5. Give `Bridge::updates` through `OnUpdateReceived`, including a number with no entries. Use its number as both the
    progress marker and response version. Chromium ignores versions it already knows. Repeat from step 4 on
    `NudgeForCommit` or when the account changes.
+   After an error, `Bridge::updates` gives everything again, without a new start. A long delivery is stored in parts of
+   about a second, so that cookies can be recorded meanwhile.
 6. Call `DisconnectSync`, then `Stop(KEEP_METADATA)`. Recording continues while disconnected. An error stops delivery
    and prevents profile deletion.
 

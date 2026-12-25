@@ -112,6 +112,8 @@ pub struct Bridge {
     resumed: HashMap<(String, Type), (i64, HashMap<String, i64>)>,
     /// What the account calls the profile that each type belongs to, since the type was started or since there's a name.
     homes: HashMap<(String, Type), String>,
+    /// The number of a delivery until all of it is stored.
+    unfinished: HashMap<(String, Type), i64>,
 }
 
 struct Known {
@@ -213,7 +215,7 @@ impl Bridge {
              CREATE TEMP TRIGGER IF NOT EXISTS app_forget_item AFTER DELETE ON app_shown WHEN old.part = 'item'
                BEGIN INSERT OR REPLACE INTO tree_changes VALUES (old.profile, old.name); END;",
         )?;
-        let bridge = Bridge { device: device.into(), staged: Staged::default(), places: HashMap::new(), resumed: HashMap::new(), homes: HashMap::new() };
+        let bridge = Bridge { device: device.into(), staged: Staged::default(), places: HashMap::new(), resumed: HashMap::new(), homes: HashMap::new(), unfinished: HashMap::new() };
         if engine.db().query_row("SELECT version <> ? FROM app_number", [version], |r| r.get::<_, bool>(0))? {
             engine.read_everything()?;
             for kind in ["profile", "space"] {
@@ -374,6 +376,7 @@ impl Bridge {
             engine.read_everything()?; // what this database knows of the account is just as old
         }
         self.staged.remove(&place);
+        self.unfinished.remove(&place); // it's above what the browser stored, so what follows covers it
         // What it stored before joining was finished says nothing about what came out of that.
         let joined = self.join_number(engine, profile, part)?;
         let complete = !self.lacks_records(engine, profile, t)?;
@@ -522,6 +525,7 @@ impl Bridge {
             let later = self.stage(engine, profile, t, entities, number)?;
             return Ok(Committed { number, later });
         }
+        self.take_back(engine, profile, t)?;
         if let Some((_, named)) = self.resumed.get_mut(&(profile.to_string(), t)) {
             for entity in &entities {
                 named.entry(entity.hash.clone()).or_insert(entity.version);
@@ -1001,33 +1005,58 @@ impl Bridge {
         let Some(shared) = self.shared(engine, "profile", profile)?.filter(|_| joined.is_some()) else { return Ok(Updates::default()) };
         arrive_in(&mut self.homes, engine, profile, t, &shared)?;
         let place = (profile.to_string(), t);
+        self.take_back(engine, profile, t)?;
         if let Some((number, named)) = self.resumed.remove(&place) {
             self.forget_bases(engine, profile, t, number, &named)?;
         }
-        let mut updates = if t == Type::Bookmarks {
-            // Chromium has now offered every pending batch since the preceding delivery.
-            engine.db().execute("DELETE FROM app_delivery WHERE profile = ?", [profile])?;
-            self.update_items(engine, profile, &shared)?
+        let done = engine.in_turns(|engine| {
+            let mut updates = if t == Type::Bookmarks {
+                // Chromium has now offered every pending batch since the preceding delivery.
+                engine.db().execute("DELETE FROM app_delivery WHERE profile = ?", [profile])?;
+                self.update_items(engine, profile, &shared)?
+            } else {
+                if matches!(t, Type::Payments | Type::Preferences | Type::Spaces) {
+                    self.match_others(engine, profile, &shared, t)?;
+                }
+                let updates = self.update_others(engine, profile, &shared, t)?;
+                match t {
+                    Type::Addresses => self.match_others(engine, profile, &shared, Type::Payments)?,
+                    Type::SearchEngines => self.match_others(engine, profile, &shared, Type::Preferences)?,
+                    Type::Profiles => self.match_others(engine, profile, &shared, Type::Spaces)?,
+                    _ => {}
+                }
+                updates
+            };
+            // After joining it's told a number even if nothing changes, or it would have to join again next time.
+            if updates.entities.is_empty() && self.told(engine, profile, part)? >= joined {
+                updates.number = None;
+            } else if let Some(number) = updates.number {
+                self.tell(engine, profile, part, number)?;
+            }
+            Ok(updates)
+        });
+        if done.is_ok() {
+            self.unfinished.remove(&place);
         } else {
-            if matches!(t, Type::Payments | Type::Preferences | Type::Spaces) {
-                self.match_others(engine, profile, &shared, t)?;
-            }
-            let updates = self.update_others(engine, profile, &shared, t)?;
-            match t {
-                Type::Addresses => self.match_others(engine, profile, &shared, Type::Payments)?,
-                Type::SearchEngines => self.match_others(engine, profile, &shared, Type::Preferences)?,
-                Type::Profiles => self.match_others(engine, profile, &shared, Type::Spaces)?,
-                _ => {}
-            }
-            updates
-        };
-        // After joining it's told a number even if nothing changes, or it would have to join again next time.
-        if updates.entities.is_empty() && self.told(engine, profile, part)? >= joined {
-            updates.number = None;
-        } else if let Some(number) = updates.number {
-            self.tell(engine, profile, part, number)?;
+            self.places.remove(profile); // a rollback doesn't undo it, and without it the whole tree is compared
+            // At once, because other types also go by what counts as shown. If this fails too, the next call for this type does it.
+            let _ = self.take_back(engine, profile, t);
         }
-        Ok(updates)
+        done
+    }
+
+    /// What was stored of a delivery that failed. The browser asks again without starting the type again, and what counts as shown would be left out.
+    /// This comes before anything else can give the browser a higher number, or after a crash the failed delivery would look like a finished one.
+    fn take_back(&mut self, engine: &mut Engine, profile: &str, t: Type) -> Result<(), Error> {
+        let place = (profile.to_string(), t);
+        let Some(number) = self.unfinished.get(&place) else { return Ok(()) };
+        engine.together(|engine| {
+            engine.db().execute("DELETE FROM app_bases WHERE profile = ? AND part = ? AND version = ?", params![profile, t.part(), number])?;
+            engine.db().execute("UPDATE app_shown SET digest = NULL WHERE profile = ? AND part = ? AND number = ?", params![profile, t.part(), number])?;
+            Ok(())
+        })?;
+        self.unfinished.remove(&place);
+        Ok(())
     }
 
     /// Whether [`Bridge::updates`] has something from other devices to give.
@@ -1040,7 +1069,7 @@ impl Bridge {
         engine.has_arrived_for(t.part(), of)
     }
 
-    fn update_others(&self, engine: &mut Engine, profile: &str, shared: &str, t: Type) -> Result<Updates, Error> {
+    fn update_others(&mut self, engine: &mut Engine, profile: &str, shared: &str, t: Type) -> Result<Updates, Error> {
         let part = t.part();
         let (mut arrived, again) = (engine.arrived(t.kinds(), shared)?, self.all(engine, profile, part, true)?);
         arrived.retain(|c| t.holds(&c.key));
@@ -1059,7 +1088,9 @@ impl Bridge {
 
         let mut entities = Vec::new();
         let mut new_addresses = Vec::new();
+        self.unfinished.insert((profile.into(), t), number);
         for (name, contents) in todo {
+            engine.take_turn()?;
             let known = self.by_name(engine, profile, part, &name)?;
             if t == Type::Preferences && name == DEFAULT_SEARCH && known.as_ref().is_some_and(|k| k.tab.is_some()) {
                 continue; // the older setting has not been replaced yet
@@ -1154,7 +1185,7 @@ impl Bridge {
         if listed {
             self.history(engine, profile, COMPARED)?;
         }
-        engine.applied(&arrived)?;
+        applied(engine, &arrived)?;
         Ok(Updates { number: Some(number), entities, ..Updates::default() })
     }
 
@@ -1413,6 +1444,8 @@ impl Bridge {
             }
         }
 
+        self.unfinished.insert((profile.into(), Type::Bookmarks), number);
+        engine.take_turn()?;
         engine.db().execute("INSERT INTO app_delivery VALUES (?, ?)", params![profile, number])?;
         let mut updates = Updates { number: Some(number), ..Updates::default() };
         let mut open = vec![(Place::Bar(shared.into()), items::BAR.to_string(), false), (Place::Bookmarks(shared.into()), items::OTHER.to_string(), false)];
@@ -1453,6 +1486,7 @@ impl Bridge {
         while let Some((place, parent, below_update)) = open.pop() {
             let mut previous = Vec::new();
             for name in shown.items.get(&place).into_iter().flatten() {
+                engine.take_turn()?;
                 let Some(record) = records.get(name) else { continue };
                 let Some(value) = &record.value else { continue };
                 let row = known.get(name);
@@ -1528,11 +1562,12 @@ impl Bridge {
             remove = parents.into_values().collect();
         }
         for known in remove {
+            engine.take_turn()?;
             let name = &known.name;
             self.show(engine, profile, part, &known.local, name, Some(GONE), number, &known.called, known.tab.as_deref())?;
             updates.entities.push(Entity { hash: known.local.clone(), version: number, deleted: true, time: records[name].time, ..Entity::default() });
         }
-        engine.applied(&arrived)?;
+        applied(engine, &arrived)?;
         self.places.insert(profile.into(), self.places(engine)?.unwrap_or_default());
         engine.db().execute("INSERT OR IGNORE INTO tree_readers VALUES (?)", [profile])?;
         engine.db().execute("DELETE FROM tree_changes WHERE profile = ?", [profile])?;
@@ -1807,6 +1842,15 @@ fn arrive_in(homes: &mut HashMap<(String, Type), String>, engine: &mut Engine, p
             engine.arrive_again(kind, shared)?;
         }
         home.insert(shared.into());
+    }
+    Ok(())
+}
+
+/// A delivery that ends in between is given again because of its number, whether it's still new here or not.
+fn applied(engine: &mut Engine, arrived: &[Contents]) -> Result<(), Error> {
+    for some in arrived.chunks(100) {
+        engine.take_turn()?;
+        engine.applied(some)?;
     }
     Ok(())
 }
