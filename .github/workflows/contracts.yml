@@ -37,6 +37,6 @@ jobs:
             | sudo tee /etc/apt/sources.list.d/llvm.list
           # Only this list: the runner's own lists aren't needed and take longer.
           sudo apt-get update -o Dir::Etc::sourcelist=sources.list.d/llvm.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
-          sudo apt-get install -y --no-install-recommends clang-23 llvm-23-dev libclang-23-dev
+          sudo apt-get install -y --no-install-recommends clang-23 llvm-23-dev libclang-23-dev libclang-cpp23-dev
       - name: Exercise compiler rules on valid and invalid examples
         run: ./scripts/check-semantic.sh --fixtures
