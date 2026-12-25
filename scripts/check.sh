@@ -17,9 +17,20 @@ case "${1:-}" in
 esac
 
 cd "$PROJECT_ROOT"
+# Independent of each other: each works in a folder of its own.
+side_by_side() { python3 scripts/lib/side_by_side.py; }
+# The slowest go first, so that none is left running alone at the end.
+{
+    if [[ "$(uname -s)" == Darwin ]]; then
+        echo "scripts/package-release.sh --self-test"
+    fi
+    # Includes broken menu handoffs and profile-first external links. No Chromium tree needed.
+    echo "scripts/check-semantic.sh --fixtures-if-available"
+    cat <<'CHECKS'
+python3 scripts/point_chromium_tree_test.py
+python3 scripts/side_by_side_test.py
 python3 scripts/patch_series_test.py
 python3 scripts/check_wiring_complete_test.py
-python3 scripts/point_chromium_tree_test.py
 python3 scripts/check_test_filter_test.py
 python3 scripts/frame_table_test.py
 python3 scripts/rare_states.py
@@ -33,12 +44,9 @@ python3 -I tangent-chromium/packaging/stage_sparkle_test.py
 python3 -I tangent-chromium/packaging/stage_bundled_extensions_test.py
 python3 scripts/tangent-version.py --self-test
 python3 scripts/check-release-manifest.py --self-test
-if [[ "$(uname -s)" == Darwin ]]; then
-    "$SCRIPT_DIR/package-release.sh" --self-test
-fi
-"$SCRIPT_DIR/test-all.sh" --self-test
-# Includes broken menu handoffs and profile-first external links. No Chromium tree needed.
-"$SCRIPT_DIR/check-semantic.sh" --fixtures-if-available
+scripts/test-all.sh --self-test
+CHECKS
+} | side_by_side
 if [ "${1:-}" = --tools ]; then
     exit 0
 fi
@@ -91,10 +99,14 @@ python3 scripts/check_shellcheck_gate_test.py
 
 git diff --check
 
-# The ignored shared tree must match a pristine replay, including nested DEPS.
+{
+    # The ignored shared tree must match a pristine replay, including nested DEPS.
+    # Tests run from build snapshots outside the lock; who may make, use and delete one.
+    # WebKit is reached by dlopen in the browser process only. This proves the
+    # scanner can fail; test-all.sh runs it on the built binaries.
+    cat <<'CHECKS'
 python3 scripts/check-wiring-complete.py
 python3 scripts/stage_ui_dylib_test.py
-# Tests run from build snapshots outside the lock; who may make, use and delete one.
 python3 scripts/build_snapshot_test.py
 python3 scripts/test_nightly_test.py
 python3 scripts/test_entrypoint_order_test.py
@@ -102,12 +114,12 @@ python3 scripts/build_ui_live_dylib_guard_test.py
 python3 scripts/reset_tangent_state_test.py
 python3 scripts/run_tangent_test.py
 python3 scripts/check_signin_surfaces_absent_test.py
-if [[ "$(uname -s)" == Darwin ]]; then
-    "$SCRIPT_DIR/test-account-sheet.sh"
-fi
-# WebKit is reached by dlopen in the browser process only. This proves the
-# scanner can fail; test-all.sh runs it on the built binaries.
-"$SCRIPT_DIR/check-webkit-not-linked.sh" --self-test
+scripts/check-webkit-not-linked.sh --self-test
+CHECKS
+    if [[ "$(uname -s)" == Darwin ]]; then
+        echo "scripts/test-account-sheet.sh"
+    fi
+} | side_by_side
 
 if [ "$#" -eq 1 ]; then
     "$SCRIPT_DIR/build-chromium.sh" chrome
