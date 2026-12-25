@@ -46,8 +46,8 @@ histories() {
 }
 
 decisions() {
-  say "$1 decisions and every order of $2 profile and space changes"
-  RUNS="$1" cargo_test --test decisions --test choices
+  say "$1 decisions, $1 downloads in pieces and every order of $2 profile and space changes"
+  RUNS="$1" cargo_test --test decisions --test choices --test resume
   STEPS="$2" cargo_test --test orders
 }
 

@@ -537,6 +537,7 @@ impl Running {
         let host = self.host.clone();
         let connected = self.is_connected();
         let complete = connected && self.complete && self.looked.elapsed() < self.pace.look;
+        let before = self.engine.got_to();
         let result = self.engine.round(&self.net, &|| host.now(), complete, all);
         self.complete = connected && matches!(result, Ok((_, true)));
         if !complete {
@@ -574,6 +575,9 @@ impl Running {
                 return false;
             }
             Err(why) => {
+                if self.engine.got_to() > before {
+                    self.failures = 0; // at most once for each page of the store
+                }
                 self.failures += 1;
                 let mut wait = self.wait_after(self.failures);
                 self.set_state(match why {
