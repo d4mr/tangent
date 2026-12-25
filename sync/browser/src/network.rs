@@ -31,7 +31,8 @@ pub const VERSION: &str = include_str!("../../../TANGENT_VERSION");
 
 pub struct Network {
     origin: String,
-    agent: ureq::Agent,
+    /// Keeps connections for the next call.
+    agent: Mutex<ureq::Agent>,
     pub state: Mutex<State>,
     pub changed: OnceLock<extern "C" fn()>,
 }
@@ -48,7 +49,7 @@ impl Network {
     }
 
     fn with(origin: &str, patience: Patience) -> Self {
-        let agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = ureq::Agent::config_builder()
             .proxy(None)
             .user_agent(app())
             .max_redirects(0)
@@ -66,7 +67,7 @@ impl Network {
             .into();
         Self {
             origin: origin.into(),
-            agent,
+            agent: Mutex::new(agent),
             state: Mutex::new(State::Syncing),
             changed: OnceLock::new(),
         }
@@ -81,19 +82,34 @@ impl Transport for Network {
         credential: Option<&str>,
         body: Option<&[u8]>,
     ) -> Result<Answer, NoAnswer> {
+        self.ask(method, path, credential, body, &|| true)
+    }
+}
+
+impl Network {
+    /// Calls `heard` whenever a part of the answer arrives, and ends when nobody wants the rest.
+    fn ask(
+        &self,
+        method: &str,
+        path: &str,
+        credential: Option<&str>,
+        body: Option<&[u8]>,
+        heard: &dyn Fn() -> bool,
+    ) -> Result<Answer, NoAnswer> {
+        let agent = self.agent.lock().unwrap().clone();
         let url = format!("{}{path}", self.origin);
         let app = app();
         let auth = credential.map(|c| format!("Bearer {c}"));
         let result = match method {
             "GET" => auth
                 .iter()
-                .fold(self.agent.get(url).header("Sync-App", &app), |r, a| {
+                .fold(agent.get(url).header("Sync-App", &app), |r, a| {
                     r.header("Authorization", a)
                 })
                 .call(),
             "POST" => auth
                 .iter()
-                .fold(self.agent.post(url).header("Sync-App", &app), |r, a| {
+                .fold(agent.post(url).header("Sync-App", &app), |r, a| {
                     r.header("Authorization", a)
                 })
                 .content_type("application/json")
@@ -101,16 +117,22 @@ impl Transport for Network {
             _ => return Err(NoAnswer),
         };
         let mut response = result.map_err(|_| NoAnswer)?;
-        let body = response
+        let status = response.status().as_u16();
+        let mut reader = response
             .body_mut()
             .with_config()
             .limit(16 << 20)
-            .read_to_vec()
-            .map_err(|_| NoAnswer)?;
-        Ok(Answer {
-            status: response.status().as_u16(),
-            body,
-        })
+            .reader();
+        let (mut body, mut part) = (Vec::new(), vec![0; 64 << 10]);
+        loop {
+            if !heard() {
+                return Err(NoAnswer);
+            }
+            match reader.read(&mut part).map_err(|_| NoAnswer)? {
+                0 => return Ok(Answer { status, body }),
+                n => body.extend_from_slice(&part[..n]),
+            }
+        }
     }
 }
 
@@ -252,6 +274,23 @@ impl Host for Network {
                 changed();
             }
         }
+    }
+
+    fn reconnect(&self) {
+        let mut agent = self.agent.lock().unwrap();
+        let config = agent.config().clone();
+        *agent = ureq::Agent::new_with_config(config);
+    }
+
+    fn call_aloud(
+        &self,
+        method: &str,
+        path: &str,
+        credential: Option<&str>,
+        body: Option<&[u8]>,
+        heard: &dyn Fn() -> bool,
+    ) -> Result<Answer, NoAnswer> {
+        self.ask(method, path, credential, body, heard)
     }
 }
 
@@ -410,5 +449,34 @@ mod tests {
         assert_eq!(status(), Some(200), "after {:?}", start.elapsed());
         assert!(start.elapsed() < Duration::from_secs(1));
         assert_eq!(connections.all.load(SeqCst), 2);
+    }
+
+    #[test]
+    fn a_wake_leaves_a_connection_that_was_just_used() {
+        let (origin, connections) = counting_server();
+        let patience = Patience {
+            connecting: Duration::from_secs(60),
+            silence: Duration::from_secs(20),
+            call: Duration::from_secs(60),
+        };
+        let network = Network::with(&origin, patience);
+        let status = || network.call("GET", "/", None, None).map(|a| a.status).ok();
+        assert_eq!(status(), Some(200));
+        connections.lost.store(1, SeqCst);
+        network.reconnect();
+        assert_eq!(status(), Some(200));
+    }
+
+    #[test]
+    fn a_call_tells_how_it_goes() {
+        let heard = std::cell::Cell::new(0);
+        let network = Network::new(&slow_server(12));
+        let answer = network.call_aloud("GET", "/", None, None, &|| {
+            heard.set(heard.get() + 1);
+            true
+        });
+        assert_eq!(answer.unwrap().body.len(), 12);
+        assert!(heard.get() > 2, "the first bytes, the last and some between");
+        assert!(network.call_aloud("GET", "/", None, None, &|| false).is_err(), "nobody wants it");
     }
 }

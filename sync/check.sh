@@ -39,7 +39,7 @@ speed() {
 
 histories() {
   say "Library, $1 device histories, $2 cookie histories and $(($1 / 5)) restores"
-  cargo_test --lib --test stop_gate
+  cargo_test --lib --test stop_gate --test wake
   RUNS="$1" cargo_test --test random
   RUNS="$2" cargo_test --test cookies
   RUNS="$(($1 / 5))" cargo_test --test history

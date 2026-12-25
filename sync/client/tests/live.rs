@@ -31,7 +31,7 @@ fn ms(n: u64) -> Duration {
 
 /// Like a person's devices, but a lot faster.
 fn pace() -> Pace {
-    Pace { at_once: ms(20), soon: ms(1500), ping: ms(500), look: ms(60_000), retry: ms(50), longest_wait: ms(400) }
+    Pace { at_once: ms(20), soon: ms(1500), ping: ms(500), look: ms(60_000), retry: ms(50), longest_wait: ms(400), silence: ms(5000) }
 }
 
 /// What the platform does for a device, with a network that can be switched off.
