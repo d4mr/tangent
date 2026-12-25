@@ -176,10 +176,10 @@ impl Window {
         let started = self.driver.now();
         let mut due = started;
         while due - started < seconds {
-            // The frame's own clocks run on real time.
+            // The frame's own clocks run on the same time.
             let ahead = due - self.driver.now();
             if ahead > 0.0 {
-                std::thread::sleep(std::time::Duration::from_secs_f64(ahead));
+                crate::clock::sleep(std::time::Duration::from_secs_f64(ahead));
             }
             let now = self.driver.now();
             let (work, demand) = self.tick(now);
@@ -648,7 +648,7 @@ fn every_motion_keeps_to_its_work_per_frame() {
             duration_ms: 240_000,
             position_ms: 30_000,
             playback_rate: 1.0,
-            position_updated_at: Some(std::time::Instant::now()),
+            position_updated_at: Some(crate::clock::Instant::now()),
         })
     });
     report.note("media.shows", card, LIST);

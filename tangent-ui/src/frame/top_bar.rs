@@ -43,12 +43,12 @@ pub(super) struct TopBarState {
     /// pill itself says "Copied" (the confirmation appears where the click
     /// was, not in a toast across the window); cleared by
     /// [`TopBarState::copy_frame`] once the pill has turned back.
-    copied_at: Option<std::time::Instant>,
+    copied_at: Option<crate::clock::Instant>,
     /// Host notice: the latest cancelled profile deletion. The window
     /// bar shows each `BrowserState::profile_deletion_refused` generation
     /// once, as a pill below the strip.
     seen_refusal_generation: u64,
-    notice: Option<(String, std::time::Instant)>,
+    notice: Option<(String, crate::clock::Instant)>,
     /// Whose page this bar shows. Set once at construction; the root builds
     /// one bar per source.
     source: TopBarSource,
@@ -295,7 +295,7 @@ impl TopBarState {
             });
             if let Some((generation, text)) = fresh {
                 self.seen_refusal_generation = generation;
-                self.notice = Some((text, std::time::Instant::now()));
+                self.notice = Some((text, crate::clock::Instant::now()));
             }
         }
         let Some((_, at)) = &self.notice else {
@@ -326,7 +326,7 @@ impl TopBarState {
             return;
         }
         super::pasteboard::write(&url);
-        self.copied_at = Some(std::time::Instant::now());
+        self.copied_at = Some(crate::clock::Instant::now());
     }
 
     /// One frame of the copy confirmation and the host notice: what they

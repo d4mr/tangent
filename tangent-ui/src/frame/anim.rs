@@ -13,7 +13,7 @@
 //! and the swipe spring) is protected and keeps its own timing.
 
 use std::cell::Cell;
-use std::time::Instant;
+use crate::clock::Instant;
 
 thread_local! {
     /// The system's Reduce Motion setting, as last read on this (the UI)

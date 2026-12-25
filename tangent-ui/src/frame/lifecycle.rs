@@ -250,10 +250,11 @@ pub fn attach_underlay(entry: &WindowEntry, parent_view: *mut c_void) {
 /// run on this, never on a clock of their own.
 pub(crate) fn host_now() -> f64 {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    EPOCH
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_secs_f64()
+    let elapsed = EPOCH.get_or_init(std::time::Instant::now).elapsed();
+    // Every test shares the epoch, and each has its own clock.
+    #[cfg(test)]
+    let elapsed = elapsed + crate::clock::ahead();
+    elapsed.as_secs_f64()
 }
 
 /// What one host tick did and what it still needs.

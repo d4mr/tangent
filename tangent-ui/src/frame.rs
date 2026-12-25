@@ -404,7 +404,7 @@ pub struct BrowserFrame {
     /// Space-switch color travel: the theme displayed *before* the
     /// current slide began, keyed by the slide's start Instant so the from-
     /// theme is captured exactly once when a new slide arms.
-    theme_travel: Option<(std::time::Instant, Theme)>,
+    theme_travel: Option<(crate::clock::Instant, Theme)>,
     /// The keyboard claim last sent to the host.
     keyboard_claim: KeyboardClaim,
     folder_search_focused: bool,
@@ -418,12 +418,12 @@ pub struct BrowserFrame {
     /// Last scroll-wheel event seen, ignored ones included: wheels emit no
     /// Started/Ended, so a gesture begins on the first strong-horizontal
     /// move after >350ms of scroll silence (frame/swipe.rs).
-    swipe_scroll_last: Option<std::time::Instant>,
+    swipe_scroll_last: Option<crate::clock::Instant>,
     // Fingers-down arm: TouchPhase::Started only ARMS a swipe; the first
     // strong-horizontal Moved begins it. MayBegin (folded into the Began kind)
     // fires on every finger REST, and a gesture born there with no movement
     // would thrash the drag-zone gate.
-    swipe_armed: Option<std::time::Instant>,
+    swipe_armed: Option<crate::clock::Instant>,
     swipe_axis: swipe::SwipeAxis,
     /// Empty-state "Landing" arrival: stamped on the
     /// empty_state false→true edge. Stopped when it completes so a bounce

@@ -194,7 +194,7 @@ impl SpacesOverviewState {
             return false;
         }
         let reduced = self.clock.reduced();
-        let moving = self.reveal.step(std::time::Instant::now(), REVEAL_SPRING, reduced);
+        let moving = self.reveal.step(crate::clock::Instant::now(), REVEAL_SPRING, reduced);
         if !moving {
             self.clock.finish();
         }

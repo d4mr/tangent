@@ -59,7 +59,7 @@ fn the_menu_folds_away_visibly_and_reduce_motion_ends_it_at_once() {
     let (mut frame, _) = mount(|_| {});
     frame.toggle_site_menu();
     // Some of the entry, so there is a panel to fold away.
-    std::thread::sleep(std::time::Duration::from_millis(40));
+    crate::clock::sleep(std::time::Duration::from_millis(40));
     assert!(frame.site_menu.presence.visibility() > 0.0);
     frame.close_transient_ui();
     assert!(!frame.site_menu.is_open());

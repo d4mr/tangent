@@ -2,7 +2,8 @@
 //! Motion lands at once, and a spring comes exactly to rest.
 
 use super::anim::{LAYOUT_SPRING, Spring, SpringConfig};
-use std::time::{Duration, Instant};
+use crate::clock::Instant;
+use std::time::Duration;
 
 /// Step `spring` at 120Hz from `start` for `frames`, returning every value.
 fn run(spring: &mut Spring, start: Instant, frames: u32, config: SpringConfig) -> Vec<f32> {
