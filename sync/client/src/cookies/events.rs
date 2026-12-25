@@ -5,8 +5,10 @@ use super::journal::TOGETHER;
 use crate::crypto;
 use rusqlite::Connection;
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 const MINUTE: u64 = 60_000;
+const UNREADABLE: Error = Error::Broken("unreadable cookie inventory");
 
 /// SQLite has no queue for its write lock. A listener's append that finds it taken asks again every 100 ms at most, and
 /// fails after 5 seconds. Back-to-back commits can keep it out all that time, so on a slow disk a complete read pauses in between.
@@ -68,14 +70,19 @@ impl Observation {
         !self.paused && self.complete && !(self.set.is_empty() && self.removed.is_empty())
     }
 
-    /// A complete read that found these has nothing to store. All fields of the cookies and their order count.
-    /// The sealed bytes say nothing: they are new each time.
-    fn says(&self, here: &[Cookie]) -> bool {
-        self.complete && self.set.is_empty() && self.removed.is_empty() && self.here == here
+    fn text(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("cookie inventory")
+    }
+
+    fn read(text: Option<&Zeroizing<Vec<u8>>>) -> Result<Self, Error> {
+        // A new site after a complete read starts empty. Before that
+        // read, the caller journals events without interpreting them.
+        let Some(text) = text else { return Ok(Self { complete: true, ..Default::default() }) };
+        serde_json::from_slice(text).map_err(|_| UNREADABLE)
     }
 
     fn seal(&self, engine: &Engine, profile: &str, site: &str) -> Vec<u8> {
-        crypto::seal(&engine.cookie_key(), &context(profile, site), &serde_json::to_vec(self).expect("cookie inventory"))
+        crypto::seal(&engine.cookie_key(), &context(profile, site), &self.text())
     }
 }
 
@@ -90,9 +97,20 @@ fn store(tx: &Connection, profile: &str, site: &str, paused: bool, sealed: &[u8]
 
 /// What a complete read has to store for a site.
 enum Step<'a> {
-    Settle(&'a str),
+    Settle(&'a str, usize),
     Listed(&'a str, Differences, Observation),
     Join(&'a str, &'a [Cookie]),
+}
+
+impl Step<'_> {
+    /// How many it writes at most.
+    fn rows(&self) -> usize {
+        match self {
+            Step::Settle(_, rows) => *rows,
+            Step::Listed(_, found, _) => found.edits.len() + found.missing.len() + 2,
+            Step::Join(_, here) => here.len() + 2,
+        }
+    }
 }
 
 impl Jar<'_> {
@@ -106,17 +124,16 @@ impl Jar<'_> {
     }
 
     fn observation(&self, site: &str) -> Result<Observation, Error> {
+        Observation::read(self.inventory(site)?.as_ref())
+    }
+
+    /// The text of the observation that is stored.
+    fn inventory(&self, site: &str) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
         let data: Option<Vec<u8>> = self.engine.db().query_row(
             "SELECT sealed FROM cookie_observations WHERE profile = ? AND site = ?", [self.profile, site], |r| r.get(0),
         ).optional()?;
-        let Some(data) = data else {
-            // A new site after a complete read starts empty. Before that
-            // read, the caller journals events without interpreting them.
-            return Ok(Observation { complete: true, ..Default::default() });
-        };
-        let invalid = || Error::Broken("unreadable cookie inventory");
-        let text = crypto::open(&self.engine.cookie_key(), &context(self.profile, site), &data).map_err(|_| invalid())?;
-        serde_json::from_slice(&text).map_err(|_| invalid())
+        let open = |data: Vec<u8>| crypto::open(&self.engine.cookie_key(), &context(self.profile, site), &data).map_err(|_| UNREADABLE);
+        data.map(open).transpose()
     }
 
     fn remember(&mut self, site: &str, obs: &Observation) -> Result<(), Error> {
@@ -264,17 +281,18 @@ impl Jar<'_> {
         // pass stops at an error, what it found before is still stored.
         let mut steps = Vec::new();
         let read = self.unsettled(&names, &mut steps);
-        self.store_steps(steps, now)?;
+        self.store_steps(&steps, now)?;
         read?;
         let mut steps = Vec::new();
         let read = self.compare(&names, sites, now, &mut steps);
-        self.store_steps(steps, now)?;
+        self.store_steps(&steps, now)?;
         read
     }
 
     fn unsettled<'a>(&self, names: &'a BTreeSet<String>, steps: &mut Vec<Step<'a>>) -> Result<(), Error> {
         for site in names {
-            if self.observation(site)?.unsettled() { steps.push(Step::Settle(site)); }
+            let obs = self.observation(site)?;
+            if obs.unsettled() { steps.push(Step::Settle(site, obs.here.len() + obs.removed.len() + 2)); }
         }
         Ok(())
     }
@@ -283,15 +301,17 @@ impl Jar<'_> {
         let mut read = None;
         let mut join = BTreeMap::new();
         for site in names {
-            let mut obs = self.observation(site)?;
+            let text = self.inventory(site)?;
+            let mut obs = Observation::read(text.as_ref())?;
             if obs.paused { continue; }
             let here = sites.get(site).map_or(&[][..], Vec::as_slice);
             let found = self.compare_listing(site, here, now, &mut read)?;
-            if !found.is_empty() || !obs.says(here) {
-                obs.here = here.to_vec();
-                obs.complete = true;
-                obs.set.clear();
-                obs.removed.clear();
+            obs.here = here.to_vec();
+            obs.complete = true;
+            obs.set.clear();
+            obs.removed.clear();
+            // Storing the text that is there already would only seal it again. So this can't miss a change, in whatever field it is.
+            if !found.is_empty() || text.is_none_or(|text| *text != obs.text()) {
                 steps.push(Step::Listed(site, found, obs));
             }
             join.insert(site.as_str(), here);
@@ -302,26 +322,65 @@ impl Jar<'_> {
 
     // The disk writes its cache for each commit, so one per site kept it busy. A crash loses the sites of the open commit,
     // and the next complete read finds them again.
-    fn store_steps(&mut self, steps: Vec<Step>, now: i64) -> Result<(), Error> {
+    fn store_steps(&mut self, steps: &[Step], now: i64) -> Result<(), Error> {
         if steps.is_empty() { return Ok(()); }
         let ended = self.ended()?;
-        let mut steps = steps.into_iter().peekable();
         let mut since = Instant::now();
-        while steps.peek().is_some() {
+        let mut rest = steps;
+        while !rest.is_empty() {
+            let mut rows = 0;
+            let fit = rest.iter().take_while(|step| { rows += step.rows(); rows <= TOGETHER }).count();
+            let (some, after) = rest.split_at(fit.max(1));
+            rest = after;
             if since.elapsed() > BUSY {
                 std::thread::sleep(PAUSE);
                 since = Instant::now();
             }
-            self.at_once(|jar| steps.by_ref().take(TOGETHER).try_for_each(|step| match step {
-                Step::Settle(site) => jar.settle(site, now),
-                Step::Listed(site, found, obs) => {
-                    jar.store_differences(site, found, now)?;
-                    jar.remember(site, &obs)
+            // Someone else can hold the lock for too long. Then nothing was stored, and asking again would only wait longer.
+            self.begin_steps()?;
+            if self.commit_steps(some, now, &ended).is_err() {
+                // None of them is stored. One commit for each finds the one to blame, and it holds up only those after it.
+                for step in some {
+                    self.begin_steps()?;
+                    self.commit_steps(std::slice::from_ref(step), now, &ended)?;
                 }
-                Step::Join(site, here) => jar.join(site, here, now, &ended),
-            }))?;
+            }
         }
         Ok(())
+    }
+
+    // Now, not at the first write: an append in between would refuse it.
+    fn begin_steps(&self) -> Result<(), Error> {
+        Ok(self.engine.db().execute_batch("BEGIN IMMEDIATE")?)
+    }
+
+    /// All of them or, after an error, none.
+    fn commit_steps(&mut self, steps: &[Step], now: i64, ended: &Ended) -> Result<(), Error> {
+        let done = steps.iter().try_for_each(|step| match step {
+            Step::Settle(site, _) => self.settle(site, now),
+            Step::Listed(site, found, obs) => {
+                self.store_differences(site, found, now)?;
+                self.remember(site, obs)
+            }
+            Step::Join(site, here) => self.join(site, here, now, ended),
+        }).and_then(|()| Ok(self.engine.db().execute_batch("COMMIT")?));
+        // A full disk can already have undone it.
+        if done.is_err() && !self.engine.db().is_autocommit() { self.engine.db().execute_batch("ROLLBACK")?; }
+        // The rollback also undid the request that comes with this error.
+        if done == Err(Error::Unreadable) { self.engine.read_everything()?; }
+        done
+    }
+
+    /// One site of the plain way, for the tests: whether it changed or not. False for a paused one.
+    #[cfg(test)]
+    pub(super) fn store_listing(&mut self, site: &str, here: &[Cookie], now: i64, read: &mut Option<Comparison>) -> Result<bool, Error> {
+        let mut obs = self.observation(site)?;
+        if obs.paused { return Ok(false); }
+        let found = self.compare_listing(site, here, now, read)?;
+        self.store_differences(site, &found, now)?;
+        obs = Observation { here: here.to_vec(), complete: true, set: Vec::new(), removed: Vec::new(), ..obs };
+        self.remember(site, &obs)?;
+        Ok(true)
     }
 
     /// Only the network process can confirm a change. Record the exact

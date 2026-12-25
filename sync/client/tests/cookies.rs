@@ -1230,20 +1230,27 @@ fn read_all(e: &mut Engine, sites: &Listing, now: i64) -> Result<(), Error> {
     Jar::new(e, "p").reconcile(sites, &BTreeSet::new(), now)
 }
 
-/// All that a read decides, without the random IDs and the times.
-fn decided(e: &Engine) -> (Vec<String>, Vec<(String, bool, bool)>, usize) {
-    let mut records = Vec::new();
+/// What a site has, without the random IDs and the times: its records, its row in `sites`, and whether its inventory is stored.
+type Stored = (Vec<String>, Option<(bool, bool)>, bool);
+
+fn stored(e: &Engine) -> BTreeMap<String, Stored> {
+    let mut all = BTreeMap::<String, Stored>::new();
     for kind in tangent_sync::cookies::KINDS {
         let arrived: BTreeSet<Key> = e.arrived(&[kind], "p").unwrap().into_iter().map(|c| c.key).collect();
-        records.extend(e.list(kind, "p").unwrap().iter().map(|c| {
+        for c in e.list(kind, "p").unwrap() {
             let value = if *kind == "cookie" { c.value.clone() } else { None };
-            format!("{kind} {} {value:?} {}", c.key.part(0), arrived.contains(&c.key))
-        }));
+            all.entry(c.key.part(0).into()).or_default().0.push(format!("{kind} {value:?} {}", arrived.contains(&c.key)));
+        }
     }
-    records.sort();
-    let mut rows = e.db().prepare("SELECT site, sign_in IS NOT NULL, switching FROM sites ORDER BY site").unwrap();
-    let sites = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap();
-    (records, sites, e.db().query_row("SELECT count(*) FROM cookie_observations", [], |r| r.get(0)).unwrap())
+    for site in all.values_mut() { site.0.sort(); }
+    let mut rows = e.db().prepare("SELECT site, sign_in IS NOT NULL, switching FROM sites").unwrap();
+    for row in rows.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))).unwrap() {
+        let (site, state): (String, _) = row.unwrap();
+        all.entry(site).or_default().1 = Some(state);
+    }
+    let mut rows = e.db().prepare("SELECT site FROM cookie_observations").unwrap();
+    for site in rows.query_map([], |r| r.get::<_, String>(0)).unwrap() { all.entry(site.unwrap()).or_default().2 = true; }
+    all
 }
 
 #[test]
@@ -1264,9 +1271,15 @@ fn a_complete_read_stores_what_changed_with_one_commit_and_nothing_else() {
         read_all(e, sites, now).unwrap();
         (commits(&dir), e.db().total_changes() - rows)
     };
-    let first = cost(&mut e, &sites);
-    assert_eq!(first.0, 1);
+    assert_eq!(cost(&mut e, &sites).0, 1);
     assert_eq!(e.list("sign-in-joined", "p").unwrap().len(), 40);
+    assert_eq!(cost(&mut e, &sites), (0, 0));
+
+    // The person cleared this one here, so nothing of it is shared any more. Only its inventory says what it has.
+    for c in &sites["site021.test"] {
+        Jar::new(&mut e, "p").record("site021.test", Event::Cookie { cause: Cause::Explicit, cookie: c.clone() }, now).unwrap();
+    }
+    assert_eq!(cost(&mut e, &sites), (1, 1));
     assert_eq!(cost(&mut e, &sites), (0, 0));
 
     // Every field counts, and so does the order.
@@ -1278,12 +1291,14 @@ fn a_complete_read_stores_what_changed_with_one_commit_and_nothing_else() {
         |c| c.swap(0, 1),
         |c| c.truncate(1),
     ];
-    for (i, change) in changes.iter().enumerate() {
-        change(sites.get_mut("site020.test").unwrap());
-        let (commits, rows) = cost(&mut e, &sites);
-        assert_eq!(commits, 1, "change {i}");
-        assert!(rows < 6, "change {i} wrote {rows} rows");
-        assert_eq!(cost(&mut e, &sites), (0, 0), "change {i}");
+    for (site, most) in [("site020.test", 5), ("site021.test", 1)] {
+        for (i, change) in changes.iter().enumerate() {
+            change(sites.get_mut(site).unwrap());
+            let (commits, rows) = cost(&mut e, &sites);
+            assert_eq!(commits, 1, "change {i} of {site}");
+            assert!((1..=most).contains(&rows), "change {i} of {site} wrote {rows} rows");
+            assert_eq!(cost(&mut e, &sites), (0, 0), "change {i} of {site}");
+        }
     }
     // A new site and one that lost its cookies.
     sites.append(&mut two_each(41).split_off("site040.test"));
@@ -1299,95 +1314,273 @@ fn a_complete_read_stores_what_changed_with_one_commit_and_nothing_else() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Sites that joined, changed, lost a cookie, have an unsent event or are new, more of them than one commit holds.
-#[test]
-fn a_complete_read_can_stop_anywhere_and_ends_the_same_the_next_time() {
-    let dir = std::env::temp_dir().join(tangent_sync::new_id());
-    std::fs::create_dir(&dir).unwrap();
-    let path = dir.join("account");
-    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
-    let net = Net::new(1, 1);
-    net.0.borrow_mut().faults = false;
-    let now = net.0.borrow().now;
-    let mut e = Engine::open(Connection::open(&path).unwrap(), session.clone(), choice()).unwrap();
-    e.sync(&net, &|| now).unwrap();
-    read_all(&mut e, &two_each(150), now).unwrap();
-    e.sync(&net, &|| now).unwrap();
-    let mut sites = two_each(300);
-    for i in 0..150 {
-        let site = format!("site{i:03}.test");
-        let here = sites.get_mut(&site).unwrap();
-        match i % 4 {
-            0 => here[1].value = "while nobody listened".into(),
-            1 => drop(here.pop()),
-            2 => {
-                here[1].value = "seen but not sent".into();
-                let event = Event::Cookie { cause: Cause::Inserted, cookie: here[1].clone() };
-                Jar::new(&mut e, "p").record(&site, event, now).unwrap();
+/// An account in a file whose next complete read finds sites that joined, changed, lost a cookie, have an unsent event or are new, more of
+/// them than one commit holds.
+struct Unread {
+    dir: std::path::PathBuf,
+    session: Session,
+    now: i64,
+    sites: Listing,
+    file: Vec<u8>,
+    before: BTreeMap<String, Stored>,
+    after: BTreeMap<String, Stored>,
+    /// Of a read that nothing disturbed.
+    log: Vec<u8>,
+}
+
+impl Unread {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(tangent_sync::new_id());
+        std::fs::create_dir(&dir).unwrap();
+        let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+        let net = Net::new(1, 1);
+        net.0.borrow_mut().faults = false;
+        let now = net.0.borrow().now;
+        let mut e = Engine::open(Connection::open(dir.join("account")).unwrap(), session.clone(), choice()).unwrap();
+        e.sync(&net, &|| now).unwrap();
+        read_all(&mut e, &two_each(150), now).unwrap();
+        e.sync(&net, &|| now).unwrap();
+        let mut sites = two_each(300);
+        for i in 0..150 {
+            let site = format!("site{i:03}.test");
+            let here = sites.get_mut(&site).unwrap();
+            match i % 4 {
+                0 => here[1].value = "while nobody listened".into(),
+                1 => drop(here.pop()),
+                2 => {
+                    here[1].value = "seen but not sent".into();
+                    let event = Event::Cookie { cause: Cause::Inserted, cookie: here[1].clone() };
+                    Jar::new(&mut e, "p").record(&site, event, now).unwrap();
+                }
+                _ => {}
             }
-            _ => {}
         }
+        e.db().execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint = 0").unwrap();
+        let (file, before) = (std::fs::read(dir.join("account")).unwrap(), stored(&e));
+        read_all(&mut e, &sites, now).unwrap();
+        // 37 sites with an event, 4 rows at most for each. Then 38 with a change and 38 without a cookie, 3 for each, 150 new ones, 2 for each,
+        // and their joins, 4 for each. That's 148 rows and 1128, at most 256 at once.
+        assert_eq!(commits(&dir), 1 + 5);
+        let (log, after) = (std::fs::read(dir.join("account-wal")).unwrap(), stored(&e));
+        Self { dir, session, now, sites, file, before, after, log }
     }
-    e.db().execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint = 0").unwrap();
-    let start = std::fs::read(&path).unwrap();
-    let copy = |log: &[u8]| {
-        let folder = dir.join(tangent_sync::new_id());
+
+    fn folder(&self, log: &[u8]) -> std::path::PathBuf {
+        let folder = self.dir.join(tangent_sync::new_id());
         std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("account"), &start).unwrap();
+        std::fs::write(folder.join("account"), &self.file).unwrap();
         std::fs::write(folder.join("account-wal"), log).unwrap();
-        Engine::open(Connection::open(folder.join("account")).unwrap(), session.clone(), choice()).unwrap()
-    };
-    read_all(&mut e, &sites, now).unwrap();
-    let done = decided(&e);
-    let log = std::fs::read(dir.join("account-wal")).unwrap();
-    // The events, then the other 76 sites that changed, 150 new ones and their joins, at most 256 at once.
-    assert_eq!(commits(&dir), 3);
-    let end_the_same = |mut e: Engine, how: &str| {
-        read_all(&mut e, &sites, now).unwrap();
-        assert!(decided(&e) == done, "{how}");
-        let rows = e.db().total_changes();
-        read_all(&mut e, &sites, now).unwrap();
-        assert_eq!(e.db().total_changes(), rows, "{how}");
-    };
-
-    // The process ends at any moment, also halfway through a page.
-    let mut seen = BTreeSet::new();
-    for part in 0..=16 {
-        let cut = log.len() * part / 16;
-        let e = copy(&log[..cut]);
-        let (_, joined, listed) = decided(&e);
-        // No join without its inventory.
-        assert!(listed >= joined.len());
-        seen.insert((joined.len(), listed));
-        end_the_same(e, &format!("after {cut} bytes"));
+        folder
     }
-    assert!(seen.len() > 2, "{seen:?}");
 
-    // One site can't be stored: a known one with a change to send, or a new one. ABORT undoes the statement. A full disk can undo the whole
-    // transaction.
-    for (site, how, listed) in [("site100", "ABORT", 150), ("site100", "ROLLBACK", 150), ("site200", "ABORT", 200), ("site200", "ROLLBACK", 150)] {
-        let mut e = copy(&[]);
+    fn open(&self, folder: &std::path::Path) -> Engine {
+        Engine::open(Connection::open(folder.join("account")).unwrap(), self.session.clone(), choice()).unwrap()
+    }
+
+    /// Each site is as it was before the read or as it is after it. Only a new one can have its inventory and not have joined yet.
+    /// Returns how many are done.
+    fn no_mix(&self, e: &Engine, how: &str) -> usize {
+        let now = stored(e);
+        let mut done = 0;
+        for (site, after) in &self.after {
+            let (is, was) = (now.get(site), self.before.get(site));
+            done += (is == Some(after)) as usize;
+            assert!(is == Some(after) || is == was || was.is_none() && is == Some(&(Vec::new(), None, true)), "{how}: {site} has {is:?}");
+        }
+        assert!(now.keys().all(|site| self.after.contains_key(site)), "{how}");
+        let check: String = e.db().query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(check, "ok", "{how}");
+        done
+    }
+
+    /// The next read repairs whatever is left, and the one after it finds nothing to store. So the inventories are right as well.
+    fn end_the_same(&self, mut e: Engine, how: &str) {
+        read_all(&mut e, &self.sites, self.now).unwrap();
+        assert!(stored(&e) == self.after, "{how}");
+        let rows = e.db().total_changes();
+        read_all(&mut e, &self.sites, self.now).unwrap();
+        assert_eq!(e.db().total_changes(), rows, "{how}");
+    }
+}
+
+impl Drop for Unread {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); }
+}
+
+#[test]
+fn a_complete_read_that_loses_the_end_of_its_log_leaves_no_mix() {
+    let u = Unread::new();
+    let mut dice = Dice(1);
+    let mut seen = BTreeSet::new();
+    for part in 0..40 {
+        // The power goes at any moment, also halfway through a page. What came after it is missing, empty or garbage.
+        let cut = if part < 8 { u.log.len() * part / 7 } else { dice.roll(u.log.len()) };
+        let mut log = u.log[..cut].to_vec();
+        match part % 3 {
+            0 => {}
+            1 => log.resize(u.log.len(), 0),
+            _ => while log.len() < u.log.len() { log.push(dice.roll(256) as u8); },
+        }
+        let e = u.open(&u.folder(&log));
+        let how = format!("after {cut} bytes, {part}");
+        seen.insert(u.no_mix(&e, &how));
+        u.end_the_same(e, &how);
+    }
+    assert!(seen.len() > 3, "{seen:?}");
+}
+
+/// `KILLS=1000 cargo test --release --test cookies killed`
+#[test]
+fn a_complete_read_that_is_killed_leaves_no_mix() {
+    const NAME: &str = "a_complete_read_that_is_killed_leaves_no_mix";
+    if let Ok(folder) = std::env::var("READ_AND_DIE") {
+        let folder = std::path::Path::new(&folder);
+        let (session, sites, now) = serde_json::from_slice(&std::fs::read(folder.join("read")).unwrap()).unwrap();
+        let mut e = Engine::open(Connection::open(folder.join("account")).unwrap(), session, choice()).unwrap();
+        // Some are killed while the log goes back into the file.
+        e.db().execute_batch("PRAGMA wal_autocheckpoint = 60").unwrap();
+        std::fs::write(folder.join("begun"), "").unwrap();
+        read_all(&mut e, &sites, now).unwrap();
+        std::fs::write(folder.join("done"), "").unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        return;
+    }
+    let u = Unread::new();
+    let start = || {
+        let folder = u.folder(&[]);
+        std::fs::write(folder.join("read"), serde_json::to_vec(&(&u.session, &u.sites, u.now)).unwrap()).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap()).args([NAME, "--exact"]).env("READ_AND_DIE", &folder)
+            .stdout(std::process::Stdio::null()).spawn().unwrap();
+        (folder, child)
+    };
+    let wait = |file: std::path::PathBuf| {
+        let from = std::time::Instant::now();
+        while !file.exists() {
+            assert!(from.elapsed().as_secs() < 60, "the reader did not get to {file:?}");
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        from.elapsed()
+    };
+    let (folder, mut child) = start();
+    wait(folder.join("begun"));
+    let whole = wait(folder.join("done"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let kills = std::env::var("KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(12);
+    let (mut dice, mut parts) = (Dice(1), BTreeMap::<usize, usize>::new());
+    for n in 0..kills {
+        let (folder, mut child) = start();
+        wait(folder.join("begun"));
+        std::thread::sleep(whole.mul_f64(dice.roll(1000) as f64 / 1000.));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let e = u.open(&folder);
+        *parts.entry(u.no_mix(&e, &format!("kill {n}"))).or_default() += 1;
+        u.end_the_same(e, &format!("kill {n}"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    println!("sites done after a kill, and how often: {parts:?}");
+}
+
+#[test]
+fn a_complete_read_that_fails_leaves_each_site_as_it_was_and_the_next_one_repairs_it() {
+    let u = Unread::new();
+    // One site can't be stored: a known one with a change to send, or a new one. ABORT undoes the statement, ROLLBACK the transaction. As if
+    // each site had its own commit, those before it are stored.
+    for (site, how, inventories) in [("site100", "ABORT", 150), ("site100", "ROLLBACK", 150), ("site200", "ABORT", 200), ("site200", "ROLLBACK", 200)] {
+        let mut e = u.open(&u.folder(&[]));
         e.db().execute_batch(&format!("CREATE TEMP TRIGGER full BEFORE INSERT ON cookie_observations WHEN new.site = '{site}.test'
             BEGIN SELECT RAISE({how}, 'full'); END")).unwrap();
-        assert!(read_all(&mut e, &sites, now).is_err());
+        assert!(read_all(&mut e, &u.sites, u.now).is_err());
         assert!(e.db().is_autocommit());
-        let (_, joined, inventories) = decided(&e);
-        assert_eq!((joined.len(), inventories), (150, listed), "{site} {how}");
+        let how = format!("{site} {how}");
+        u.no_mix(&e, &how);
+        let now = stored(&e);
+        assert_eq!(now.values().filter(|s| s.2).count(), inventories, "{how}");
+        let site = format!("{site}.test");
+        assert_eq!(now.get(&site), u.before.get(&site), "{how}");
+        // Site 96 is the last changed one before site 100.
+        assert_eq!(now["site096.test"], u.after["site096.test"], "{how}");
         e.db().execute_batch("DROP TRIGGER full").unwrap();
-        end_the_same(e, &format!("{site} {how}"));
+        u.end_the_same(e, &how);
     }
 
+    // The disk is full, sooner or later.
+    let mut failed = 0;
+    for more in [0, 1, 3, 10, 30, 60, 90, 120] {
+        let mut e = u.open(&u.folder(&[]));
+        let pages: i64 = e.db().query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        e.db().query_row(&format!("PRAGMA max_page_count = {}", pages + more), [], |_| Ok(())).unwrap();
+        failed += read_all(&mut e, &u.sites, u.now).is_err() as usize;
+        assert!(e.db().is_autocommit());
+        u.no_mix(&e, &format!("{more} pages"));
+        e.db().query_row("PRAGMA max_page_count = 1000000", [], |_| Ok(())).unwrap();
+        u.end_the_same(e, &format!("{more} pages"));
+    }
+    assert!(failed > 4, "{failed} of the disks were full");
+
+    // Someone else holds the lock all the time. Nothing at all changes.
+    let folder = u.folder(&[]);
+    let mut e = u.open(&folder);
+    e.db().busy_timeout(std::time::Duration::from_millis(50)).unwrap();
+    let other = Connection::open(folder.join("account")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let rows = e.db().total_changes();
+    assert!(read_all(&mut e, &u.sites, u.now).is_err());
+    assert!(e.db().is_autocommit());
+    assert_eq!(e.db().total_changes(), rows);
+    assert!(stored(&e) == u.before);
+    drop(other);
+    u.end_the_same(e, "locked");
+
     // An inventory that can't be read. Events of the sites before it still go out.
-    let mut e = copy(&[]);
-    let (site, good): (String, Vec<u8>) = ("site100.test".into(), e.db().query_row("SELECT sealed FROM cookie_observations WHERE site = 'site100.test'", [], |r| r.get(0)).unwrap());
-    e.db().execute("UPDATE cookie_observations SET sealed = x'00' WHERE site = ?", [&site]).unwrap();
+    let mut e = u.open(&u.folder(&[]));
+    let good: Vec<u8> = e.db().query_row("SELECT sealed FROM cookie_observations WHERE site = 'site100.test'", [], |r| r.get(0)).unwrap();
+    e.db().execute("UPDATE cookie_observations SET sealed = x'00' WHERE site = 'site100.test'", []).unwrap();
     for _ in 0..2 {
-        assert_eq!(read_all(&mut e, &sites, now), Err(Error::Broken("unreadable cookie inventory")));
+        assert_eq!(read_all(&mut e, &u.sites, u.now), Err(Error::Broken("unreadable cookie inventory")));
         let sent = e.list("cookie", "p").unwrap().iter().filter(|c| c.value.as_ref().unwrap()["value"] == "seen but not sent").count();
         assert_eq!(sent, 25);
     }
-    e.db().execute("UPDATE cookie_observations SET sealed = ? WHERE site = ?", rusqlite::params![good, site]).unwrap();
-    end_the_same(e, "unreadable");
+    e.db().execute("UPDATE cookie_observations SET sealed = ? WHERE site = 'site100.test'", [good]).unwrap();
+    u.end_the_same(e, "unreadable");
+}
+
+#[test]
+fn a_long_complete_read_lets_the_listener_in() {
+    use tangent_sync::cookies::Journal;
+    use std::time::{Duration, Instant};
+    let dir = std::env::temp_dir().join(tangent_sync::new_id());
+    std::fs::create_dir(&dir).unwrap();
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let mut e = Engine::open(Connection::open(dir.join("account")).unwrap(), session, choice()).unwrap();
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let now = net.0.borrow().now;
+    e.sync(&net, &|| now).unwrap();
+    // A slow disk: each site takes 3 ms more, so the read takes seconds and holds the lock nearly all the time.
+    let from = Instant::now();
+    e.db().query_row("SELECT length(hex(randomblob(1000000)))", [], |r| r.get::<_, i64>(0)).unwrap();
+    let size = (1e6 * 0.003 / from.elapsed().as_secs_f64()) as usize;
+    for table in ["cookie_observations", "sites"] {
+        e.db().execute_batch(&format!("CREATE TEMP TRIGGER slow_{table} BEFORE INSERT ON {table} BEGIN SELECT length(hex(randomblob({size}))); END")).unwrap();
+    }
+    let writer = Journal::new(&e).writer("local").unwrap();
+    let (asked, waited, ended) = std::thread::scope(|scope| {
+        let append = scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let asked = Instant::now();
+            writer.append("a.test".into(), Event::Used, now).unwrap();
+            (asked, asked.elapsed())
+        });
+        read_all(&mut e, &two_each(500), now).unwrap();
+        let ended = Instant::now();
+        let (asked, waited) = append.join().unwrap();
+        (asked, waited, ended)
+    });
+    println!("the append waited {waited:?} of {:?}", ended - asked);
+    assert!(asked + waited + Duration::from_millis(300) < ended, "it waited {waited:?}, to the end");
+    drop(e);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

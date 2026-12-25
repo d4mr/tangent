@@ -15,6 +15,8 @@ use crate::wire::Error;
 
 mod events;
 mod journal;
+#[cfg(test)]
+mod tests;
 pub use journal::{Journal, Writer};
 pub(crate) use journal::Queue;
 pub use events::{Cause, Event};
@@ -192,9 +194,9 @@ impl<'e> Jar<'e> {
         Ok(found)
     }
 
-    fn store_differences(&mut self, site: &str, found: Differences, now: i64) -> Result<(), Error> {
+    fn store_differences(&mut self, site: &str, found: &Differences, now: i64) -> Result<(), Error> {
         for key in &found.missing { self.engine.arrive_again_one(key)?; }
-        if found.edits.is_empty() { Ok(()) } else { self.save(found.edits, site, &self.site(site)?, now) }
+        if found.edits.is_empty() { Ok(()) } else { self.save(found.edits.clone(), site, &self.site(site)?, now) }
     }
 
     /// Confirm only after the browser has applied the changes. Until then they can arrive again.

@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::collections::btree_map::Entry as MapEntry;
 use std::sync::mpsc::{Sender, channel};
 
-/// Events that a replay commits at once, and sites that a complete read does.
+/// Events that a replay commits at once, and rows that a complete read does.
 /// The disk is told to write its cache for each commit, so one per event kept
 /// it busy. The listener waits for its next append meanwhile, so it isn't all
 /// of them after a long gap.
@@ -149,20 +149,15 @@ impl Jar<'_> {
                 "SELECT number, sealed FROM cookie_events WHERE local = ? AND number <= ? ORDER BY number LIMIT ?",
             )?.query_map(params![local, through, TOGETHER], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(i64, Vec<u8>)>, _>>()?;
             if events.is_empty() { return Ok(touched); }
-            self.at_once(|jar| jar.replay_these(local, events, blocked, &mut touched))?;
+            // Now, not at the first write: an append in between would refuse it.
+            self.engine.db().execute_batch("BEGIN IMMEDIATE")?;
+            let done = self.replay_these(local, events, blocked, &mut touched);
+            // An event that failed undid only itself. Those before it stay.
+            let saved = self.engine.db().execute_batch("COMMIT");
+            if saved.is_err() { let _ = self.engine.db().execute_batch("ROLLBACK"); }
+            done?;
+            saved?;
         }
-    }
-
-    /// One commit for the events or sites that `work` goes through.
-    pub(super) fn at_once(&mut self, work: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<(), Error> {
-        // Now, not at the first write: an append in between would refuse it.
-        self.engine.db().execute_batch("BEGIN IMMEDIATE")?;
-        let done = work(self);
-        // One that failed undid only itself. Those before it stay.
-        let saved = self.engine.db().execute_batch("COMMIT");
-        if saved.is_err() { let _ = self.engine.db().execute_batch("ROLLBACK"); }
-        done?;
-        Ok(saved?)
     }
 
     fn replay_these(&mut self, local: &str, events: Vec<(i64, Vec<u8>)>, blocked: &BTreeSet<String>, touched: &mut BTreeSet<String>) -> Result<(), Error> {

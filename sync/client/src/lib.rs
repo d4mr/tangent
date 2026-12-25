@@ -15,6 +15,8 @@ pub mod live;
 pub mod record;
 pub mod tree;
 #[cfg(test)]
+extern crate self as tangent_sync; // for the server in memory
+#[cfg(test)]
 mod vectors;
 pub mod wire;
 
