@@ -7,10 +7,11 @@ use rusqlite::{Connection, OpenFlags};
 use std::collections::btree_map::Entry as MapEntry;
 use std::sync::mpsc::{Sender, channel};
 
-/// Events that a replay commits at once. The disk is told to write its cache
-/// for each commit, so one per event kept it busy. The listener waits for its
-/// next append meanwhile, so it isn't all of them after a long gap.
-const TOGETHER: usize = 256;
+/// Events that a replay commits at once, and rows that a complete read does.
+/// The disk is told to write its cache for each commit, so one per event kept
+/// it busy. The listener waits for its next append meanwhile, so it isn't all
+/// of them after a long gap.
+pub(super) const TOGETHER: usize = 256;
 
 type Job = Box<dyn FnOnce(Result<&Writer, Error>) + Send>;
 
