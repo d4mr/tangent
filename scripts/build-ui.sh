@@ -20,11 +20,10 @@ if [ -z "$TANGENT_LSOF_BIN" ]; then
     echo "ERROR: lsof is required for the live-instance safety gate." >&2
     exit 1
 fi
+# One lookup for both files: lsof walks every open file on the machine each time
+# it runs. It exits 1 when either file is unused, so only its output counts.
 TANGENT_RUNNING_PIDS="$(
-    {
-        "$TANGENT_LSOF_BIN" -n -t "$TANGENT_APP" 2>/dev/null || true
-        "$TANGENT_LSOF_BIN" -n -t "$TANGENT_DYLIB" 2>/dev/null || true
-    } | sort -u
+    { "$TANGENT_LSOF_BIN" -n -t "$TANGENT_APP" "$TANGENT_DYLIB" 2>/dev/null || true; } | sort -u
 )"
 if [ -n "$TANGENT_RUNNING_PIDS" ]; then
     echo "ERROR: Tangent is running (PID(s): ${TANGENT_RUNNING_PIDS//$'\n'/, })." >&2
