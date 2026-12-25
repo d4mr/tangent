@@ -28,19 +28,23 @@ std::vector<uint8_t> TangentExtensionIconPngs::Get(const gfx::Image& icon,
   if (!skia.isNull()) {
     const gfx::ImageSkiaRep& rep = skia.GetRepresentation(2.0f);
     if (!rep.is_null() && !rep.GetBitmap().drawsNothing()) {
-      if (needs_resync && rep.scale() < 1.9f) {
-        *needs_resync = true;
-      }
-      // An ImageSkiaRep's bitmap is immutable, so its ID stands for its pixels.
-      const uint32_t pixels = rep.GetBitmap().getGenerationID();
+      // An ImageSkiaRep's bitmap is immutable, and Skia never gives new pixels
+      // an old ID.
+      const SkBitmap& bitmap = rep.GetBitmap();
+      const Pixels pixels(bitmap.getGenerationID(),
+                          reinterpret_cast<uintptr_t>(bitmap.getPixels()),
+                          bitmap.width(), bitmap.height());
       if (auto it = pngs_.find(pixels); it != pngs_.end()) {
         it->second.used = true;
         return it->second.png;
       }
+      if (needs_resync && rep.scale() < 1.9f) {
+        *needs_resync = true;
+      }
       ++encodes_;
       if (std::optional<std::vector<uint8_t>> png =
               gfx::PNGCodec::FastEncodeBGRASkBitmap(
-                  rep.GetBitmap(), /*discard_transparency=*/false);
+                  bitmap, /*discard_transparency=*/false);
           png && !png->empty()) {
         Entry& entry = pngs_[pixels];
         entry.png = std::move(*png);

@@ -19,6 +19,7 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "extensions/browser/disable_reason.h"
+#include "extensions/browser/extension_icon_image.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/management_policy.h"
@@ -391,15 +392,18 @@ void TangentExtensionsController::SyncActions() {
     // default (which falls back to the puzzle placeholder). GetDefaultIconImage
     // is safe to call — GetExtensionAction sets the default IconImage whenever
     // the action has a default_icon (extension_action_manager.cc:112-117), and
-    // it returns the placeholder otherwise. During async IconImage decode the
-    // first push may carry the fallback; the OnToolbarActionUpdated re-push
-    // then delivers the real bitmap. Encoded as 1x PNG like the favicon path.
+    // it returns the placeholder otherwise. While an IconImage loads, a push
+    // carries its blank picture. Nobody reports the loaded one, so push again.
     gfx::Image icon = action->GetExplicitlySetIcon(tab_id);
     if (icon.IsEmpty()) {
       icon = action->GetDeclarativeIcon(tab_id);
     }
     if (icon.IsEmpty()) {
       icon = action->GetDefaultIconImage();
+      const extensions::IconImage* loading = action->default_icon_image();
+      if (loading && !loading->did_complete_initial_load()) {
+        needs_retina_resync = true;
+      }
     }
     if (!icon.IsEmpty()) {
       info.icon_png = icon_pngs_.Get(icon, &needs_retina_resync);
@@ -409,7 +413,6 @@ void TangentExtensionsController::SyncActions() {
 
   SetExtensionActionsGpuiMac(view_->gpui_handle_, actions);
   SyncInstalledExtensions();
-  icon_pngs_.DropUnused();
   if (needs_retina_resync && !retina_icon_resync_scheduled_) {
     retina_icon_resync_scheduled_ = true;
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
@@ -452,6 +455,8 @@ void TangentExtensionsController::SyncInstalledExtensions() {
 
   SetInstalledExtensionsGpuiMac(view_->gpui_handle_, InstalledExtensions(),
                                 dev_mode);
+  // Every push of icons ends here, so no more than one push's icons are kept.
+  icon_pngs_.DropUnused();
 }
 
 std::vector<GpuiInstalledExtensionInfo>
