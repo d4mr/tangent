@@ -107,3 +107,30 @@ fn an_interrupted_full_read_is_still_due() {
     Bridge::open(&mut engine, "test", "4").unwrap();
     assert!(!engine.must_read_everything(START).unwrap());
 }
+
+/// The app ends between any two steps of an update. The next start of the same version still knows what's left to do.
+#[test]
+fn an_update_can_be_interrupted_before_its_first_sync() {
+    for skipped in [true, false] {
+        let (mut engine, net) = synced(200);
+        if skipped {
+            engine.db().execute("DELETE FROM state WHERE name = 'readable'", []).unwrap();
+        }
+        let restart = |engine: Engine| {
+            let (session, choice) = (engine.session().clone(), engine.choice().clone());
+            Engine::open(engine.close(), session, choice).unwrap()
+        };
+        // It ends right before the new version is stored, and then right after.
+        engine.db().execute_batch("CREATE TEMP TRIGGER ends BEFORE UPDATE OF version ON app_number BEGIN SELECT RAISE(ABORT, 'the app ended'); END").unwrap();
+        assert!(Bridge::open(&mut engine, "test", "2").is_err());
+        engine.db().execute_batch("DROP TRIGGER ends").unwrap();
+        for _ in 0..2 {
+            engine = restart(engine);
+            Bridge::open(&mut engine, "test", "2").unwrap();
+            assert_eq!(engine.must_read_everything(START).unwrap(), skipped);
+        }
+        engine = restart(engine);
+        assert_eq!(engine.sync(&net, &|| START), Ok(Progress::Idle));
+        assert_eq!((net.take().0 > 0, engine.list("item", "").unwrap().len()), (skipped, 200));
+    }
+}

@@ -4,6 +4,7 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use common::{Net, Store};
 use rusqlite::Connection;
@@ -579,18 +580,100 @@ fn a_version_that_took_no_notes_proves_nothing() {
     assert!(mac.update_reads());
 }
 
-/// A version can have dropped or misread something without noticing. The one that mends that says so with another number.
+#[path = "../build.rs"]
+mod build;
+
+/// Whoever changes how records are taken from the account needn't remember anything: any change to any file of the library is another number.
 #[test]
-fn a_version_that_reads_otherwise_reads_everything_once() {
+fn every_file_of_the_library_counts() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let (path, to) = (entry.as_ref().unwrap().path(), to.join(entry.as_ref().unwrap().file_name()));
+            if path.is_dir() { copy(&path, &to) } else { std::fs::copy(&path, &to).map(|_| ()).unwrap() }
+        }
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let there = std::env::temp_dir().join(format!("tangent-source-{}", std::process::id()));
+    copy(&source, &there);
+    let now = build::number(&source);
+    assert_eq!(build::number(&there), now, "it doesn't depend on where the source is");
+    let note: String = Mac::new().engine.db().query_row("SELECT value FROM state WHERE name = 'readable'", [], |r| r.get(0)).unwrap();
+    assert!(note.contains(&now), "{note} isn't from this source");
+    for file in ["engine.rs", "record.rs", "crypto.rs", "wire.rs", "join.rs", "cookies.rs", "cookies/events.rs", "lib.rs"].map(|f| there.join(f)) {
+        let before = std::fs::read(&file).unwrap();
+        std::fs::write(&file, [&before[..], b"\n"].concat()).unwrap();
+        assert_ne!(build::number(&there), now, "{file:?}");
+        std::fs::write(&file, before).unwrap();
+    }
+    std::fs::write(there.join("cookies/new.rs"), "").unwrap();
+    assert_ne!(build::number(&there), now, "a new file");
+    std::fs::remove_dir_all(there).unwrap();
+}
+
+/// Whatever is there instead of the note of this very source, from another version or by accident, is no reason to skip a full read.
+#[test]
+fn only_the_exact_note_of_this_source_saves_a_full_read() {
     let mut mac = Mac::new();
+    mac.edit_all("password", 0..3);
     mac.sync();
     let note: String = mac.engine.db().query_row("SELECT value FROM state WHERE name = 'readable'", [], |r| r.get(0)).unwrap();
-    let mut before: Value = serde_json::from_str(&note).unwrap();
-    before[2] = json!(0); // no version has this number
-    mac.engine.db().execute("UPDATE state SET value = ? WHERE name = 'readable'", [before.to_string()]).unwrap();
+    let mut other: Value = serde_json::from_str(&note).unwrap();
+    other[2] = json!("");
+    let without = json!([other[0], other[1]]).to_string();
+    for odd in [json!(other.to_string()), json!(without), json!(""), json!("null"), json!(1), json!(null)] {
+        mac.engine.db().execute("UPDATE state SET value = json_extract(?, '$[0]') WHERE name = 'readable'", [json!([odd]).to_string()]).unwrap();
+        assert!(mac.update_reads(), "{odd}");
+        mac.sync();
+        assert!(!mac.update_reads(), "only once");
+    }
+    mac.engine.db().execute("UPDATE state SET value = zeroblob(9) WHERE name = 'readable'", []).unwrap();
+    assert!(mac.update_reads());
+}
+
+/// What this device can't read any more isn't noticed until someone asks for it. An update looks, without the network.
+#[test]
+fn an_update_finds_what_is_damaged_here() {
+    let mut mac = Mac::new();
+    mac.edit_all("password", 0..3);
+    mac.sync();
+    let id = Key::new("password", "p", "1").id(&mac.session.master);
+    assert_eq!(mac.engine.db().execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE id = ?", [id.0]), Ok(1));
     assert!(mac.update_reads());
     mac.sync();
-    assert!(!mac.update_reads(), "only once");
+    assert_eq!(mac.engine.list("password", "p").unwrap().len(), 3);
+}
+
+/// Someone sets up another Mac from this one, or copies the profile, now or from a backup. The note goes along with exactly what it's about.
+#[test]
+fn a_copied_database_knows_what_its_copy_lacks() {
+    let mut mac = Mac::new();
+    mac.edit_all("password", 0..3);
+    mac.sync();
+    let copy = |mac: &Mac| {
+        let mut db = Connection::open_in_memory().unwrap();
+        assert_eq!(rusqlite::backup::Backup::new(mac.engine.db(), &mut db).unwrap().step(-1), Ok(rusqlite::backup::StepResult::Done));
+        let session = Session { device: Device::new("another Mac"), ..mac.session.clone() };
+        let store = Net::new(1, 1);
+        store.0.borrow_mut().faults = false;
+        Mac { net: store, session: session.clone(), engine: Engine::open(db, session, choice("")).unwrap() }
+    };
+    let (whole, good) = (copy(&mac), write_unreadable(&mac));
+    let n = mac.store().log.len() - 1;
+    mac.sync();
+    for (what, mut other, reads) in [("from before", whole, false), ("after it skipped something", copy(&mac), true)] {
+        {
+            let (here, mut there) = (mac.net.0.borrow(), other.net.0.borrow_mut());
+            (there.now, there.store) = (here.now, here.store.clone());
+        }
+        assert_eq!(other.update_reads(), reads, "{what}");
+        other.sync();
+        assert!(!other.has_odd() && other.update_reads(), "{what}: now it has skipped that as well");
+        mend(&other, n, good.clone());
+        other.sync();
+        assert!(other.has_odd(), "{what}");
+        assert_eq!(other.engine.list("password", "p").unwrap().len(), 4);
+    }
 }
 
 /// Newer and older versions that know another format look again. One that knows the same can't do more with those records.

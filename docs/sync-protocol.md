@@ -155,11 +155,10 @@ A record is at most 256 KiB sealed. An edit that doesn't fit is a lost edit (5.4
 - **Store ID** and **position**: the number of the last upload it has fully processed.
 - **Read everything:** a mark that it must do a full read (section 5.4).
 - **Newer:** items whose latest record has a higher format than it knows.
-- **Readable:** the highest format it knew at the last full read, the number of its way of reading (section 5.4), and whether every record since then could be read.
 - What the person turned off (section 8).
 
 All of it must survive quitting at any moment. Save an item and its waiting mark together, and save a position only together with, or after, the
-items it covers. Note a record that can't be read in the same step as the position. Remove the "read everything" mark only once the full read is finished.
+items it covers. Remove the "read everything" mark only once the full read is finished.
 
 ### 5.2 Edit time
 
@@ -180,8 +179,8 @@ For every record that arrives, in order:
 
 1. **A higher `format` than the device knows:** mark the item as newer and leave it alone. Don't send it, and keep local edits to it
    waiting. Ask the person to update the app.
-2. **Unreadable:** ignore it, note that there was one (5.1), and mark the device's own copy as waiting if it has one.
-3. **A `kind` the device doesn't know:** ignore it. Never delete it. An app that knows it later does a full read then (5.4). `days` belongs to the kind and never changes.
+2. **Unreadable:** ignore it, and mark the device's own copy as waiting if it has one.
+3. **A `kind` the device doesn't know:** ignore it. Never delete it. `days` belongs to the kind and never changes.
 4. **Otherwise the later `time` wins.** If the times are equal, the server's wins. If the arriving one wins, take it and remove the waiting mark.
    If the device's own wins, mark it as waiting. For a profile or space, a deletion wins over every edit, whatever the times say.
 
@@ -200,12 +199,9 @@ has another profile. So no device ever sees an account without one, even if two 
 
 ### 5.4 The loop
 
-1. **Full read** if the store ID changed, the mark is set, or a month has passed since the last one. Set the mark when a new kind of data was
-   turned on, also by an update that knows more kinds, or when the device signed in again. Another version of the app, newer or older, sets it if
-   it knows another highest `format` than the last full read did, if a record since the start of that read couldn't be read, or if it can't tell.
-   An app also has a number for its way of reading. It raises that when it takes something from records that it dropped or got wrong before without
-   noticing, and another number than at the last full read sets the mark too. Otherwise an update needs no full read, because the device has every
-   record that the new version can use.
+1. **Full read** if the store ID changed, the mark is set, or a month has passed since the last one. Set the mark when the app was updated, a
+   new kind of data was turned on, or the device signed in again. After an update the mark may be left out if the device knows that the version of its last full
+   read took records in the same way, and that every record since then could be read. It stores that together with the position.
    Download everything from 0 with an empty "newer" list and merge the last record of each ID. Then mark as waiting every item the device has that the store doesn't. A missing
    item was lost, not deleted, so it must not be deleted locally.
 2. **Download** everything after the device's position and merge it.

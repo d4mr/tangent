@@ -17,8 +17,9 @@ pub use proto::{Field, Message};
 pub use types::Type;
 
 /// What this build calls itself. After an update the browser is given again what the build before
-/// may not have been able to use, and the account is read again if that build couldn't read all of
-/// it. Two Nightly builds have the same version, so packaging also gives each its build number.
+/// may not have been able to use, and the account is read again unless that build took everything
+/// from it in the same way. Two Nightly builds have the same version, so packaging also gives each
+/// its build number.
 pub fn build() -> String {
     named(include_str!("../../../TANGENT_VERSION").trim(), option_env!("TANGENT_BUILD_NUMBER"))
 }

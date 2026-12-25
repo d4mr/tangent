@@ -177,9 +177,10 @@ DECISIONS = [
     ("an update never reads what could not be read", "engine.rs", 'tx.execute("DELETE FROM state WHERE name = ?", [READABLE])?;', ""),
     ("a full read forgets what it could not read", "engine.rs", ['        set(&tx, READABLE, readable(now, self.format))?; // until one of these can\'t be read\n', '        set(&tx, "read at", now)?;\n'],
      ["", '        set(&tx, "read at", now)?;\n        set(&tx, READABLE, readable(now, self.format))?;\n']),
-    ("an older version speaks for what it skipped", "engine.rs", "json!([read_at, format, READER])", "json!([read_at * 0, format, READER])"),
-    ("an update that knows another format reads nothing", "engine.rs", "json!([read_at, format, READER])", "json!([read_at, format * 0, READER])"),
-    ("a version that mended its reading reads nothing again", "engine.rs", "json!([read_at, format, READER])", "json!([read_at, format, READER * 0])"),
+    ("an older version speaks for what it skipped", "engine.rs", "json!([read_at, format, env!(\"TANGENT_SYNC_SOURCE\")])", "json!([read_at * 0, format, env!(\"TANGENT_SYNC_SOURCE\")])"),
+    ("an update that knows another format reads nothing", "engine.rs", "json!([read_at, format, env!(\"TANGENT_SYNC_SOURCE\")])", "json!([read_at, format * 0, env!(\"TANGENT_SYNC_SOURCE\")])"),
+    ("a version that takes records otherwise reads nothing again", "engine.rs", "json!([read_at, format, env!(\"TANGENT_SYNC_SOURCE\")])", "json!([read_at, format, \"\"])"),
+    ("an update overlooks what can't be read here", "engine.rs", "!same || !unreadable(&self.db, &self.session)?.is_empty()", "!same"),
     ("what's shared again never arrives", "engine.rs", 'set(&tx, "choice", new)?;\n        set(&tx, "read everything", true)?;', 'set(&tx, "choice", new)?;'),
     ("moving a folder out of a circle leaves the rest of it elsewhere", "engine.rs", "(arrived || in_itself)", "arrived"),
     ("another version's database is used as it is", "engine.rs", "if layout != LAYOUT && !tables.is_empty() {", "if false && !tables.is_empty() {"),
@@ -329,7 +330,7 @@ GROUPS = {"archived": ARCHIVED, "cookies": COOKIES, "random": ENGINE, "orders": 
 CHROMIUM = ("recorded", "archived")  # Tests of sync/chromium instead of sync/client.
 
 ROOT = Path(__file__).resolve().parents[3]
-PARTS = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src", "tests", "examples"]
+PARTS = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "build.rs", "src", "tests", "examples"]
 
 # Test binaries with long histories. Don't skip any of the other tests in those binaries.
 HISTORIES = {

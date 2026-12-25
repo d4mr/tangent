@@ -151,7 +151,10 @@ fn history(seed: u64) -> Result<(), String> {
                 step(mac, &net, &master)?;
                 story.adopt(mac);
             }
-            860..885 => mac.restart(mac.engine.as_ref().unwrap().session().clone()),
+            860..885 => {
+                mac.restart(mac.engine.as_ref().unwrap().session().clone());
+                lacks_nothing(mac, &net)?;
+            }
             885..910 => backup = Some(net.0.borrow().store.clone()),
             910..916 => {
                 if let Some(old) = &backup {
@@ -220,11 +223,12 @@ fn history(seed: u64) -> Result<(), String> {
     settle(&mut macs, &net, &master, &mut story)?;
     for mac in &mut macs {
         story.adopt(mac);
+        lacks_nothing(mac, &net)?;
         mac.format = 2;
         mac.engine().format = 2;
         mac.engine().updated().unwrap();
-        // What the server lost, or what is damaged here, is only found by the monthly full read. An update doesn't look for it.
-        if damaged || unreadable {
+        // What the server lost is only found by the monthly full read. An update doesn't look for it.
+        if damaged {
             mac.engine().read_everything().unwrap();
         }
     }
@@ -234,6 +238,64 @@ fn history(seed: u64) -> Result<(), String> {
     }
     check(&mut macs, &net.0.borrow(), &story)
 }
+
+/// If this device were updated now and read nothing again, it must end up with the same as one that does. Tries both on copies of everything.
+/// Only if it can't read the last version of a record, because that's junk or in a newer format, it can have a version from the server that beats
+/// what the other has. A full read sees no version but the last, and leaves what the device had.
+fn lacks_nothing(mac: &Mac, net: &Net) -> Result<(), String> {
+    let (engine, server) = (mac.engine.as_ref().unwrap(), net.0.borrow());
+    let now = server.now + mac.skew;
+    if engine.session().master.number != server.store.key {
+        return Ok(());
+    }
+    let copy = || {
+        let mut db = Connection::open_in_memory().unwrap();
+        assert_eq!(rusqlite::backup::Backup::new(engine.db(), &mut db).unwrap().step(-1), Ok(rusqlite::backup::StepResult::Done));
+        let mut copy = Mac { number: mac.number, engine: None, skew: mac.skew, phone: mac.phone, format: mac.format };
+        copy.engine = Some(Engine::open(db, engine.session().clone(), choice(mac.phone)).unwrap());
+        copy.engine().format = mac.format;
+        copy.engine().updated().unwrap();
+        copy
+    };
+    let after = |mut copy: Mac| {
+        let net = Net::new(1, 1);
+        {
+            let mut there = net.0.borrow_mut();
+            (there.now, there.store, there.faults) = (server.now, server.store.clone(), false);
+        }
+        if !(0..100).any(|_| matches!(common::step(copy.engine(), &net, &|| now).unwrap(), Progress::Idle)) {
+            return Err("an updated device never settles".to_string());
+        }
+        Ok(["password", "x-desktop", "tabs"].map(|kind| {
+            copy.observe(kind).into_iter().map(|(_, c)| c.map(|c| ((c.key.kind.clone(), c.key.name.clone()), (c.time, c.value, c.deleted)))).collect::<Option<BTreeMap<_, _>>>().unwrap()
+        }))
+    };
+    let (updated, mut reads) = (copy(), copy());
+    if updated.engine.as_ref().unwrap().must_read_everything(now).unwrap() {
+        return Ok(());
+    }
+    COMPARED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    reads.engine().read_everything().unwrap();
+    let (without, with) = (after(updated)?, after(reads)?);
+    let session = engine.session();
+    let last: HashMap<Bytes<16>, &Record> = server.store.log.iter().flat_map(|u| &u.2).map(|r| (r.id, r)).collect();
+    let read = |r: &Record| Contents::open(r, &session.account.0, &session.master).ok().filter(|c| c.format <= mac.format);
+    let id = |(kind, name): &(String, String)| Key::new(kind, "p", name).id(&session.master);
+    let can_read = |key| last.get(&id(key)).is_none_or(|r| read(r).is_some());
+    let uploaded = |key, t: &(i64, _, bool)| {
+        let mut all = server.store.log.iter().flat_map(|u| &u.2).filter(|r| r.id == id(key));
+        all.any(|r| read(r).is_some_and(|c| (c.time, c.value, c.deleted) == *t))
+    };
+    let mut keys = without.iter().chain(&with).flat_map(BTreeMap::keys);
+    let same = keys.all(|key| {
+        let [skipped, full] = [&without, &with].map(|all| all.iter().find_map(|kind| kind.get(key)));
+        skipped == full || !can_read(key) && skipped.is_some_and(|s| uploaded(key, s) && full.is_none_or(|f| s.0 >= f.0))
+    });
+    if same { Ok(()) } else { Err(format!("an update left out a full read that it needed: {without:?} instead of {with:?}")) }
+}
+
+/// How often that was compared, so that the test can't pass by never getting there.
+static COMPARED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// With SEED set, prints what each device holds before every event.
 fn show(mac: &mut Mac, net: &Net, roll: usize) {
@@ -576,6 +638,8 @@ fn random_histories() {
         }
     }
     assert_eq!(failed, 0, "of {runs} histories");
+    let compared = COMPARED.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(compared as u64 >= runs, "only {compared} updates in {runs} histories read nothing again");
 }
 
 #[test]
