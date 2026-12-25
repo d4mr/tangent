@@ -49,6 +49,8 @@ own to macOS and never updates itself.
   needs a full rebuild.
 - **One Chromium build at a time.** All checkouts and worktrees share one Chromium tree, and a lock allows one build per
   machine. `TANGENT_BUILD_JOBS` sets the number of jobs, 8 by default.
+- **Other heavy commands share the cores.** `scripts/share-cores.py -n 4 <command>` waits until four are free. The build
+  and check scripts use it, in every checkout.
 
 Read [the architecture](docs/architecture.md) before a change that crosses from C++ to Rust, and
 [the engineering rules](docs/engineering-rules.md) and [the tab model](docs/tab-model.md) before one that touches state.
