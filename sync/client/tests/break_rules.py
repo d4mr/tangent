@@ -274,6 +274,7 @@ RECORDED = [
     ("a lost edit is forgotten", "client/src/engine.rs",
      "if closed || old.as_ref().is_none_or(|c| c.value != new.value) {", "if false {"),
     ("a stored part of a failed delivery counts as shown", BRIDGE, "self.unfinished.insert((profile.into(), t), number);", ""),
+    ("other types go by a delivery that failed", BRIDGE, "let _ = self.take_back(engine, profile, t);", ""),
     ("a change here hides that a delivery failed", BRIDGE, "self.take_back(engine, profile, t)?;\n        if let Some((_, named))", "if let Some((_, named))"),
     ("a long delivery keeps cookies from being recorded", "client/src/engine.rs", "if self.turn.elapsed() < TURN {", "if true {"),
     ("an advanced marker retires the base of an unsent edit", BRIDGE, "named.entry(entity.hash.clone()).or_insert(entity.version);", ""),

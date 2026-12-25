@@ -1344,9 +1344,13 @@ fn slow_down(s: &Store, each: std::time::Duration) {
 }
 
 /// A long delivery is stored in parts. If one fails, the browser gets none of them, and can store something newer before it asks again.
+/// Until then none of it counts as shown, unless even taking it back fails.
 #[test]
 fn a_long_delivery_that_fails_is_given_again_whole() {
-    for (t, edits, restarts) in [(Type::Visits, false, true), (Type::Bookmarks, false, false), (Type::Passwords, false, false), (Type::Passwords, true, true)] {
+    for (t, edits, restarts, stuck) in [
+        (Type::Visits, false, true, false), (Type::Bookmarks, false, false, false),
+        (Type::Passwords, false, false, true), (Type::Passwords, true, true, true),
+    ] {
         let mut s = if t == Type::Visits { visits().0 } else { Store::new(t) };
         s.commit(START);
         s.give();
@@ -1355,10 +1359,15 @@ fn a_long_delivery_that_fails_is_given_again_whole() {
             s.arrive(START + 1, Some(value));
         }
         slow_down(&s, std::time::Duration::from_millis(300));
+        if stuck {
+            s.engine.db().execute_batch("CREATE TEMP TRIGGER stuck BEFORE UPDATE OF digest ON app_shown BEGIN SELECT RAISE(ABORT, 'stuck'); END").unwrap();
+        }
         s.fail(FAULTS[0]);
-        s.engine.db().execute_batch("DROP TRIGGER slow").unwrap();
+        s.engine.db().execute_batch("DROP TRIGGER slow; DROP TRIGGER IF EXISTS stuck").unwrap();
         let stored = "SELECT count(*) FROM app_shown WHERE part = ? AND number = (SELECT number FROM app_number)";
         assert_ne!(s.engine.db().query_row(stored, [t.part()], |r| r.get::<_, i64>(0)), Ok(0), "{t:?} wasn't stored in parts");
+        let shown = format!("{stored} AND digest IS NOT NULL");
+        assert_eq!(s.engine.db().query_row(&shown, [t.part()], |r| r.get::<_, i64>(0)).unwrap() > 0, stuck, "{t:?}");
         if edits {
             s.turn_to(t, "https://a.example/\nhttps://a.example/login\nme\n\n");
             s.edit(START + 2, Some(&json!({"password":"mine"})));

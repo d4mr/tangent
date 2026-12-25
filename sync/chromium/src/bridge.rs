@@ -1039,6 +1039,8 @@ impl Bridge {
             self.unfinished.remove(&place);
         } else {
             self.places.remove(profile); // a rollback doesn't undo it, and without it the whole tree is compared
+            // At once, because other types also go by what counts as shown. If this fails too, the next call for this type does it.
+            let _ = self.take_back(engine, profile, t);
         }
         done
     }
