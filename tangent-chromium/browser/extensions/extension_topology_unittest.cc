@@ -13,19 +13,28 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/test/test_file_util.h"
 #include "base/run_loop.h"
 #include "base/uuid.h"
+#include "base/values.h"
+#include "chrome/browser/extensions/api/tabs/tabs_api.h"
+#include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/test/base/testing_profile.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
+#include "extensions/browser/api_test_utils.h"
+#include "extensions/common/extension.h"
+#include "extensions/common/extension_builder.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/extensions/tab_list_mutation.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_profile_domain.h"
+#include "url/gurl.h"
 
 namespace tangent {
 
@@ -38,6 +47,10 @@ class ExtensionTopologyTestAccess {
   };
   using Owned = std::unique_ptr<ExtensionTopology, Deleter>;
   static Owned Create() { return Owned(new ExtensionTopology()); }
+  static ExtensionTopology::ProjectionSource* Source(
+      ExtensionTopology* topology) {
+    return topology->source_;
+  }
 };
 
 namespace {
@@ -83,6 +96,37 @@ class FakeProjectionSource final : public ExtensionTopology::ProjectionSource {
 
  private:
   std::map<SpaceUuid, DerivedWindowState> windows_;
+};
+
+// Puts `inner` behind the process topology, which chrome.tabs reads, and counts
+// how often a space is derived.
+class ScopedCountingSource final : public ExtensionTopology::ProjectionSource {
+ public:
+  explicit ScopedCountingSource(ExtensionTopology::ProjectionSource* inner)
+      : inner_(inner) {
+    // The first lookup installs the production source. Let it do so now.
+    TangentExtensionApi::LogicalTabId(nullptr);
+    ExtensionTopology* topology = ExtensionTopology::GetInstance();
+    previous_ = ExtensionTopologyTestAccess::Source(topology);
+    topology->SetProjectionSource(this);
+  }
+  ~ScopedCountingSource() override {
+    ExtensionTopology::GetInstance()->SetProjectionSource(previous_);
+  }
+
+  std::vector<SpaceUuid> Spaces() override { return inner_->Spaces(); }
+  std::optional<DerivedWindowState> Derive(
+      const SpaceUuid& space_id) override {
+    ++derives_;
+    return inner_->Derive(space_id);
+  }
+
+  size_t TakeDerives() { return std::exchange(derives_, 0u); }
+
+ private:
+  const raw_ptr<ExtensionTopology::ProjectionSource> inner_;
+  raw_ptr<ExtensionTopology::ProjectionSource> previous_ = nullptr;
+  size_t derives_ = 0;
 };
 
 class ExtensionTopologyTest : public testing::Test {
@@ -1189,6 +1233,95 @@ TEST(TabListMutationClassificationTest, EveryMutationHasOneVerdictPerOwner) {
         EXPECT_EQ(verdict.disposition == R, !verdict.refusal.empty()) << i;
       }
     }
+  }
+}
+
+// tabs.query and the tab list of a window hold the snapshot of each tab they
+// report. Looking a tab up again derives the spaces again, for every tab.
+TEST_F(ExtensionTopologyTest, TabListsDeriveNoSpacePerTab) {
+  constexpr size_t kSpaces = 3;
+  constexpr size_t kTabs = 5;
+  for (size_t space = 0; space < kSpaces; ++space) {
+    DerivedWindowState& state = AddSpaceForTesting(NewSpaceUuid());
+    for (size_t tab = 0; tab < kTabs; ++tab) {
+      content::WebContents* contents = CreateWebContents();
+      content::WebContentsTester::For(contents)->SetLastCommittedURL(
+          GURL("https://example.com/"));
+      AddTab(state, contents);
+    }
+    state.tabs[0].pinned = true;
+    state.tabs[1].group_id = 7;
+    state.tabs[2].split_id = 8;
+    state.tabs[2].highlighted = true;
+    state.tabs[3].opener_contents = state.tabs[1].contents;
+    // A displayed favorite is the last tab and the active one.
+    state.tabs.back().is_favorite = true;
+    state.active_index = kTabs - 1;
+  }
+  const scoped_refptr<const extensions::Extension> extension =
+      extensions::ExtensionBuilder("Tab lister")
+          .AddAPIPermission("tabs")
+          .Build();
+
+  ScopedCountingSource source(&source_);
+  ExtensionTopology* topology = ExtensionTopology::GetInstance();
+
+  // What one lookup per tab answers, in the order of the spaces.
+  const std::vector<LogicalWindowSnapshot> windows =
+      topology->WindowsForProfile(&profile_);
+  ASSERT_EQ(windows.size(), kSpaces);
+  base::ListValue all;
+  base::ListValue active;
+  std::vector<base::ListValue> by_window;
+  for (const LogicalWindowSnapshot& window : windows) {
+    base::ListValue& in_window = by_window.emplace_back();
+    for (const LogicalTabSnapshot& tab : topology->TabsForWindow(window.id)) {
+      const base::DictValue value =
+          extensions::ExtensionTabUtil::CreateTabObject(
+              tab.contents.get(),
+              {extensions::ExtensionTabUtil::kDontScrubTab,
+               extensions::ExtensionTabUtil::kDontScrubTab},
+              extension.get())
+              .ToValue();
+      EXPECT_EQ(value.FindInt("id"), tab.extension_tab_id.value());
+      EXPECT_EQ(value.FindInt("windowId"), window.id.value());
+      EXPECT_EQ(value.FindInt("index"), static_cast<int>(in_window.size()));
+      if (tab.active) {
+        active.Append(value.Clone());
+      }
+      in_window.Append(value.Clone());
+      all.Append(value.Clone());
+    }
+  }
+  ASSERT_EQ(all.size(), kSpaces * kTabs);
+  ASSERT_EQ(active.size(), kSpaces);
+
+  const auto query = [&](const std::string& args) {
+    auto function = base::MakeRefCounted<extensions::TabsQueryFunction>();
+    function->set_extension(extension);
+    std::optional<base::Value> result =
+        extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+            function, args, &profile_);
+    return result && result->is_list() ? std::move(*result).TakeList()
+                                       : base::ListValue();
+  };
+  // Each space is derived once for its window and once for its tabs.
+  source.TakeDerives();
+  EXPECT_EQ(query("[{}]"), all);
+  EXPECT_EQ(source.TakeDerives(), 2 * kSpaces);
+  // A url filter also asks which fields the extension may read.
+  EXPECT_EQ(query(R"([{"url": "https://example.com/*"}])"), all);
+  EXPECT_EQ(source.TakeDerives(), 2 * kSpaces);
+  EXPECT_EQ(query(R"([{"active": true}])"), active);
+  EXPECT_EQ(source.TakeDerives(), 2 * kSpaces);
+
+  // windows.get and windows.getAll with {populate: true}.
+  for (size_t i = 0; i < kSpaces; ++i) {
+    EXPECT_EQ(TangentExtensionApi::CreateTabList(
+                  windows[i].id.value(), extension.get(),
+                  extensions::mojom::ContextType::kUnspecified),
+              by_window[i]);
+    EXPECT_EQ(source.TakeDerives(), 1u);
   }
 }
 

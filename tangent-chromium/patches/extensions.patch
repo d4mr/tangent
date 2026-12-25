@@ -126,7 +126,7 @@ index 58f16f5..321a2d1 100644
  #else
      TabModel* tab_model = nullptr;
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
-index c0ca0f2..9d99511 100644
+index c0ca0f2..4402f1a 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
 @@ -4,6 +4,9 @@
@@ -139,7 +139,7 @@ index c0ca0f2..9d99511 100644
  #include "base/memory/weak_ptr.h"
  #include "base/metrics/histogram_functions.h"
  #include "base/metrics/histogram_macros.h"
-@@ -650,6 +653,46 @@ base::ListValue TabsQueryFunction::BuildTabList(
+@@ -650,6 +653,47 @@ base::ListValue TabsQueryFunction::BuildTabList(
    if (query_info_.title && !query_info_.title->empty()) {
      title_pattern = base::UTF8ToUTF16(*query_info_.title);
    }
@@ -171,13 +171,14 @@ index c0ca0f2..9d99511 100644
 +          continue;
 +        }
 +        content::WebContents* contents = logical_tab.contents.get();
-+        auto scrub = MatchesTab(contents, url_patterns, title_pattern);
++        auto scrub =
++            MatchesTab(contents, url_patterns, title_pattern, &logical_tab);
 +        if (!scrub) {
 +          continue;
 +        }
 +        result.Append(ExtensionTabUtil::CreateTabObject(
 +                          contents, *scrub, extension(), nullptr,
-+                          static_cast<int>(logical_tab.index))
++                          static_cast<int>(logical_tab.index), &logical_tab)
 +                          .ToValue());
 +      }
 +    }
@@ -186,12 +187,26 @@ index c0ca0f2..9d99511 100644
    // Historically, we queried windows in creation order. Maintain that behavior
    // (for now).
    for (WindowController* window_controller :
-@@ -759,18 +802,24 @@ std::optional<ExtensionTabUtil::ScrubTabBehavior> TabsQueryFunction::MatchesTab(
+@@ -749,7 +793,8 @@ bool TabsQueryFunction::MatchesWindow(WindowController* candidate_window,
+ std::optional<ExtensionTabUtil::ScrubTabBehavior> TabsQueryFunction::MatchesTab(
+     content::WebContents* web_contents,
+     const URLPatternSet& target_url_patterns,
+-    const std::optional<std::u16string>& title_pattern) {
++    const std::optional<std::u16string>& title_pattern,
++    const tangent::LogicalTabSnapshot* logical_tab) {
+   if (!web_contents) {
+     return std::nullopt;
+   }
+@@ -759,18 +804,28 @@ std::optional<ExtensionTabUtil::ScrubTabBehavior> TabsQueryFunction::MatchesTab(
    ::tabs::TabInterface* candidate_tab =
        ::tabs::TabInterface::MaybeGetFromContents(web_contents);
  
-+  std::optional<tangent::LogicalTabSnapshot> logical_tab =
-+      tangent::ExtensionTopology::GetInstance()->TabForContents(web_contents);
++  std::optional<tangent::LogicalTabSnapshot> found_tab;
++  if (!logical_tab) {
++    found_tab =
++        tangent::ExtensionTopology::GetInstance()->TabForContents(web_contents);
++    logical_tab = found_tab ? &*found_tab : nullptr;
++  }
 +
    if (!MatchesBool(query_info_.highlighted,
 -                   candidate_tab ? candidate_tab->IsSelected() : true)) {
@@ -214,7 +229,25 @@ index c0ca0f2..9d99511 100644
      return std::nullopt;
    }
  
-@@ -973,6 +1022,29 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
+@@ -850,7 +905,7 @@ std::optional<ExtensionTabUtil::ScrubTabBehavior> TabsQueryFunction::MatchesTab(
+   std::optional<ExtensionTabUtil::ScrubTabBehavior> scrub_tab_behavior;
+   if (title_pattern.has_value() || !target_url_patterns.is_empty()) {
+     scrub_tab_behavior = ExtensionTabUtil::GetScrubTabBehavior(
+-        extension(), source_context_type(), web_contents);
++        extension(), source_context_type(), web_contents, logical_tab);
+   }
+   if (title_pattern.has_value()) {
+     bool matches_title =
+@@ -890,7 +945,7 @@ std::optional<ExtensionTabUtil::ScrubTabBehavior> TabsQueryFunction::MatchesTab(
+ 
+   if (!scrub_tab_behavior.has_value()) {
+     return ExtensionTabUtil::GetScrubTabBehavior(
+-        extension(), source_context_type(), web_contents);
++        extension(), source_context_type(), web_contents, logical_tab);
+   }
+   return scrub_tab_behavior;
+ }
+@@ -973,6 +1028,29 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
      browser = controller->GetBrowserWindowInterface();
    }
  
@@ -244,7 +277,7 @@ index c0ca0f2..9d99511 100644
    // We didn't find a browser. Bail.
    // TODO(https://crbug.com/468223125): This isn't consistent, since sometimes
    // we *will* create a new browser below.
-@@ -1139,6 +1211,23 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
+@@ -1139,6 +1217,23 @@ ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
    return RespondLater();
  }
  
@@ -268,7 +301,7 @@ index c0ca0f2..9d99511 100644
  void TabsCreateFunction::OnBrowserWindowCreated(
      [[maybe_unused]] base::TimeTicks creation_time,
      BrowserWindowInterface* browser) {
-@@ -1682,6 +1771,13 @@ bool TabsUpdateFunction::UpdateActiveTab(
+@@ -1682,6 +1777,13 @@ bool TabsUpdateFunction::UpdateActiveTab(
      return false;
    }
  
@@ -282,7 +315,7 @@ index c0ca0f2..9d99511 100644
    CHECK_LT(tab_index, tab_list.GetTabCount());
    if (tab_list.GetActiveIndex() != tab_index) {
      tab_list.ActivateTab(tab_list.GetTab(tab_index)->GetHandle());
-@@ -1901,6 +1997,30 @@ bool TabsMoveFunction::MoveTab(int tab_id,
+@@ -1901,6 +2003,30 @@ bool TabsMoveFunction::MoveTab(int tab_id,
                                 base::ListValue& tab_values,
                                 const std::optional<int>& window_id,
                                 std::string* error) {
@@ -314,10 +347,20 @@ index c0ca0f2..9d99511 100644
    content::WebContents* contents = nullptr;
    int tab_index = -1;
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.h b/chrome/browser/extensions/api/tabs/tabs_api.h
-index 84c5191..0177e7f 100644
+index 84c5191..54b3307 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_api.h
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.h
-@@ -124,6 +124,7 @@ class TabsCreateFunction : public ExtensionFunction {
+@@ -106,7 +106,8 @@ class TabsQueryFunction : public ExtensionFunction {
+   std::optional<ExtensionTabUtil::ScrubTabBehavior> MatchesTab(
+       content::WebContents* web_contents,
+       const URLPatternSet& target_url_patterns,
+-      const std::optional<std::u16string>& title_pattern);
++      const std::optional<std::u16string>& title_pattern,
++      const tangent::LogicalTabSnapshot* logical_tab = nullptr);
+ 
+   // The query parameters passed by the extension.
+   api::tabs::Query::Params::QueryInfo query_info_;
+@@ -124,6 +125,7 @@ class TabsCreateFunction : public ExtensionFunction {
    // Called after a new browser window has been created.
    void OnBrowserWindowCreated(base::TimeTicks creation_time,
                                BrowserWindowInterface* browser);
@@ -801,19 +844,20 @@ index a371a95..e67bbc5 100644
  
    // Grant before sending the event so that the permission is granted before
 diff --git a/chrome/browser/extensions/extension_tab_util.cc b/chrome/browser/extensions/extension_tab_util.cc
-index 263c9d4..7b51751 100644
+index 263c9d4..0eee5c2 100644
 --- a/chrome/browser/extensions/extension_tab_util.cc
 +++ b/chrome/browser/extensions/extension_tab_util.cc
-@@ -4,6 +4,8 @@
+@@ -4,6 +4,9 @@
  
  #include "chrome/browser/extensions/extension_tab_util.h"
  
 +#include "tangent/browser/extensions/extension_api_adapter.h"
++#include "tangent/browser/extensions/extension_topology.h"
 +
  #include <stddef.h>
  
  #include <algorithm>
-@@ -262,7 +264,8 @@ BrowserWindowInterface* FindBrowserWithGroup(const tab_groups::TabGroupId& id) {
+@@ -262,7 +265,8 @@ BrowserWindowInterface* FindBrowserWithGroup(const tab_groups::TabGroupId& id) {
  int GetWindowIdOfGroup(const tab_groups::TabGroupId& id) {
    if (BrowserWindowInterface* const browser = FindBrowserWithGroup(id);
        browser) {
@@ -823,7 +867,7 @@ index 263c9d4..7b51751 100644
    }
    return -1;
  }
-@@ -297,6 +300,16 @@ WindowController* ExtensionTabUtil::GetControllerFromWindowID(
+@@ -297,6 +301,16 @@ WindowController* ExtensionTabUtil::GetControllerFromWindowID(
      const ChromeExtensionFunctionDetails& details,
      int window_id,
      std::string* error) {
@@ -840,7 +884,7 @@ index 263c9d4..7b51751 100644
    if (window_id == extension_misc::kCurrentWindowId) {
      if (WindowController* window_controller =
              details.GetCurrentWindowController()) {
-@@ -317,6 +330,11 @@ WindowController* ExtensionTabUtil::GetControllerInProfileWithId(
+@@ -317,6 +331,11 @@ WindowController* ExtensionTabUtil::GetControllerInProfileWithId(
      int window_id,
      bool also_match_incognito_profile,
      std::string* error_message) {
@@ -852,7 +896,7 @@ index 263c9d4..7b51751 100644
    const Profile* incognito_profile =
        also_match_incognito_profile
            ? profile->GetPrimaryOTRProfile(/*create_if_needed=*/false)
-@@ -344,10 +362,20 @@ int ExtensionTabUtil::GetWindowId(BrowserWindowInterface* browser) {
+@@ -344,10 +363,20 @@ int ExtensionTabUtil::GetWindowId(BrowserWindowInterface* browser) {
  }
  
  int ExtensionTabUtil::GetTabId(const WebContents* web_contents) {
@@ -873,15 +917,48 @@ index 263c9d4..7b51751 100644
    return sessions::SessionTabHelper::IdForWindowContainingTab(web_contents)
        .id();
  }
-@@ -480,6 +508,7 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+@@ -358,7 +387,8 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+     ScrubTabBehavior scrub_tab_behavior,
+     const Extension* extension,
+     TabListInterface* tab_list,
+-    int tab_index) {
++    int tab_index,
++    const tangent::LogicalTabSnapshot* logical_tab) {
+   if (!tab_list && !GetTabListInterface(*contents, &tab_list, &tab_index) &&
+       tab_index == -1) {
+     if (WindowController* window = GetWindowControllerOfTab(contents)) {
+@@ -373,7 +403,8 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
+   api::tabs::Tab tab_object;
+   tab_object.id = GetTabIdForExtensions(*contents);
+   tab_object.index = tab_index;
+-  tab_object.window_id = GetWindowIdOfTab(contents);
++  tab_object.window_id =
++      logical_tab ? logical_tab->window_id.value() : GetWindowIdOfTab(contents);
+   tab_object.status = GetLoadingStatus(contents);
+   tab_object.last_accessed =
+       contents->GetLastActiveTime().InMillisecondsFSinceUnixEpoch();
+@@ -480,6 +511,7 @@ api::tabs::Tab ExtensionTabUtil::CreateTabObject(
      }
    }
  
-+  tangent::TangentExtensionApi::OverrideTab(contents, &tab_object);
++  tangent::TangentExtensionApi::OverrideTab(contents, &tab_object, logical_tab);
    ScrubTabForExtension(extension, contents, &tab_object, scrub_tab_behavior);
    return tab_object;
  }
-@@ -627,6 +656,11 @@ bool ExtensionTabUtil::GetTabById(int tab_id,
+@@ -498,8 +530,10 @@ base::DictValue ExtensionTabUtil::CreateWindowValueForExtension(
+ ExtensionTabUtil::ScrubTabBehavior ExtensionTabUtil::GetScrubTabBehavior(
+     const Extension* extension,
+     mojom::ContextType context,
+-    content::WebContents* contents) {
+-  int tab_id = GetTabId(contents);
++    content::WebContents* contents,
++    const tangent::LogicalTabSnapshot* logical_tab) {
++  int tab_id =
++      logical_tab ? logical_tab->extension_tab_id.value() : GetTabId(contents);
+   ScrubTabBehavior behavior;
+   behavior.committed_info = GetScrubTabBehaviorImpl(
+       extension, context, contents->GetLastCommittedURL(), tab_id);
+@@ -627,6 +661,11 @@ bool ExtensionTabUtil::GetTabById(int tab_id,
                                    WindowController** out_window,
                                    WebContents** out_contents,
                                    int* out_tab_index) {
@@ -893,6 +970,57 @@ index 263c9d4..7b51751 100644
    // Zero the output parameters so they have predictable values on failure.
    if (out_window) {
      *out_window = nullptr;
+diff --git a/chrome/browser/extensions/extension_tab_util.h b/chrome/browser/extensions/extension_tab_util.h
+index e521e10..ed66d6b 100644
+--- a/chrome/browser/extensions/extension_tab_util.h
++++ b/chrome/browser/extensions/extension_tab_util.h
+@@ -41,6 +41,10 @@ class TabGroupId;
+ class TabGroupVisualData;
+ }  // namespace tab_groups
+ 
++namespace tangent {
++struct LogicalTabSnapshot;
++}
++
+ namespace extensions {
+ class ChromeExtensionFunctionDetails;
+ class Extension;
+@@ -121,11 +125,15 @@ class ExtensionTabUtil {
+     return CreateTabObject(web_contents, scrub_tab_behavior, extension, nullptr,
+                            -1);
+   }
+-  static api::tabs::Tab CreateTabObject(content::WebContents* web_contents,
+-                                        ScrubTabBehavior scrub_tab_behavior,
+-                                        const Extension* extension,
+-                                        TabListInterface* tab_list,
+-                                        int tab_index);
++  // Tangent: a caller that already holds the snapshot of `web_contents` passes
++  // it as `logical_tab`. Without it the tab is looked up in every space.
++  static api::tabs::Tab CreateTabObject(
++      content::WebContents* web_contents,
++      ScrubTabBehavior scrub_tab_behavior,
++      const Extension* extension,
++      TabListInterface* tab_list,
++      int tab_index,
++      const tangent::LogicalTabSnapshot* logical_tab = nullptr);
+   // Creates a base::DictValue representing the window for the given
+   // `browser`, and scrubs any privacy-sensitive data that `extension` does not
+   // have access to. `populate_tab_behavior` determines whether tabs will be
+@@ -141,9 +149,11 @@ class ExtensionTabUtil {
+   // Gets the level of scrubbing of tab data that needs to happen for a given
+   // extension and web contents. This is the preferred way to get
+   // ScrubTabBehavior.
+-  static ScrubTabBehavior GetScrubTabBehavior(const Extension* extension,
+-                                              mojom::ContextType context,
+-                                              content::WebContents* contents);
++  static ScrubTabBehavior GetScrubTabBehavior(
++      const Extension* extension,
++      mojom::ContextType context,
++      content::WebContents* contents,
++      const tangent::LogicalTabSnapshot* logical_tab = nullptr);
+   // Only use this if there is no access to a specific WebContents, such as when
+   // the tab has been closed and there is no active WebContents anymore.
+   static ScrubTabBehavior GetScrubTabBehavior(const Extension* extension,
 diff --git a/chrome/browser/extensions/extension_url_overrides.cc b/chrome/browser/extensions/extension_url_overrides.cc
 index 0317b1e..57cf6db 100644
 --- a/chrome/browser/extensions/extension_url_overrides.cc
