@@ -10,6 +10,17 @@ diff --git a/components/history/core/browser/BUILD.gn b/components/history/core/
      "history_backend.cc",
      "history_backend.h",
      "history_backend_client.h",
+diff --git a/components/history/core/browser/expire_history_backend.h b/components/history/core/browser/expire_history_backend.h
+--- a/components/history/core/browser/expire_history_backend.h
++++ b/components/history/core/browser/expire_history_backend.h
+@@ -148,6 +148,7 @@
+   }
+ 
+  private:
++  friend class HistoryRecorder;
+   FRIEND_TEST_ALL_PREFIXES(HistoryBackendTest, ExpireSegmentData);
+   FRIEND_TEST_ALL_PREFIXES(ExpireHistoryTest, DeleteFaviconsIfPossible);
+   FRIEND_TEST_ALL_PREFIXES(ExpireHistoryTest, ExpireSomeOldHistory);
 diff --git a/components/history/core/browser/history_backend.h b/components/history/core/browser/history_backend.h
 --- a/components/history/core/browser/history_backend.h
 +++ b/components/history/core/browser/history_backend.h

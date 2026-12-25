@@ -13,6 +13,7 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/uuid.h"
+#include "components/history/core/browser/expire_history_backend.h"
 #include "components/history/core/browser/history_backend.h"
 #include "components/history/core/browser/history_database.h"
 #include "components/history/core/browser/sync/history_sync_bridge.h"
@@ -379,17 +380,38 @@ HistoryRecorder::Error HistoryRecorder::MergeFullSyncData(
 bool HistoryRecorder::Apply(const Scope& scope) {
   // No intermediate commit. This operation and its progress marker must be
   // durable together. Expiration never emits another local directive.
-  backend_->expirer_.ExpireHistoryBetween(scope.urls, std::nullopt, scope.begin,
-                                          scope.end, false);
-  sql::Statement remaining(db().GetUniqueStatement(
-      "SELECT 1 FROM visits JOIN urls ON visits.url=urls.id "
-      "WHERE visit_time>=? AND visit_time<? AND (?='' OR urls.url=?) LIMIT 1"));
+  sql::Statement remaining;
+  if (scope.urls.empty()) {
+    backend_->expirer_.ExpireHistoryBetween({}, std::nullopt, scope.begin,
+                                            scope.end, false);
+    remaining.Assign(db().GetUniqueStatement(
+        "SELECT 1 FROM visits JOIN urls ON visits.url=urls.id "
+        "WHERE visit_time>=? AND visit_time<? LIMIT 1"));
+  } else {
+    // The range is usually all of history. ExpireHistoryBetween would read
+    // every visit in it, once for each address.
+    const GURL& url = *scope.urls.begin();
+    VisitVector visits;
+    if (const URLID id = backend_->db_->GetRowForURL(url, nullptr)) {
+      backend_->db_->GetVisitsForURL(id, &visits);
+    }
+    std::erase_if(visits, [&](const VisitRow& visit) {
+      return visit.visit_time < scope.begin || visit.visit_time >= scope.end;
+    });
+    if (!visits.empty()) {
+      // ExpireVisits would announce a removal by the user on this device, and
+      // that also clears the last session and recently closed tabs.
+      backend_->expirer_.ExpireVisitsInternal(
+          visits, DeletionTimeRange(scope.begin, scope.end), scope.urls,
+          ExpireHistoryBackend::DELETION_EXPIRED, DeletionInfo::Reason::kOther);
+    }
+    remaining.Assign(db().GetUniqueStatement(
+        "SELECT 1 FROM visits JOIN urls ON visits.url=urls.id "
+        "WHERE visit_time>=? AND visit_time<? AND urls.url=? LIMIT 1"));
+    remaining.BindString(2, url.spec());
+  }
   remaining.BindTime(0, scope.begin);
   remaining.BindTime(1, scope.end);
-  const auto url =
-      scope.urls.empty() ? std::string() : scope.urls.begin()->spec();
-  remaining.BindString(2, url);
-  remaining.BindString(3, url);
   return !remaining.Step() && remaining.Succeeded();
 }
 
