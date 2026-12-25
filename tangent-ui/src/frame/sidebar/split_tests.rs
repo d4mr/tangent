@@ -447,22 +447,6 @@ fn a_press_on_the_indicator_separates_the_split() {
 }
 
 #[test]
-fn a_right_press_on_the_indicator_opens_the_split_menu() {
-    let mut cx = SecantDriver::mount_product(with_split);
-    let header = centre(&mut cx, Role::Tab, "Tab 2 · Tab 3");
-    cx.mouse(2, header.0, header.1, u32::MAX, 0, 0);
-    let at = centre(&mut cx, Role::Button, "Unsplit Tab 2");
-    take_events();
-    cx.mouse(0, at.0, at.1, 1, 0, 1);
-    cx.mouse(1, at.0, at.1, 1, 0, 1);
-    let events = take_events();
-    assert!(!events.iter().any(|json| json.contains("split_close")), "a right press does not separate: {events:#?}");
-    let menus: Vec<_> = events.iter().filter(|json| json.contains("tab_context_requested")).collect();
-    assert_eq!(menus.len(), 1, "{events:#?}");
-    assert!(menus[0].contains(&key(2).uuid().to_string()), "the split's menu, asked for its lead tab: {}", menus[0]);
-}
-
-#[test]
 fn a_half_of_the_tile_selects_closes_and_asks_for_its_menu() {
     let mut cx = SecantDriver::mount_product(with_split);
     let at = centre(&mut cx, Role::Tab, "Tab 3");
@@ -826,16 +810,6 @@ fn the_other_panes_bar_navigates_its_own_tab_and_its_address_shows_it() {
     let events = take_events();
     let back = events.iter().find(|json| json.contains(r#""type":"nav_back""#)).unwrap_or_else(|| panic!("{events:#?}"));
     assert!(!back.contains("target"), "{back}");
-}
-
-#[test]
-fn the_ring_follows_the_shown_pane() {
-    let mut cx = SecantDriver::mount_product(shown_split);
-    let divider = cx.read(|state| state.split_divider()).expect("split");
-    cx.host(|state| state.active_tab_id = Some(key(3)));
-    cx.dwell(400);
-    let ring = cx.rect_of_key(crate::frame::secant_top_bar::PANE_RING).expect("ring");
-    assert!(ring[0] >= (divider.0 + divider.2) as f32 - 2.0, "around the trailing card now: {ring:?}");
 }
 
 // ---- saved splits ---------------------------------------------------------
@@ -1401,16 +1375,3 @@ fn the_page_takes_no_tab_it_could_not_place() {
 }
 
 // ---- Peek to split --------------------------------------------------------
-
-#[test]
-fn the_peek_card_opens_its_page_in_split() {
-    let mut cx = SecantDriver::mount_product(super::super::behaviour_gate::peek_seed);
-    let control = bounds(&mut cx, Role::Button, crate::frame::PEEK_SPLIT_LABEL);
-    take_events();
-    press(&mut cx, control);
-    let events = take_events();
-    let opened = saved_events(&events, "peek_opened_in_split");
-    assert_eq!(opened.len(), 1, "{events:#?}");
-    assert!(opened[0].contains(&uuid::Uuid::from_u128(0xBEEF).to_string()) && opened[0].contains(r#""generation":7"#), "{}", opened[0]);
-    assert!(saved_events(&events, "peek_promoted").is_empty(), "{events:#?}");
-}

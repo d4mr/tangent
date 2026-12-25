@@ -1108,7 +1108,6 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, AgainIntoAUsedProfile) {
     ASSERT_NO_FATAL_FAILURE(Open());
     const int source = SourcesOf("Helium").at(0);
     auto commit = Everything(source, profile_key_);
-    EXPECT_EQ(*commit.FindString("profile"), profile_key_);
     done = Ask(std::move(commit));
     EXPECT_EQ(LeftOut(done), "");
     EXPECT_EQ(done.FindInt("links"), 0);

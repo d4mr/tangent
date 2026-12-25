@@ -65,9 +65,17 @@ TEST(TangentImageIngestTest, MalformedPngBytesAreRejected) {
 }
 
 TEST(TangentImageIngestTest, OversizePayloadRejectedBeforeDecode) {
-  std::vector<uint8_t> huge(kMaxImageIngestBytes + 1, 0x41);
+  // A PNG that decodes until its size alone rules it out.
+  std::optional<std::vector<uint8_t>> png =
+      gfx::PNGCodec::EncodeBGRASkBitmap(SmallN32Bitmap(),
+                                        /*discard_transparency=*/false);
+  ASSERT_TRUE(png.has_value());
+  png->resize(kMaxImageIngestBytes);
+  EXPECT_TRUE(
+      DecodePngForIngest(*png, ImageIngestKind::kMediaArtwork).has_value());
+  png->push_back(0);
   EXPECT_FALSE(
-      DecodePngForIngest(huge, ImageIngestKind::kMediaArtwork).has_value());
+      DecodePngForIngest(*png, ImageIngestKind::kMediaArtwork).has_value());
 }
 
 TEST(TangentImageIngestTest, WellFormedPngRoundTripsThroughTheGuard) {

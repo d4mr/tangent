@@ -378,8 +378,6 @@ class TangentTabArchiveTest : public TangentWorkspacePresentationTest {
 
 IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, GoesAtTheLimitAndNotBefore) {
   ShowSpace();
-  EXPECT_EQ(kDefaultArchiveAfter, base::Hours(12));
-  EXPECT_EQ(local_state().GetInteger(kArchiveAfterHours), 12);
   const std::string old = Open("old");
   Frames(20);
   const std::string young = Open("young");

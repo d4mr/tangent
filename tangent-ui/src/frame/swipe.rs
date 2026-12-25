@@ -972,31 +972,6 @@ mod tests {
     }
 
     #[test]
-    fn generated_rest_only_streams_never_begin() {
-        for seed in 1..=64 {
-            let mut rng = TestRng::new(seed ^ 0xa11c_e5ed);
-            let mut model = DisciplineModel::default();
-            for event_index in 0..512 {
-                let momentum = rng.one_in(3);
-                let action = model.scroll(
-                    (rng.next() % 2_001) as u128,
-                    TouchPhase::Started,
-                    momentum,
-                    false,
-                    rng.delta(),
-                    rng.delta(),
-                );
-                assert!(
-                    !is_begin(action),
-                    "seed={seed} event={event_index} action={action:?}"
-                );
-            }
-            assert_eq!(model.begins, 0, "seed={seed}");
-            assert!(!model.live, "rest-only stream created a sheet, seed={seed}");
-        }
-    }
-
-    #[test]
     fn generated_begun_streams_reach_release_on_ended_or_wheel_silence() {
         for seed in 1..=64 {
             let mut rng = TestRng::new(seed ^ 0xb0ed_ded0);

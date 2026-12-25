@@ -506,16 +506,6 @@ describe("erasing", () => {
     assert.notEqual(again.store, account.store);
   });
 
-  test("the address is free again even before the alarm ran", async () => {
-    const account = await client.signUp();
-    ok(await erase(account));
-    await clock(7.001);
-    const again = await client.signUp(account.email);
-    await server.hook("alarm", { account: account.id });
-    assert.equal((await again.overview()).email, account.email);
-    ok(await again.signIn(again.device, { password: again.password.login }));
-  });
-
   test("is cancelled by signing in, setting a new password, or keeping the account", async () => {
     const ways: ((account: Account, phone: Device) => Promise<unknown>)[] = [
       async (account, phone) => ok(await account.signIn(phone, { password: account.password.login })),

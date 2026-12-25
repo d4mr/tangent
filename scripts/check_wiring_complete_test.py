@@ -11,6 +11,8 @@ from pathlib import Path
 
 CHECKER = Path(__file__).with_name("check-wiring-complete.py")
 TREE_LIB = Path(__file__).with_name("lib") / "chromium_tree.py"
+# Fixture commits must not need the signing key or hooks of whoever runs this.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
 
 
 class WiringCompletenessTest(unittest.TestCase):

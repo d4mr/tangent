@@ -29,7 +29,13 @@ let attempts: Attempt[] | undefined;
 
 let hold = false;
 
-const now = () => Date.now() + ahead;
+/** Where the clock goes once it has been read, for a time that comes between two looks at it. */
+let next: number | null = null;
+const now = () => {
+  const time = Date.now() + ahead;
+  if (next !== null) [ahead, next] = [next, null];
+  return time;
+};
 const post = {
   async send(message: unknown) {
     if (mailBroken) throw Object.assign(new Error("no mail today"), { code: mailBroken });
@@ -175,7 +181,8 @@ async function hook(name: string, input: any, env: Env & { RESTORE: Workflow<Ord
     case "watch-uploads": attempts = []; return true;
     case "upload-attempts": return attempts ?? null;
     case "mail": return mailbox.filter(({ to }) => to === input.to);
-    case "clock": return (ahead = input.ahead);
+    case "clock": return (next = null, ahead = input.ahead);
+    case "clock-once-read": return (next = input.ahead);
     case "break-mail": return (mailBroken = input.code);
     case "crash": return (crashIn = input.in);
     case "fail": return (failing = input.failing);

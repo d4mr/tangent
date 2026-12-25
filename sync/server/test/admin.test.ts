@@ -386,6 +386,17 @@ describe("with a dashboard", () => {
       await pause(1000);
       assert.deepEqual([(await inspect(late)).tables, await row(late)], [[], null]);
     });
+
+    test("is erased when the time comes while the alarm looks", async () => {
+      const account = await client.signUp();
+      await rowWith(account, { device_count: 1 });
+      await server.hook("index", { broken: false, slow: 300 });
+      ok(await account.as(account.device, "POST", "/v1/account/erase", { proofs: { password: account.password.login } }));
+      await server.hook("clock-once-read", { ahead: 7.01 * DAY });
+      await server.hook("alarm", { account: account.id });
+      await pause(500);
+      assert.deepEqual([(await inspect(account)).tables, await row(account)], [[], null]);
+    });
   });
 
   test("an account tells what it holds, and nothing that opens it", async () => {

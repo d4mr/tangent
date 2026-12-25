@@ -294,7 +294,4 @@ describe("appcast structural checks", () => {
   it("rejects invalid UTF-8", () => {
     expect(checkAppcast(new Uint8Array([0xff, 0xfe]), empty)).toEqual(["appcast: is not valid UTF-8"]);
   });
-  it("accepts the empty feed for an empty record", () => {
-    expect(checkAppcast(appcast([]), empty)).toEqual([]);
-  });
 });

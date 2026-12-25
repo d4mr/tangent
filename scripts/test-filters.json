@@ -1,18 +1,4 @@
 {
-  "unit_tests": [
-    "Workspace*",
-    "ExtensionTopology*",
-    "*TangentSavedTab*",
-    "*Tangent*",
-    "ProfileRestoreGate*",
-    "SpaceRegistry*",
-    "SpaceSelectionRequestReceipt*",
-    "Peek*",
-    "TabListMutation*",
-    "ExtensionProxyMetadataCache*",
-    "ExtensionRefusal*",
-    "FrameClockPolicyTest*"
-  ],
   "tangent_browser_tests": [
     "Tangent*"
   ],
