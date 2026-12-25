@@ -274,8 +274,8 @@ impl Live {
         self.port.with(when, work);
     }
 
-    /// How much isn't on the server yet, after trying to send what was only waiting for its time. A closed port rejects edits, but the account can
-    /// still report the outbox until it retires this engine.
+    /// How much isn't on the server yet, after trying to send it. A closed port rejects edits, but the account can still report the
+    /// outbox until it retires this engine.
     pub fn waiting(&self, patience: Duration) -> Result<i64, Error> {
         let (send, answer) = channel();
         self.port.to.send(Message::Waiting(send)).map_err(|_| Error::Stopped)?;
@@ -443,8 +443,10 @@ impl Running {
                 (self.socket, self.due, self.signed_out) = (None, None, true);
             }
             Message::Waiting(reply) => {
-                // Whoever is about to sign out shouldn't hear of changes that could just as well be sent now.
-                if self.is_connected() && self.not_before.is_none() && matches!(self.engine.next_due(), Ok(Some(due)) if due > 0) {
+                // Whoever is about to sign out shouldn't hear of changes that could just as well be sent now. Something urgent would go by itself, but
+                // without the rest. If everything must be read first, that can take longer than they wait.
+                let in_time = |due: i64| due > 0 || !self.engine.must_read_everything(self.host.now()).unwrap_or(true);
+                if self.is_connected() && self.not_before.is_none() && matches!(self.engine.next_due(), Ok(Some(due)) if in_time(due)) {
                     while !self.signed_out && self.step(true) {}
                 }
                 let _ = reply.send(self.engine.waiting()); // caller may have timed out

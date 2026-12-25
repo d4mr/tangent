@@ -117,6 +117,8 @@ LIVE = [
     ("a cookie that went along with another one goes again", "engine.rs", 'tx.execute("INSERT OR REPLACE INTO cookies_sent VALUES (?, ?, ?)", params![record.id.0, at, removed])?;', 'tx.execute("INSERT OR IGNORE INTO cookies_sent VALUES (?, ?, ?)", params![record.id.0, at, removed])?;'),
     ("what waits for its time is only sent with something urgent", "live.rs", "self.sync_when_due(self.engine.held_until(), Duration::ZERO);\n                let newer", "let newer"),
     ("signing out leaves what was only waiting for its time", "live.rs", "while !self.signed_out && self.step(true) {}", ""),
+    ("signing out right after an urgent change leaves the rest", "live.rs", "if in_time(due)", "if due > 0"),
+    ("signing out waits for a full read", "live.rs", "if in_time(due)", "if in_time(due) || due == 0"),
     ("a connected device looks before each upload", "live.rs", "let complete = connected && self.complete &&", "let complete = false && connected && self.complete &&"),
     ("a device that was turned away doesn't look", "engine.rs", "Err(Error::Behind) => Ok((Progress::More, false)),", "Err(Error::Behind) => Ok((Progress::More, true)),"),
     ("the time starts again with every start", "engine.rs", 'tx.execute("DELETE FROM held WHERE id NOT IN (SELECT id FROM items WHERE waiting)", [])?;', 'tx.execute("DELETE FROM held", [])?;'),
