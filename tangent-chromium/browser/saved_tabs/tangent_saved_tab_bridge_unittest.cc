@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/test_file_util.h"
 #include "base/uuid.h"
@@ -108,6 +109,38 @@ class NestedRemovalObserver final
   bool in_callback_ = false;
 };
 
+// Reads the space at every change, as a projection may, and expects each row to
+// have a tab id of its own.
+class BoundRowsObserver final : public TangentSavedTabBridge::Observer {
+ public:
+  BoundRowsObserver(TangentSavedTabBridge* bridge, const base::Uuid& space_id)
+      : space_id_(space_id) {
+    observation_.Observe(bridge);
+  }
+
+  void OnTangentSavedTabsChanged(TangentSavedTabBridge* bridge) override {
+    ++changed;
+    std::set<base::Uuid> seen;
+    for (const auto& row : bridge->RowsForSpace(space_id_)) {
+      if (!row.is_folder) {
+        EXPECT_TRUE(row.tab_id.is_valid());
+        EXPECT_TRUE(seen.insert(row.tab_id).second);
+      }
+    }
+  }
+  void OnTangentSavedTabsDestroyed(TangentSavedTabBridge*) override {
+    observation_.Reset();
+  }
+
+  int changed = 0;
+
+ private:
+  const base::Uuid space_id_;
+  base::ScopedObservation<TangentSavedTabBridge,
+                          TangentSavedTabBridge::Observer>
+      observation_{this};
+};
+
 class TangentSavedTabBridgeTest : public testing::Test {
  protected:
   void SetUp() override {
@@ -181,6 +214,34 @@ class TangentSavedTabBridgeTest : public testing::Test {
       std::optional<Before> before = std::nullopt) {
     return bridge()->AddRow(space_id_, "Work", GURL(url), u"row", before,
                             tab_id);
+  }
+
+  // A row as sync adds it, usually without a tab id.
+  static const bookmarks::BookmarkNode* AddSyncedTo(
+      bookmarks::BookmarkModel* model,
+      const bookmarks::BookmarkNode* parent,
+      std::optional<base::Uuid> tab_id = std::nullopt) {
+    bookmarks::BookmarkNode::MetaInfoMap meta;
+    if (tab_id) {
+      meta[kTabUuidKey] = tab_id->AsLowercaseString();
+    }
+    return model->AddURL(parent, parent->children().size(), u"synced",
+                         GURL("https://synced.example/"), &meta);
+  }
+  const bookmarks::BookmarkNode* AddSynced(
+      const bookmarks::BookmarkNode* parent,
+      std::optional<base::Uuid> tab_id = std::nullopt) {
+    return AddSyncedTo(model(), parent, tab_id);
+  }
+  const bookmarks::BookmarkNode* AddFolder(
+      const bookmarks::BookmarkNode* parent) {
+    return model()->AddFolder(parent, parent->children().size(), u"folder");
+  }
+  static base::Uuid TabIdOf(const bookmarks::BookmarkNode* node) {
+    std::string value;
+    return node->GetMetaInfo(kTabUuidKey, &value)
+               ? base::Uuid::ParseLowercase(value)
+               : base::Uuid();
   }
 
   content::BrowserTaskEnvironment task_environment_;
@@ -644,6 +705,148 @@ TEST_F(TangentSavedTabBridgeTest, NormalizeMintsIdentityForSyncCreatedRows) {
   std::string after;
   ASSERT_TRUE(synced->GetMetaInfo(kTabUuidKey, &after));
   EXPECT_EQ(minted, after);
+}
+
+// Sync delivers an account's rows as one extensive change with a
+// BookmarkNodeAdded for each. Reading the whole tree for each of them froze a
+// new Mac for as long as the square of the number of rows.
+TEST_F(TangentSavedTabBridgeTest, ADeliveryReadsTheTreeOnce) {
+  WaitForModelLoad();
+  for (int i = 0; i < 20; ++i) {
+    ASSERT_TRUE(AddRow(NewUuid(), "https://here.example/"));
+  }
+  const bookmarks::BookmarkNode* space = FindSpaceFolder(space_id_);
+  ASSERT_TRUE(space);
+  BoundRowsObserver observer(bridge(), space_id_);
+
+  for (int delivery = 0; delivery < 2; ++delivery) {
+    const size_t rows_before = bridge()->RowsForSpace(space_id_).size();
+    const size_t before = bridge()->tab_id_nodes_read_for_testing();
+    size_t added = 0;
+    model()->BeginExtensiveChanges();
+    const bookmarks::BookmarkNode* folder = space;
+    for (int i = 0; i < 200; ++i) {
+      if (i % 50 == 25) {
+        folder = AddFolder(folder);
+        ++added;
+      }
+      ASSERT_TRUE(TabIdOf(AddSynced(folder)).is_valid());
+      ++added;
+    }
+    model()->EndExtensiveChanges();
+    // The rows, the root and the space folder once, and each arrival once.
+    EXPECT_LE(bridge()->tab_id_nodes_read_for_testing() - before,
+              rows_before + 2 + 2 * added);
+    EXPECT_EQ(bridge()->RowsForSpace(space_id_).size(), rows_before + added);
+  }
+  EXPECT_GE(observer.changed, 408);
+}
+
+TEST_F(TangentSavedTabBridgeTest, ADeliveryKeepsEveryTabIdUnique) {
+  WaitForModelLoad();
+  const base::Uuid existing = NewUuid(), arriving = NewUuid();
+  const auto existing_id = AddRow(existing, "https://here.example/");
+  ASSERT_TRUE(existing_id);
+  const bookmarks::BookmarkNode* space = FindSpaceFolder(space_id_);
+  ASSERT_TRUE(space);
+  BoundRowsObserver observer(bridge(), space_id_);
+
+  model()->BeginExtensiveChanges();
+  const bookmarks::BookmarkNode* missing = AddSynced(space);
+  const bookmarks::BookmarkNode* first = AddSynced(space, arriving);
+  const bookmarks::BookmarkNode* again = AddSynced(space, arriving);
+  const bookmarks::BookmarkNode* deep = AddFolder(AddFolder(space));
+  const bookmarks::BookmarkNode* nested_again = AddSynced(deep, arriving);
+  const bookmarks::BookmarkNode* nested_existing = AddSynced(deep, existing);
+  const bookmarks::BookmarkNode* copies_minted =
+      AddSynced(deep, TabIdOf(missing));
+  const bookmarks::BookmarkNode* broken = AddSynced(space);
+  model()->SetNodeMetaInfo(broken, kTabUuidKey, "not an id");
+  model()->EndExtensiveChanges();
+
+  EXPECT_EQ(TabIdOf(first), arriving) << "the first to arrive keeps it";
+  const auto row = bridge()->RowForTabId(space_id_, existing);
+  ASSERT_TRUE(row);
+  EXPECT_EQ(row->saved_id, *existing_id) << "a row that was here keeps it";
+  std::set<base::Uuid> ids = {existing};
+  for (const bookmarks::BookmarkNode* node :
+       {missing, first, again, nested_again, nested_existing, copies_minted,
+        broken}) {
+    EXPECT_TRUE(TabIdOf(node).is_valid());
+    EXPECT_TRUE(ids.insert(TabIdOf(node)).second);
+  }
+}
+
+// An id given up during a delivery is free again, and one taken by a write or
+// a move is not.
+TEST_F(TangentSavedTabBridgeTest, ADeliveryFollowsRemovalsRebindingsAndMoves) {
+  WaitForModelLoad();
+  ASSERT_TRUE(AddRow(NewUuid(), "https://here.example/"));
+  const bookmarks::BookmarkNode* space = FindSpaceFolder(space_id_);
+  ASSERT_TRUE(space);
+  const base::Uuid removed = NewUuid(), in_folder = NewUuid(),
+                   old_id = NewUuid(), new_id = NewUuid(), outside = NewUuid();
+  const bookmarks::BookmarkNode* bookmark =
+      AddSynced(model()->bookmark_bar_node(), outside);
+  BoundRowsObserver observer(bridge(), space_id_);
+  const auto remove = [&](const bookmarks::BookmarkNode* node) {
+    model()->Remove(node, bookmarks::metrics::BookmarkEditSource::kOther,
+                    FROM_HERE);
+  };
+
+  model()->BeginExtensiveChanges();
+  remove(AddSynced(space, removed));
+  EXPECT_EQ(TabIdOf(AddSynced(space, removed)), removed);
+  EXPECT_NE(TabIdOf(AddSynced(space, removed)), removed);
+
+  const bookmarks::BookmarkNode* folder = AddFolder(space);
+  AddSynced(folder, in_folder);
+  remove(folder);
+  EXPECT_EQ(TabIdOf(AddSynced(space, in_folder)), in_folder);
+
+  const bookmarks::BookmarkNode* rebound = AddSynced(space, old_id);
+  model()->SetNodeMetaInfo(rebound, kTabUuidKey, new_id.AsLowercaseString());
+  EXPECT_EQ(TabIdOf(rebound), new_id);
+  EXPECT_NE(TabIdOf(AddSynced(space, new_id)), new_id);
+  EXPECT_EQ(TabIdOf(AddSynced(space, old_id)), old_id);
+
+  EXPECT_TRUE(TabIdOf(AddSynced(space)).is_valid());
+  model()->Move(bookmark, space, 0);
+  EXPECT_EQ(TabIdOf(bookmark), outside);
+  EXPECT_NE(TabIdOf(AddSynced(space, outside)), outside);
+  model()->EndExtensiveChanges();
+
+  // A write between two deliveries counts in the second.
+  const base::Uuid between = NewUuid();
+  ASSERT_TRUE(AddRow(between, "https://between.example/"));
+  model()->BeginExtensiveChanges();
+  EXPECT_NE(TabIdOf(AddSynced(space, between)), between);
+  model()->EndExtensiveChanges();
+  EXPECT_TRUE(bridge()->RowForTabId(space_id_, between));
+}
+
+// A second tagged root hides the tree, and rows that arrive then are not
+// bound. Their ids count once the tree is back.
+TEST_F(TangentSavedTabBridgeTest, ADeliveryStartsOverWhenTheRootReturns) {
+  WaitForModelLoad();
+  ASSERT_TRUE(AddRow(NewUuid(), "https://here.example/"));
+  const bookmarks::BookmarkNode* space = FindSpaceFolder(space_id_);
+  ASSERT_TRUE(space);
+  const base::Uuid hidden = NewUuid();
+
+  model()->BeginExtensiveChanges();
+  AddSynced(space);
+  bookmarks::BookmarkNode::MetaInfoMap meta;
+  meta["tangent.root"] = "1";
+  const bookmarks::BookmarkNode* second =
+      model()->AddFolder(model()->other_node(), 0, u"Tangent", &meta);
+  const bookmarks::BookmarkNode* unseen = AddSynced(space, hidden);
+  model()->Remove(second, bookmarks::metrics::BookmarkEditSource::kOther,
+                  FROM_HERE);
+  EXPECT_NE(TabIdOf(AddSynced(space, hidden)), hidden);
+  model()->EndExtensiveChanges();
+  EXPECT_EQ(TabIdOf(unseen), hidden);
+  EXPECT_TRUE(bridge()->RowForTabId(space_id_, hidden));
 }
 
 TEST_F(TangentSavedTabBridgeTest,
@@ -1552,6 +1755,38 @@ class TangentSavedTabBridgeFolderMoveTest : public TangentSavedTabBridgeTest {
   base::ScopedClosureRunner move_ = registry_->BeginSpaceMove();
   std::unique_ptr<TestingProfile> target_profile_;
 };
+
+// Tab ids are unique within a profile, not between profiles.
+TEST_F(TangentSavedTabBridgeFolderMoveTest,
+       DeliveriesToTwoProfilesDoNotShareTabIds) {
+  WaitForBothModels();
+  ASSERT_TRUE(AddRow(NewUuid(), "https://here.example/"));
+  ASSERT_TRUE(target_bridge()->AddRow(space_id_, "Work",
+                                      GURL("https://there.example/"), u"row",
+                                      std::nullopt, NewUuid()));
+  const bookmarks::BookmarkNode* here = FindSpaceFolder(space_id_);
+  const std::optional<base::Uuid> there_id =
+      target_bridge()->SpaceFolderUuid(space_id_);
+  ASSERT_TRUE(here && there_id);
+  const bookmarks::BookmarkNode* there = target_model()->GetNodeByUuid(
+      *there_id,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_TRUE(there);
+  const base::Uuid tab_id = NewUuid();
+
+  model()->BeginExtensiveChanges();
+  target_model()->BeginExtensiveChanges();
+  AddSynced(here);
+  AddSyncedTo(target_model(), there);
+  EXPECT_EQ(TabIdOf(AddSynced(here, tab_id)), tab_id);
+  EXPECT_EQ(TabIdOf(AddSyncedTo(target_model(), there, tab_id)), tab_id);
+  EXPECT_NE(TabIdOf(AddSynced(here, tab_id)), tab_id);
+  target_model()->EndExtensiveChanges();
+  EXPECT_NE(TabIdOf(AddSynced(here, tab_id)), tab_id);
+  model()->EndExtensiveChanges();
+  EXPECT_TRUE(bridge()->RowForTabId(space_id_, tab_id));
+  EXPECT_TRUE(target_bridge()->RowForTabId(space_id_, tab_id));
+}
 
 TEST_F(TangentSavedTabBridgeFolderMoveTest,
        CopyKeepsEveryNodesIdentityOrderAndTabId) {
