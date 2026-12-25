@@ -25,7 +25,14 @@
   [Re-entrancy](docs/architecture.md#re-entrancy).
 - When a fault comes from a wrong assumption, name the two facts that can differ, and look for other code that assumes the
   same, including the patches. Add a test that makes the two differ.
-- A fix to something a person sees covers all of it. Check every control in every state: hover, pressed, focus, disabled,
-  keyboard, light and dark, the narrowest width and two windows. No press is silent, whatever can be closed stays closed,
-  and no internal name or error code is shown.
+- A fix to something a person sees covers all of it, whether or not the request named the rest. Read every control and
+  every text in every state the surface can be in, such as ready, busy and failed. Fix what breaks one of these, in the
+  same change. Don't leave it for later, and don't ask first:
+  - Each control does what its label says, or is disabled. No press is silent.
+  - Whatever can be closed closes in every state, with its button and with Escape, and stays closed.
+  - Whatever can be pressed can be reached and pressed from the keyboard, and has hover, pressed, focus and disabled
+    styles.
+  - No text shows an internal name, an ID or an error code. The app is called Tangent in every text. Chromium is named
+    only where the engine itself is the subject, as in About.
+  - It works in light and dark, at the narrowest width and in two windows.
 - Say what you tested and what you could not.
