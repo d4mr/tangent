@@ -8,19 +8,28 @@
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
+#include "base/power_monitor/power_monitor.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/tabs/tab_change_type.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/sync/observed_channel.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 
 namespace tangent {
 namespace {
+
+// A list that changed again waits up to 5 minutes for its upload anyway.
+constexpr base::TimeDelta kInterval = base::Seconds(30);
+// A new page's title follows its address, and both belong in the same upload.
+constexpr base::TimeDelta kSettle = base::Seconds(2);
 
 // Only what another device shows. A site's icon would be most of the report, and
 // that device can get it from the site. Which tab is active changes all the time.
@@ -58,6 +67,7 @@ TabReporter::TabReporter(TabStripModel& strip,
     return;
   }
   strip.AddObserver(this);
+  base::PowerMonitor::GetInstance()->AddPowerSuspendObserver(this);
 }
 
 bool TabReporter::Submit(const SyncPort& port,
@@ -85,6 +95,7 @@ TabReporter::~TabReporter() {
 }
 void TabReporter::Stop() {
   weak_.InvalidateWeakPtrs();
+  base::PowerMonitor::GetInstance()->RemovePowerSuspendObserver(this);
   if (strip_)
     strip_->RemoveObserver(this);
   strip_ = nullptr;
@@ -101,30 +112,81 @@ void TabReporter::Loaded() {
   Changed();
 }
 void TabReporter::Changed() {
+  if (phase_ == Phase::kLoading || phase_ == Phase::kStopped)
+    return;
+  settled_ = base::TimeTicks::Now() + kSettle;
+  if (phase_ != Phase::kPosted)
+    Post(base::TimeDelta());
+}
+void TabReporter::Retitled() {
   if (phase_ != Phase::kIdle)
     return;
-  phase_ = Phase::kPosted;
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&TabReporter::Report, weak_.GetWeakPtr()));
+  const auto now = base::TimeTicks::Now();
+  Post(now < settled_ ? base::TimeDelta()
+                      : std::max(base::TimeDelta(), sent_ + kInterval - now));
+}
+void TabReporter::Post(base::TimeDelta delay) {
+  weak_.InvalidateWeakPtrs();
+  phase_ = delay.is_zero() ? Phase::kPosted : Phase::kHeld;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, base::BindOnce(&TabReporter::Report, weak_.GetWeakPtr()),
+      delay);
+}
+TabReporter::Named TabReporter::NameOf(const tabs::TabInterface& tab) {
+  auto* contents = tab.GetContents();
+  return {contents->GetLastCommittedURL(), TangentTabId::CustomTitle(contents)};
 }
 void TabReporter::OnTabStripModelChanged(TabStripModel*,
-                                         const TabStripModelChange&,
+                                         const TabStripModelChange& change,
                                          const TabStripSelectionChange&) {
-  Changed();
+  if (change.type() != TabStripModelChange::kSelectionOnly)
+    Changed();
 }
-void TabReporter::OnTabChangedAt(tabs::TabInterface*, TabChangeType) {
-  Changed();
+void TabReporter::OnTabChangedAt(tabs::TabInterface* tab, TabChangeType type) {
+  const auto it = named_.find(tab->GetHandle().raw_value());
+  if (it == named_.end() || it->second != NameOf(*tab))
+    Changed();
+  else if (type == TabChangeType::kAll)
+    Retitled();
 }
 void TabReporter::OnSplitTabChanged(const SplitTabChange&) {
   Changed();
 }
+// Quitting closes each strip once, after every page agreed to it. This is the
+// last moment that the list is whole, and sync still takes it.
+void TabReporter::WillCloseAllTabs(TabStripModel*) {
+  if (!browser_shutdown::IsTryingToQuit())
+    return;
+  if (phase_ == Phase::kHeld || phase_ == Phase::kPosted)
+    Send();
+  weak_.InvalidateWeakPtrs();
+  phase_ = Phase::kStopped;
+}
+void TabReporter::OnSuspend() {
+  if (phase_ == Phase::kHeld)
+    Post(base::TimeDelta());
+}
 
 void TabReporter::Report() {
   phase_ = Phase::kIdle;
-  if (browser_shutdown::IsTryingToQuit() ||
-      browser_shutdown::HasShutdownStarted() ||
+  if (browser_shutdown::HasShutdownStarted() ||
       strip_->profile()->ShutdownStarted())
     return;
+  // A page can still cancel this. Otherwise WillCloseAllTabs sends the list.
+  if (browser_shutdown::IsTryingToQuit()) {
+    Post(kInterval);
+    return;
+  }
+  Send();
+}
+
+void TabReporter::Send() {
+  sent_ = base::TimeTicks::Now();
+  named_.clear();
+  for (int i = 0; i < strip_->count(); ++i) {
+    const auto* tab = strip_->GetTabAtIndex(i);
+    named_.emplace(tab->GetHandle().raw_value(), NameOf(*tab));
+  }
   base::ListValue rows;
   for (int i = 0; i < strip_->count();) {
     const auto split = strip_->GetSplitForTab(i);
