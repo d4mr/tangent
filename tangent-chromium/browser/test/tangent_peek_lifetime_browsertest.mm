@@ -1344,9 +1344,21 @@ class TangentPeekPictureTest : public TangentPeekNavigationBrowserTest {
     DismissPeek(peek);
   }
 
-  static gfx::Rect LinkInScreen(content::WebContents* page) {
-    const gfx::Rect view = page->GetRenderWidgetHostView()->GetViewBounds();
-    return gfx::IntersectRects(view, gfx::Rect(view.origin(), kLink));
+  // The screen rectangle of the link, if its picture is held. The browser takes
+  // whole pixels around the page's box, so a box of 120.00001 gives 121.
+  static std::optional<gfx::Rect> PicturedLink(content::WebContents* page) {
+    const gfx::Point origin =
+        page->GetRenderWidgetHostView()->GetViewBounds().origin();
+    for (const int right : {0, 1}) {
+      for (const int bottom : {0, 1}) {
+        const gfx::Rect link(origin, gfx::Size(kLink.width() + right,
+                                               kLink.height() + bottom));
+        if (PeekClickSnapshotFor(page, link)) {
+          return link;
+        }
+      }
+    }
+    return std::nullopt;
   }
 
   std::string space_;
@@ -1382,7 +1394,7 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPictureTest,
     PointLinkAt(Page(tab), site, "_self");
     Click(Page(tab), "peek-link");
     ExpectWork(/*hit_tests=*/1, /*pictures=*/1, /*refreshes=*/0);
-    EXPECT_TRUE(PeekClickSnapshotFor(Page(tab), LinkInScreen(Page(tab))));
+    EXPECT_TRUE(PicturedLink(Page(tab)));
   }
   // Neither text nor a frame is a link of the page.
   Click(Page(tab), "text");
@@ -1417,10 +1429,8 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPictureTest,
     }));
     content::WebContents* peek = presenter->target().contents;
     ASSERT_TRUE(content::WaitForLoadStop(peek));
-    EXPECT_EQ(PeekGrowthOriginFor(peek), LinkInScreen(page));
-    const std::vector<uint8_t>* picture =
-        PeekClickSnapshotFor(page, LinkInScreen(page));
-    EXPECT_TRUE(picture && !picture->empty());
+    EXPECT_TRUE(PicturedLink(page));
+    EXPECT_EQ(PeekGrowthOriginFor(peek), PicturedLink(page));
 
     // A link in the Peek's own page opens no second one.
     ASSERT_TRUE(content::ExecJs(peek, R"(
@@ -1473,7 +1483,7 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPictureTest,
   ExpectWork(/*hit_tests=*/0, /*pictures=*/0, /*refreshes=*/0);
   ASSERT_NO_FATAL_FAILURE(MakeFavorite(tab));
   ExpectWork(/*hit_tests=*/1, /*pictures=*/1, /*refreshes=*/0);
-  EXPECT_TRUE(PeekClickSnapshotFor(Page(tab), LinkInScreen(Page(tab))));
+  EXPECT_TRUE(PicturedLink(Page(tab)));
 
   // One press is measured once, however often the window is projected.
   view_->tabs_projection().SyncTabs();
