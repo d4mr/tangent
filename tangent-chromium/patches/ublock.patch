@@ -234,7 +234,7 @@ diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
    chrome_extensions::EnsureBrowserContextKeyedServiceFactoriesBuilt();
    // EnsureBrowserContextKeyedServiceFactoriesBuilt() is invoked before the
 diff --git a/extensions/browser/api/dns/dns_api.cc b/extensions/browser/api/dns/dns_api.cc
-index 6ef96f3..9444769 100644
+index 6ef96f3..eb80475 100644
 --- a/extensions/browser/api/dns/dns_api.cc
 +++ b/extensions/browser/api/dns/dns_api.cc
 @@ -4,17 +4,32 @@
@@ -411,8 +411,8 @@ index 6ef96f3..9444769 100644
 +  shared_resolver_.reset();
 +
 +  // Chromium's resolver reports the names behind a host with every answer, at
-+  // least the one that was asked for. The system resolver does so only when
-+  // asked.
++  // least the one that was asked for. An answer from the system resolver has no
++  // names here: HostResolverManager::Job drops them unless they were asked for.
 +  const bool names_known =
 +      result == net::OK && !resolved_addresses.dns_aliases().empty();
 +  // The other lookup asks the same servers, so it can't find a host that this
@@ -824,6 +824,25 @@ index d1c6c35..009cd68 100644
      DCHECK(std::ranges::find(*out_tasks, TaskType::MDNS) == out_tasks->end());
    }
  }
+diff --git a/net/dns/host_resolver_manager_job.cc b/net/dns/host_resolver_manager_job.cc
+index 0ca0098..83059a9 100644
+--- a/net/dns/host_resolver_manager_job.cc
++++ b/net/dns/host_resolver_manager_job.cc
+@@ -958,7 +958,13 @@ void HostResolverManager::Job::OnSystemTaskComplete(
+     ttl = base::Seconds(kCacheEntryTTLSeconds);
+   }
+ 
+-  auto aliases = base::flat_set<std::string>(addr_list.dns_aliases());
++  // The system resolver tells the canonical name only when asked. Drop any name
++  // that comes without asking, so that an answer never looks as if it had the
++  // names when it does not. The content blocker relies on that (dns_api.cc).
++  base::flat_set<std::string> aliases;
++  if (key_.flags & HOST_RESOLVER_CANONNAME) {
++    aliases = base::flat_set<std::string>(addr_list.dns_aliases());
++  }
+ 
+   // Source unknown because the system resolver could have gotten it from a
+   // hosts file, its own cache, a DNS lookup or somewhere else.
 diff --git a/net/dns/host_resolver_manager_request_impl.cc b/net/dns/host_resolver_manager_request_impl.cc
 index 9792d40..3828225 100644
 --- a/net/dns/host_resolver_manager_request_impl.cc

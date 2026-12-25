@@ -14,6 +14,7 @@
 
 #include "base/base64url.h"
 #include "base/containers/span.h"
+#include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/synchronization/lock.h"
@@ -32,9 +33,13 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "extensions/browser/background_script_executor.h"
+#include "extensions/browser/extension_host.h"
 #include "extensions/browser/process_manager.h"
+#include "net/base/address_list.h"
 #include "net/base/io_buffer.h"
 #include "net/base/ip_address.h"
+#include "net/base/net_errors.h"
+#include "net/base/network_anonymization_key.h"
 #include "net/base/url_util.h"
 #include "net/dns/dns_names_util.h"
 #include "net/dns/dns_query.h"
@@ -42,17 +47,22 @@
 #include "net/dns/dns_test_util.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/dns/public/dns_protocol.h"
+#include "net/dns/public/host_resolver_results.h"
+#include "net/dns/public/resolve_error_info.h"
 #include "net/http/http_status_code.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
+#include "services/network/public/cpp/simple_host_resolver.h"
 #include "services/network/public/mojom/clear_data_filter.mojom.h"
+#include "services/network/public/mojom/host_resolver.mojom.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "tangent/browser/extensions/bundled_extensions.h"
 #include "tangent/browser/extensions/ublock_bridge.h"
 #include "tangent/browser/privacy/tangent_privacy_prefs.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "url/gurl.h"
+#include "url/scheme_host_port.h"
 
 namespace tangent {
 namespace {
@@ -184,23 +194,31 @@ class TangentUBlockDnsTest : public TangentBrowserTestBase {
     BlockTracker(browser()->GetProfile());
   }
 
-  // Runs `script` in the blocker's page of `profile` and waits for it.
+  // Runs `script` in the blocker's page of `profile` and waits for it. The page
+  // of a private window has only just been opened, so wait until it is ready.
   void RunInBlocker(Profile* profile, const std::string& script) {
     using extensions::BackgroundScriptExecutor;
+    ASSERT_TRUE(base::test::RunUntil([&]() {
+      extensions::ExtensionHost* host =
+          extensions::ProcessManager::Get(profile)
+              ->GetBackgroundHostForExtension(kUBlockOriginExtensionId);
+      return host && host->has_loaded_once();
+    }));
     const base::Value done = BackgroundScriptExecutor::ExecuteScript(
         profile, kUBlockOriginExtensionId,
-        "(async () => { const ub = self['\\u00b5Block'];" + script +
+        "(async () => {"
+        "  while (self['\\u00b5Block']?.readyToFilter !== true) {"
+        "    await new Promise(r => setTimeout(r, 20));"
+        "  }"
+        "  const ub = self['\\u00b5Block'];" +
+            script +
             "; chrome.test.sendScriptResult('done'); })()",
         BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
     ASSERT_EQ(base::Value("done"), done);
   }
 
   void BlockTracker(Profile* profile) {
-    RunInBlocker(profile,
-                 "while (ub.readyToFilter !== true) {"
-                 "  await new Promise(r => setTimeout(r, 20));"
-                 "}"
-                 "await ub.appendUserFilters('||bad.test^', {})");
+    RunInBlocker(profile, "await ub.appendUserFilters('||bad.test^', {})");
   }
 
   // Empties the blocker's own list of answers, as ten minutes would.
@@ -280,22 +298,65 @@ class TangentUBlockSystemDnsTest : public TangentUBlockDnsTest {
   TangentUBlockSystemDnsTest() { content::ForceInProcessNetworkService(); }
 
   void SetUpOnMainThread() override {
-    // The first rule that fits answers. An ordinary lookup finds the first of
-    // these two, one that asks for the canonical name only the second.
+    // The first rule that fits answers. A lookup that asks for the canonical
+    // name skips the rules that have none. An ordinary lookup of "*-real.test"
+    // is a real call for "localhost", which returns no name, as on a Mac. For
+    // the other hosts the rule returns the host itself, which nobody asked for.
+    host_resolver()->AddRule("*-real.test", "localhost");
     host_resolver()->AddRule("hidden*", "127.0.0.1");
     host_resolver()->AddIPLiteralRule("hidden*", "127.0.0.1", kTracker);
     host_resolver()->AddRule("*.test", "127.0.0.1");
     TangentUBlockDnsTest::SetUpOnMainThread();
   }
+
+  // The names in the network's answer for `host`.
+  std::vector<std::string> Names(const std::string& host, bool ask_for_name) {
+    auto parameters = network::mojom::ResolveHostParameters::New();
+    parameters->include_canonical_name = ask_for_name;
+    std::unique_ptr<network::SimpleHostResolver> resolver =
+        network::SimpleHostResolver::Create(browser()
+                                                ->GetProfile()
+                                                ->GetDefaultStoragePartition()
+                                                ->GetNetworkContext());
+    base::test::TestFuture<int, const net::ResolveErrorInfo&,
+                           const net::AddressList&,
+                           const net::HostResolverEndpointResults&>
+        answer;
+    resolver->ResolveHost(
+        network::mojom::HostResolverHost::NewSchemeHostPort(
+            url::SchemeHostPort("http", host, 80)),
+        net::NetworkAnonymizationKey(), std::move(parameters),
+        answer.GetCallback());
+    EXPECT_EQ(net::OK, answer.Get<0>());
+    return base::ToVector(answer.Get<2>().dns_aliases());
+  }
 };
+
+// The blocker takes a name in an answer as proof that the resolver tells names.
+IN_PROC_BROWSER_TEST_F(TangentUBlockSystemDnsTest, NamesOnlyWhenAsked) {
+  for (const char* host : {"hidden-a.test", "hidden-real.test"}) {
+    SCOPED_TRACE(host);
+    EXPECT_EQ(std::vector<std::string>(), Names(host, false));
+    // The same once the answer is known.
+    EXPECT_EQ(std::vector<std::string>(), Names(host, false));
+    EXPECT_EQ(std::vector<std::string>{kTracker}, Names(host, true));
+  }
+}
 
 IN_PROC_BROWSER_TEST_F(TangentUBlockSystemDnsTest,
                        DisguisedTrackerIsBlocked) {
   EXPECT_FALSE(Loads(contents(), "site.test", "hidden-a.test"));
   EXPECT_FALSE(Loads(contents(), "site.test", "hidden-b.test"));
+  EXPECT_FALSE(Loads(contents(), "site.test", "hidden-real.test"));
+  // Now the network knows the answers, but the blocker does not.
+  ForgetAnswersInBlocker();
+  EXPECT_FALSE(Loads(contents(), "site.test", "hidden-a.test"));
+  EXPECT_FALSE(Loads(contents(), "site.test", "hidden-real.test"));
   EXPECT_TRUE(Loads(contents(), "site.test", "plain.test"));
+  EXPECT_TRUE(Loads(contents(), "site.test", "plain-real.test"));
   EXPECT_EQ(0, Requests("hidden-a.test"));
   EXPECT_EQ(0, Requests("hidden-b.test"));
+  EXPECT_EQ(0, Requests("hidden-real.test"));
 }
 
 // Chromium's own resolver, through secure DNS.
@@ -378,12 +439,7 @@ IN_PROC_BROWSER_TEST_F(TangentUBlockSecureDnsTest, PrivateWindow) {
   Profile* profile =
       browser()->GetProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/false);
   ASSERT_TRUE(profile);
-  ASSERT_TRUE(base::test::RunUntil([&]() {
-    return extensions::ProcessManager::Get(profile)
-               ->GetBackgroundHostForExtension(kUBlockOriginExtensionId) !=
-           nullptr;
-  }));
-  BlockTracker(profile);
+  ASSERT_NO_FATAL_FAILURE(BlockTracker(profile));
 
   content::WebContents* contents =
       window->GetTabStripModel()->GetActiveWebContents();
