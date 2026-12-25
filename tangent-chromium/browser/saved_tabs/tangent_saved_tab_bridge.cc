@@ -512,6 +512,44 @@ std::optional<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowForTabId(
   return MakeRow(matches[0].first, matches[0].second);
 }
 
+std::set<base::Uuid> TangentSavedTabBridge::TabIdsWithRow(
+    const base::Uuid& space_id,
+    const std::set<base::Uuid>& tab_ids) const {
+  if (projection_invalid_ || !ready() || tab_ids.empty()) {
+    return {};
+  }
+  std::set<base::Uuid> bound;
+  std::set<base::Uuid> repeated;
+  for (const FolderLookup& folder :
+       {LookupFavoritesFolder(), LookupSpaceFolder(space_id)}) {
+    if (folder.state == LookupState::kConflict) {
+      return {};
+    }
+    if (folder.state != LookupState::kFound) {
+      continue;
+    }
+    std::vector<TraversedBookmarkNode> nodes;
+    if (!CollectSubtreeDepthFirst(folder.node, /*include_root=*/false,
+                                  /*first_depth=*/0, &nodes)) {
+      return {};
+    }
+    tab_id_nodes_read_ += nodes.size();
+    for (const TraversedBookmarkNode& pending : nodes) {
+      const std::optional<base::Uuid> tab_id =
+          pending.node->is_url() ? TabUuidOf(pending.node) : std::nullopt;
+      if (tab_id && tab_ids.contains(*tab_id) &&
+          !bound.insert(*tab_id).second) {
+        repeated.insert(*tab_id);
+      }
+    }
+  }
+  // As in RowForTabId, an id that two rows claim names neither.
+  for (const base::Uuid& tab_id : repeated) {
+    bound.erase(tab_id);
+  }
+  return bound;
+}
+
 std::optional<base::Uuid> TangentSavedTabBridge::AddRow(
     const base::Uuid& space_id,
     const std::string& space_name,
@@ -2562,6 +2600,11 @@ void TangentSavedTabBridge::SetTraversalNodeLimitForTesting(size_t limit) {
   traversal_node_limit_ = limit;
 }
 
+void TangentSavedTabBridge::ReadWholeTreePerRowForTesting() {
+  CHECK_IS_TEST();
+  read_whole_tree_per_row_ = true;
+}
+
 bool TangentSavedTabBridge::RestoreExternalBookmarkMove(
     const base::Uuid& saved_id,
     const base::Uuid& old_parent_id,
@@ -3013,6 +3056,7 @@ bool TangentSavedTabBridge::CollectTabIdMatches(
                                 /*first_depth=*/0, &nodes)) {
     return false;
   }
+  tab_id_nodes_read_ += nodes.size();
   for (const TraversedBookmarkNode& pending : nodes) {
     if (pending.node->is_url()) {
       if (TabUuidOf(pending.node) == std::optional<base::Uuid>(tab_id)) {
@@ -3040,13 +3084,20 @@ void TangentSavedTabBridge::NormalizeNode(const bookmarks::BookmarkNode* node) {
     return;
   }
   std::vector<TraversedBookmarkNode> nodes;
-  if (!CollectSubtreeDepthFirst(root.node, /*include_root=*/true,
-                                /*first_depth=*/0, &nodes)) {
+  // A single row without a tab id needs only a new random one, as every new tab
+  // gets, and no other row is read for that. Sync adds an account's rows like
+  // this, one by one. A row that brings an id is checked against all others.
+  if (!read_whole_tree_per_row_ && node->children().empty() &&
+      !(node->is_url() && TabUuidOf(node)) && node->HasAncestor(root.node)) {
+    nodes.push_back({node, 0});
+  } else if (!CollectSubtreeDepthFirst(root.node, /*include_root=*/true,
+                                       /*first_depth=*/0, &nodes)) {
     LOG(ERROR) << "tangent-diag: saved bookmark normalization rejected "
                   "before mutation because the profile tree exceeds its work "
                   "ceiling";
     return;
   }
+  tab_id_nodes_read_ += nodes.size();
 
   auto incoming_begin = std::find_if(
       nodes.begin(), nodes.end(), [node](const TraversedBookmarkNode& pending) {
