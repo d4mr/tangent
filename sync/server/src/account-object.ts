@@ -319,8 +319,9 @@ export class AccountObject extends SyncObject {
   /** Erases everything once its time has come, backups too. The account itself goes last, so that this can be repeated if it fails. */
   async #erase(): Promise<boolean> {
     // A write that has begun would bring the row back. From now on none does, because the account counts as gone. This can't wait in the block below,
-    // which holds up the answer to anything that began before it.
-    if (this.#rules.erasable(this.now())) await this.#indexing;
+    // which holds up the answer to anything that began before it. If the time comes only after this look, the next alarm erases it.
+    if (!this.#rules.erasable(this.now())) return false;
+    await this.#indexing;
     return this.#alone(async () => {
       const account = this.#rules.erasable(this.now());
       if (!account) return false;
