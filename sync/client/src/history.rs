@@ -87,7 +87,10 @@ impl Engine {
         for (_, version) in history.versions.iter().filter(|(at, c)| *at <= moment && counts(&c.key)) {
             then.insert(&version.key, version.value.as_ref());
         }
-        let mut now: BTreeMap<Key, Option<Value>> = self.select("NOT gone", [])?.into_iter().filter(|c| counts(&c.key)).map(|c| (c.key, c.value)).collect();
+        // Opening each visit and cookie as well would keep the person waiting.
+        let lasting: Value = self.choice().kinds.iter().filter(|k| lasts(k)).map(String::as_str).collect();
+        let live = self.select("NOT gone AND kind IN (SELECT value FROM json_each(?))", [lasting.to_string()])?;
+        let mut now: BTreeMap<Key, Option<Value>> = live.into_iter().filter(|c| counts(&c.key)).map(|c| (c.key, c.value)).collect();
         let mut found = Vec::new();
         for (key, then) in then {
             let now = now.remove(key).flatten();
