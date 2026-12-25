@@ -5,14 +5,38 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request replaces the run of the older one.
+concurrency:
+  group: contracts-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
+  # Exercises Apple's tools and the Bash that ships with macOS, so it stays on
+  # a Mac. GitHub bills each started minute, and a Mac minute costs ten times
+  # a Linux one: anything slow that doesn't need a Mac goes in the job below.
   fixtures:
     runs-on: macos-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Check the patch series and tree switch on synthetic repositories
         run: ./scripts/check.sh --tools
-      - name: Exercise compiler rules on valid and invalid examples
+
+  # The compiler rules parse small self-contained examples. Only LLVM 23 matters.
+  compiler-rules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      TANGENT_LLVM: /usr/lib/llvm-23
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLVM 23
         run: |
-          brew install llvm@23
-          ./scripts/check-semantic.sh --fixtures
+          sudo curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/keyrings/llvm.asc
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list
+          # Only this list: the runner's own lists aren't needed and take longer.
+          sudo apt-get update -o Dir::Etc::sourcelist=sources.list.d/llvm.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0
+          sudo apt-get install -y --no-install-recommends clang-23 llvm-23-dev libclang-23-dev
+      - name: Exercise compiler rules on valid and invalid examples
+        run: ./scripts/check-semantic.sh --fixtures
