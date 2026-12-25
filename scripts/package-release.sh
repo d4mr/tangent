@@ -1219,13 +1219,19 @@ if [ -f "$(dirname "$0")/hang" ]; then
     echo $! >"$(dirname "$0")/hanging"
     wait
 fi
-sleep 1
+# Still at work until the self-test has looked. Gives up after 30 seconds.
+for _ in $(seq 300); do
+    [ -f "$(dirname "$0")/hold" ] || break
+    sleep 0.1
+done
 [ ! -f "$(dirname "$0")/reject-nightly" ] || { echo "NIGHTLY TESTS REJECTED" >&2; exit 42; }
 echo "NIGHTLY TESTS PASSED"
 SH
+    touch "$fake_source/scripts/hold"
     start_release_test_gate "$fake_source" nightly >/dev/null
     release_test_gate_runs \
         || fail "self-test: the release build waited for the Nightly tests"
+    rm "$fake_source/scripts/hold"
     finish_release_test_gate >"$test_root/beside.log" \
         && grep -Fx "NIGHTLY TESTS PASSED" "$test_root/beside.log" >/dev/null \
         || { fail "self-test: passing tests beside the build did not count"; return 1; }
