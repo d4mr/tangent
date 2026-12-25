@@ -21,8 +21,10 @@ sha2 = "0.10"
 unicode-normalization = "0.1"
 zeroize = { version = "1", features = ["derive"] }
 
-# Only for tests/server.rs, which talks to the real server on this computer.
 [dev-dependencies]
+# Shows src/live/tests.rs which statements run.
+rusqlite = { version = "0.37", features = ["trace"] }
+# Only for tests/server.rs, which talks to the real server on this computer.
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 ureq = { version = "3", default-features = false }
 
