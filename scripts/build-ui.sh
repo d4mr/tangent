@@ -11,6 +11,7 @@ tangent_chromium_tree "$PROJECT_ROOT"
 TANGENT_OUT_DIR="$CHROMIUM_SRC/out/Tangent"
 TANGENT_APP="$TANGENT_OUT_DIR/Tangent.app/Contents/MacOS/Tangent"
 TANGENT_DYLIB="$PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
+TANGENT_SHIP_DYLIB="$PROJECT_ROOT/tangent-ui/target/ship/libtangent_ui.dylib"
 
 # This is the shared Rust-build gateway used directly and by check.sh,
 # test-all.sh, and Chromium staging. Replacing/re-signing an mmap'd dylib can
@@ -24,6 +25,7 @@ TANGENT_RUNNING_PIDS="$(
     {
         "$TANGENT_LSOF_BIN" -n -t "$TANGENT_APP" 2>/dev/null || true
         "$TANGENT_LSOF_BIN" -n -t "$TANGENT_DYLIB" 2>/dev/null || true
+        "$TANGENT_LSOF_BIN" -n -t "$TANGENT_SHIP_DYLIB" 2>/dev/null || true
     } | sort -u
 )"
 if [ -n "$TANGENT_RUNNING_PIDS" ]; then

@@ -2213,7 +2213,7 @@ fi
     || { fail "Chromium build produced no $OUT_DIR/$APP_NAME"; exit 1; }
 [ -d "$OUT_DIR/$PACKAGING_NAME" ] \
     || { fail "Chromium build produced no $OUT_DIR/$PACKAGING_NAME"; exit 1; }
-verify_compiled_settings "$SOURCE_ROOT/tangent-ui/target/release/deps" \
+verify_compiled_settings "$SOURCE_ROOT/tangent-ui/target/ship/deps" \
     "$BUNDLE_VERSION" "$SYNC_ORIGIN"
 
 # The reusable build output is never a release artifact. Keep an unmistakable

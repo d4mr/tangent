@@ -94,6 +94,7 @@ git diff --check
 # The ignored shared tree must match a pristine replay, including nested DEPS.
 python3 scripts/check-wiring-complete.py
 python3 scripts/stage_ui_dylib_test.py
+python3 scripts/ship_profile_test.py
 # Tests run from build snapshots outside the lock; who may make, use and delete one.
 python3 scripts/build_snapshot_test.py
 python3 scripts/test_nightly_test.py

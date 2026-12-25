@@ -1,12 +1,13 @@
 #!/bin/bash
-# Use the already-built chrome and a real, nonactivating Metal surface.
+# Use the library people get and a real, nonactivating Metal surface.
+# Build it first: ./scripts/build-ui.sh --profile ship
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 secant=../secant
 work="$(mktemp -d "${TMPDIR:-/tmp}/tangent-metal.XXXXXXXX")"
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/Libraries"
-cp tangent-ui/target/release/libtangent_ui.dylib "$work/Libraries/"
+cp tangent-ui/target/ship/libtangent_ui.dylib "$work/Libraries/"
 clang++ -std=c++20 -O2 -fobjc-arc -Itangent-ui/include -I"$secant/examples" \
     -framework Cocoa -framework QuartzCore -framework CoreGraphics \
     scripts/bench-sidebar-metal.mm "$work/Libraries/libtangent_ui.dylib" -o "$work/sidebar"
