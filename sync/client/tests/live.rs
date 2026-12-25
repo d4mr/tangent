@@ -548,6 +548,122 @@ fn a_cookie_that_was_just_sent_waits_but_nothing_else_does() {
     soon("signing in arrives", &|| b.ask(|e| e.list("sign-in", "p").unwrap().len()) == 1 && b.sees("session", "new"));
 }
 
+/// Slow enough that nothing goes by itself before the question of someone who signs out, and a busy computer doesn't lose the socket.
+fn slow_pace() -> Pace {
+    Pace { at_once: ms(1000), soon: ms(4000), ping: ms(60_000), retry: ms(2000), longest_wait: ms(2000), ..pace() }
+}
+
+/// Signing out stops at once. So all that waits is sent before that, also right after something urgent.
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn signing_out_right_after_an_urgent_change_leaves_nothing_behind() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let [mut a, b] = [0, 1].map(|i| Mac::with_pace(server, sessions[i].clone(), slow_pace()));
+    [&a, &b].into_iter().for_each(Mac::settle);
+    a.next_part();
+    a.set("session", "stays");
+    a.set("other", 1);
+    a.edit(When::AtOnce, "tabs", "a", json!(1));
+    until("the first ones arrive", ms(3000), || b.sees("other", 1) && b.has("tabs", "a") == Some(json!(1)));
+
+    a.set("other", 2);
+    a.edit(When::AtOnce, "tabs", "a", json!(2));
+    a.edit(When::Soon, "visit", "1", json!({}));
+    a.edit(When::AtOnce, "item", "tab", json!("Urgent"));
+    assert_eq!(a.live().waiting(ms(3000)), Ok(0));
+    a.live.take().unwrap().stop(Duration::ZERO);
+    until("all of it arrives", ms(3000), || {
+        b.sees("other", 2) && b.has("tabs", "a") == Some(json!(2)) && b.has("visit", "1").is_some() && b.has("item", "tab").is_some()
+    });
+}
+
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn signing_out_offline_shows_at_once_what_is_unsent() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let [a, b] = [0, 1].map(|i| Mac::with_pace(server, sessions[i].clone(), slow_pace()));
+    [&a, &b].into_iter().for_each(Mac::settle);
+    let calls = || a.computer.calls.load(Relaxed);
+    let waiting = |count: i64| {
+        let start = Instant::now();
+        assert_eq!(a.live().waiting(ms(3000)), Ok(count));
+        assert!(start.elapsed() < ms(900), "the answer took {:?}", start.elapsed());
+    };
+    a.next_part();
+    a.computer.offline.store(true, Relaxed);
+    a.edit(When::Soon, "visit", "1", json!({}));
+    a.edit(When::AtOnce, "item", "one", json!(1));
+    // The socket hasn't noticed yet. One call does, and until the next try there's no other.
+    let before = calls();
+    waiting(2);
+    assert_eq!((calls(), a.computer.state()), (before + 1, Some(State::Offline)));
+    a.edit(When::AtOnce, "item", "two", json!(2));
+    waiting(3);
+    assert_eq!(calls(), before + 1);
+
+    a.computer.offline.store(false, Relaxed);
+    a.live().wake();
+    until("it's sent later", ms(5000), || ["one", "two"].iter().all(|name| b.has("item", name).is_some()) && b.has("visit", "1").is_some());
+}
+
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn signing_out_leaves_a_question_about_deletions_open() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let [a, b] = [0, 1].map(|i| Mac::with_pace(server, sessions[i].clone(), slow_pace()));
+    [&a, &b].into_iter().for_each(Mac::settle);
+    (0..6).for_each(|i| a.edit(When::AtOnce, "item", &i.to_string(), json!(i)));
+    until("the items arrive", ms(3000), || b.all().len() == 6);
+    a.settle();
+    let now = server.now();
+    a.live().with(When::AtOnce, move |e| (0..5).for_each(|i| e.delete(Key::new("item", "", &i.to_string()), now).unwrap()));
+    until("it asks", ms(3000), || matches!(a.computer.state(), Some(State::AskAboutDeletes(_))));
+    let asked = a.computer.state();
+    let Some(State::AskAboutDeletes(question)) = asked.clone() else { unreachable!() };
+
+    a.next_part();
+    let before = a.uploads();
+    a.edit(When::Soon, "visit", "1", json!({}));
+    a.edit(When::AtOnce, "space", "s", json!({"title": "Urgent"}));
+    assert_eq!(a.live().waiting(ms(3000)), Ok(7));
+    assert_eq!((a.uploads(), a.computer.state()), (before, asked));
+    assert_eq!(b.all().len(), 6);
+
+    // The answer still counts, and then nothing is in the way.
+    a.live().confirm_deletes(question);
+    assert_eq!(a.live().waiting(ms(3000)), Ok(0));
+    until("all of it arrives", ms(3000), || b.all().len() == 2 && b.has("visit", "1").is_some() && b.has("space", "s").is_some());
+}
+
+/// A full read can take longer than someone who signs out waits for the number.
+#[test]
+#[ignore = "needs Node and sync/server"]
+fn signing_out_does_not_wait_for_a_full_read() {
+    let server = &Arc::new(Server::start());
+    let sessions = sessions(server, 2);
+    let [a, b] = [0, 1].map(|i| Mac::with_pace(server, sessions[i].clone(), slow_pace()));
+    [&a, &b].into_iter().for_each(Mac::settle);
+    a.next_part();
+    a.computer.far.store(1000, Relaxed);
+    let (now, before) = (server.now(), a.computer.calls.load(Relaxed));
+    a.edit(When::Soon, "visit", "1", json!({}));
+    a.live().with(When::AtOnce, move |e| {
+        e.read_everything().unwrap();
+        e.edit(Key::new("item", "", "tab"), json!("Urgent"), now).unwrap();
+    });
+    let start = Instant::now();
+    assert_eq!(a.live().waiting(ms(3000)), Ok(2));
+    assert!(start.elapsed() < ms(900), "the answer took {:?}", start.elapsed());
+    assert_eq!(a.computer.calls.load(Relaxed), before);
+
+    a.computer.far.store(0, Relaxed);
+    until("the full read is done and the change is sent", ms(6000), || b.has("item", "tab").is_some());
+    until("history goes by itself", ms(8000), || b.has("visit", "1").is_some());
+}
+
 /// Two devices with the same page open. Each has its own time, and in the end both have the last value.
 #[test]
 #[ignore = "needs Node and sync/server"]
