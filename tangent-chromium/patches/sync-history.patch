@@ -33,9 +33,9 @@ diff --git a/components/history/core/browser/history_backend.h b/components/hist
    void QueryHistoryText(const std::u16string& text_query,
                          const QueryOptions& options,
                          QueryResults* result);
-+  // Looks for a page of matches in the newest visits, so a common word is found
-+  // without reading every URL. Returns false, with no matches, if the page
-+  // needs older visits than are worth reading that way.
++  // Looks for a full page of matches, and one more, in the newest visits, so a
++  // common word is found without reading every URL. Returns false, with no
++  // matches, if they are not there or their order is not certain.
 +  bool GetNewestTextMatches(const std::u16string& text_query,
 +                            const QueryOptions& options,
 +                            std::vector<URLResult>* matches);
@@ -78,7 +78,7 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
    history_sync_bridge_.reset();
    journeys_sync_bridge_.reset();
    expirer_.SetDatabases(/*main_db=*/nullptr, /*favicon_db=*/nullptr);
-@@ -2999,15 +3003,83 @@
+@@ -2999,15 +3003,106 @@
    return matching_results;
  }
  
@@ -86,20 +86,28 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
 +                                          const QueryOptions& options,
 +                                          std::vector<URLResult>* matches) {
 +  constexpr int kLargestPage = 1000;
-+  // More visits than this can cost as much as reading every URL.
-+  constexpr int kMostVisitsPerResult = 100;
 +  if (options.max_count <= 0 || options.max_count > kLargestPage ||
-+      options.visit_order != QueryOptions::RECENT_FIRST) {
++      options.visit_order != QueryOptions::RECENT_FIRST ||
++      !options.hostname_suffix.empty()) {
 +    return false;
 +  }
 +
-+  // One more than a page tells the caller that there are more.
-+  const size_t enough = static_cast<size_t>(options.max_count) + 1;
++  // If no page is found here, these visits were read for nothing. Reading one
++  // costs somewhat more than splitting the text of a URL, which most searches
++  // save for nearly every URL. With one visit for three URLs they still gain.
++  const size_t page = static_cast<size_t>(options.max_count);
++  const size_t most_visits = db_->CountURLs(/*limit=*/page * 300) / 3;
++
 +  QueryOptions newest = options;
-+  newest.max_count = options.max_count * 10;
-+  while (true) {
++  newest.duplicate_policy = QueryOptions::KEEP_ALL_DUPLICATES;
++  // First enough to tell how frequent the matches are.
++  size_t window = std::clamp(most_visits / 10, page * 2, page * 10);
++  for (size_t read = window; read <= most_visits; read += window) {
++    newest.max_count = static_cast<int>(window);
 +    VisitVector visits;
-+    const bool has_older_visits = db_->GetVisibleVisitsInRange(newest, &visits);
++    if (!db_->GetVisibleVisitsInRange(newest, &visits)) {
++      return false;  // There are no older visits, or they can't be read.
++    }
 +
 +    std::vector<URLID> url_ids = base::ToVector(visits, &VisitRow::url_id);
 +    std::ranges::sort(url_ids);
@@ -113,37 +121,52 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
 +            url_ids),
 +        {}, [](const URLRow& row) { return std::make_pair(row.id(), row); });
 +
++    // As VisitDatabase drops the duplicates of a URL.
++    std::set<std::pair<URLID, bool>> found_urls;
++    base::Time found_urls_midnight;
 +    for (const VisitRow& visit : visits) {
 +      const auto url = urls.find(visit.url_id);
 +      if (url == urls.end()) {
 +        continue;
 +      }
++      CHECK(visit.source.has_value());
++      const bool is_actor_visit = visit.source == VisitSource::SOURCE_ACTOR;
++      if (options.duplicate_policy != QueryOptions::KEEP_ALL_DUPLICATES) {
++        const base::Time midnight = visit.visit_time.LocalMidnight();
++        if (options.duplicate_policy ==
++                QueryOptions::REMOVE_DUPLICATES_PER_DAY &&
++            found_urls_midnight != midnight) {
++          found_urls.clear();
++          found_urls_midnight = midnight;
++        }
++        if (!found_urls.emplace(visit.url_id, is_actor_visit).second) {
++          continue;
++        }
++      }
++      if (!matches->empty() &&
++          matches->back().visit_time() == visit.visit_time) {
++        // The order of two visits at one time depends on all other matches.
++        matches->clear();
++        return false;
++      }
 +      URLResult url_result(url->second);
 +      url_result.set_visit_id(visit.visit_id);
 +      url_result.set_visit_time(visit.visit_time);
 +      url_result.set_app_id(visit.app_id);
-+      CHECK(visit.source.has_value());
-+      url_result.set_actor_source(visit.source == VisitSource::SOURCE_ACTOR);
++      url_result.set_actor_source(is_actor_visit);
 +      matches->push_back(std::move(url_result));
-+      if (matches->size() == enough) {
++      // One more than a page tells the caller that there are more.
++      if (matches->size() > page) {
 +        return true;
 +      }
-+    }
-+    if (!has_older_visits) {
-+      return true;
 +    }
 +
 +    // At the rate of matches so far, and half as many again, this many visits
 +    // have a page of them. It is always more than were just read.
-+    const size_t needed = static_cast<size_t>(newest.max_count) * enough * 3 /
-+                          2 / std::max<size_t>(matches->size(), 1);
++    window = window * (page + 1) * 3 / 2 / std::max<size_t>(matches->size(), 1);
 +    matches->clear();
-+    if (needed >
-+        static_cast<size_t>(options.max_count) * kMostVisitsPerResult) {
-+      return false;
-+    }
-+    newest.max_count = static_cast<int>(needed);
 +  }
++  return false;
 +}
 +
  // Text-based querying of history.
@@ -165,7 +188,7 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
  
    if (!options.hostname_suffix.empty()) {
      const std::string hostname_suffix =
-@@ -3017,7 +3089,6 @@
+@@ -3017,7 +3112,6 @@
      });
    }
  
@@ -173,7 +196,7 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
    // Whether any per-URL visit query was truncated by `options.max_count`. If
    // so, older matching visits exist beyond what is returned.
    bool has_more_results = false;
-@@ -3638,6 +3709,10 @@
+@@ -3638,6 +3732,10 @@
  
    TRACE_EVENT0("browser", "HistoryBackend::DeleteURLs");
  
@@ -184,7 +207,7 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
    expirer_.DeleteURLs(urls, base::Time::Max());
  
    // Force a commit, if the user is deleting something for privacy reasons, we
-@@ -3651,6 +3726,9 @@
+@@ -3651,6 +3749,9 @@
    }
  
    TRACE_EVENT0("browser", "HistoryBackend::DeleteURL");
@@ -194,7 +217,7 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
  
    expirer_.DeleteURL(url, base::Time::Max());
  
-@@ -3689,6 +3767,10 @@
+@@ -3689,6 +3790,10 @@
        restrict_urls.empty() && !restrict_app_id) {
      // Special case deleting all history so it can be faster and to reduce the
      // possibility of an information leak.
@@ -205,7 +228,7 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
      DeleteAllHistory();
    } else {
      // Clearing parts of history, have the expirer do the dependency following.
-@@ -3768,6 +3850,10 @@
+@@ -3768,6 +3873,10 @@
      Time begin_time,
      Time end_time,
      bool user_initiated) {
@@ -216,7 +239,7 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
    std::optional<base::Time> next_begin_time = begin_time;
    while (true) {
      next_begin_time = expirer_.ExpireSomeHistoryBetween(
-@@ -3844,6 +3930,9 @@
+@@ -3844,6 +3953,9 @@
  
    // Notify the sync bridges about storage error. It'll report failures to the
    // sync engine and stop accepting remote updates.

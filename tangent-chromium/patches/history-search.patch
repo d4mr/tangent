@@ -154,6 +154,20 @@ diff --git a/components/history/core/browser/url_database.cc b/components/histor
      query_parser::QueryWordVector query_words;
      std::u16string url = base::i18n::ToLower(statement.ColumnString16(1));
      query_parser::QueryParser::ExtractQueryWords(url, &query_words);
+@@ -564,6 +676,13 @@
+   return results;
+ }
+ 
++size_t URLDatabase::CountURLs(size_t limit) {
++  sql::Statement statement(GetDB().GetCachedStatement(
++      SQL_FROM_HERE, "SELECT COUNT(*) FROM (SELECT id FROM urls LIMIT ?)"));
++  statement.BindInt64(0, static_cast<int64_t>(limit));
++  return statement.Step() ? static_cast<size_t>(statement.ColumnInt64(0)) : 0;
++}
++
+ bool URLDatabase::InitKeywordSearchTermsTable() {
+   has_keyword_search_terms_ = true;
+   if (!GetDB().DoesTableExist("keyword_search_terms")) {
 diff --git a/components/history/core/browser/url_database.h b/components/history/core/browser/url_database.h
 --- a/components/history/core/browser/url_database.h
 +++ b/components/history/core/browser/url_database.h
@@ -165,7 +179,7 @@ diff --git a/components/history/core/browser/url_database.h b/components/history
  #include <string>
  #include <vector>
  
-@@ -224,10 +225,14 @@
+@@ -224,10 +225,17 @@
    URLRows GetTextMatches(const std::u16string& query);
  
    // Same as GetTextMatches, using `algorithm` as the text matching
@@ -177,12 +191,15 @@ diff --git a/components/history/core/browser/url_database.h b/components/history
 +      query_parser::MatchingAlgorithm algorithm,
 +      std::optional<base::span<const URLID>> among = std::nullopt);
 +
++  // The number of URLs, or `limit` if there are more.
++  size_t CountURLs(size_t limit);
++
 +  // How many rows the searches so far had to split into words.
 +  size_t text_rows_split_for_testing() const { return text_rows_split_; }
  
    // Keyword Search Terms ------------------------------------------------------
  
-@@ -364,6 +369,9 @@
+@@ -364,6 +372,9 @@
    // True if InitKeywordSearchTermsTable() has been invoked. Not all subclasses
    // have keyword search terms.
    bool has_keyword_search_terms_;

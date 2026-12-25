@@ -4,10 +4,10 @@
 // The History page's search in Chromium's history backend: what it returns,
 // and how much of the history it reads for that.
 
+#include <array>
 #include <memory>
 #include <set>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -258,10 +258,118 @@ TEST_F(TangentHistorySearchTest, FindsEveryPageOfMatchesInOrder) {
   }
 }
 
+// The same search, answered from all URLs. Every page of these tests is in
+// ".test", and a search with a host doesn't take the way by the newest visits.
+QueryOptions FromAllUrls(QueryOptions options) {
+  options.hostname_suffix = "test";
+  return options;
+}
+
+TEST_F(TangentHistorySearchTest, RandomHistoriesGiveTheRowsOfAFullSearch) {
+  const std::array<std::string, 24> words = {
+      "river", "River",       "RIVERS",   "riv",    "lantern",  "GitHub",
+      "g",     "I",           "İstanbul", "ıstan",  "istanbul", "café",
+      "CAFÉ",  "München",     "straße",   "Погода", "ПОГОДА",   "東京の天気",
+      "서울",  "\u212Aelvin", "100%",     "a_b",    "%",        "*"};
+  for (const uint64_t seed : {1u, 2u, 3u, 4u, 5u, 6u}) {
+    // The same histories and searches on every run.
+    uint64_t state = seed;
+    const auto below = [&state](size_t n) {
+      state = state * 6364136223846793005u + 1442695040888963407u;
+      return static_cast<size_t>(state >> 33) % n;
+    };
+    const std::string shared = words[below(words.size())];
+    const auto text = [&](size_t count) {
+      std::string joined;
+      for (size_t i = 0; i < count; ++i) {
+        joined += below(6) ? " " : "";
+        joined += below(5) ? words[below(words.size())] : shared;
+      }
+      return joined;
+    };
+    // Some histories have times to the hour, so many visits are at one time.
+    const base::TimeDelta step =
+        seed % 2 ? base::Hours(1) : base::Microseconds(1);
+    std::vector<GURL> added;
+    for (int i = 0; i < 1500; ++i) {
+      const std::string url = "https://" +
+                              (below(9) ? "h" + base::NumberToString(below(40))
+                                        : std::string("xn--mnchen-3ya")) +
+                              ".test/" + base::NumberToString(i) + "/" +
+                              (below(3) ? "" : text(1));
+      const std::string title = text(below(4));
+      const bool hidden = !below(15);
+      for (size_t visits = 1 + below(4); visits > 0; --visits) {
+        const base::Time time = noon_ -
+                                base::Seconds(below(20 * 24 * 60 * 60)) -
+                                base::Microseconds(below(1000000));
+        Add(url, title,
+            base::Time::UnixEpoch() +
+                (time - base::Time::UnixEpoch()).FloorToMultiple(step),
+            hidden);
+      }
+      added.push_back(rows_.back().url());
+    }
+    Save();
+    std::vector<GURL> removed;
+    for (const GURL& url : added) {
+      if (!below(10)) {
+        removed.push_back(url);
+      }
+    }
+    backend_->DeleteURLs(removed);
+
+    for (int search = 0; search < 60; ++search) {
+      std::string typed = below(2) ? shared : text(1 + below(2));
+      if (!below(5)) {
+        typed = "\"" + typed + "\"";
+      }
+      QueryOptions page;
+      page.max_count = std::array{1, 5, 20, 100, 1000}[below(5)];
+      page.duplicate_policy =
+          std::array{QueryOptions::REMOVE_ALL_DUPLICATES,
+                     QueryOptions::REMOVE_DUPLICATES_PER_DAY,
+                     QueryOptions::KEEP_ALL_DUPLICATES}[below(3)];
+      if (!below(4)) {
+        page.begin_time = noon_ - base::Days(1 + below(20));
+      }
+      if (!below(4)) {
+        page.end_time = noon_ - base::Days(below(20));
+      }
+      const std::u16string query = base::UTF8ToUTF16(typed);
+      for (int number = 0; number < 3; ++number) {
+        SCOPED_TRACE(testing::Message()
+                     << "seed " << seed << ", " << typed << ", "
+                     << page.max_count << " rows, page " << number);
+        const QueryResults all =
+            backend_->QueryHistory(query, FromAllUrls(page));
+        const QueryResults expected = Expected(query, page);
+        const QueryResults results = backend_->QueryHistory(query, page);
+        ASSERT_EQ(results.size(), all.size());
+        ASSERT_EQ(results.size(), expected.size());
+        ASSERT_EQ(results.has_more_results(), all.has_more_results());
+        ASSERT_EQ(results.has_more_results(), expected.has_more_results());
+        for (size_t i = 0; i < results.size(); ++i) {
+          ASSERT_EQ(results[i].visit_id(), all[i].visit_id());
+          ASSERT_EQ(results[i].url(), all[i].url());
+          ASSERT_EQ(results[i].title(), all[i].title());
+          // The parser's list may have visits at one time in another order.
+          ASSERT_EQ(results[i].visit_time(), expected[i].visit_time());
+        }
+        if (!results.has_more_results()) {
+          break;
+        }
+        page.end_time = results.back().visit_time();
+      }
+    }
+    backend_->DeleteURLs(added);
+  }
+}
+
 TEST_F(TangentHistorySearchTest, ACommonWordIsReadFromTheNewestVisits) {
-  // "River" is on every page, "Lantern" on one in twenty.
+  // "River" is on every page, "Lantern" on one in ten.
   for (int i = 0; i < 10000; ++i) {
-    Add(Site(i), i % 20 ? "River" : "River Lantern", noon_ - base::Minutes(i));
+    Add(Site(i), i % 10 ? "River" : "River Lantern", noon_ - base::Minutes(i));
   }
   Save();
 
@@ -269,9 +377,53 @@ TEST_F(TangentHistorySearchTest, ACommonWordIsReadFromTheNewestVisits) {
     QueryResults results;
     EXPECT_LE(
         RowsSplit([&] { results = backend_->QueryHistory(text, FirstPage()); }),
-        text == std::u16string_view(u"river") ? 1000u : 250u);
+        400u);
     EXPECT_EQ(results.size(), 100u);
     EXPECT_TRUE(results.has_more_results());
+  }
+}
+
+TEST_F(TangentHistorySearchTest, ASmallHistoryIsReadOnce) {
+  // Too few for the newest visits to be worth a try: each row is split once.
+  for (int i = 0; i < 500; ++i) {
+    Add(Site(i), "River", noon_ - base::Minutes(i));
+  }
+  Save();
+
+  EXPECT_EQ(RowsSplit([&] { backend_->QueryHistory(u"river", FirstPage()); }),
+            500u);
+}
+
+TEST_F(TangentHistorySearchTest, AWordOnlyInTheNewestVisitsSoonReadsAll) {
+  // Too few matches for a page, however far back the search goes.
+  for (int i = 0; i < 4000; ++i) {
+    Add(Site(i), i < 90 ? "River" : "Page", noon_ - base::Minutes(i));
+  }
+  Save();
+
+  QueryResults results;
+  EXPECT_LE(RowsSplit([&] {
+              results = backend_->QueryHistory(u"river", FirstPage());
+            }),
+            4u * 90u);
+  EXPECT_EQ(results.size(), 90u);
+  EXPECT_FALSE(results.has_more_results());
+}
+
+TEST_F(TangentHistorySearchTest, VisitsAtOneTimeKeepTheOrderOfAFullSearch) {
+  // Two hundred pages an hour, as after an import with coarse times.
+  for (int i = 0; i < 3000; ++i) {
+    Add(Site(i), "River", noon_ - base::Hours(i / 200));
+  }
+  Save();
+
+  const QueryResults results = backend_->QueryHistory(u"river", FirstPage());
+  const QueryResults all =
+      backend_->QueryHistory(u"river", FromAllUrls(FirstPage()));
+  ASSERT_EQ(results.size(), 100u);
+  ASSERT_EQ(all.size(), 100u);
+  for (size_t i = 0; i < results.size(); ++i) {
+    EXPECT_EQ(results[i].visit_id(), all[i].visit_id());
   }
 }
 
