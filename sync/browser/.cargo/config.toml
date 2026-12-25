@@ -1,2 +1,7 @@
 [build]
 jobs = 6
+
+# One test thread per core otherwise. Override per run with RUST_TEST_THREADS or
+# --test-threads.
+[env]
+RUST_TEST_THREADS = "6"
