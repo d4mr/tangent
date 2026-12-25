@@ -1162,9 +1162,11 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_FALSE(page->IsCrashed());
     EXPECT_EQ(page->GetLastCommittedURL(),
               embedded_test_server()->GetURL("/empty.html"));
-    EXPECT_FALSE(Find(window_, crash_scope_));
     EXPECT_TRUE(Requests::SurfacesOf(page).empty());
-    EXPECT_FALSE(Find(window_, crash_help_));
+    // The card leaves the window some frames after the page has loaded.
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return !Find(window_, crash_scope_) && !Find(window_, crash_help_);
+    }));
   }
   void Help() {
     auto* page = view_->EffectiveActiveWebContents();
