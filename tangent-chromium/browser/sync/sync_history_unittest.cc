@@ -14,6 +14,7 @@
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_run_loop_timeout.h"
 #include "base/test/task_environment.h"
 #include "components/history/core/browser/expire_history_backend.h"
@@ -35,6 +36,12 @@ class HistoryRecorderTestPeer {
   static void Record(HistoryRecorder& recorder, DeletionTimeRange range) {
     recorder.Record({}, range);
   }
+  static bool Apply(HistoryRecorder& recorder,
+                    const char* url,
+                    base::Time begin,
+                    base::Time end) {
+    return recorder.Apply({{GURL(url)}, begin, end});
+  }
 };
 
 }  // namespace history
@@ -54,6 +61,8 @@ constexpr char kReferrer[] = "https://referrer.example/";
 
 class Delegate final : public HistoryBackend::Delegate {
  public:
+  explicit Delegate(std::vector<history::DeletionInfo>& deletions)
+      : deletions_(deletions) {}
   bool CanAddURL(const GURL& url) const override {
     return url.SchemeIsHTTPOrHTTPS();
   }
@@ -66,7 +75,9 @@ class Delegate final : public HistoryBackend::Delegate {
   void NotifyFaviconsChanged(const std::set<GURL>&, const GURL&) override {}
   void NotifyURLVisited(history::VisitedURLInfo) override {}
   void NotifyURLsModified(const history::URLRows&) override {}
-  void NotifyDeletions(history::DeletionInfo) override {}
+  void NotifyDeletions(history::DeletionInfo deletion) override {
+    deletions_->push_back(std::move(deletion));
+  }
   void NotifyVisitedLinksAdded(const history::HistoryAddPageArgs&) override {}
   void NotifyVisitedLinksDeleted(
       const std::vector<history::DeletedVisitedLink>&) override {}
@@ -75,6 +86,9 @@ class Delegate final : public HistoryBackend::Delegate {
                                       const std::u16string&) override {}
   void NotifyKeywordSearchTermDeleted(history::URLID) override {}
   void DBLoaded() override {}
+
+ private:
+  const raw_ref<std::vector<history::DeletionInfo>> deletions_;
 };
 
 class HistoryConnection : public testing::Test {
@@ -95,7 +109,7 @@ class HistoryConnection : public testing::Test {
     const auto path = dir.GetPath().AppendASCII(device);
     ASSERT_TRUE(base::CreateDirectory(path));
     backend = base::MakeRefCounted<HistoryBackend>(
-        std::make_unique<Delegate>(), nullptr,
+        std::make_unique<Delegate>(deletions), nullptr,
         base::SequencedTaskRunner::GetCurrentDefault());
     backend->Init(false, history::HistoryDatabaseParams(
                              path, 0, 1, version_info::Channel::UNKNOWN));
@@ -241,6 +255,7 @@ class HistoryConnection : public testing::Test {
   AccountPtr account{nullptr, sync_test_drop};
   AccountPtr peer{nullptr, sync_test_drop};
   std::string device;
+  std::vector<history::DeletionInfo> deletions;
   scoped_refptr<HistoryBackend> backend;
   raw_ptr<HistoryRecorder> recorder = nullptr;
   std::unique_ptr<SyncConnection> connection;
@@ -737,6 +752,116 @@ TEST_F(HistoryConnection, UrlAndRangeIntersectEvenForLateArrivals) {
   Sync();
   EXPECT_EQ(Times(), (std::set<base::Time>{before, after}));
   EXPECT_EQ(Times(kOther), std::set<base::Time>{other});
+}
+
+// The recorder finds the visits of one address by address. Chromium finds the
+// same ones by time. Everything else has to be equal.
+class RemovedAddress : public HistoryConnection,
+                       public testing::WithParamInterface<bool> {
+ protected:
+  void SetUp() override {
+    HistoryConnection::SetUp();
+    Sync(PREFERENCES);
+    Stop();
+  }
+  void Remove(const char* url, base::Time begin, base::Time end) {
+    deletions.clear();
+    if (GetParam()) {
+      ASSERT_TRUE(
+          history::HistoryRecorderTestPeer::Apply(*recorder, url, begin, end));
+    } else {
+      backend->expire_backend()->ExpireHistoryBetween({GURL(url)}, std::nullopt,
+                                                      begin, end, false);
+    }
+    EXPECT_EQ(Pending(), 0);
+    for (const auto& deletion : deletions) {
+      // Not a removal by the user, which would also clear tabs and sessions.
+      EXPECT_TRUE(deletion.is_from_expiration());
+      EXPECT_EQ(deletion.deletion_reason(),
+                history::DeletionInfo::Reason::kOther);
+      EXPECT_EQ(deletion.restrict_urls(), std::set<GURL>{GURL(url)});
+    }
+  }
+};
+
+TEST_P(RemovedAddress, KeepsVisitsOutsideTheRange) {
+  const auto before = at - base::Microseconds(1);
+  const auto end = at + base::Minutes(10);
+  const auto other = at + base::Minutes(2);
+  Visit(before);
+  Visit(at);
+  Visit(at + base::Minutes(1), kPage, true);
+  Visit(other, kOther);
+  Visit(end);
+  Remove(kPage, at, end);
+  EXPECT_EQ(Times(), (std::set<base::Time>{before, end}));
+  EXPECT_EQ(Times(kOther), std::set<base::Time>{other});
+  EXPECT_EQ(Read().row.visit_count(), 2);
+  EXPECT_EQ(Read().row.last_visit(), end);
+  ASSERT_EQ(deletions.size(), 1u);
+  EXPECT_EQ(deletions[0].time_range().begin(), at);
+  EXPECT_EQ(deletions[0].time_range().end(), end);
+  // Two visits, and the redirect that led to one of them.
+  EXPECT_EQ(deletions[0].deleted_visit_ids().size(), 3u);
+  EXPECT_TRUE(deletions[0].deleted_rows().empty());
+}
+
+TEST_P(RemovedAddress, RemovesThePageWithItsLastVisit) {
+  Visit(at);
+  Visit(at, kOther);
+  Remove(kPage, {}, at + base::Microseconds(1));
+  EXPECT_FALSE(Read().success);
+  EXPECT_EQ(Times(kOther), std::set<base::Time>{at});
+  ASSERT_EQ(deletions.size(), 1u);
+  EXPECT_FALSE(deletions[0].IsAllHistory());
+  ASSERT_EQ(deletions[0].deleted_rows().size(), 1u);
+  EXPECT_EQ(deletions[0].deleted_rows()[0].url(), GURL(kPage));
+}
+
+TEST_P(RemovedAddress, NothingToRemove) {
+  backend->AddPageNoVisitForBookmark(GURL(kOther), u"Bookmark");
+  Visit(at);
+  Remove(kReferrer, {}, base::Time::Now());
+  EXPECT_TRUE(deletions.empty());
+  Remove(kOther, {}, base::Time::Now());
+  EXPECT_TRUE(deletions.empty());
+  EXPECT_TRUE(Read(kOther).success);
+  Remove(kPage, {}, at);
+  EXPECT_TRUE(deletions.empty());
+  EXPECT_EQ(Times(), std::set<base::Time>{at});
+}
+
+TEST_P(RemovedAddress, FiveThousandVisits) {
+  const auto end = at + base::Milliseconds(5000);
+  for (int i = 0; i <= 5000; ++i) {
+    Visit(at + base::Milliseconds(i));
+  }
+  Remove(kPage, {}, end);
+  EXPECT_EQ(Times(), std::set<base::Time>{end});
+  EXPECT_EQ(Read().row.visit_count(), 1);
+  size_t removed = 0;
+  for (const auto& deletion : deletions) {
+    removed += deletion.deleted_visit_ids().size();
+  }
+  EXPECT_EQ(removed, 5000u);
+}
+
+INSTANTIATE_TEST_SUITE_P(Route, RemovedAddress, testing::Bool());
+
+TEST_F(HistoryConnection, RemovingAnAddressDoesNotReadOtherVisits) {
+  constexpr int kOthers = 2000;
+  for (int i = 0; i < kOthers; ++i) {
+    Visit(at + base::Milliseconds(i), kOther);
+  }
+  Visit(at);
+  // SQLite's own count of the steps its statements took.
+  base::HistogramTester steps;
+  ASSERT_TRUE(history::HistoryRecorderTestPeer::Apply(*recorder, kPage, {},
+                                                      base::Time::Now()));
+  EXPECT_TRUE(Read().visits.empty());
+  const auto count = steps.GetTotalSum("Sql.Statement.History.VMSteps");
+  EXPECT_GT(count, 0);
+  EXPECT_LT(count, kOthers);
 }
 
 TEST_F(HistoryConnection, ClearWhileAnIncomingBatchIsHeld) {
