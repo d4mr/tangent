@@ -33,9 +33,10 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::*;
+use crate::clock::Instant;
 use crate::extension_refusals::{AlertId, AlertPhase};
 use crate::host_event::{DragZone, HostEvent};
 use crate::state::CrashReports;

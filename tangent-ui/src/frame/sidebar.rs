@@ -82,8 +82,8 @@ pub(super) struct SidebarState {
     /// Hairline fade state (target visibility + flip Instant): a hairline
     /// eases its opacity toward its target over ~120ms — top under the space
     /// header, bottom above the spaces rail.
-    hairline_top: (bool, std::time::Instant),
-    hairline_bottom: (bool, std::time::Instant),
+    hairline_top: (bool, crate::clock::Instant),
+    hairline_bottom: (bool, crate::clock::Instant),
     /// The OUTGOING space of a live discrete space-switch slide (rail click /
     /// keyboard switch — any non-swipe switch the host confirmed by arming
     /// `WindowState::space_slide`). Captured from `scroll_space` (the last
@@ -270,8 +270,8 @@ impl SidebarState {
             scroll_visit: 0,
             scroll_space: None,
             hairline_targets: Rc::new(std::cell::Cell::new((false, false))),
-            hairline_top: (false, std::time::Instant::now()),
-            hairline_bottom: (false, std::time::Instant::now()),
+            hairline_top: (false, crate::clock::Instant::now()),
+            hairline_bottom: (false, crate::clock::Instant::now()),
             slide_from: None,
             ahead: None,
         }
@@ -335,7 +335,7 @@ impl SidebarState {
             self.scroll_space = active_space_id;
             self.scroll_visit += 1;
             self.hairline_targets.set((false, false));
-            let settled = std::time::Instant::now()
+            let settled = crate::clock::Instant::now()
                 - std::time::Duration::from_millis(super::anim::FADE_MS as u64 + 30);
             self.hairline_top = (false, settled);
             self.hairline_bottom = (false, settled);
