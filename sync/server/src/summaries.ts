@@ -27,6 +27,15 @@ export async function saveSummary(db: D1Database, summary: Summary, now: number)
   return row!;
 }
 
+/** When the row says that the account was last used. 0 if there's no row, or if it missed a change of the address or the devices. */
+export async function savedActive(db: D1Database, { accountId, email, deviceCount }: Summary): Promise<number> {
+  const row = await db
+    .prepare("SELECT last_active_at AS lastActiveAt FROM accounts_summary WHERE account_id = ? AND email = ? AND device_count = ?")
+    .bind(accountId, email, deviceCount)
+    .first<Pick<Summary, "lastActiveAt">>();
+  return row?.lastActiveAt ?? 0;
+}
+
 export async function removeSummary(db: D1Database, accountId: string): Promise<void> {
   await db.prepare("DELETE FROM accounts_summary WHERE account_id = ?").bind(accountId).run();
 }

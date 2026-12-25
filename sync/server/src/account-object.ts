@@ -6,7 +6,7 @@ import type { Letter } from "./mail.ts";
 import { SyncObject, type Env } from "./object.ts";
 import { report } from "./report.ts";
 import type { Upload } from "./store.ts";
-import { removeSummary, saveSummary } from "./summaries.ts";
+import { removeSummary, savedActive, saveSummary } from "./summaries.ts";
 import type { Stats, Summary } from "./summary.ts";
 import { Refusal, answer, wrongProof, type Credential, type Reply } from "./wire.ts";
 import { MIB, MINUTE } from "./db.ts";
@@ -40,10 +40,11 @@ export class AccountObject extends SyncObject {
   #sending: Promise<void> = Promise.resolve();
   /** Writes of the account's row, one after the other. It never rejects. */
   #indexing: Promise<unknown> = Promise.resolve();
-  /** Whether a write hasn't begun yet. It'll read the account when it does, so there's no need for another. */
-  #indexWaits = false;
-  /** When the last write was asked for, and when a device last made a call. Both only since this object was loaded. */
+  /** The write that hasn't begun yet. It'll read the account when it does, so there's no need for another. Only one that's "due" looks at the row's age. */
+  #indexWaits: "due" | "changed" | null = null;
+  /** When the row says that the account was last used. 0 if that has to be looked up: this object was just loaded, or a write hasn't succeeded. */
   #indexedAt = 0;
+  /** When a device last made a call, since this object was loaded. */
   #usedAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -161,7 +162,7 @@ export class AccountObject extends SyncObject {
     await this.#catchUp();
     if (!backedUp) await this.setAlarm(this.now() + RETRY);
     // Whatever wasn't in the row yet, once this is the last alarm for now. Every upload is followed by one, for its backup.
-    else if (this.#due() > this.now()) this.#index();
+    else if (this.#due() > this.now()) this.#index("changed");
   }
 
   /**
@@ -250,20 +251,31 @@ export class AccountObject extends SyncObject {
   /** A device made a call that worked. `changed` is for calls that can change what's in the row besides its uploads. */
   #used(changed = false): void {
     this.#usedAt = this.now();
-    if (changed || this.#usedAt - this.#indexedAt >= INDEX_EVERY) this.#index();
+    if (changed) this.#index("changed");
+    else if (this.#indexIsOld()) this.#index("due");
   }
 
   /** Has the account's row written. Nobody waits for it, and if it fails, the next write makes up for it. */
-  #index(): void {
+  #index(why: "due" | "changed"): void {
     const db = this.env.ADMIN_DB;
     if (!db) return;
-    this.#indexedAt = this.now();
-    if (this.#indexWaits) return;
-    this.#indexWaits = true;
-    this.ctx.waitUntil(this.#inTurn(() => {
-      this.#indexWaits = false;
-      return this.#saveRow(db);
+    const waits = this.#indexWaits;
+    if (waits !== "changed") this.#indexWaits = why;
+    if (waits) return;
+    this.ctx.waitUntil(this.#inTurn(async () => {
+      const due = this.#indexWaits === "due";
+      this.#indexWaits = null;
+      if (!due || await this.#rowIsOld(db)) await this.#saveRow(db);
     }).catch((error: unknown) => report("indexing", error)));
+  }
+
+  #indexIsOld = () => this.#usedAt - this.#indexedAt >= INDEX_EVERY;
+
+  /** Objects are unloaded after a few quiet seconds, so the row itself has to tell how old it is. Reading it costs far less than writing it. */
+  async #rowIsOld(db: D1Database): Promise<boolean> {
+    const summary = this.#indexedAt === 0 && this.transaction(() => this.#rules.summary(this.now()));
+    if (summary) this.#indexedAt = await savedActive(db, summary);
+    return this.#indexIsOld();
   }
 
   /** Two writes at once could arrive the wrong way round, and then the older one would stay. */
@@ -277,7 +289,10 @@ export class AccountObject extends SyncObject {
     const now = this.now();
     const summary = this.transaction(() => this.#rules.summary(now));
     if (!summary) return null;
-    return { ...summary, ...(await saveSummary(db, { ...summary, lastActiveAt: Math.max(summary.lastActiveAt, this.#usedAt) }, now)) };
+    this.#indexedAt = 0;
+    const row = await saveSummary(db, { ...summary, lastActiveAt: Math.max(summary.lastActiveAt, this.#usedAt) }, now);
+    this.#indexedAt = row.lastActiveAt;
+    return { ...summary, ...row };
   }
 
   #push(sender: Credential, store: string, upload: Upload): void {
