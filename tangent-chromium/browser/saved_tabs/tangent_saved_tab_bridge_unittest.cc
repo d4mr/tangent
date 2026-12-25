@@ -796,12 +796,15 @@ TEST_F(TangentSavedTabBridgeTest, RowLookupsSearchFavoritesFromAnySpace) {
 }
 
 TEST_F(TangentSavedTabBridgeTest, TabIdsWithRowAgreesWithRowForTabId) {
-  EXPECT_TRUE(bridge()->TabIdsWithRow(space_id_).empty()) << "not loaded yet";
-  WaitForModelLoad();
-  EXPECT_TRUE(bridge()->TabIdsWithRow(space_id_).empty()) << "no rows yet";
-
   const base::Uuid row = NewUuid(), nested = NewUuid(), favorite = NewUuid(),
                    elsewhere = NewUuid(), twice = NewUuid();
+  const std::set<base::Uuid> tabs = {row,       nested, favorite,
+                                     elsewhere, twice,  NewUuid()};
+  EXPECT_TRUE(bridge()->TabIdsWithRow(space_id_, tabs).empty())
+      << "not loaded yet";
+  WaitForModelLoad();
+  EXPECT_TRUE(bridge()->TabIdsWithRow(space_id_, tabs).empty())
+      << "no rows yet";
   ASSERT_TRUE(AddRow(row, "https://row.example/"));
   const auto nested_id = AddRow(nested, "https://nested.example/");
   const auto folder = bridge()->CreateFolder(space_id_, "Work", u"folder");
@@ -827,15 +830,16 @@ TEST_F(TangentSavedTabBridgeTest, TabIdsWithRowAgreesWithRowForTabId) {
   ASSERT_EQ(
       std::ranges::count(rows, twice, &TangentSavedTabBridge::Row::tab_id), 2);
 
-  EXPECT_EQ(bridge()->TabIdsWithRow(space_id_),
+  EXPECT_EQ(bridge()->TabIdsWithRow(space_id_, tabs),
             (std::set<base::Uuid>{row, nested, favorite}));
-  EXPECT_EQ(bridge()->TabIdsWithRow(other_space_id_),
+  EXPECT_EQ(bridge()->TabIdsWithRow(other_space_id_, tabs),
             (std::set<base::Uuid>{favorite, elsewhere}));
+  EXPECT_EQ(bridge()->TabIdsWithRow(space_id_, {nested}),
+            (std::set<base::Uuid>{nested}));
   for (const base::Uuid& space :
        {space_id_, other_space_id_, NewUuid(), base::Uuid()}) {
-    const std::set<base::Uuid> bound = bridge()->TabIdsWithRow(space);
-    for (const base::Uuid& tab :
-         {row, nested, favorite, elsewhere, twice, NewUuid(), base::Uuid()}) {
+    const std::set<base::Uuid> bound = bridge()->TabIdsWithRow(space, tabs);
+    for (const base::Uuid& tab : tabs) {
       EXPECT_EQ(bound.contains(tab),
                 bridge()->RowForTabId(space, tab).has_value());
     }
@@ -846,16 +850,21 @@ TEST_F(TangentSavedTabBridgeTest, TabIdsWithRowAgreesWithRowForTabId) {
   meta[kSpaceUuidKey] = space_id_.AsLowercaseString();
   ASSERT_TRUE(model()->AddFolder(FindTangentRoot(), 0, u"again", &meta));
   EXPECT_FALSE(bridge()->RowForTabId(space_id_, favorite));
-  EXPECT_TRUE(bridge()->TabIdsWithRow(space_id_).empty());
+  EXPECT_TRUE(bridge()->TabIdsWithRow(space_id_, tabs).empty());
 }
 
 TEST_F(TangentSavedTabBridgeTest, TabIdsWithRowReadsEachRowOnce) {
   WaitForModelLoad();
+  std::set<base::Uuid> tabs;
   for (int i = 0; i < 20; ++i) {
-    ASSERT_TRUE(AddRow(NewUuid(), "https://row.example/"));
+    const base::Uuid tab = NewUuid();
+    ASSERT_TRUE(AddRow(tab, "https://row.example/"));
+    tabs.insert(tab);
   }
   const size_t before = bridge()->tab_id_nodes_read_for_testing();
-  EXPECT_EQ(bridge()->TabIdsWithRow(space_id_).size(), 20u);
+  EXPECT_TRUE(bridge()->TabIdsWithRow(space_id_, {}).empty());
+  EXPECT_EQ(bridge()->tab_id_nodes_read_for_testing(), before);
+  EXPECT_EQ(bridge()->TabIdsWithRow(space_id_, tabs), tabs);
   EXPECT_EQ(bridge()->tab_id_nodes_read_for_testing() - before, 20u);
 }
 

@@ -1169,19 +1169,25 @@ void TangentContextMenus::ShowTabContextMenu(workspace::TabTarget command) {
         TangentSavedTabBridge::GetForProfile(target.host->GetProfile());
     const base::Uuid space_uuid =
         base::Uuid::ParseLowercase(target.space_id->value());
-    if (idx != TabStripModel::kNoTab && idx + 1 < strip->count()) {
-      const std::set<base::Uuid> saved_tabs =
-          bridge && space_uuid.is_valid() ? bridge->TabIdsWithRow(space_uuid)
-                                          : std::set<base::Uuid>();
+    if (idx != TabStripModel::kNoTab) {
+      std::vector<content::WebContents*> below;
+      std::set<base::Uuid> below_ids;
       for (int i = idx + 1; i < strip->count(); ++i) {
         content::WebContents* below_wc = strip->GetWebContentsAt(i);
         if (!below_wc || below_wc->IsBeingDestroyed()) {
           continue;
         }
-        if (saved_tabs.contains(TangentTabId::GetOrCreate(below_wc))) {
-          continue;
+        below.push_back(below_wc);
+        below_ids.insert(TangentTabId::GetOrCreate(below_wc));
+      }
+      const std::set<base::Uuid> saved =
+          bridge && space_uuid.is_valid()
+              ? bridge->TabIdsWithRow(space_uuid, below_ids)
+              : std::set<base::Uuid>();
+      for (content::WebContents* below_wc : below) {
+        if (!saved.contains(TangentTabId::GetOrCreate(below_wc))) {
+          menu_tabs_below_.push_back(TabTargetForContents(below_wc));
         }
-        menu_tabs_below_.push_back(TabTargetForContents(below_wc));
       }
     }
   }

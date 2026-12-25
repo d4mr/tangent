@@ -513,8 +513,9 @@ std::optional<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowForTabId(
 }
 
 std::set<base::Uuid> TangentSavedTabBridge::TabIdsWithRow(
-    const base::Uuid& space_id) const {
-  if (projection_invalid_ || !ready()) {
+    const base::Uuid& space_id,
+    const std::set<base::Uuid>& tab_ids) const {
+  if (projection_invalid_ || !ready() || tab_ids.empty()) {
     return {};
   }
   std::set<base::Uuid> bound;
@@ -536,7 +537,8 @@ std::set<base::Uuid> TangentSavedTabBridge::TabIdsWithRow(
     for (const TraversedBookmarkNode& pending : nodes) {
       const std::optional<base::Uuid> tab_id =
           pending.node->is_url() ? TabUuidOf(pending.node) : std::nullopt;
-      if (tab_id && !bound.insert(*tab_id).second) {
+      if (tab_id && tab_ids.contains(*tab_id) &&
+          !bound.insert(*tab_id).second) {
         repeated.insert(*tab_id);
       }
     }
