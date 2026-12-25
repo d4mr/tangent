@@ -107,6 +107,18 @@ impl Comparison {
     }
 }
 
+/// Where a complete listing and the shared sign-in differ.
+#[derive(Default)]
+struct Differences {
+    /// The browser doesn't have these.
+    missing: Vec<Key>,
+    edits: Vec<(Key, Value)>,
+}
+
+impl Differences {
+    fn is_empty(&self) -> bool { self.missing.is_empty() && self.edits.is_empty() }
+}
+
 impl<'e> Jar<'e> {
     pub fn new(engine: &'e mut Engine, profile: &'e str) -> Self {
         Self { engine, profile, inventory: None, event: None }
@@ -118,22 +130,27 @@ impl<'e> Jar<'e> {
 
     /// Rule 1. These sites have cookies here. Only those that sync hasn't had to do with yet join: when cookie sync was just turned on, or when
     /// the site is new here. So call it with everything whenever the browser starts. Needs a finished full read.
-    fn join(&mut self, sites: &BTreeMap<String, Vec<Cookie>>, now: i64) -> Result<(), Error> {
+    fn new_here<'a>(&self, sites: &BTreeMap<&'a str, &'a [Cookie]>, now: i64) -> Result<Vec<(&'a str, &'a [Cookie])>, Error> {
         if self.engine.must_read_everything(now)? {
             return Err(Error::Broken("finish syncing first"));
         }
-        let (ended, known) = (self.ended()?, self.sites()?.into_iter().collect::<BTreeSet<_>>());
-        for (site, cookies) in sites {
+        let known = self.sites()?.into_iter().collect::<BTreeSet<_>>();
+        let mut new = Vec::new();
+        for (&site, &cookies) in sites {
             if cookies.is_empty() || known.contains(site) || !self.is_shared(site) {
                 continue;
             }
-            match self.current(site, &ended)? {
-                None => self.begin(site, cookies, "sign-in-joined", now, &ended)?,
-                // Someone is already signed in elsewhere. This device stays as it is until the next sign-in.
-                Some(_) => self.leave(Vec::new(), site, now)?,
-            }
+            new.push((site, cookies));
         }
-        Ok(())
+        Ok(new)
+    }
+
+    fn join(&mut self, site: &str, cookies: &[Cookie], now: i64, ended: &Ended) -> Result<(), Error> {
+        match self.current(site, ended)? {
+            None => self.begin(site, cookies, "sign-in-joined", now, ended),
+            // Someone is already signed in elsewhere. This device stays as it is until the next sign-in.
+            Some(_) => self.leave(Vec::new(), site, now),
+        }
     }
 
     /// Rule 5. While the browser is about to replace the cookies, this ends the sign-in that it still has, not the one that's coming.
@@ -149,30 +166,35 @@ impl<'e> Jar<'e> {
 
     // Startup and reconnect can follow a gap in the listener. Compare the
     // complete listing to recover missing values. Only events prove a deletion.
-    fn compare_listing(&mut self, site: &str, cookies: &[Cookie], now: i64, read: &mut Option<Comparison>) -> Result<(), Error> {
+    fn compare_listing(&self, site: &str, cookies: &[Cookie], now: i64, read: &mut Option<Comparison>) -> Result<Differences, Error> {
+        let mut found = Differences::default();
         let state = self.site(site)?;
         if state.switching {
-            return Ok(());
+            return Ok(found);
         }
-        let Some(id) = state.sign_in.clone() else { return Ok(()) };
+        let Some(id) = state.sign_in else { return Ok(found) };
         if read.is_none() { *read = Some(Comparison::read(self.engine, self.profile)?); }
         let Comparison { waiting, shared } = read.as_mut().unwrap();
         let mut shared = shared.remove(&(site.to_owned(), id.clone())).unwrap_or_default();
-        let mut edits = Vec::new();
         for cookie in cookies {
             let (key, new) = (self.cookie_key(site, &id, cookie), json!(cookie));
             if shared.remove(&key).as_ref() != Some(&new) && !waiting.contains(&key) {
-                edits.push((key, new));
+                found.edits.push((key, new));
             }
         }
         let corrected = self.engine.corrected(now)?;
         for (key, old) in shared {
             let Ok(old) = serde_json::from_value::<Cookie>(old) else { continue };
             if !old.removed(corrected) {
-                self.engine.arrive_again_one(&key)?;
+                found.missing.push(key);
             }
         }
-        if edits.is_empty() { Ok(()) } else { self.save(edits, site, &state, now) }
+        Ok(found)
+    }
+
+    fn store_differences(&mut self, site: &str, found: Differences, now: i64) -> Result<(), Error> {
+        for key in &found.missing { self.engine.arrive_again_one(key)?; }
+        if found.edits.is_empty() { Ok(()) } else { self.save(found.edits, site, &self.site(site)?, now) }
     }
 
     /// Confirm only after the browser has applied the changes. Until then they can arrive again.

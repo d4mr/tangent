@@ -1,10 +1,17 @@
 //! Listener facts are durable before the next fact. Only a complete read may
 //! replace the inventory. A missing cookie never enters the removal list.
 use super::*;
+use super::journal::TOGETHER;
 use crate::crypto;
 use rusqlite::Connection;
+use std::time::{Duration, Instant};
 
 const MINUTE: u64 = 60_000;
+
+/// SQLite has no queue for its write lock. A listener's append that finds it taken asks again every 100 ms at most, and
+/// fails after 5 seconds. Back-to-back commits can keep it out all that time, so on a slow disk a complete read pauses in between.
+const BUSY: Duration = Duration::from_millis(500);
+const PAUSE: Duration = Duration::from_millis(110);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,6 +64,16 @@ impl Observation {
         }
     }
 
+    fn unsettled(&self) -> bool {
+        !self.paused && self.complete && !(self.set.is_empty() && self.removed.is_empty())
+    }
+
+    /// A complete read that found these has nothing to store. All fields of the cookies and their order count.
+    /// The sealed bytes say nothing: they are new each time.
+    fn says(&self, here: &[Cookie]) -> bool {
+        self.complete && self.set.is_empty() && self.removed.is_empty() && self.here == here
+    }
+
     fn seal(&self, engine: &Engine, profile: &str, site: &str) -> Vec<u8> {
         crypto::seal(&engine.cookie_key(), &context(profile, site), &serde_json::to_vec(self).expect("cookie inventory"))
     }
@@ -69,6 +86,13 @@ fn context(profile: &str, site: &str) -> Vec<u8> {
 fn store(tx: &Connection, profile: &str, site: &str, paused: bool, sealed: &[u8]) -> Result<(), Error> {
     tx.execute("INSERT OR REPLACE INTO cookie_observations VALUES (?, ?, ?, ?)", params![profile, site, paused, sealed])?;
     Ok(())
+}
+
+/// What a complete read has to store for a site.
+enum Step<'a> {
+    Settle(&'a str),
+    Listed(&'a str, Differences, Observation),
+    Join(&'a str, &'a [Cookie]),
 }
 
 impl Jar<'_> {
@@ -177,7 +201,7 @@ impl Jar<'_> {
     pub fn settle(&mut self, site: &str, now: i64) -> Result<(), Error> {
         if !self.is_shared(site) { return Ok(()); }
         let mut obs = self.observation(site)?;
-        if obs.paused || !obs.complete || (obs.set.is_empty() && obs.removed.is_empty()) { return Ok(()); }
+        if !obs.unsettled() { return Ok(()); }
         let state = self.site(site)?;
         let mut edits = Vec::new();
         if let Some(id) = state.sign_in.as_ref().filter(|_| !state.switching) {
@@ -236,22 +260,68 @@ impl Jar<'_> {
         }
         self.engine.applied(&same)?;
         names.retain(|site| !blocked.contains(site) && self.is_shared(site));
-        for site in &names { self.settle(site, now)?; }
+        // Each pass reads first and then stores what it found, so that the listener can append while thousands of sites are compared. If a
+        // pass stops at an error, what it found before is still stored.
+        let mut steps = Vec::new();
+        let read = self.unsettled(&names, &mut steps);
+        self.store_steps(steps, now)?;
+        read?;
+        let mut steps = Vec::new();
+        let read = self.compare(&names, sites, now, &mut steps);
+        self.store_steps(steps, now)?;
+        read
+    }
+
+    fn unsettled<'a>(&self, names: &'a BTreeSet<String>, steps: &mut Vec<Step<'a>>) -> Result<(), Error> {
+        for site in names {
+            if self.observation(site)?.unsettled() { steps.push(Step::Settle(site)); }
+        }
+        Ok(())
+    }
+
+    fn compare<'a>(&self, names: &'a BTreeSet<String>, sites: &'a BTreeMap<String, Vec<Cookie>>, now: i64, steps: &mut Vec<Step<'a>>) -> Result<(), Error> {
         let mut read = None;
         let mut join = BTreeMap::new();
         for site in names {
-            let mut obs = self.observation(&site)?;
+            let mut obs = self.observation(site)?;
             if obs.paused { continue; }
-            let here = sites.get(&site).cloned().unwrap_or_default();
-            self.compare_listing(&site, &here, now, &mut read)?;
-            obs.here = here.clone();
-            obs.complete = true;
-            obs.set.clear();
-            obs.removed.clear();
-            self.remember(&site, &obs)?;
-            join.insert(site, here);
+            let here = sites.get(site).map_or(&[][..], Vec::as_slice);
+            let found = self.compare_listing(site, here, now, &mut read)?;
+            if !found.is_empty() || !obs.says(here) {
+                obs.here = here.to_vec();
+                obs.complete = true;
+                obs.set.clear();
+                obs.removed.clear();
+                steps.push(Step::Listed(site, found, obs));
+            }
+            join.insert(site.as_str(), here);
         }
-        self.join(&join, now)
+        steps.extend(self.new_here(&join, now)?.into_iter().map(|(site, here)| Step::Join(site, here)));
+        Ok(())
+    }
+
+    // The disk writes its cache for each commit, so one per site kept it busy. A crash loses the sites of the open commit,
+    // and the next complete read finds them again.
+    fn store_steps(&mut self, steps: Vec<Step>, now: i64) -> Result<(), Error> {
+        if steps.is_empty() { return Ok(()); }
+        let ended = self.ended()?;
+        let mut steps = steps.into_iter().peekable();
+        let mut since = Instant::now();
+        while steps.peek().is_some() {
+            if since.elapsed() > BUSY {
+                std::thread::sleep(PAUSE);
+                since = Instant::now();
+            }
+            self.at_once(|jar| steps.by_ref().take(TOGETHER).try_for_each(|step| match step {
+                Step::Settle(site) => jar.settle(site, now),
+                Step::Listed(site, found, obs) => {
+                    jar.store_differences(site, found, now)?;
+                    jar.remember(site, &obs)
+                }
+                Step::Join(site, here) => jar.join(site, here, now, &ended),
+            }))?;
+        }
+        Ok(())
     }
 
     /// Only the network process can confirm a change. Record the exact

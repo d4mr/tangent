@@ -1206,6 +1206,191 @@ fn a_listener_event_outlives_the_engine_queue_and_stays_in_its_profile() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The commits in the write-ahead log: a frame that ends one has the size of the database.
+fn commits(dir: &std::path::Path) -> usize {
+    let log = std::fs::read(dir.join("account-wal")).unwrap();
+    if log.is_empty() { return 0; }
+    let word = |at: usize| u32::from_be_bytes(log[at..at + 4].try_into().unwrap());
+    let salts = (word(16), word(20));
+    (32..log.len()).step_by(24 + word(8) as usize).filter(|&at| word(at + 4) > 0 && (word(at + 8), word(at + 12)) == salts).count()
+}
+
+type Listing = BTreeMap<String, Vec<Cookie>>;
+
+/// `n` sites with two cookies each.
+fn two_each(n: usize) -> Listing {
+    let of = |i: usize| {
+        let domain = format!("site{i:03}.test");
+        (domain.clone(), ["session", "token"].map(|name| Cookie { domain: domain.clone(), ..cookie(name, i, 0) }).to_vec())
+    };
+    (0..n).map(of).collect()
+}
+
+fn read_all(e: &mut Engine, sites: &Listing, now: i64) -> Result<(), Error> {
+    Jar::new(e, "p").reconcile(sites, &BTreeSet::new(), now)
+}
+
+/// All that a read decides, without the random IDs and the times.
+fn decided(e: &Engine) -> (Vec<String>, Vec<(String, bool, bool)>, usize) {
+    let mut records = Vec::new();
+    for kind in tangent_sync::cookies::KINDS {
+        let arrived: BTreeSet<Key> = e.arrived(&[kind], "p").unwrap().into_iter().map(|c| c.key).collect();
+        records.extend(e.list(kind, "p").unwrap().iter().map(|c| {
+            let value = if *kind == "cookie" { c.value.clone() } else { None };
+            format!("{kind} {} {value:?} {}", c.key.part(0), arrived.contains(&c.key))
+        }));
+    }
+    records.sort();
+    let mut rows = e.db().prepare("SELECT site, sign_in IS NOT NULL, switching FROM sites ORDER BY site").unwrap();
+    let sites = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap();
+    (records, sites, e.db().query_row("SELECT count(*) FROM cookie_observations", [], |r| r.get(0)).unwrap())
+}
+
+#[test]
+fn a_complete_read_stores_what_changed_with_one_commit_and_nothing_else() {
+    let dir = std::env::temp_dir().join(tangent_sync::new_id());
+    std::fs::create_dir(&dir).unwrap();
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let mut e = Engine::open(Connection::open(dir.join("account")).unwrap(), session, choice()).unwrap();
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let now = net.0.borrow().now;
+    e.sync(&net, &|| now).unwrap();
+    let mut sites = two_each(40);
+    // Commits and changed rows.
+    let cost = |e: &mut Engine, sites: &Listing| {
+        e.db().execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        let rows = e.db().total_changes();
+        read_all(e, sites, now).unwrap();
+        (commits(&dir), e.db().total_changes() - rows)
+    };
+    let first = cost(&mut e, &sites);
+    assert_eq!(first.0, 1);
+    assert_eq!(e.list("sign-in-joined", "p").unwrap().len(), 40);
+    assert_eq!(cost(&mut e, &sites), (0, 0));
+
+    // Every field counts, and so does the order.
+    let changes: [fn(&mut Vec<Cookie>); 6] = [
+        |c| c[1].value = "new".into(),
+        |c| c[1].expires = Some(9_000_000_000_001),
+        |c| c[1].rest = [("secure".to_string(), true.into())].into_iter().collect(),
+        |c| c[1].partition = "https://top.test".into(),
+        |c| c.swap(0, 1),
+        |c| c.truncate(1),
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        change(sites.get_mut("site020.test").unwrap());
+        let (commits, rows) = cost(&mut e, &sites);
+        assert_eq!(commits, 1, "change {i}");
+        assert!(rows < 6, "change {i} wrote {rows} rows");
+        assert_eq!(cost(&mut e, &sites), (0, 0), "change {i}");
+    }
+    // A new site and one that lost its cookies.
+    sites.append(&mut two_each(41).split_off("site040.test"));
+    sites.remove("site003.test");
+    assert_eq!(cost(&mut e, &sites).0, 1);
+    assert_eq!(cost(&mut e, &sites), (0, 0));
+
+    // Nothing to store needs no lock.
+    let other = Connection::open(dir.join("account")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    read_all(&mut e, &sites, now).unwrap();
+    drop((other, e));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Sites that joined, changed, lost a cookie, have an unsent event or are new, more of them than one commit holds.
+#[test]
+fn a_complete_read_can_stop_anywhere_and_ends_the_same_the_next_time() {
+    let dir = std::env::temp_dir().join(tangent_sync::new_id());
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("account");
+    let session = Session { account: Bytes([1; 16]), device: Device::new("test"), master: Master::new(1), old: Vec::new() };
+    let net = Net::new(1, 1);
+    net.0.borrow_mut().faults = false;
+    let now = net.0.borrow().now;
+    let mut e = Engine::open(Connection::open(&path).unwrap(), session.clone(), choice()).unwrap();
+    e.sync(&net, &|| now).unwrap();
+    read_all(&mut e, &two_each(150), now).unwrap();
+    e.sync(&net, &|| now).unwrap();
+    let mut sites = two_each(300);
+    for i in 0..150 {
+        let site = format!("site{i:03}.test");
+        let here = sites.get_mut(&site).unwrap();
+        match i % 4 {
+            0 => here[1].value = "while nobody listened".into(),
+            1 => drop(here.pop()),
+            2 => {
+                here[1].value = "seen but not sent".into();
+                let event = Event::Cookie { cause: Cause::Inserted, cookie: here[1].clone() };
+                Jar::new(&mut e, "p").record(&site, event, now).unwrap();
+            }
+            _ => {}
+        }
+    }
+    e.db().execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA wal_autocheckpoint = 0").unwrap();
+    let start = std::fs::read(&path).unwrap();
+    let copy = |log: &[u8]| {
+        let folder = dir.join(tangent_sync::new_id());
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("account"), &start).unwrap();
+        std::fs::write(folder.join("account-wal"), log).unwrap();
+        Engine::open(Connection::open(folder.join("account")).unwrap(), session.clone(), choice()).unwrap()
+    };
+    read_all(&mut e, &sites, now).unwrap();
+    let done = decided(&e);
+    let log = std::fs::read(dir.join("account-wal")).unwrap();
+    // The events, then the other 76 sites that changed, 150 new ones and their joins, at most 256 at once.
+    assert_eq!(commits(&dir), 3);
+    let end_the_same = |mut e: Engine, how: &str| {
+        read_all(&mut e, &sites, now).unwrap();
+        assert!(decided(&e) == done, "{how}");
+        let rows = e.db().total_changes();
+        read_all(&mut e, &sites, now).unwrap();
+        assert_eq!(e.db().total_changes(), rows, "{how}");
+    };
+
+    // The process ends at any moment, also halfway through a page.
+    let mut seen = BTreeSet::new();
+    for part in 0..=16 {
+        let cut = log.len() * part / 16;
+        let e = copy(&log[..cut]);
+        let (_, joined, listed) = decided(&e);
+        // No join without its inventory.
+        assert!(listed >= joined.len());
+        seen.insert((joined.len(), listed));
+        end_the_same(e, &format!("after {cut} bytes"));
+    }
+    assert!(seen.len() > 2, "{seen:?}");
+
+    // One site can't be stored: a known one with a change to send, or a new one. ABORT undoes the statement. A full disk can undo the whole
+    // transaction.
+    for (site, how, listed) in [("site100", "ABORT", 150), ("site100", "ROLLBACK", 150), ("site200", "ABORT", 200), ("site200", "ROLLBACK", 150)] {
+        let mut e = copy(&[]);
+        e.db().execute_batch(&format!("CREATE TEMP TRIGGER full BEFORE INSERT ON cookie_observations WHEN new.site = '{site}.test'
+            BEGIN SELECT RAISE({how}, 'full'); END")).unwrap();
+        assert!(read_all(&mut e, &sites, now).is_err());
+        assert!(e.db().is_autocommit());
+        let (_, joined, inventories) = decided(&e);
+        assert_eq!((joined.len(), inventories), (150, listed), "{site} {how}");
+        e.db().execute_batch("DROP TRIGGER full").unwrap();
+        end_the_same(e, &format!("{site} {how}"));
+    }
+
+    // An inventory that can't be read. Events of the sites before it still go out.
+    let mut e = copy(&[]);
+    let (site, good): (String, Vec<u8>) = ("site100.test".into(), e.db().query_row("SELECT sealed FROM cookie_observations WHERE site = 'site100.test'", [], |r| r.get(0)).unwrap());
+    e.db().execute("UPDATE cookie_observations SET sealed = x'00' WHERE site = ?", [&site]).unwrap();
+    for _ in 0..2 {
+        assert_eq!(read_all(&mut e, &sites, now), Err(Error::Broken("unreadable cookie inventory")));
+        let sent = e.list("cookie", "p").unwrap().iter().filter(|c| c.value.as_ref().unwrap()["value"] == "seen but not sent").count();
+        assert_eq!(sent, 25);
+    }
+    e.db().execute("UPDATE cookie_observations SET sealed = ? WHERE site = ?", rusqlite::params![good, site]).unwrap();
+    end_the_same(e, "unreadable");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_barrier_commits_its_events_together_and_keeps_those_before_a_broken_one() {
     use tangent_sync::cookies::Journal;
@@ -1217,13 +1402,7 @@ fn a_barrier_commits_its_events_together_and_keeps_those_before_a_broken_one() {
     let writer = Journal::new(&e).writer("local").unwrap();
     let none = BTreeSet::new();
     Jar::new(&mut e, "p").replay("local", 0, &none).unwrap();
-    // The commits in the write-ahead log: a frame that ends one has the size of the database.
-    let commits = || {
-        let log = std::fs::read(dir.join("account-wal")).unwrap();
-        let word = |at: usize| u32::from_be_bytes(log[at..at + 4].try_into().unwrap());
-        let salts = (word(16), word(20));
-        (32..log.len()).step_by(24 + word(8) as usize).filter(|&at| word(at + 4) > 0 && (word(at + 8), word(at + 12)) == salts).count()
-    };
+    let commits = || commits(&dir);
     let append = |n: usize| {
         let c = cookie(&format!("c{n}"), 1, n);
         writer.append(format!("site{}.test", n % 3), Event::Cookie { cause: Cause::Inserted, cookie: c }, 10 + n as i64).unwrap()
