@@ -50,6 +50,7 @@ class ShipProfileTest(unittest.TestCase):
         ship = (ROOT / "tangent-ui/Cargo.toml").read_text().split("[profile.ship]\n", 1)[1]
         settings = ship.split("\n[", 1)[0].splitlines()
         self.assertIn('inherits = "release"', settings)
+        self.assertIn('lto = "thin"', settings)
         self.assertIn("codegen-units = 1", settings)
 
     def test_the_release_checks_the_library_it_ships(self):
