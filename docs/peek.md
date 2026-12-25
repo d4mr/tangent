@@ -150,7 +150,8 @@ draws can cover it (`PeekNativeLayer`). The page view sits in it directly.
   scrim covers everything outside the card, the window's own bar included.
 - **It opens from the link.** The card starts at the link's rectangle with a
   picture of the link and grows into place. The picture fades into the page, or
-  into the page's colour while there is no page yet.
+  into the page's colour while there is no page yet. It is taken when the mouse
+  goes down, and only in a displayed favorite.
 - **A page is never shown before its first paint.** Until then the card shows a
   plate in the page's own colour, once that is known.
 - **It closes along the same path**, back into the link. The event that closes the
