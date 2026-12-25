@@ -196,6 +196,11 @@ def verify(summary, directory, tests, pictures):
          pictures)
 
 
+def jobs():
+    # Eight on a Mac with 12 cores, four on one with fewer.
+    return 8 if (os.cpu_count() or 0) >= 12 else 4
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--snapshot", type=Path)
@@ -220,9 +225,10 @@ def main():
         summary = directory / "results.json"
         print(f"Rare state evidence in {directory}", flush=True)
         subprocess.run([ROOT / "scripts/test-browser.sh", args.snapshot,
-                        # Each job has its own browser, profile and window. A journey takes
-                        # up to 45 seconds with four at once, the launcher's own limit.
-                        f"--gtest_filter={PREFIX}*", "--test-launcher-jobs=4",
+                        # Each job has its own browser, profile and window, and mostly
+                        # waits. A journey takes up to 50 seconds with eight at once,
+                        # more than the launcher's own limit.
+                        f"--gtest_filter={PREFIX}*", f"--test-launcher-jobs={jobs()}",
                         "--test-launcher-timeout=120000",
                         "--test-launcher-retry-limit=0", f"--test-launcher-summary-output={summary}"],
                        check=True, env=dict(os.environ, TANGENT_TEST_DISPLAY="offscreen",
