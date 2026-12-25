@@ -109,6 +109,7 @@ LIVE = [
     ("each one waits for its own time", "engine.rs", "now + length - (now - start).rem_euclid(length)", "now + length - (now - start).rem_euclid(length) * 0"),
     ("a site's cookies arrive one by one", "engine.rs", '!(kind == "cookie" && sites.contains(', '!(false && sites.contains('),
     ("what waits stays behind when its space is deleted", "engine.rs", "all || self.db.query_row(&closes, [], |r| r.get(0))?", "all"),
+    ("a change waits for a round that is far off", "live.rs", "due <= Instant::now() + soonest", "true || due <= Instant::now() + soonest"),
     ("history is sent at once", "live.rs", "self.engine.unhurried = when == When::Soon;", "self.engine.unhurried = false;"),
     ("a cookie is sent each time it changes", "engine.rs", '        "cookie" => Some(cookies::removes(c)),\n', ''),
     ("removing a cookie waits", "engine.rs", "(*removed || !removes)", "(*removed || true || removes)"),
