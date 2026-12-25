@@ -3013,6 +3013,7 @@ bool TangentSavedTabBridge::CollectTabIdMatches(
                                 /*first_depth=*/0, &nodes)) {
     return false;
   }
+  tab_id_nodes_read_ += nodes.size();
   for (const TraversedBookmarkNode& pending : nodes) {
     if (pending.node->is_url()) {
       if (TabUuidOf(pending.node) == std::optional<base::Uuid>(tab_id)) {
@@ -3047,6 +3048,7 @@ void TangentSavedTabBridge::NormalizeNode(const bookmarks::BookmarkNode* node) {
                   "ceiling";
     return;
   }
+  tab_id_nodes_read_ += nodes.size();
 
   auto incoming_begin = std::find_if(
       nodes.begin(), nodes.end(), [node](const TraversedBookmarkNode& pending) {

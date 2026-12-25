@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -557,6 +558,8 @@ class TangentSavedTabBridge final
   // Narrows the production hostile-input ceiling in tests so boundary
   // behavior is exercised with a small real BookmarkModel subtree.
   void SetTraversalNodeLimitForTesting(size_t limit);
+  // How many bookmark nodes the searches for tab ids have read.
+  size_t tab_id_nodes_read_for_testing() const { return tab_id_nodes_read_; }
 
   // bookmarks::BaseBookmarkModelObserver:
   void BookmarkModelChanged() override;
@@ -737,6 +740,7 @@ class TangentSavedTabBridge final
                           bookmarks::BookmarkModelObserver>
       model_observation_{this};
   size_t traversal_node_limit_ = 1024 * 1024;
+  mutable size_t tab_id_nodes_read_ = 0;
   std::optional<size_t> fail_import_after_items_;
   State state_ = State::kLoading;
   base::ObserverList<Observer> observers_;
