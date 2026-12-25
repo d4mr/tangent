@@ -3,7 +3,9 @@
 #include "tangent/browser/sync/bookmark_folders.h"
 
 #include <algorithm>
+#include <map>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -17,6 +19,7 @@
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/current_thread.h"
 #include "base/task/task_observer.h"
 #include "base/test/bind.h"
@@ -37,10 +40,17 @@
 #include "components/bookmarks/test/test_bookmark_client.h"
 #include "components/favicon/core/test/mock_favicon_service.h"
 #include "components/os_crypt/async/browser/test_utils.h"
+#include "components/sync/base/server_defined_unique_tags.h"
+#include "components/sync/base/unique_position.h"
 #include "components/sync/model/forwarding_data_type_controller_delegate.h"
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
 #include "components/sync/protocol/bookmark_model_metadata.pb.h"
+#include "components/sync/protocol/bookmark_specifics.pb.h"
+#include "components/sync_bookmarks/bookmark_model_merger.h"
+#include "components/sync_bookmarks/bookmark_model_view.h"
+#include "components/sync_bookmarks/bookmark_remote_updates_handler.h"
 #include "components/sync_bookmarks/bookmark_sync_service.h"
+#include "components/sync_bookmarks/synced_bookmark_tracker.h"
 #include "content/public/test/browser_task_environment.h"
 #include "tangent/browser/saved_tabs/space_folder_retirement.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
@@ -49,6 +59,7 @@
 #include "tangent/browser/sync/sync_profile_test_process.h"
 #include "tangent/browser/sync/sync_test_support.h"
 #include "tangent/browser/workspace/workspace_state.h"
+#include "ui/base/models/tree_node_iterator.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/gfx/image/image_unittest_util.h"
 
@@ -2608,6 +2619,387 @@ TEST_F(Bookmarks, IndependentlyNamedCopiesJoinOnceInOrder) {
     for (int i = 0; i < 1000; ++i) {
       ASSERT_EQ(links[i]->url(), Address(i));
     }
+  }
+}
+
+// A profile that receives an account's bookmarks through Chromium's own code
+// for remote changes, with the bridge attached. It writes down every
+// notification of the model and of the bridge.
+class Receiver final : public bookmarks::BaseBookmarkModelObserver,
+                       public TangentSavedTabBridge::Observer {
+ public:
+  Receiver(base::FilePath path,
+           Account* account,
+           Spaces& spaces,
+           const base::Uuid& space_id,
+           const base::Uuid& favorites_id,
+           const std::vector<base::Uuid>& here)
+      : store_(std::move(path), account, kProfile, spaces) {
+    Model* const model = store_.model.get();
+    model->AddObserver(this);
+    const Node::MetaInfoMap root_tag{{"tangent.root", "1"}};
+    const Node::MetaInfoMap favorites_tag{{"tangent.favorites", "1"}};
+    const Node::MetaInfoMap space_tag{{"tangent.space_uuid", kSpace}};
+    const Node* root =
+        model->AddFolder(store_.other(), 0, u"Tangent", &root_tag);
+    model->AddFolder(root, 0, u"Favorites", &favorites_tag, std::nullopt,
+                     favorites_id);
+    const Node* space = model->AddFolder(root, 1, u"Reading", &space_tag,
+                                         std::nullopt, space_id);
+    // The same UUIDs in every receiver, since Chromium orders by them.
+    for (size_t i = 0; i < here.size(); ++i) {
+      model->AddURL(space, i, u"here", GURL(kPage), nullptr, std::nullopt,
+                    here[i]);
+    }
+    bridge_ = store_.Bridge();
+    bridge_->AddObserver(this);
+    view_ = std::make_unique<
+        sync_bookmarks::BookmarkModelViewUsingLocalOrSyncableNodes>(model);
+    tracker_ = sync_bookmarks::SyncedBookmarkTracker::CreateEmpty(
+        sync_pb::DataTypeState());
+    syncer::UpdateResponseDataList roots;
+    for (auto name : {syncer::kBookmarkBarTag, syncer::kOtherBookmarksTag,
+                      syncer::kSyncedBookmarksTag}) {
+      auto& entity = roots.emplace_back().entity;
+      entity.server_defined_unique_tag = name;
+      entity.id = name;
+      entity.specifics.mutable_bookmark();
+    }
+    sync_bookmarks::BookmarkModelMerger(std::move(roots), view_.get(),
+                                        &store_.icons, tracker_.get())
+        .Merge();
+  }
+  ~Receiver() override {
+    bridge_->RemoveObserver(this);
+    store_.model->RemoveObserver(this);
+  }
+
+  // As BookmarkDataTypeProcessor applies one delivery.
+  void Receive(const syncer::UpdateResponseDataList& updates) {
+    store_.model->BeginExtensiveChanges();
+    sync_bookmarks::BookmarkRemoteUpdatesHandler(view_.get(), &store_.icons,
+                                                 tracker_.get())
+        .Process(updates, false);
+    store_.model->EndExtensiveChanges();
+  }
+
+  // Every row of the tree has a tab id of its own, and keeps it for good.
+  void ExpectOneTabIdPerRow() {
+    std::set<std::string> seen;
+    ui::TreeNodeIterator<const Node> nodes(store_.root());
+    while (nodes.has_next()) {
+      const Node* node = nodes.Next();
+      if (node->is_url()) {
+        const std::string tab_id = TabId(node);
+        EXPECT_TRUE(base::Uuid::ParseLowercase(tab_id).is_valid());
+        EXPECT_TRUE(seen.insert(tab_id).second);
+        EXPECT_EQ(tab_ids_.emplace(node->uuid(), tab_id).first->second, tab_id);
+      }
+    }
+  }
+
+  std::string Tree() {
+    std::string text;
+    Write(store_.other(), text);
+    return text;
+  }
+  size_t Rows() {
+    return bridge_->RowsForSpace(base::Uuid::ParseLowercase(kSpace)).size() +
+           bridge_->FavoriteRows().size();
+  }
+  TangentSavedTabBridge& bridge() { return *bridge_; }
+
+  // bookmarks::BaseBookmarkModelObserver:
+  void BookmarkNodeAdded(const Node* parent, size_t index, bool) override {
+    Note("added", parent->children()[index].get());
+  }
+  void BookmarkNodeRemoved(const Node*,
+                           size_t,
+                           const Node* node,
+                           const std::set<GURL>&,
+                           const base::Location&) override {
+    Note("removed", node);
+  }
+  void BookmarkNodeMoved(const Node*,
+                         size_t,
+                         const Node* parent,
+                         size_t index) override {
+    Note("moved", parent->children()[index].get());
+  }
+  void BookmarkNodeChanged(const Node* node) override { Note("changed", node); }
+  void BookmarkMetaInfoChanged(const Node* node) override {
+    Note("meta", node);
+  }
+  void BookmarkModelChanged() override { notices.push_back("other"); }
+
+  // TangentSavedTabBridge::Observer:
+  void OnTangentSavedTabsChanged(TangentSavedTabBridge*) override {
+    notices.push_back("saved tabs");
+  }
+  void OnTangentSavedTabsDestroyed(TangentSavedTabBridge*) override {}
+
+  std::vector<std::string> notices;
+
+ private:
+  static std::string TabId(const Node* node) {
+    std::string value;
+    node->GetMetaInfo("tangent.tab_uuid", &value);
+    return value;
+  }
+  void Note(const std::string& what, const Node* node) {
+    notices.push_back(what + " " + Name(node));
+  }
+  // Tab ids made here are random. They count as the same if they came up in
+  // the same order and belong to the same rows.
+  std::string Name(const Node* node) {
+    std::string tab_id = TabId(node);
+    if (base::Uuid::ParseLowercase(tab_id).is_valid() &&
+        !tab_id.starts_with("30000000-")) {
+      tab_id = "new " + base::NumberToString(
+                            new_ids_.emplace(tab_id, new_ids_.size())
+                                .first->second);
+    }
+    std::string icon;
+    node->GetMetaInfo("tangent.icon", &icon);
+    return base::UTF16ToUTF8(node->GetTitle()) + " " + node->url().spec() +
+           " " + icon + " " + tab_id;
+  }
+  void Write(const Node* node, std::string& text) {
+    text += Name(node) + "(\n";
+    for (const auto& child : node->children()) {
+      Write(child.get(), text);
+    }
+    text += ")\n";
+  }
+
+  MoveStore store_;
+  std::unique_ptr<TangentSavedTabBridge> bridge_;
+  std::unique_ptr<sync_bookmarks::BookmarkModelView> view_;
+  std::unique_ptr<sync_bookmarks::SyncedBookmarkTracker> tracker_;
+  std::map<std::string, size_t> new_ids_;
+  std::map<base::Uuid, std::string> tab_ids_;
+};
+
+// The account that the receivers follow. Everything in it is in one space or
+// in Favorites.
+class RandomAccount {
+ public:
+  RandomAccount(const base::Uuid& space_id, const base::Uuid& favorites_id)
+      : space_id_(space_id), favorites_id_(favorites_id) {
+    positions_.push_back(syncer::UniquePosition::InitialPosition(
+        syncer::UniquePosition::RandomSuffix()));
+    while (positions_.size() < 500) {
+      positions_.push_back(syncer::UniquePosition::After(
+          positions_.back(), syncer::UniquePosition::RandomSuffix()));
+    }
+  }
+
+  // Many rows at once, all of them new.
+  syncer::UpdateResponseDataList First(size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+      if (i % 25 == 0) {
+        Add(/*folder=*/true, Parent());
+      } else {
+        Add(/*folder=*/false, i % 100 == 1 ? favorites_id_ : Parent());
+      }
+    }
+    return Deliver();
+  }
+
+  syncer::UpdateResponseDataList Next() {
+    // The folder whose rows came without it in the last delivery.
+    for (size_t row : std::exchange(late_, {})) {
+      changed_.insert(row);
+      (rows_[row].folder ? folders_ : links_).push_back(row);
+    }
+    std::optional<size_t> held_back;
+    for (size_t left = 1 + Roll(25); left > 0; --left) {
+      const size_t action = Roll(100);
+      if (action < 35) {
+        Add(/*folder=*/false, Parent());
+      } else if (action < 40) {
+        rows_[Add(/*folder=*/false, Parent())].tab_id =
+            Roll(4) ? "30000000-0000-4000-8000-00000000000" +
+                          base::NumberToString(Roll(5))
+                    : "not an id";
+      } else if (action < 43) {
+        Add(/*folder=*/false, favorites_id_);
+      } else if (action < 50) {
+        Add(/*folder=*/true, Parent());
+      } else if (action < 65 && !links_.empty()) {
+        Row& row = Change(links_[Roll(links_.size())]);
+        row.parent = Parent();
+        row.position = Roll(positions_.size());
+      } else if (action < 78 && !links_.empty()) {
+        Row& row = Change(links_[Roll(links_.size())]);
+        row.title += "*";
+        row.address = Roll(10);
+        row.icon = "phosphor:" + base::NumberToString(Roll(3));
+      } else if (action < 82 && !folders_.empty()) {
+        // Straight into the space, so that no folder ends up in itself.
+        Row& row = Change(folders_[Roll(folders_.size())]);
+        row.parent = space_id_;
+        row.position = Roll(positions_.size());
+      } else if (action < 93 && !links_.empty()) {
+        Delete(links_[Roll(links_.size())]);
+      } else if (action < 96 && !folders_.empty()) {
+        Delete(folders_[Roll(folders_.size())]);
+      } else if (!held_back) {
+        held_back = Add(/*folder=*/true, space_id_);
+        folders_.pop_back();
+        late_ = {*held_back, Add(/*folder=*/false, rows_[*held_back].id)};
+        links_.pop_back();
+      }
+    }
+    if (held_back) {
+      changed_.erase(*held_back);
+    }
+    return Deliver();
+  }
+
+ private:
+  struct Row {
+    base::Uuid id;
+    base::Uuid parent;
+    bool folder = false;
+    bool deleted = false;
+    size_t position = 0;
+    size_t address = 0;
+    std::string title;
+    std::string icon;
+    std::string tab_id;
+  };
+
+  // The same numbers in every run.
+  size_t Roll(size_t sides) {
+    dice_ = dice_ * 1664525u + 1013904223u;
+    return (dice_ >> 16) % sides;
+  }
+  base::Uuid Parent() {
+    const size_t at = Roll(folders_.size() + 1);
+    return at == folders_.size() ? space_id_ : rows_[folders_[at]].id;
+  }
+  size_t Add(bool folder, const base::Uuid& parent) {
+    const size_t row = rows_.size();
+    rows_.push_back({.id = base::Uuid::GenerateRandomV4(),
+                     .parent = parent,
+                     .folder = folder,
+                     .position = Roll(positions_.size()),
+                     .address = Roll(10),
+                     .title = "row " + base::NumberToString(row)});
+    if (parent != favorites_id_) {
+      (folder ? folders_ : links_).push_back(row);
+    }
+    changed_.insert(row);
+    return row;
+  }
+  Row& Change(size_t row) {
+    changed_.insert(row);
+    return rows_[row];
+  }
+  void Delete(size_t row) {
+    Change(row).deleted = true;
+    std::erase(links_, row);
+    std::erase(folders_, row);
+    for (size_t child = 0; child < rows_.size(); ++child) {
+      if (rows_[child].parent == rows_[row].id && !rows_[child].deleted) {
+        Delete(child);
+      }
+    }
+  }
+
+  // In no order at all: rows come before their folders, and folders are deleted
+  // before what is in them.
+  syncer::UpdateResponseDataList Deliver() {
+    std::vector<size_t> order(changed_.begin(), changed_.end());
+    changed_.clear();
+    for (size_t i = order.size(); i > 1; --i) {
+      std::swap(order[i - 1], order[Roll(i)]);
+    }
+    syncer::UpdateResponseDataList updates(order.size());
+    for (size_t i = 0; i < order.size(); ++i) {
+      const Row& row = rows_[order[i]];
+      updates[i].response_version = ++version_;
+      auto& entity = updates[i].entity;
+      entity.id = row.id.AsLowercaseString();
+      if (row.deleted) {
+        continue;
+      }
+      entity.originator_client_item_id = entity.id;
+      auto* bookmark = entity.specifics.mutable_bookmark();
+      bookmark->set_guid(entity.id);
+      bookmark->set_parent_guid(row.parent.AsLowercaseString());
+      bookmark->set_full_title(row.title);
+      bookmark->set_legacy_canonicalized_title(row.title);
+      *bookmark->mutable_unique_position() =
+          positions_[row.position].ToProto();
+      bookmark->set_type(row.folder ? sync_pb::BookmarkSpecifics::FOLDER
+                                    : sync_pb::BookmarkSpecifics::URL);
+      if (!row.folder) {
+        // Many rows have the same address.
+        bookmark->set_url("https://reading.example/" +
+                          base::NumberToString(row.address));
+      }
+      for (const auto& [key, value] :
+           {std::pair{"tangent.icon", row.icon},
+            std::pair{"tangent.tab_uuid", row.tab_id}}) {
+        if (!value.empty()) {
+          auto* meta = bookmark->add_meta_info();
+          meta->set_key(key);
+          meta->set_value(value);
+        }
+      }
+    }
+    return updates;
+  }
+
+  const base::Uuid space_id_;
+  const base::Uuid favorites_id_;
+  uint32_t dice_ = 11;
+  int64_t version_ = 0;
+  std::vector<syncer::UniquePosition> positions_;
+  std::vector<Row> rows_;
+  // What can still change. A row in Favorites stays as it is.
+  std::vector<size_t> links_;
+  std::vector<size_t> folders_;
+  std::set<size_t> changed_;
+  std::vector<size_t> late_;
+};
+
+// The bridge gives a new row its tab id without reading the other rows. That
+// must not differ from reading them all, in the bookmarks or in what anybody is
+// told and when.
+TEST_F(Bookmarks, RandomDeliveriesMatchReadingTheWholeTree) {
+  const auto space_id = base::Uuid::GenerateRandomV4();
+  const auto favorites_id = base::Uuid::GenerateRandomV4();
+  std::vector<base::Uuid> here(20);
+  std::ranges::generate(here, &base::Uuid::GenerateRandomV4);
+  Receiver now(File("now"), account.get(), spaces, space_id, favorites_id,
+               here);
+  Receiver old(File("old"), account.get(), spaces, space_id, favorites_id,
+               here);
+  old.bridge().ReadWholeTreePerRowForTesting();
+  RandomAccount remote(space_id, favorites_id);
+
+  for (int delivery = 0; delivery <= 200; ++delivery) {
+    SCOPED_TRACE(delivery);
+    const size_t now_read = now.bridge().tab_id_nodes_read_for_testing();
+    const size_t old_read = old.bridge().tab_id_nodes_read_for_testing();
+    const auto updates = delivery ? remote.Next() : remote.First(1000);
+    now.Receive(updates);
+    old.Receive(updates);
+    ASSERT_TRUE(now.notices == old.notices);
+    ASSERT_TRUE(now.Tree() == old.Tree());
+    now.ExpectOneTabIdPerRow();
+    old.ExpectOneTabIdPerRow();
+    if (delivery == 0) {
+      EXPECT_EQ(now.Rows(), 1020u);
+      EXPECT_EQ(now.bridge().tab_id_nodes_read_for_testing() - now_read, 1000u);
+      EXPECT_GT(old.bridge().tab_id_nodes_read_for_testing() - old_read,
+                500'000u);
+    }
+    now.notices.clear();
+    old.notices.clear();
   }
 }
 

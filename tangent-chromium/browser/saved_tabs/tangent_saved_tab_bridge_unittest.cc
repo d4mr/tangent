@@ -4,12 +4,15 @@
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "base/auto_reset.h"
 #include "base/scoped_observation.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/test_file_util.h"
 #include "base/uuid.h"
@@ -136,6 +139,250 @@ class BoundRowsObserver final : public TangentSavedTabBridge::Observer {
 
  private:
   const base::Uuid space_id_;
+  base::ScopedObservation<TangentSavedTabBridge,
+                          TangentSavedTabBridge::Observer>
+      observation_{this};
+};
+
+// The same numbers in every run.
+class Dice {
+ public:
+  explicit Dice(uint32_t seed) : state_(seed) {}
+  size_t Roll(size_t sides) {
+    state_ = state_ * 1664525u + 1013904223u;
+    return (state_ >> 16) % sides;
+  }
+
+ private:
+  uint32_t state_;
+};
+
+// One of a few tab ids, so that rows often bring the same one.
+std::string RepeatedTabId(Dice& dice) {
+  return "30000000-0000-4000-8000-00000000000" +
+         base::NumberToString(dice.Roll(8));
+}
+
+// Now and then gives a bookmark that was just added another tab id, or adds one
+// more, while the other observers have not heard of the first yet.
+class Meddler final : public bookmarks::BaseBookmarkModelObserver {
+ public:
+  Meddler(bookmarks::BookmarkModel* model, uint32_t seed)
+      : model_(model), dice_(seed) {
+    model_->AddObserver(this);
+  }
+  ~Meddler() override { model_->RemoveObserver(this); }
+
+  void BookmarkNodeAdded(const bookmarks::BookmarkNode* parent,
+                         size_t index,
+                         bool added_by_user) override {
+    const bookmarks::BookmarkNode* node = parent->children()[index].get();
+    std::string favorites;
+    if (busy_ || !node->is_url() || dice_.Roll(5) ||
+        parent->GetMetaInfo("tangent.favorites", &favorites)) {
+      return;
+    }
+    base::AutoReset<bool> busy(&busy_, true);
+    const size_t action = dice_.Roll(3);
+    const std::string tab_id = RepeatedTabId(dice_);
+    if (action == 0) {
+      model_->SetNodeMetaInfo(node, kTabUuidKey, tab_id);
+      return;
+    }
+    bookmarks::BookmarkNode::MetaInfoMap meta;
+    if (action == 1) {
+      meta[kTabUuidKey] = tab_id;
+    }
+    model_->AddURL(parent, parent->children().size(), u"another",
+                   GURL("https://another.example/"), &meta);
+  }
+  void BookmarkModelChanged() override {}
+
+ private:
+  raw_ptr<bookmarks::BookmarkModel> model_;
+  Dice dice_;
+  bool busy_ = false;
+};
+
+// Changes the bookmarks of one profile at random, and writes down what an
+// observer of its bridge can read at every notification. Two of these make the
+// same changes as long as their bookmarks are the same.
+class RandomChanges final : public TangentSavedTabBridge::Observer {
+ public:
+  RandomChanges(bookmarks::BookmarkModel* model, const base::Uuid& space_id)
+      : model_(model), space_id_(space_id) {}
+
+  void Observe(TangentSavedTabBridge* bridge) { observation_.Observe(bridge); }
+
+  void OnTangentSavedTabsChanged(TangentSavedTabBridge* bridge) override {
+    std::string text;
+    for (const auto& rows :
+         {bridge->FavoriteRows(), bridge->RowsForSpace(space_id_)}) {
+      for (const auto& row : rows) {
+        text +=
+            row.is_folder ? "folder " : Label(row.tab_id.AsLowercaseString());
+      }
+      text += "/ ";
+    }
+    seen.push_back(std::move(text));
+  }
+  void OnTangentSavedTabsDestroyed(TangentSavedTabBridge*) override {
+    observation_.Reset();
+  }
+
+  void Step() {
+    const bookmarks::BookmarkNode* bar = model_->bookmark_bar_node();
+    const auto* root = Tagged(model_->other_node(), kRoot, 0);
+    if (!root) {
+      AddTagged(model_->other_node(), kRoot, "1");
+      return;
+    }
+    const bookmarks::BookmarkNode* favorites = Tagged(root, kFavorites, 0);
+    const bookmarks::BookmarkNode* space = Tagged(root, kSpaceUuidKey, 0);
+    if (!favorites || !space) {
+      AddTagged(root, favorites ? kSpaceUuidKey : kFavorites,
+                favorites ? space_id_.AsLowercaseString() : "1");
+      return;
+    }
+    std::vector<const bookmarks::BookmarkNode*> folders = {space};
+    std::vector<const bookmarks::BookmarkNode*> links;
+    for (size_t i = 0; i < folders.size(); ++i) {
+      for (const auto& child : folders[i]->children()) {
+        (child->is_folder() ? folders : links).push_back(child.get());
+      }
+    }
+    const auto* parent = folders[dice_.Roll(folders.size())];
+    const auto* link =
+        links.empty() ? nullptr : links[dice_.Roll(links.size())];
+    const size_t others = bar->children().size();
+    const auto* outside =
+        others ? bar->children()[dice_.Roll(others)].get() : nullptr;
+    const size_t action = dice_.Roll(100);
+    if (action < 8) {
+      model_->AddFolder(parent, dice_.Roll(parent->children().size() + 1),
+                        u"folder");
+    } else if (action < 40) {
+      AddLink(parent, "");
+    } else if (action < 55) {
+      AddLink(parent, RepeatedTabId(dice_));
+    } else if (action < 58) {
+      AddLink(parent, "not an id");
+    } else if (action < 62) {
+      AddLink(favorites, dice_.Roll(2) ? RepeatedTabId(dice_) : "");
+    } else if (action < 67) {
+      AddLink(bar, dice_.Roll(2) ? RepeatedTabId(dice_) : "");
+    } else if (action < 70) {
+      const auto* folder = model_->AddFolder(bar, 0, u"from outside");
+      AddLink(folder, RepeatedTabId(dice_));
+      AddLink(folder, "");
+    } else if (action < 76) {
+      if (link) {
+        Remove(link);
+      }
+    } else if (action < 79) {
+      // Sometimes the space itself, with all that is in it.
+      Remove(parent);
+    } else if (action < 86) {
+      const auto* moved = dice_.Roll(3) ? link : folders.back();
+      if (moved && !parent->HasAncestor(moved) && moved != space) {
+        model_->Move(moved, parent, parent->children().size());
+      }
+    } else if (action < 90) {
+      if (outside) {
+        model_->Move(outside, parent, 0);
+      }
+    } else if (action < 92) {
+      if (link) {
+        model_->Move(link, bar, 0);
+      }
+    } else if (action < 96) {
+      if (link) {
+        model_->SetNodeMetaInfo(link, kTabUuidKey, RepeatedTabId(dice_));
+      }
+    } else if (action < 98) {
+      if (link) {
+        model_->DeleteNodeMetaInfo(link, kTabUuidKey);
+      }
+    } else if (const auto* second = Tagged(model_->other_node(), kRoot, 1)) {
+      Remove(second);
+    } else {
+      AddTagged(model_->other_node(), kRoot, "1");
+    }
+  }
+
+  std::string Bookmarks() {
+    std::string text;
+    Write(model_->other_node(), text);
+    Write(model_->bookmark_bar_node(), text);
+    return text;
+  }
+
+  std::vector<std::string> seen;
+
+ private:
+  static constexpr char kRoot[] = "tangent.root";
+  static constexpr char kFavorites[] = "tangent.favorites";
+
+  // The child of `parent` that has `key`, after `skip` others.
+  static const bookmarks::BookmarkNode* Tagged(
+      const bookmarks::BookmarkNode* parent,
+      const std::string& key,
+      size_t skip) {
+    for (const auto& child : parent->children()) {
+      std::string value;
+      if (child->GetMetaInfo(key, &value) && skip-- == 0) {
+        return child.get();
+      }
+    }
+    return nullptr;
+  }
+  void AddTagged(const bookmarks::BookmarkNode* parent,
+                 const std::string& key,
+                 const std::string& value) {
+    bookmarks::BookmarkNode::MetaInfoMap meta;
+    meta[key] = value;
+    model_->AddFolder(parent, parent->children().size(), u"tagged", &meta);
+  }
+  void AddLink(const bookmarks::BookmarkNode* parent,
+               const std::string& tab_id) {
+    bookmarks::BookmarkNode::MetaInfoMap meta;
+    if (!tab_id.empty()) {
+      meta[kTabUuidKey] = tab_id;
+    }
+    model_->AddURL(parent, dice_.Roll(parent->children().size() + 1), u"link",
+                   GURL("https://link.example/"), &meta);
+  }
+  void Remove(const bookmarks::BookmarkNode* node) {
+    model_->Remove(node, bookmarks::metrics::BookmarkEditSource::kOther,
+                   FROM_HERE);
+  }
+  // New ids are random. They count as the same if they came up in the same
+  // order and belong to the same rows.
+  std::string Label(const std::string& tab_id) {
+    if (tab_id.empty() || tab_id.starts_with("30000000-") ||
+        tab_id == "not an id") {
+      return tab_id + " ";
+    }
+    return "new " +
+           base::NumberToString(
+               new_ids_.emplace(tab_id, new_ids_.size()).first->second) +
+           " ";
+  }
+  void Write(const bookmarks::BookmarkNode* node, std::string& text) {
+    std::string tab_id;
+    node->GetMetaInfo(kTabUuidKey, &tab_id);
+    text += node->is_folder() ? "folder " : Label(tab_id);
+    text += "( ";
+    for (const auto& child : node->children()) {
+      Write(child.get(), text);
+    }
+    text += ") ";
+  }
+
+  raw_ptr<bookmarks::BookmarkModel> model_;
+  const base::Uuid space_id_;
+  Dice dice_{7};
+  std::map<std::string, size_t> new_ids_;
   base::ScopedObservation<TangentSavedTabBridge,
                           TangentSavedTabBridge::Observer>
       observation_{this};
@@ -707,39 +954,50 @@ TEST_F(TangentSavedTabBridgeTest, NormalizeMintsIdentityForSyncCreatedRows) {
   EXPECT_EQ(minted, after);
 }
 
-// Sync delivers an account's rows as one extensive change with a
-// BookmarkNodeAdded for each. Reading the whole tree for each of them froze a
-// new Mac for as long as the square of the number of rows.
-TEST_F(TangentSavedTabBridgeTest, ADeliveryReadsTheTreeOnce) {
+// Sync delivers an account's rows in one task, with a BookmarkNodeAdded for
+// each. Reading the whole tree for each of them froze a new Mac for as long as
+// the square of the number of rows.
+TEST_F(TangentSavedTabBridgeTest, ADeliveryReadsOnlyTheRowsThatArrive) {
   WaitForModelLoad();
   for (int i = 0; i < 20; ++i) {
     ASSERT_TRUE(AddRow(NewUuid(), "https://here.example/"));
   }
-  const bookmarks::BookmarkNode* space = FindSpaceFolder(space_id_);
-  ASSERT_TRUE(space);
+  const bookmarks::BookmarkNode* folder = FindSpaceFolder(space_id_);
+  ASSERT_TRUE(folder);
   BoundRowsObserver observer(bridge(), space_id_);
 
-  for (int delivery = 0; delivery < 2; ++delivery) {
-    const size_t rows_before = bridge()->RowsForSpace(space_id_).size();
-    const size_t before = bridge()->tab_id_nodes_read_for_testing();
-    size_t added = 0;
-    model()->BeginExtensiveChanges();
-    const bookmarks::BookmarkNode* folder = space;
-    for (int i = 0; i < 200; ++i) {
-      if (i % 50 == 25) {
-        folder = AddFolder(folder);
-        ++added;
-      }
-      ASSERT_TRUE(TabIdOf(AddSynced(folder)).is_valid());
+  const size_t before = bridge()->tab_id_nodes_read_for_testing();
+  size_t added = 0;
+  model()->BeginExtensiveChanges();
+  for (int i = 0; i < 200; ++i) {
+    if (i % 50 == 25) {
+      folder = AddFolder(folder);
       ++added;
     }
-    model()->EndExtensiveChanges();
-    // The rows, the root and the space folder once, and each arrival once.
-    EXPECT_LE(bridge()->tab_id_nodes_read_for_testing() - before,
-              rows_before + 2 + 2 * added);
-    EXPECT_EQ(bridge()->RowsForSpace(space_id_).size(), rows_before + added);
+    ASSERT_TRUE(TabIdOf(AddSynced(folder)).is_valid());
+    ++added;
   }
-  EXPECT_GE(observer.changed, 408);
+  model()->EndExtensiveChanges();
+  EXPECT_EQ(bridge()->tab_id_nodes_read_for_testing() - before, added);
+  EXPECT_EQ(bridge()->RowsForSpace(space_id_).size(), 20 + added);
+  EXPECT_GE(observer.changed, 204);
+}
+
+// A folder that carries a space's tag but is not under the Tangent root is not
+// Tangent's, and a bookmark moved into it is left alone.
+TEST_F(TangentSavedTabBridgeTest, ABookmarkOutsideTheTangentTreeGetsNoTabId) {
+  WaitForModelLoad();
+  ASSERT_TRUE(AddRow(NewUuid(), "https://here.example/"));
+  bookmarks::BookmarkNode::MetaInfoMap meta;
+  meta[kSpaceUuidKey] = other_space_id_.AsLowercaseString();
+  const bookmarks::BookmarkNode* bar = model()->bookmark_bar_node();
+  const bookmarks::BookmarkNode* stray =
+      model()->AddFolder(bar, 0, u"stray", &meta);
+  const bookmarks::BookmarkNode* bookmark = AddSynced(bar);
+  ASSERT_TRUE(stray && bookmark);
+  model()->Move(bookmark, stray, 0);
+  ASSERT_EQ(bookmark->parent(), stray);
+  EXPECT_FALSE(TabIdOf(bookmark).is_valid());
 }
 
 TEST_F(TangentSavedTabBridgeTest, ADeliveryKeepsEveryTabIdUnique) {
@@ -827,7 +1085,7 @@ TEST_F(TangentSavedTabBridgeTest, ADeliveryFollowsRemovalsRebindingsAndMoves) {
 
 // A second tagged root hides the tree, and rows that arrive then are not
 // bound. Their ids count once the tree is back.
-TEST_F(TangentSavedTabBridgeTest, ADeliveryStartsOverWhenTheRootReturns) {
+TEST_F(TangentSavedTabBridgeTest, IdsThatArriveUnderASecondRootCount) {
   WaitForModelLoad();
   ASSERT_TRUE(AddRow(NewUuid(), "https://here.example/"));
   const bookmarks::BookmarkNode* space = FindSpaceFolder(space_id_);
@@ -1755,6 +2013,34 @@ class TangentSavedTabBridgeFolderMoveTest : public TangentSavedTabBridgeTest {
   base::ScopedClosureRunner move_ = registry_->BeginSpaceMove();
   std::unique_ptr<TestingProfile> target_profile_;
 };
+
+// Giving a single row an id without reading the other rows, and reading the
+// whole tree for every row: both have to leave the same bookmarks and tell
+// observers the same, whatever arrives, moves, goes, or is changed by another
+// observer before or after the bridge hears of it.
+TEST_F(TangentSavedTabBridgeFolderMoveTest,
+       RandomChangesMatchReadingTheWholeTree) {
+  WaitForModelLoad();
+  bookmarks::test::WaitForBookmarkModelToLoad(target_model());
+  RandomChanges now(model(), space_id_), old(target_model(), space_id_);
+  // These come before the bridges among the observers of the models.
+  Meddler early_now(model(), 1), early_old(target_model(), 1);
+  now.Observe(bridge());
+  old.Observe(target_bridge());
+  target_bridge()->ReadWholeTreePerRowForTesting();
+  Meddler late_now(model(), 2), late_old(target_model(), 2);
+
+  for (int step = 0; step < 4000; ++step) {
+    now.Step();
+    old.Step();
+    ASSERT_TRUE(now.seen == old.seen) << "step " << step;
+    ASSERT_EQ(now.Bookmarks(), old.Bookmarks()) << "step " << step;
+    now.seen.clear();
+    old.seen.clear();
+  }
+  EXPECT_LT(bridge()->tab_id_nodes_read_for_testing(),
+            target_bridge()->tab_id_nodes_read_for_testing());
+}
 
 // Tab ids are unique within a profile, not between profiles.
 TEST_F(TangentSavedTabBridgeFolderMoveTest,

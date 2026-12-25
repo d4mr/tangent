@@ -560,6 +560,9 @@ class TangentSavedTabBridge final
   // Narrows the production hostile-input ceiling in tests so boundary
   // behavior is exercised with a small real BookmarkModel subtree.
   void SetTraversalNodeLimitForTesting(size_t limit);
+  // Reads the whole tree for every row that arrives, also when it needs only a
+  // new tab id. Tests compare the two ways.
+  void ReadWholeTreePerRowForTesting();
   // How many bookmark nodes the searches for tab ids have read.
   size_t tab_id_nodes_read_for_testing() const { return tab_id_nodes_read_; }
 
@@ -589,7 +592,6 @@ class TangentSavedTabBridge final
       const bookmarks::BookmarkNode* node) override;
   void BookmarkMetaInfoChanged(const bookmarks::BookmarkNode* node) override;
   void BookmarkNodeFaviconChanged(const bookmarks::BookmarkNode* node) override;
-  void ExtensiveBookmarkChangesEnded() override;
 
  private:
   enum class LookupState { kAbsent, kFound, kConflict };
@@ -726,11 +728,6 @@ class TangentSavedTabBridge final
   // keep their binding.
   void NormalizeSubtree();
   void NormalizeNode(const bookmarks::BookmarkNode* node);
-  // At least every tab id in the Tangent tree, while sync delivers rows one by
-  // one. Only proves that an id is new: when it knows the id, the tree decides.
-  // Any change it does not follow drops it, as does the end of the delivery,
-  // and the next row reads the tree again.
-  std::optional<std::set<std::string>> delivery_tab_ids_;
 
   void BeginExternalTransaction();
   void EndExternalTransaction();
@@ -749,6 +746,7 @@ class TangentSavedTabBridge final
       model_observation_{this};
   size_t traversal_node_limit_ = 1024 * 1024;
   mutable size_t tab_id_nodes_read_ = 0;
+  bool read_whole_tree_per_row_ = false;
   std::optional<size_t> fail_import_after_items_;
   State state_ = State::kLoading;
   base::ObserverList<Observer> observers_;
