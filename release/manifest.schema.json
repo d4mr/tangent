@@ -121,6 +121,36 @@
               "description": "Sparkle Ed25519 signature over the final stapled DMG bytes (base64 of 64 bytes)."
             }
           }
+        },
+        "deltas": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "description": "Optional Sparkle deltas from older published builds, newest first. A copy that finds none for its build, or cannot use it, downloads `artifact`.",
+          "items": {
+            "type": "object",
+            "required": ["from_build", "url", "length", "sha256", "ed_signature"],
+            "additionalProperties": false,
+            "properties": {
+              "from_build": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "The CFBundleVersion of the copies this delta updates (sparkle:deltaFrom)."
+              },
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "description": "Immutable: https://downloads.tangent.place/releases/<channel>/<build>/<arch>/<name>-<build>-from-<from_build>.delta. Never overwritten."
+              },
+              "length": { "type": "integer", "minimum": 1 },
+              "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+              "ed_signature": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9+/]{86}==$",
+                "description": "Sparkle Ed25519 signature over the delta's bytes, by the same key as the image."
+              }
+            }
+          }
         }
       }
     }

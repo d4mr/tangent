@@ -66,6 +66,9 @@ update channel contains no updater. To include one, set all four:
   profile, and only if the feed, the key and the signature policy are all in the
   signed `Info.plist`.
 - Feeds and archives are signed, and both signatures are required.
+- A copy on one of the last three builds downloads a [delta](../release/APPCAST.md#deltas),
+  about a tenth of the disk image. Any other copy, and any delta that cannot be used,
+  gets the disk image.
 - Tangent draws its own notices: a menu item, a card in the sidebar, and Settings.
   All windows share one updater. A press names the build the person saw, so an old
   notice cannot act on a newer build.
