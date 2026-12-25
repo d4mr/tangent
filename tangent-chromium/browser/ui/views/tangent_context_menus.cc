@@ -1169,15 +1169,16 @@ void TangentContextMenus::ShowTabContextMenu(workspace::TabTarget command) {
         TangentSavedTabBridge::GetForProfile(target.host->GetProfile());
     const base::Uuid space_uuid =
         base::Uuid::ParseLowercase(target.space_id->value());
-    if (idx != TabStripModel::kNoTab) {
+    if (idx != TabStripModel::kNoTab && idx + 1 < strip->count()) {
+      const std::set<base::Uuid> saved_tabs =
+          bridge && space_uuid.is_valid() ? bridge->TabIdsWithRow(space_uuid)
+                                          : std::set<base::Uuid>();
       for (int i = idx + 1; i < strip->count(); ++i) {
         content::WebContents* below_wc = strip->GetWebContentsAt(i);
         if (!below_wc || below_wc->IsBeingDestroyed()) {
           continue;
         }
-        const base::Uuid below_uuid = TangentTabId::GetOrCreate(below_wc);
-        if (bridge && space_uuid.is_valid() &&
-            bridge->RowForTabId(space_uuid, below_uuid).has_value()) {
+        if (saved_tabs.contains(TangentTabId::GetOrCreate(below_wc))) {
           continue;
         }
         menu_tabs_below_.push_back(TabTargetForContents(below_wc));

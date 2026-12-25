@@ -237,6 +237,8 @@ class TangentSavedTabBridge final
   // plus the Favorites folder. Duplicate bindings fail closed.
   std::optional<Row> RowForTabId(const base::Uuid& space_id,
                                  const base::Uuid& tab_id) const;
+  // Every tab id RowForTabId resolves in this space, read in one pass.
+  std::set<base::Uuid> TabIdsWithRow(const base::Uuid& space_id) const;
 
   // Appends (or inserts in front of `before`, a direct child of the space
   // folder) a row in the space's folder, minting the root/space folders on

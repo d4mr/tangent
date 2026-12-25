@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,30 @@ class CountingObserver final : public TangentSavedTabBridge::Observer {
 
   int changed = 0;
   int destroyed = 0;
+};
+
+// Gives every bookmark that is added the tab id `tab_id`.
+class RebindOnAdd final : public bookmarks::BaseBookmarkModelObserver {
+ public:
+  RebindOnAdd(bookmarks::BookmarkModel* model, const base::Uuid& tab_id)
+      : model_(model), tab_id_(tab_id) {
+    model_->AddObserver(this);
+  }
+  ~RebindOnAdd() override { model_->RemoveObserver(this); }
+
+  void BookmarkNodeAdded(const bookmarks::BookmarkNode* parent,
+                         size_t index,
+                         bool added_by_user) override {
+    const bookmarks::BookmarkNode* node = parent->children()[index].get();
+    if (node->is_url()) {
+      model_->SetNodeMetaInfo(node, kTabUuidKey, tab_id_.AsLowercaseString());
+    }
+  }
+  void BookmarkModelChanged() override {}
+
+ private:
+  raw_ptr<bookmarks::BookmarkModel> model_;
+  const base::Uuid tab_id_;
 };
 
 class NestedRemovalObserver final
@@ -460,6 +485,70 @@ TEST_F(TangentSavedTabBridgeTest, RowLookupsSearchFavoritesFromAnySpace) {
   ASSERT_TRUE(plain.has_value());
   EXPECT_FALSE(bridge()->RowForSavedId(other_space_id_, *plain).has_value());
   EXPECT_FALSE(bridge()->RowForTabId(other_space_id_, plain_tab).has_value());
+}
+
+TEST_F(TangentSavedTabBridgeTest, TabIdsWithRowAgreesWithRowForTabId) {
+  EXPECT_TRUE(bridge()->TabIdsWithRow(space_id_).empty()) << "not loaded yet";
+  WaitForModelLoad();
+  EXPECT_TRUE(bridge()->TabIdsWithRow(space_id_).empty()) << "no rows yet";
+
+  const base::Uuid row = NewUuid(), nested = NewUuid(), favorite = NewUuid(),
+                   elsewhere = NewUuid(), twice = NewUuid();
+  ASSERT_TRUE(AddRow(row, "https://row.example/"));
+  const auto nested_id = AddRow(nested, "https://nested.example/");
+  const auto folder = bridge()->CreateFolder(space_id_, "Work", u"folder");
+  ASSERT_TRUE(nested_id && folder);
+  ASSERT_TRUE(bridge()->MoveRow(space_id_, *nested_id, folder, std::nullopt));
+  const auto favorite_id = AddRow(favorite, "https://favorite.example/");
+  ASSERT_TRUE(favorite_id);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *favorite_id, true));
+  ASSERT_TRUE(bridge()->AddRow(other_space_id_, "Home",
+                               GURL("https://elsewhere.example/"), u"row",
+                               std::nullopt, elsewhere));
+  {
+    // Writes during the bridge's own transaction are not checked, which is the
+    // one way two rows can come to claim one id.
+    RebindOnAdd rebind(model(), twice);
+    ASSERT_TRUE(bridge()->ImportBookmarks(
+        space_id_, "Work", u"import",
+        {{u"one", GURL("https://one.example/")},
+         {u"two", GURL("https://two.example/")}},
+        {}));
+  }
+  const auto rows = bridge()->RowsForSpace(space_id_);
+  ASSERT_EQ(
+      std::ranges::count(rows, twice, &TangentSavedTabBridge::Row::tab_id), 2);
+
+  EXPECT_EQ(bridge()->TabIdsWithRow(space_id_),
+            (std::set<base::Uuid>{row, nested, favorite}));
+  EXPECT_EQ(bridge()->TabIdsWithRow(other_space_id_),
+            (std::set<base::Uuid>{favorite, elsewhere}));
+  for (const base::Uuid& space :
+       {space_id_, other_space_id_, NewUuid(), base::Uuid()}) {
+    const std::set<base::Uuid> bound = bridge()->TabIdsWithRow(space);
+    for (const base::Uuid& tab :
+         {row, nested, favorite, elsewhere, twice, NewUuid(), base::Uuid()}) {
+      EXPECT_EQ(bound.contains(tab),
+                bridge()->RowForTabId(space, tab).has_value());
+    }
+  }
+
+  // Two folders for one space: neither search answers.
+  bookmarks::BookmarkNode::MetaInfoMap meta;
+  meta[kSpaceUuidKey] = space_id_.AsLowercaseString();
+  ASSERT_TRUE(model()->AddFolder(FindTangentRoot(), 0, u"again", &meta));
+  EXPECT_FALSE(bridge()->RowForTabId(space_id_, favorite));
+  EXPECT_TRUE(bridge()->TabIdsWithRow(space_id_).empty());
+}
+
+TEST_F(TangentSavedTabBridgeTest, TabIdsWithRowReadsEachRowOnce) {
+  WaitForModelLoad();
+  for (int i = 0; i < 20; ++i) {
+    ASSERT_TRUE(AddRow(NewUuid(), "https://row.example/"));
+  }
+  const size_t before = bridge()->tab_id_nodes_read_for_testing();
+  EXPECT_EQ(bridge()->TabIdsWithRow(space_id_).size(), 20u);
+  EXPECT_EQ(bridge()->tab_id_nodes_read_for_testing() - before, 20u);
 }
 
 TEST_F(TangentSavedTabBridgeTest, DuplicateTabBindingIsDeconflictedAtIngress) {

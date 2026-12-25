@@ -512,6 +512,42 @@ std::optional<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowForTabId(
   return MakeRow(matches[0].first, matches[0].second);
 }
 
+std::set<base::Uuid> TangentSavedTabBridge::TabIdsWithRow(
+    const base::Uuid& space_id) const {
+  if (projection_invalid_ || !ready()) {
+    return {};
+  }
+  std::set<base::Uuid> bound;
+  std::set<base::Uuid> repeated;
+  for (const FolderLookup& folder :
+       {LookupFavoritesFolder(), LookupSpaceFolder(space_id)}) {
+    if (folder.state == LookupState::kConflict) {
+      return {};
+    }
+    if (folder.state != LookupState::kFound) {
+      continue;
+    }
+    std::vector<TraversedBookmarkNode> nodes;
+    if (!CollectSubtreeDepthFirst(folder.node, /*include_root=*/false,
+                                  /*first_depth=*/0, &nodes)) {
+      return {};
+    }
+    tab_id_nodes_read_ += nodes.size();
+    for (const TraversedBookmarkNode& pending : nodes) {
+      const std::optional<base::Uuid> tab_id =
+          pending.node->is_url() ? TabUuidOf(pending.node) : std::nullopt;
+      if (tab_id && !bound.insert(*tab_id).second) {
+        repeated.insert(*tab_id);
+      }
+    }
+  }
+  // As in RowForTabId, an id that two rows claim names neither.
+  for (const base::Uuid& tab_id : repeated) {
+    bound.erase(tab_id);
+  }
+  return bound;
+}
+
 std::optional<base::Uuid> TangentSavedTabBridge::AddRow(
     const base::Uuid& space_id,
     const std::string& space_name,

@@ -1009,6 +1009,45 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheMenuItemsArchive) {
   ExpectSystemInvariants();
 }
 
+// Which tabs below are saved is read once, however many tabs there are.
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TabsBelowAreLookedUpInOnePass) {
+  ShowSpace();
+  TangentSavedTabBridge* const saved =
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_TRUE(saved && saved->ready());
+  const auto save = [&](const std::string& tab) {
+    return saved
+        ->AddRow(base::Uuid::ParseLowercase(kSpace), "Space", Url("saved"),
+                 u"Saved", std::nullopt, base::Uuid::ParseLowercase(tab))
+        .has_value();
+  };
+  for (int i = 0; i < 10; ++i) {
+    ASSERT_TRUE(save(base::Uuid::GenerateRandomV4().AsLowercaseString()));
+  }
+  const auto nodes_read_for_menu = [&] {
+    TangentContextMenus menus(*view_);
+    menus.SetMenuTrackingForTesting(base::DoNothing());
+    const size_t before = saved->tab_id_nodes_read_for_testing();
+    menus.ShowTabContextMenu(TabTarget(front_));
+    return saved->tab_id_nodes_read_for_testing() - before;
+  };
+  const std::string first = Open("first");
+  const size_t with_one = nodes_read_for_menu();
+  EXPECT_GT(with_one, 0u);
+  const std::string second = Open("second"), third = Open("third"),
+                    fourth = Open("fourth"), pinned = Open("pinned");
+  EXPECT_EQ(nodes_read_for_menu(), with_one);
+
+  // A saved tab is not one of the tabs below.
+  ASSERT_TRUE(save(pinned));
+  ChooseInTabMenu(front_, u"Archive Tabs Below");
+  Settle();
+  EXPECT_TRUE(IsOpen(front_) && IsOpen(pinned));
+  EXPECT_FALSE(IsOpen(first) || IsOpen(second) || IsOpen(third) ||
+               IsOpen(fourth));
+  ExpectSystemInvariants();
+}
+
 // A space whose only tab goes: into Favorites, and into the archive.
 IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheOnlyTabOfASpaceGoes) {
   ShowSpace();
