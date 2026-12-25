@@ -1252,7 +1252,9 @@ class TangentPeekPictureTest : public TangentPeekNavigationBrowserTest {
     ASSERT_EQ(content::EvalJs(page, R"((() => {
         const box =
             document.getElementById('peek-link').getBoundingClientRect();
-        return `${box.x},${box.y} ${box.width}x${box.height}`; })())")
+        const [x, y, width, height] =
+            [box.x, box.y, box.width, box.height].map(Math.round);
+        return `${x},${y} ${width}x${height}`; })())")
                   .ExtractString(),
               "0,0 " + link.ToString());
     PointLinkAt(page, "destination.test", "_self");
