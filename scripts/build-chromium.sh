@@ -155,7 +155,7 @@ python3 "$SCRIPT_DIR/point-chromium-tree.py" --status
 # Versions/<version>/Libraries directory. A standalone Rust build remains
 # available for fast dev iteration, but it cannot silently change the dylib
 # already captured in an app bundle.
-# Multi-target invocations (test-all.sh builds chrome, unit_tests and
+# Multi-target invocations (test-all.sh builds chrome, the unit tests and
 # tangent_browser_tests in one pass) must still take this path when chrome is
 # among the targets, so match the array rather than a single value.
 building_chrome=0
