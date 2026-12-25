@@ -1,5 +1,7 @@
 //! Section 6: the account. Each function is one thing a person can do.
 
+use std::time::{Duration, SystemTime};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
@@ -88,6 +90,21 @@ pub fn check_new_password(password: &str) -> Result<(), WeakPassword> {
 struct Salts {
     current: Stretch,
     previous: Stretch,
+}
+
+/// As long as a code works.
+const KNOWN_FOR: Duration = Duration::from_secs(600);
+
+/// The salts of an address, from the answer `CodeNeeded` until the try with the code. Anyone may ask the server for them. Keep this in
+/// memory only, and drop it when the person does something else.
+#[derive(Default)]
+pub struct KnownSalts(Option<Known>);
+
+struct Known {
+    email: String,
+    /// By the clock, which goes on while the device sleeps.
+    asked: SystemTime,
+    salts: Salts,
 }
 
 #[derive(Deserialize)]
@@ -186,11 +203,25 @@ impl<'a> Account<'a> {
 
     /// On a new device the first try without a code answers `CodeNeeded`. Pass the same `device` again with the code.
     pub fn sign_in(&self, email: &str, proofs: &Proofs, device: Device) -> Result<Session, Error> {
-        let salts = self.salts(email)?;
+        self.sign_in_with(email, proofs, device, &mut KnownSalts::default())
+    }
+
+    /// The same. Pass the same `known` again with the code, and that try doesn't ask for the salts. It works for one try: they can be of an
+    /// earlier password, and the server counts wrong tries.
+    pub fn sign_in_with(&self, email: &str, proofs: &Proofs, device: Device, known: &mut KnownSalts) -> Result<Session, Error> {
+        let still = |k: &Known| k.email.to_lowercase() == email.to_lowercase() && k.asked.elapsed().is_ok_and(|t| t < KNOWN_FOR);
+        let now = match known.0.take() {
+            Some(known) if proofs.code.is_some() && still(&known) => known,
+            _ => Known { email: email.into(), asked: SystemTime::now(), salts: self.salts(email)? },
+        };
         let password = proofs.password.ok_or(Error::WrongProof)?;
-        let way = Way::password(password, &salts.current).map_err(|_| Error::WeakSettings)?;
+        let way = Way::password(password, &now.salts.current).map_err(|_| Error::WeakSettings)?;
         let body = json!({"email": email, "proofs": self.proofs(proofs, Some(&way), None), "device": device});
-        let answer: SignedIn = self.post("/v1/sign-in", None, body)?;
+        let answer: SignedIn = self.post("/v1/sign-in", None, body).inspect_err(|error| {
+            if *error == Error::CodeNeeded {
+                known.0 = Some(now);
+            }
+        })?;
         let lock = answer.lock.as_ref().ok_or(Error::Broken("no lock"))?;
         let master = way.open(&answer.account.0, answer.key, &lock.0).map_err(|_| Error::Broken("the lock doesn't open"))?;
         session(answer, master, device)
@@ -340,6 +371,49 @@ fn new_recovery(key: &RecoveryKey, account: &Bytes<16>, master: &Master) -> Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::{Answer, NoAnswer};
+    use std::cell::Cell;
+
+    /// Counts how often it's asked for salts, and takes no code.
+    #[derive(Default)]
+    struct Server(Cell<u32>);
+
+    impl Transport for Server {
+        fn call(&self, _: &str, path: &str, _: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer> {
+            let body: Value = serde_json::from_slice(body.unwrap()).unwrap();
+            let (status, answer) = match path {
+                "/v1/salts" => {
+                    self.0.set(self.0.get() + 1);
+                    (200, json!({"current": Stretch::new(), "previous": Stretch::new()}))
+                }
+                _ if body["proofs"]["code"].is_null() => (403, json!({"error": "code_needed"})),
+                _ => (403, json!({"error": "wrong_proof"})),
+            };
+            Ok(Answer { status, body: answer.to_string().into() })
+        }
+    }
+
+    #[test]
+    fn salts_are_known_for_one_try_with_the_code() {
+        let (server, ada) = (Server::default(), "ada@example.com");
+        let account = Account::new(&server);
+        let asks = |email: &str, code: Option<&str>, known: &mut KnownSalts| {
+            let before = server.0.get();
+            let proofs = Proofs { password: Some("correct horse battery staple"), code, ..Default::default() };
+            let error = account.sign_in_with(email, &proofs, Device::new("x"), known).err();
+            assert_eq!(error, Some(if code.is_some() { Error::WrongProof } else { Error::CodeNeeded }));
+            server.0.get() - before
+        };
+        let minute = Duration::from_secs(60);
+        for (email, later, asked) in [("Ada@Example.com", 9 * minute, 0), (ada, 10 * minute, 1), ("bob@example.com", minute, 1)] {
+            let known = &mut KnownSalts::default();
+            assert_eq!(asks(ada, None, known), 1);
+            known.0.as_mut().unwrap().asked -= later;
+            assert_eq!(asks(email, Some("123456"), known), asked, "{email} {later:?}");
+            assert!(known.0.is_none());
+            assert_eq!(asks(ada, Some("123456"), known), 1);
+        }
+    }
 
     #[test]
     fn simple_passwords_are_refused() {
