@@ -1,7 +1,14 @@
 // Offline. The operator signs the resulting XML with Sparkle 2.11 sign_update.
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { CHANNELS, artifactUrl, createAppcast, isChannel, validateSchema } from "./channel-record.mjs";
+import {
+  CHANNELS,
+  artifactUrl,
+  checkDeltas,
+  createAppcast,
+  isChannel,
+  validateSchema,
+} from "./channel-record.mjs";
 import { RECORD_SCHEMA } from "./publisher.mjs";
 
 const { values: v } = parseArgs({
@@ -17,6 +24,7 @@ const { values: v } = parseArgs({
       "chromium",
       "minimum-os",
       "release",
+      "deltas",
     ].map((k) => [k, { type: "string" }]),
   ),
 });
@@ -57,7 +65,17 @@ if (v.receipt) {
       ed_signature: readFileSync(v.signature, "utf8").trim(),
     },
   };
+  if (v.deltas) {
+    // make-deltas.mjs may have found none that work. Then the release goes out without.
+    const made = read(v.deltas);
+    if (made.deltas.length !== 0) {
+      if (made.channel !== r.channel || made.build !== build || made.image_sha256 !== artifact.sha256)
+        throw Error("The deltas were made for another image. Make them again or leave out --deltas");
+      release.deltas = made.deltas;
+    }
+  }
   const problems = validateSchema(release, RECORD_SCHEMA.$defs.release, RECORD_SCHEMA);
+  if (!problems.length) problems.push(...checkDeltas(release));
   if (problems.length) throw Error(problems.join("\n"));
   notes = readFileSync(v.notes, "utf8");
 } else if (Object.keys(v).length !== 2) throw Error("Empty feeds take only --channel and --output");

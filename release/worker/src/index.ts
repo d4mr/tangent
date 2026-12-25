@@ -25,6 +25,8 @@
 
 import recordSchema from "../../manifest.schema.json";
 import {
+  DELTAS_HEADER,
+  MAX_DELTAS,
   isArch,
   isChannel,
   recordKey,
@@ -55,6 +57,8 @@ const BASE_HEADERS = {
   "cache-control": "no-store, no-transform",
   "access-control-allow-origin": "*",
   "x-content-type-options": "nosniff",
+  // The publisher reads this before it writes a record with deltas.
+  [DELTAS_HEADER]: String(MAX_DELTAS),
 };
 
 function json(
