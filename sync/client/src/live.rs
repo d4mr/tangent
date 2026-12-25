@@ -2,6 +2,7 @@
 //!
 //! The engine lives on one thread. Everyone else hands it work, so nothing waits for the network except that thread.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
@@ -20,6 +21,14 @@ pub trait Host: Transport + Send + Sync + 'static {
     fn connect(&self, credential: &str, line: Line) -> Box<dyn Socket>;
     /// Called on the engine's thread, so it must only pass the news on.
     fn tell(&self, news: News);
+    /// The computer woke up, or the network changed, so connections from before may be dead without a word. The next call opens its own. Calls that
+    /// are running go on.
+    fn reconnect(&self) {}
+    /// The same as [`Transport::call`], but calls `heard` whenever a part of the answer arrives. A host that can't tell loses a slow call after a
+    /// wake.
+    fn call_aloud(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>, _heard: &dyn Fn()) -> Result<Answer, NoAnswer> {
+        self.call(method, path, credential, body)
+    }
 }
 
 pub trait Socket: Send {
@@ -71,12 +80,14 @@ pub struct Pace {
     /// The first wait after a failure. It doubles up to `longest_wait`.
     pub retry: Duration,
     pub longest_wait: Duration,
+    /// How long a call that was running at a wake may stay silent. It doubles each time a call is given up, until one like it is answered.
+    pub silence: Duration,
 }
 
 impl Default for Pace {
     fn default() -> Self {
         let seconds = Duration::from_secs;
-        Self { at_once: seconds(1), soon: seconds(300), ping: seconds(60), look: seconds(1800), retry: seconds(5), longest_wait: seconds(900) }
+        Self { at_once: seconds(1), soon: seconds(300), ping: seconds(60), look: seconds(1800), retry: seconds(5), longest_wait: seconds(900), silence: seconds(5) }
     }
 }
 
@@ -137,10 +148,22 @@ pub enum Event {
     WorkFinished,
 }
 
+/// What the engine's thread hears while a call runs.
+enum Signal {
+    Answer(Result<Answer, NoAnswer>),
+    /// A part of the answer arrived.
+    Heard,
+    /// The deadline changed.
+    Stopping,
+    Woke,
+}
+
 #[derive(Default)]
 struct Deadline {
     end: Option<Instant>,
-    interrupt: Option<Sender<Option<Result<Answer, NoAnswer>>>>,
+    /// Since the last call started.
+    woke: bool,
+    interrupt: Option<Sender<Signal>>,
 }
 
 #[derive(Clone, Default)]
@@ -205,7 +228,7 @@ impl Port {
         self.gate.1.store(true, Ordering::Release);
         gate.end = Some(end);
         if let Some(interrupt) = &gate.interrupt {
-            let _ = interrupt.send(None); // The call may already have answered.
+            let _ = interrupt.send(Signal::Stopping); // The call may already have answered.
         }
     }
 
@@ -219,7 +242,15 @@ impl Port {
     }
 
     pub fn wake(&self) -> bool {
-        self.send(Message::Wake)
+        let mut gate = self.gate.0.lock().unwrap();
+        if gate.end.is_some() || self.to.send(Message::Wake).is_err() {
+            return false;
+        }
+        gate.woke = true;
+        if let Some(interrupt) = &gate.interrupt {
+            let _ = interrupt.send(Signal::Woke); // The call may already have answered.
+        }
+        true
     }
 
     pub fn watch(&self, listener: Weak<Listener>) -> bool {
@@ -247,7 +278,7 @@ impl Live {
     pub fn paused(mut engine: Engine, host: Arc<dyn Host>, pace: Pace) -> Live {
         let (to, inbox) = channel();
         let gate = Gate::default();
-        let net = Net { host: host.clone(), gate: gate.clone() };
+        let net = Net { host: host.clone(), gate: gate.clone(), silence: pace.silence, given_up: Default::default() };
         let (cookie_queue, drain) = if engine.choice().kinds.contains("cookie") {
             crate::cookies::Queue::start(crate::cookies::Journal::new(&engine)).unzip()
         } else { (None, None) };
@@ -314,42 +345,82 @@ impl Drop for Live {
     }
 }
 
+/// Allows for an upload over a slow connection, in bytes per second. It waits in the system's buffer, so nobody hears how far it is.
+const SLOW: u64 = 16 << 10;
+
 struct Net {
     host: Arc<dyn Host>,
     gate: Gate,
+    silence: Duration,
+    /// How many downloads and how many uploads in a row, because of a wake.
+    given_up: [Cell<u32>; 2],
 }
 
 impl Transport for Net {
     fn call(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer> {
+        loop {
+            match self.attempt(method, path, credential, body) {
+                Some(result) => return result,
+                // Asking again changes nothing, and a long read keeps the pages it has. It takes another wake to give this one up.
+                None if method == "GET" => {}
+                // The server may have stored it. `Message::Wake` is next, so this starts over at once and isn't a failure.
+                None => return Err(NoAnswer),
+            }
+        }
+    }
+}
+
+impl Net {
+    /// `None` if the call was silent for too long after a wake.
+    fn attempt(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Option<Result<Answer, NoAnswer>> {
         let (to, answer) = channel();
         let gate = self.gate.clone();
-        {
+        let woke = {
             let mut state = gate.0.lock().unwrap();
             if state.end.is_some_and(|end| end <= Instant::now()) {
-                return Err(NoAnswer);
+                return Some(Err(NoAnswer));
             }
             state.interrupt = Some(to.clone());
+            std::mem::take(&mut state.woke)
+        };
+        if woke {
+            self.host.reconnect();
         }
+        let sending = Duration::from_secs(body.map_or(0, |b| b.len() as u64 / SLOW));
+        // Apart, because a download is answered between two tries of a slow upload.
+        let given_up = &self.given_up[usize::from(body.is_some())];
+        let silence = self.silence.saturating_mul(1 << given_up.get().min(10)) + sending;
         let host = self.host.clone();
         let (method, path, credential, body) = (method.to_string(), path.to_string(), credential.map(String::from), body.map(Vec::from));
         std::thread::spawn(move || {
-            let result = if gate.over() { Err(NoAnswer) } else { host.call(&method, &path, credential.as_deref(), body.as_deref()) };
-            // The receiver goes away at the deadline.
-            let _ = to.send(Some(result));
+            // The receiver goes away when the call is given up.
+            let heard = || { let _ = to.send(Signal::Heard); };
+            let result = if gate.over() { Err(NoAnswer) } else { host.call_aloud(&method, &path, credential.as_deref(), body.as_deref(), &heard) };
+            let _ = to.send(Signal::Answer(result));
         });
+        // Only counts after a wake.
+        let mut silent_since: Option<Instant> = None;
         let result = loop {
             let end = self.gate.0.lock().unwrap().end;
-            let message = match end {
+            let signal = match [end, silent_since.map(|t| t + silence)].into_iter().flatten().min() {
                 Some(end) => answer.recv_timeout(end.saturating_duration_since(Instant::now())).ok(),
                 None => answer.recv().ok(),
             };
-            match message {
-                Some(Some(result)) => break result,
-                Some(None) => continue, // The deadline changed.
-                None => break Err(NoAnswer),
+            match signal {
+                Some(Signal::Answer(result)) => break Some(result),
+                Some(Signal::Heard) => silent_since = silent_since.map(|_| Instant::now()),
+                Some(Signal::Woke) => silent_since = silent_since.or_else(|| Some(Instant::now())),
+                Some(Signal::Stopping) => {}
+                None if end.is_some_and(|end| end <= Instant::now()) => break Some(Err(NoAnswer)),
+                None => break None,
             }
         };
         self.gate.0.lock().unwrap().interrupt = None;
+        match result {
+            None => given_up.set(given_up.get() + 1),
+            Some(Ok(_)) => given_up.set(0),
+            Some(Err(_)) => {}
+        }
         result
     }
 }
