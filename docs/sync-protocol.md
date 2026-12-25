@@ -200,7 +200,8 @@ has another profile. So no device ever sees an account without one, even if two 
 ### 5.4 The loop
 
 1. **Full read** if the store ID changed, the mark is set, or a month has passed since the last one. Set the mark when the app was updated, a
-   new kind of data was turned on, or the device signed in again.
+   new kind of data was turned on, or the device signed in again. After an update the mark may be left out if the device knows that the version of its last full
+   read took records in the same way, and that every record since then could be read. It stores that together with the position.
    Download everything from 0 with an empty "newer" list and merge the last record of each ID. Then mark as waiting every item the device has that the store doesn't. A missing
    item was lost, not deleted, so it must not be deleted locally.
 2. **Download** everything after the device's position and merge it.

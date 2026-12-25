@@ -2237,12 +2237,19 @@ fn extension_null_is_a_value_until_the_key_is_removed() {
     }
 }
 
+/// Every store opens a bridge. The first one after an update decides for all of them.
 #[test]
-fn an_update_requests_one_full_read_across_all_stores() {
+fn an_update_requests_a_full_read_only_if_something_was_skipped() {
     let mut s = Store::new(Type::Preferences);
-    for (version, read) in [("1", false), ("2", true), ("2", false)] {
-        Bridge::open(&mut s.engine, "test", version).unwrap();
-        assert_eq!(s.engine.must_read_everything(START + 1).unwrap(), read, "{version}");
+    // The same version learns nothing by reading again, so what it skipped waits for the next one.
+    for (version, skipped, read) in [("1", false, false), ("2", false, false), ("2", true, false), ("3", false, true), ("4", false, false)] {
+        if skipped {
+            s.engine.db().execute("DELETE FROM state WHERE name = 'readable'", []).unwrap();
+        }
+        for store in 0..2 {
+            Bridge::open(&mut s.engine, "test", version).unwrap();
+            assert_eq!(s.engine.must_read_everything(START + 1).unwrap(), read, "{version}, store {store}");
+        }
         memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
     }
 }
