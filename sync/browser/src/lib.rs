@@ -662,6 +662,220 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// A connection to the server that ends after a number of bytes, in the
+    /// middle of an answer or between two.
+    struct Thin {
+        /// What still gets through, and what each new connection gets if
+        /// that isn't 0. Otherwise a second one gets no further.
+        left: std::sync::atomic::AtomicI64,
+        each: std::sync::atomic::AtomicI64,
+        /// For each download: the upload it begins after, and how many bytes
+        /// had arrived when it was asked for.
+        asked: std::sync::Mutex<Vec<(u64, usize)>>,
+        bytes: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Thin {
+        fn to(server: &str) -> (Arc<Self>, String) {
+            use std::io::{Read, Write};
+            use std::sync::atomic::Ordering::SeqCst;
+            let server = server.strip_prefix("http://").unwrap().to_owned();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let all = i64::MAX / 2;
+            let thin = Arc::new(Self { left: all.into(), each: 0.into(), asked: Default::default(), bytes: Default::default() });
+            let this = thin.clone();
+            std::thread::spawn(move || {
+                for mut near in listener.incoming().flatten() {
+                    let mut far = std::net::TcpStream::connect(&server).unwrap();
+                    if let each @ 1.. = this.each.load(SeqCst) {
+                        this.left.store(each, SeqCst);
+                    }
+                    let (mut up, mut to, thin) = (near.try_clone().unwrap(), far.try_clone().unwrap(), this.clone());
+                    std::thread::spawn(move || {
+                        let mut bytes = [0; 4096];
+                        while let Ok(n @ 1..) = up.read(&mut bytes) {
+                            // Without a body, one read has the whole question.
+                            let text = String::from_utf8_lossy(&bytes[..n]);
+                            if let Some(after) = text.strip_prefix("GET /v1/records?after=") {
+                                let after = after.split(['&', ' ']).next().unwrap().parse().unwrap();
+                                thin.asked.lock().unwrap().push((after, thin.bytes.load(SeqCst)));
+                            }
+                            if to.write_all(&bytes[..n]).is_err() {
+                                break;
+                            }
+                        }
+                        let _ = to.shutdown(std::net::Shutdown::Both);
+                    });
+                    let thin = this.clone();
+                    std::thread::spawn(move || {
+                        let mut bytes = [0; 4096];
+                        while let Ok(n @ 1..) = far.read(&mut bytes) {
+                            let through = (n as i64).min(thin.left.fetch_sub(n as i64, SeqCst)).max(0) as usize;
+                            thin.bytes.fetch_add(through, SeqCst);
+                            if near.write_all(&bytes[..through]).is_err() || through < n {
+                                break;
+                            }
+                        }
+                        let _ = near.shutdown(std::net::Shutdown::Both);
+                        let _ = far.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+            });
+            (thin, url)
+        }
+
+        fn end_after(&self, bytes: i64, each: i64) {
+            use std::sync::atomic::Ordering::SeqCst;
+            self.each.store(each, SeqCst);
+            self.left.store(bytes, SeqCst);
+        }
+
+        fn take(&self) -> Vec<(u64, usize)> {
+            std::mem::take(&mut *self.asked.lock().unwrap())
+        }
+    }
+
+    /// The first full read of a new device, with the network code of the app
+    /// and the real server, and a connection that ends anywhere in it.
+    #[test]
+    #[ignore = "starts the local sync Worker"]
+    fn a_full_read_goes_on_after_a_lost_connection() {
+        use tangent_sync::{Error, Key, Progress};
+        let server = Server::start();
+        let email = &server.new_email();
+        let direct = Network::new(&server.url);
+        let account = tangent_sync::Account::new(&direct);
+        account.send_code(email, "sign-up", None).unwrap();
+        let (mine, _) = account.create(email, &server.code(email), PASSWORD, Device::new("a")).unwrap();
+        let device = Device::new("b");
+        let proofs = tangent_sync::Proofs { password: Some(PASSWORD), ..Default::default() };
+        assert_eq!(account.sign_in(email, &proofs, device.clone()).err(), Some(Error::CodeNeeded));
+        let code = server.code(email);
+        let theirs = account.sign_in(email, &tangent_sync::Proofs { code: Some(&code), ..proofs }, device).unwrap();
+        let new = |session: &Session| {
+            let choice = Choice { kinds: ["item", "space", "password", "x-large"].map(String::from).into(), ..Default::default() };
+            Engine::open(Connection::open_in_memory().unwrap(), session.clone(), choice).unwrap()
+        };
+        let sync = |engine: &mut Engine| loop {
+            match engine.sync(&direct, &|| server.now()).unwrap() {
+                Progress::AskAboutDeletes(question) => engine.confirm_deletes(question),
+                done => break assert_eq!(done, Progress::Idle),
+            }
+        };
+
+        let mut a = new(&mine);
+        sync(&mut a);
+        let item = |i: usize| Key::new("item", "", &format!("{i:032x}"));
+        for i in 0..7 {
+            // Each round is one upload, and too much for two in one answer.
+            for n in 0..40 {
+                let value = json!({"type":"link","title":format!("Page {n}"),"url":format!("https://{n}.example/"),"parent":"bar"});
+                a.edit(item(i * 40 + n), value, server.now()).unwrap();
+            }
+            for n in 0..4 {
+                a.edit(Key::new("x-large", "", &format!("{i} {n}")), json!("x".repeat(150_000)), server.now()).unwrap();
+            }
+            sync(&mut a);
+        }
+        // The other device edits, moves, deletes and adds things meanwhile.
+        let mut round = 0;
+        let mut elsewhere = |a: &mut Engine| {
+            round += 1;
+            let now = server.now();
+            a.edit(item(round * 3 % 280), json!({"title":format!("Edited {round}")}), now).unwrap();
+            a.edit(item(round * 7 % 280), json!({"parent":format!("space:{}", round % 5)}), now).unwrap();
+            a.delete(item(round * 11 % 280), now).unwrap();
+            a.edit(Key::new("password", "p", &round.to_string()), json!({"password":round}), now).unwrap();
+            a.edit(Key::new("x-large", "", &format!("{} 0", round % 7)), json!("y".repeat(20_000 + round)), now).unwrap();
+            sync(a);
+        };
+        // Every byte of every row. Only the clock and this device's own key can differ.
+        let rows = |engine: &Engine| {
+            let mut rows = Vec::new();
+            for query in [
+                "SELECT hex(id), json_array(kind, profile, time, gone, waiting, fresh, home), sealed FROM items ORDER BY id",
+                "SELECT name, NULL, CAST(value AS BLOB) FROM state WHERE name IN ('store', 'position', 'read everything') ORDER BY name",
+                "SELECT hex(id), NULL, x'' FROM newer UNION ALL SELECT hex(id), CAST(at AS TEXT), sealed FROM lost",
+            ] {
+                let mut all = engine.db().prepare(query).unwrap();
+                let row = |r: &rusqlite::Row| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Vec<u8>>(2)?));
+                rows.push(all.query_map([], row).unwrap().collect::<Result<Vec<_>, _>>().unwrap());
+            }
+            assert!(rows[0].len() > 250 && rows[1].len() == 3);
+            rows
+        };
+        let now = || server.now();
+        let at_once = || {
+            let mut engine = new(&theirs);
+            assert_eq!(engine.step(&direct, &now), Ok(Progress::More));
+            rows(&engine)
+        };
+
+        // Where each answer begins, from one read that nothing interrupts.
+        let (thin, url) = Thin::to(&server.url);
+        let network = Network::new(&url);
+        let whole = |thin: &Thin| {
+            thin.take();
+            let from = thin.bytes.load(std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(new(&theirs).step(&Network::new(&url), &now), Ok(Progress::More));
+            let pages: Vec<_> = thin.take().into_iter().map(|(after, bytes)| (after, (bytes - from) as i64)).collect();
+            (pages, (thin.bytes.load(std::sync::atomic::Ordering::SeqCst) - from) as i64)
+        };
+        let mut cuts = 0;
+        for merged in [false, true] {
+            if merged {
+                // Once uploads are old, the server removes what was replaced and packs the rest together. Not all of it is old.
+                server.wait(39 * 86_400_000);
+                elsewhere(&mut a);
+            }
+            let pages = whole(&thin).0.len();
+            assert!(pages >= 5, "{pages} pages");
+            for (page, part) in (0..pages).flat_map(|page| [0, 1, 2].map(|part| (page, part))) {
+                // Again each time, because what the others do changes it.
+                let (pages, bytes) = whole(&thin);
+                let Some(&(kept, start)) = pages.get(page) else { break };
+                let end = pages.get(page + 1).map_or(bytes, |p| p.1);
+                let at = [start + 1, (start + end) / 2, end - 1][part];
+                let mut engine = new(&theirs);
+                let network = Network::new(&url);
+                thin.end_after(at, 0);
+                assert_eq!(engine.step(&network, &now), Err(Error::Later(None)), "page {page}, {at} of {bytes} bytes");
+                thin.end_after(i64::MAX / 2, 0);
+                let first = thin.take();
+                if merged && cuts % 5 == 0 {
+                    server.hook("alarm", json!({"account":mine.account.text()}));
+                }
+                elsewhere(&mut a);
+                assert_eq!(engine.step(&network, &now), Ok(Progress::More));
+                let second = thin.take();
+                assert!(first.last().unwrap().0 == kept && second[0].0 == kept, "page {page}: {first:?}, then {second:?}");
+                assert!(second.is_sorted_by(|a, b| a.0 < b.0), "nothing that had arrived is asked for again: {second:?}");
+                assert!(rows(&engine) == at_once(), "page {page}, {at} of {bytes} bytes");
+                cuts += 1;
+            }
+        }
+        println!("{cuts} cuts");
+
+        // As the app does it by itself, on connections that last for the largest page and a bit. None of them is enough for all.
+        let (pages, bytes) = whole(&thin);
+        let ends = pages.iter().skip(1).map(|p| p.1).chain([bytes]);
+        let each = pages.iter().zip(ends).map(|(p, end)| end - p.1).max().unwrap() * 5 / 4;
+        assert!(bytes > each * 3, "{bytes} bytes, {each} each");
+        thin.end_after(each, each);
+        let pace = Pace { retry: Duration::from_millis(50), ..Pace::default() };
+        let live = Live::start(new(&theirs), Arc::new(network), pace);
+        until(|| {
+            let (send, receive) = mpsc::channel();
+            assert!(live.port().with(tangent_sync::live::When::Soon, move |e| { let _ = send.send(e.must_read_everything(network::now()).unwrap()); }));
+            !receive.recv().unwrap()
+        });
+        let asked: Vec<u64> = thin.take().into_iter().map(|a| a.0).collect();
+        assert!(asked.is_sorted() && asked.iter().filter(|a| **a == 0).count() <= 2, "{asked:?}");
+        println!("by itself, {each} of {bytes} bytes at a time: {asked:?}");
+        live.stop(Duration::ZERO);
+    }
+
     /// Everything that a person can do in "Password and account".
     #[test]
     #[ignore = "starts the local sync Worker"]

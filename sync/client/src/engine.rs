@@ -873,9 +873,10 @@ impl Engine {
         loop {
             let (store, after) = part.as_ref().map_or((store, 0), |p| (Some(p.store), p.last));
             let page = self.page(net, store, after, now)?;
-            let new = || Whole { store: page.store, key: page.key, last: 0, records: HashMap::new(), begun: now() };
+            let new = || Whole { store: page.store, key: page.key, last: 0, records: BTreeMap::new(), begun: now() };
             let mut whole = part.take().unwrap_or_else(new);
-            if (page.store, page.key) != (whole.store, whole.key) {
+            // The server refuses to go on in another store, or after an upload it doesn't have. Two of them must never be mixed, even if it's wrong.
+            if page.store != whole.store || page.key != whole.key || page.last < whole.last {
                 return Err(Error::StoreChanged);
             }
             let end = page.uploads.last().map(|u| u.n);
@@ -1356,7 +1357,8 @@ struct Whole {
     store: Bytes<16>,
     key: u32,
     last: u64,
-    records: HashMap<Bytes<16>, Record>,
+    /// In the order of their IDs, so that the same store always merges the same way.
+    records: BTreeMap<Bytes<16>, Record>,
     /// When its first page arrived, by this device's clock.
     begun: i64,
 }
