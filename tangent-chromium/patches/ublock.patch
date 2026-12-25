@@ -234,7 +234,7 @@ diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
    chrome_extensions::EnsureBrowserContextKeyedServiceFactoriesBuilt();
    // EnsureBrowserContextKeyedServiceFactoriesBuilt() is invoked before the
 diff --git a/extensions/browser/api/dns/dns_api.cc b/extensions/browser/api/dns/dns_api.cc
-index 6ef96f3..1e00391 100644
+index 6ef96f3..9444769 100644
 --- a/extensions/browser/api/dns/dns_api.cc
 +++ b/extensions/browser/api/dns/dns_api.cc
 @@ -4,17 +4,32 @@
@@ -270,7 +270,7 @@ index 6ef96f3..1e00391 100644
  
  using content::BrowserThread;
  using extensions::api::dns::ResolveCallbackResolveInfo;
-@@ -23,6 +38,38 @@ namespace Resolve = extensions::api::dns::Resolve;
+@@ -23,6 +38,31 @@ namespace Resolve = extensions::api::dns::Resolve;
  
  namespace extensions {
  
@@ -297,19 +297,12 @@ index 6ef96f3..1e00391 100644
 +  return url::SchemeHostPort(parsed_url);
 +}
 +
-+// Whether the last shared lookup could not tell the canonical name. Chromium's
-+// resolver reports the names behind a host with every answer. The system
-+// resolver does so only when asked, and a proxy leaves nothing to look up. Then
-+// the next call starts both lookups at once instead of one after the other.
-+// This is a hint about time. It never decides which answer is used.
-+bool g_start_both_lookups = false;
-+
 +}  // namespace
 +
  DnsResolveFunction::DnsResolveFunction() = default;
  
  DnsResolveFunction::~DnsResolveFunction() = default;
-@@ -32,26 +79,126 @@ ExtensionFunction::ResponseAction DnsResolveFunction::Run() {
+@@ -32,26 +72,117 @@ ExtensionFunction::ResponseAction DnsResolveFunction::Run() {
    std::optional<Resolve::Params> params = Resolve::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
  
@@ -349,13 +342,11 @@ index 6ef96f3..1e00391 100644
 +
 +  network_anonymization_key_ = std::move(nak);
 +
-+  // Balanced in ReleaseIfIdle().
++  // Balanced in Finish().
 +  AddRef();
-+  const bool share = wants_canonical_name_ && connection_host.has_value();
-+  if (share) {
++  if (wants_canonical_name_ && connection_host.has_value()) {
 +    StartSharedLookup(*std::move(connection_host));
-+  }
-+  if (!share || g_start_both_lookups) {
++  } else {
 +    StartLookup();
 +  }
 +  return RespondLater();
@@ -419,51 +410,36 @@ index 6ef96f3..1e00391 100644
 +  DCHECK_CURRENTLY_ON(BrowserThread::UI);
 +  shared_resolver_.reset();
 +
-+  // An answer that knows its names has at least the one that was asked for.
++  // Chromium's resolver reports the names behind a host with every answer, at
++  // least the one that was asked for. The system resolver does so only when
++  // asked.
 +  const bool names_known =
 +      result == net::OK && !resolved_addresses.dns_aliases().empty();
-+  if (result == net::OK || result == net::ERR_DNS_DIRECT_ONLY) {
-+    g_start_both_lookups = !names_known;
++  // The other lookup asks the same servers, so it can't find a host that this
++  // one could not. Every other result is a reason to ask it.
++  const bool host_not_found = result == net::ERR_NAME_NOT_RESOLVED ||
++                              result == net::ERR_INTERNET_DISCONNECTED;
++  if (names_known || host_not_found || !browser_context()) {
++    Finish(result, resolve_error_info, resolved_addresses);
++  } else {
++    StartLookup();
 +  }
-+
-+  if (!did_respond()) {
-+    // The other lookup asks the same servers, so it can't find a host that this
-+    // one could not. Every other result is a reason to ask it.
-+    const bool host_not_found = result == net::ERR_NAME_NOT_RESOLVED ||
-+                                result == net::ERR_INTERNET_DISCONNECTED;
-+    if (names_known || !browser_context() ||
-+        (host_not_found && !receiver_.is_bound())) {
-+      receiver_.reset();
-+      RespondWithResult(result, resolve_error_info, resolved_addresses);
-+    } else if (!receiver_.is_bound()) {
-+      StartLookup();
-+    }
-+  }
-+  ReleaseIfIdle();
  }
  
  void DnsResolveFunction::OnComplete(
-@@ -61,17 +208,54 @@ void DnsResolveFunction::OnComplete(
+@@ -61,12 +192,43 @@ void DnsResolveFunction::OnComplete(
      const net::HostResolverEndpointResults& alternative_endpoints) {
    DCHECK_CURRENTLY_ON(BrowserThread::UI);
    receiver_.reset();
-+  RespondWithResult(result, resolve_error_info, resolved_addresses);
-+  // A shared lookup that still runs goes on, for the connection to join.
-+  ReleaseIfIdle();
++  Finish(result, resolve_error_info, resolved_addresses);
 +}
 +
-+void DnsResolveFunction::ReleaseIfIdle() {
-+  if (!receiver_.is_bound() && !shared_resolver_) {
-+    Release();  // Added in Run().
-+  }
-+}
-+
-+void DnsResolveFunction::RespondWithResult(
-+    int result,
-+    const net::ResolveErrorInfo& resolve_error_info,
-+    const net::AddressList& resolved_addresses) {
++void DnsResolveFunction::Finish(int result,
++                                const net::ResolveErrorInfo& resolve_error_info,
++                                const net::AddressList& resolved_addresses) {
 +  if (wants_canonical_name_ && result == net::ERR_DNS_DIRECT_ONLY) {
 +    Respond(Error("net::ERR_DNS_DIRECT_ONLY"));
++    Release();  // Added in Run().
 +    return;
 +  }
  
@@ -495,13 +471,8 @@ index 6ef96f3..1e00391 100644
    }
  
    Respond(ArgumentList(Resolve::Results::Create(resolve_info)));
--
--  Release();  // Added in Run().
- }
- 
- }  // namespace extensions
 diff --git a/extensions/browser/api/dns/dns_api.h b/extensions/browser/api/dns/dns_api.h
-index 58cda71..62001d7 100644
+index 58cda71..299aea9 100644
 --- a/extensions/browser/api/dns/dns_api.h
 +++ b/extensions/browser/api/dns/dns_api.h
 @@ -5,16 +5,25 @@
@@ -549,16 +520,14 @@ index 58cda71..62001d7 100644
    // network::mojom::ResolveHostClient implementation:
    void OnComplete(
        int result,
-@@ -38,6 +59,21 @@ class DnsResolveFunction : public ExtensionFunction,
+@@ -38,6 +59,19 @@ class DnsResolveFunction : public ExtensionFunction,
        const net::AddressList& resolved_addresses,
        const net::HostResolverEndpointResults& alternative_endpoints) override;
  
-+  void RespondWithResult(int result,
-+                         const net::ResolveErrorInfo& resolve_error_info,
-+                         const net::AddressList& resolved_addresses);
-+
-+  // Drops the reference taken in Run() once neither lookup runs.
-+  void ReleaseIfIdle();
++  // Responds and drops the reference taken in Run().
++  void Finish(int result,
++              const net::ResolveErrorInfo& resolve_error_info,
++              const net::AddressList& resolved_addresses);
 +
 +  std::string hostname_;
 +  std::string queried_hostname_;

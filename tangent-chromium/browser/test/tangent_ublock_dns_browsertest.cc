@@ -290,14 +290,11 @@ class TangentUBlockSystemDnsTest : public TangentUBlockDnsTest {
 
 IN_PROC_BROWSER_TEST_F(TangentUBlockSystemDnsTest,
                        DisguisedTrackerIsBlocked) {
-  // One after the other, then both lookups at once.
   EXPECT_FALSE(Loads(contents(), "site.test", "hidden-a.test"));
   EXPECT_FALSE(Loads(contents(), "site.test", "hidden-b.test"));
   EXPECT_TRUE(Loads(contents(), "site.test", "plain.test"));
-  EXPECT_FALSE(Loads(contents(), "site.test", "hidden-c.test"));
-  for (const char* host : {"hidden-a.test", "hidden-b.test", "hidden-c.test"}) {
-    EXPECT_EQ(0, Requests(host)) << host;
-  }
+  EXPECT_EQ(0, Requests("hidden-a.test"));
+  EXPECT_EQ(0, Requests("hidden-b.test"));
 }
 
 // Chromium's own resolver, through secure DNS.
