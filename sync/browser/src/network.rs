@@ -82,19 +82,19 @@ impl Transport for Network {
         credential: Option<&str>,
         body: Option<&[u8]>,
     ) -> Result<Answer, NoAnswer> {
-        self.ask(method, path, credential, body, &|| {})
+        self.ask(method, path, credential, body, &|| true)
     }
 }
 
 impl Network {
-    /// Calls `heard` whenever a part of the answer arrives.
+    /// Calls `heard` whenever a part of the answer arrives, and ends when nobody wants the rest.
     fn ask(
         &self,
         method: &str,
         path: &str,
         credential: Option<&str>,
         body: Option<&[u8]>,
-        heard: &dyn Fn(),
+        heard: &dyn Fn() -> bool,
     ) -> Result<Answer, NoAnswer> {
         let agent = self.agent.lock().unwrap().clone();
         let url = format!("{}{path}", self.origin);
@@ -125,7 +125,9 @@ impl Network {
             .reader();
         let (mut body, mut part) = (Vec::new(), vec![0; 64 << 10]);
         loop {
-            heard();
+            if !heard() {
+                return Err(NoAnswer);
+            }
             match reader.read(&mut part).map_err(|_| NoAnswer)? {
                 0 => return Ok(Answer { status, body }),
                 n => body.extend_from_slice(&part[..n]),
@@ -286,7 +288,7 @@ impl Host for Network {
         path: &str,
         credential: Option<&str>,
         body: Option<&[u8]>,
-        heard: &dyn Fn(),
+        heard: &dyn Fn() -> bool,
     ) -> Result<Answer, NoAnswer> {
         self.ask(method, path, credential, body, heard)
     }
@@ -469,8 +471,12 @@ mod tests {
     fn a_call_tells_how_it_goes() {
         let heard = std::cell::Cell::new(0);
         let network = Network::new(&slow_server(12));
-        let answer = network.call_aloud("GET", "/", None, None, &|| heard.set(heard.get() + 1));
+        let answer = network.call_aloud("GET", "/", None, None, &|| {
+            heard.set(heard.get() + 1);
+            true
+        });
         assert_eq!(answer.unwrap().body.len(), 12);
         assert!(heard.get() > 2, "the first bytes, the last and some between");
+        assert!(network.call_aloud("GET", "/", None, None, &|| false).is_err(), "nobody wants it");
     }
 }

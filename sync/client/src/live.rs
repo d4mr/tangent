@@ -2,8 +2,7 @@
 //!
 //! The engine lives on one thread. Everyone else hands it work, so nothing waits for the network except that thread.
 
-use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
@@ -24,9 +23,9 @@ pub trait Host: Transport + Send + Sync + 'static {
     /// The computer woke up, or the network changed, so connections from before may be dead without a word. The next call opens its own. Calls that
     /// are running go on.
     fn reconnect(&self) {}
-    /// The same as [`Transport::call`], but calls `heard` whenever a part of the answer arrives. A host that can't tell loses a slow call after a
-    /// wake.
-    fn call_aloud(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>, _heard: &dyn Fn()) -> Result<Answer, NoAnswer> {
+    /// The same as [`Transport::call`], but calls `heard` whenever a part of the answer arrives, which says whether anyone still wants the rest. A
+    /// host that never calls it may be asked twice for a slow answer after a wake.
+    fn call_aloud(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>, _heard: &dyn Fn() -> bool) -> Result<Answer, NoAnswer> {
         self.call(method, path, credential, body)
     }
 }
@@ -80,7 +79,7 @@ pub struct Pace {
     /// The first wait after a failure. It doubles up to `longest_wait`.
     pub retry: Duration,
     pub longest_wait: Duration,
-    /// How long a call that was running at a wake may stay silent. It doubles each time a call is given up, until one like it is answered.
+    /// How long a call that was running at a wake stays silent until the same is asked over a new connection too. Then twice that.
     pub silence: Duration,
 }
 
@@ -161,7 +160,7 @@ enum Signal {
 #[derive(Default)]
 struct Deadline {
     end: Option<Instant>,
-    /// Since the last call started.
+    /// And no call has started since.
     woke: bool,
     interrupt: Option<Sender<Signal>>,
 }
@@ -278,14 +277,14 @@ impl Live {
     pub fn paused(mut engine: Engine, host: Arc<dyn Host>, pace: Pace) -> Live {
         let (to, inbox) = channel();
         let gate = Gate::default();
-        let net = Net { host: host.clone(), gate: gate.clone(), silence: pace.silence, given_up: Default::default() };
+        let net = Net { host: host.clone(), gate: gate.clone(), silence: pace.silence };
         let (cookie_queue, drain) = if engine.choice().kinds.contains("cookie") {
             crate::cookies::Queue::start(crate::cookies::Journal::new(&engine)).unzip()
         } else { (None, None) };
         engine.patience = pace.soon.as_millis() as i64;
         let device = Running {
             engine, host, net, pace, inbox, to: to.clone(), listeners: Vec::new(), due: None, not_before: None, failures: 0,
-            signed_out: false, socket: None, sockets: 0, socket_failures: 0, complete: false, looked: Instant::now(), state: None,
+            signed_out: false, woken: [None; WAKES], wake_due: None, socket: None, sockets: 0, socket_failures: 0, complete: false, looked: Instant::now(), state: None,
         };
         let thread = std::thread::Builder::new().name("sync".into()).spawn(move || {
             let db = device.run();
@@ -345,82 +344,73 @@ impl Drop for Live {
     }
 }
 
-/// Allows for an upload over a slow connection, in bytes per second. It waits in the system's buffer, so nobody hears how far it is.
-const SLOW: u64 = 16 << 10;
+/// How many wakes count within [`Pace::retry`].
+const WAKES: usize = 4;
+/// How often the same is asked at most, over one connection each.
+const TRIES: u32 = 3;
+/// A larger upload isn't sent twice. Nobody hears how far it is, and a slow connection would only get slower.
+const SMALL: usize = 64 << 10;
 
 struct Net {
     host: Arc<dyn Host>,
     gate: Gate,
     silence: Duration,
-    /// How many downloads and how many uploads in a row, because of a wake.
-    given_up: [Cell<u32>; 2],
 }
 
 impl Transport for Net {
+    /// After a wake the connection may be dead, or the server just takes its time. Nobody can tell which, so a silent call goes on, and the same is
+    /// asked over a new connection beside it. The first answer counts. A newer question ends early only if an older one is heard again after all.
     fn call(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer> {
-        loop {
-            match self.attempt(method, path, credential, body) {
-                Some(result) => return result,
-                // Asking again changes nothing, and a long read keeps the pages it has. It takes another wake to give this one up.
-                None if method == "GET" => {}
-                // The server may have stored it. `Message::Wake` is next, so this starts over at once and isn't a failure.
-                None => return Err(NoAnswer),
-            }
-        }
-    }
-}
-
-impl Net {
-    /// `None` if the call was silent for too long after a wake.
-    fn attempt(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Option<Result<Answer, NoAnswer>> {
         let (to, answer) = channel();
-        let gate = self.gate.clone();
         let woke = {
-            let mut state = gate.0.lock().unwrap();
+            let mut state = self.gate.0.lock().unwrap();
             if state.end.is_some_and(|end| end <= Instant::now()) {
-                return Some(Err(NoAnswer));
+                return Err(NoAnswer);
             }
             state.interrupt = Some(to.clone());
             std::mem::take(&mut state.woke)
         };
-        if woke {
-            self.host.reconnect();
-        }
-        let sending = Duration::from_secs(body.map_or(0, |b| b.len() as u64 / SLOW));
-        // Apart, because a download is answered between two tries of a slow upload.
-        let given_up = &self.given_up[usize::from(body.is_some())];
-        let silence = self.silence.saturating_mul(1 << given_up.get().min(10)) + sending;
-        let host = self.host.clone();
-        let (method, path, credential, body) = (method.to_string(), path.to_string(), credential.map(String::from), body.map(Vec::from));
-        std::thread::spawn(move || {
-            // The receiver goes away when the call is given up.
-            let heard = || { let _ = to.send(Signal::Heard); };
-            let result = if gate.over() { Err(NoAnswer) } else { host.call_aloud(&method, &path, credential.as_deref(), body.as_deref(), &heard) };
-            let _ = to.send(Signal::Answer(result));
-        });
+        // Of two equal uploads, the server stores one and turns the other away as behind. Then the next download has it.
+        let twice = method == "GET" || path == "/v1/records" && body.is_some_and(|b| b.len() <= SMALL);
+        // The oldest question that was heard since the last one was asked.
+        let oldest = Arc::new(AtomicU32::new(u32::MAX));
+        let ask = |number: u32| {
+            oldest.store(u32::MAX, Ordering::Relaxed);
+            let (host, gate, to, oldest) = (self.host.clone(), self.gate.clone(), to.clone(), oldest.clone());
+            let (method, path, credential, body) = (method.to_string(), path.to_string(), credential.map(String::from), body.map(Vec::from));
+            std::thread::spawn(move || {
+                // The receiver goes away with the first answer, or at the deadline.
+                let heard = || oldest.fetch_min(number, Ordering::Relaxed) >= number && to.send(Signal::Heard).is_ok();
+                let result = if gate.over() { Err(NoAnswer) } else { host.call_aloud(&method, &path, credential.as_deref(), body.as_deref(), &heard) };
+                let _ = to.send(Signal::Answer(result));
+            });
+        };
+        ask(1);
+        let (mut tries, mut running) = (1, 1);
         // Only counts after a wake.
-        let mut silent_since: Option<Instant> = None;
+        let mut silent_since = woke.then(Instant::now);
         let result = loop {
             let end = self.gate.0.lock().unwrap().end;
-            let signal = match [end, silent_since.map(|t| t + silence)].into_iter().flatten().min() {
+            let next = silent_since.filter(|_| twice && tries < TRIES).map(|t| t + self.silence * tries);
+            let signal = match [end, next].into_iter().flatten().min() {
                 Some(end) => answer.recv_timeout(end.saturating_duration_since(Instant::now())).ok(),
                 None => answer.recv().ok(),
             };
             match signal {
-                Some(Signal::Answer(result)) => break Some(result),
+                Some(Signal::Answer(Err(_))) if running > 1 => running -= 1,
+                Some(Signal::Answer(result)) => break result,
                 Some(Signal::Heard) => silent_since = silent_since.map(|_| Instant::now()),
                 Some(Signal::Woke) => silent_since = silent_since.or_else(|| Some(Instant::now())),
                 Some(Signal::Stopping) => {}
-                None if end.is_some_and(|end| end <= Instant::now()) => break Some(Err(NoAnswer)),
-                None => break None,
+                None if end.is_some_and(|end| end <= Instant::now()) => break Err(NoAnswer),
+                None => {
+                    self.host.reconnect();
+                    (tries, running, silent_since) = (tries + 1, running + 1, None); // only another wake makes it ask again
+                    ask(tries);
+                }
             }
         };
         self.gate.0.lock().unwrap().interrupt = None;
-        match result {
-            None => given_up.set(given_up.get() + 1),
-            Some(Ok(_)) => given_up.set(0),
-            Some(Err(_)) => {}
-        }
         result
     }
 }
@@ -447,6 +437,9 @@ struct Running {
     not_before: Option<Instant>,
     failures: u32,
     signed_out: bool,
+    /// When the last wakes counted, the oldest first, and when the next one may.
+    woken: [Option<Instant>; WAKES],
+    wake_due: Option<Instant>,
     socket: Option<Open>,
     sockets: u64,
     socket_failures: u32,
@@ -462,13 +455,16 @@ impl Running {
         loop {
             let due = self.due.map(|d| self.not_before.map_or(d, |n| n.max(d)));
             let ping = self.socket.as_ref().map(|s| s.ping);
-            let wait = [due, ping].into_iter().flatten().min().map_or(self.pace.look, |t| t.saturating_duration_since(Instant::now()));
+            let wait = [due, ping, self.wake_due].into_iter().flatten().min().map_or(self.pace.look, |t| t.saturating_duration_since(Instant::now()));
             match self.inbox.recv_timeout(wait) {
                 Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(message) => self.take(message),
                 Err(RecvTimeoutError::Timeout) => {}
             }
             let now = Instant::now();
+            if !self.net.gate.over() && self.wake_due.is_some_and(|t| t <= now) {
+                self.wake(now);
+            }
             if !self.net.gate.over() && self.socket.as_ref().is_some_and(|s| s.ping <= now) {
                 self.ping(now);
             }
@@ -548,8 +544,12 @@ impl Running {
                 self.sync_within(Duration::ZERO);
             }
             Message::Wake => {
-                (self.not_before, self.failures, self.socket_failures, self.socket) = (None, 0, 0, None);
-                self.sync_within(Duration::ZERO);
+                // A change of network says so up to four times, and a restless one without end. Then the others count together, a little later.
+                let now = Instant::now();
+                match self.woken[0].map(|t| t + self.pace.retry).filter(|t| *t > now) {
+                    None => self.wake(now),
+                    later => self.wake_due = later,
+                }
             }
             Message::Socket(number, what) => {
                 let Some(open) = self.socket.as_mut().filter(|s| s.number == number) else { return };
@@ -575,6 +575,15 @@ impl Running {
             }
             Message::Stop => unreachable!("handled in run"),
         }
+    }
+
+    fn wake(&mut self, now: Instant) {
+        self.woken.rotate_left(1);
+        (self.woken[WAKES - 1], self.wake_due) = (Some(now), None);
+        self.net.gate.0.lock().unwrap().woke = false;
+        self.host.reconnect();
+        (self.not_before, self.failures, self.socket_failures, self.socket) = (None, 0, 0, None);
+        self.sync_within(Duration::ZERO);
     }
 
     fn ping(&mut self, now: Instant) {
