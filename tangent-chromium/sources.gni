@@ -291,6 +291,7 @@ tangent_ui_deps = [
   "//chrome/browser/ui/login",
   "//tangent/browser/surfaces:protected_media_mojom",
   "//tangent/browser/ui/views:backdrop_luminance",
+  "//tangent/browser/ui/views:extension_icon_pngs",
   "//tangent/browser/ui/views:file_pictures",
   "//tangent/browser/ui/views:frame_clock_policy",
   "//tangent/browser/ui/views:gpui_boundary",

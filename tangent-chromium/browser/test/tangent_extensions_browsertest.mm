@@ -3,6 +3,17 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
+#include <map>
+
+#include "base/compiler_specific.h"
+#include "base/containers/span.h"
+#include "base/scoped_observation.h"
+#include "chrome/browser/extensions/extension_action_dispatcher.h"
+#include "tangent/browser/ui/views/tangent_extensions_controller.h"
+#include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/gfx/codec/png_codec.h"
+
 namespace tangent::presentation_test {
 
 // Every mutation an extension makes through a hidden host's tab list reaches
@@ -34,6 +45,113 @@ std::string GatewayRefusal(TabListMutation mutation) {
                                              mutation,
                                              /*tab_is_displayed=*/false)
                          .refusal);
+}
+
+// The toolbar actions one window pushes to GPUI, and how often.
+class ExtensionActionPushes {
+ public:
+  struct Action {
+    std::string title;
+    std::string badge;
+    SkColor color;
+  };
+
+  explicit ExtensionActionPushes(uintptr_t window)
+      : window_(window), push_(Push()) {
+    CHECK(!current_);
+    current_ = this;
+    Push() = &Record;
+  }
+  ~ExtensionActionPushes() {
+    Push() = push_;
+    current_ = nullptr;
+  }
+
+  size_t count() const { return count_; }
+  const std::map<std::string, Action> &last() const { return last_; }
+
+ private:
+  using PushFunction = decltype(&tangent_gpui_window_set_extension_actions);
+  static PushFunction &Push() {
+    return gpui_bridge_internal::g_api.window_set_extension_actions;
+  }
+
+  static void Record(void *window, const TangentExtensionActionInfo *actions,
+                     size_t count) {
+    if (reinterpret_cast<uintptr_t>(window) == current_->window_) {
+      ++current_->count_;
+      current_->last_.clear();
+      for (const auto &action : UNSAFE_BUFFERS(base::span(actions, count))) {
+        const SkBitmap icon = gfx::PNGCodec::Decode(
+            UNSAFE_BUFFERS(base::span(action.icon_png, action.icon_png_len)));
+        current_->last_[action.id] = {
+            action.title, action.badge,
+            icon.drawsNothing() ? SK_ColorTRANSPARENT : icon.getColor(0, 0)};
+      }
+    }
+    current_->push_(window, actions, count);
+  }
+
+  static inline ExtensionActionPushes *current_ = nullptr;
+  const uintptr_t window_;
+  const PushFunction push_;
+  size_t count_ = 0;
+  std::map<std::string, Action> last_;
+};
+
+// Counts Chromium's reports of a changed action.
+class ExtensionActionReports
+    : public extensions::ExtensionActionDispatcher::Observer {
+ public:
+  explicit ExtensionActionReports(Profile *profile) {
+    observation_.Observe(extensions::ExtensionActionDispatcher::Get(profile));
+  }
+  size_t count() const { return count_; }
+
+ private:
+  void OnExtensionActionUpdated(extensions::ExtensionAction *,
+                                content::WebContents *,
+                                content::BrowserContext *) override {
+    ++count_;
+  }
+
+  size_t count_ = 0;
+  base::ScopedObservation<extensions::ExtensionActionDispatcher,
+                          extensions::ExtensionActionDispatcher::Observer>
+      observation_{this};
+};
+
+// Loads an extension with a red toolbar icon and an idle service worker.
+scoped_refptr<const extensions::Extension>
+LoadExtensionWithRedIcon(Profile *profile, extensions::TestExtensionDir &dir) {
+  dir.WriteManifest(R"({
+    "name": "Red icon", "version": "1", "manifest_version": 3,
+    "action": {"default_icon": {"32": "icon.png"}},
+    "background": {"service_worker": "worker.js"}
+  })");
+  dir.WriteFile(FILE_PATH_LITERAL("worker.js"), "");
+  SkBitmap icon;
+  icon.allocN32Pixels(32, 32);
+  icon.eraseColor(SK_ColorRED);
+  const std::vector<uint8_t> png =
+      gfx::PNGCodec::EncodeBGRASkBitmap(icon, /*discard_transparency=*/false)
+          .value();
+  dir.WriteFile(FILE_PATH_LITERAL("icon.png"),
+                std::string(png.begin(), png.end()));
+  return extensions::ChromeTestExtensionLoader(profile).LoadExtension(
+      dir.UnpackedPath());
+}
+
+// Pushes until every icon has loaded. Nothing reports a loaded icon.
+bool WaitForRedIcons(TangentExtensionsController *controller,
+                     const ExtensionActionPushes &pushes, size_t extensions) {
+  return base::test::RunUntil([&] {
+    controller->SyncActions();
+    return pushes.last().size() == extensions &&
+           std::ranges::all_of(pushes.last(), [](const auto &action) {
+             return action.second.color == SK_ColorRED;
+           });
+  });
 }
 
 }  // namespace
@@ -709,6 +827,134 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(tab->GetDict().FindInt("windowId"), space_window);
   EXPECT_EQ(tab->GetDict().FindBool("active"), true);
   ASSERT_TRUE(service_->FindSpace(hostless_space)->host);
+  ExpectSystemInvariants();
+}
+
+// Chromium reports every extension of a profile when one tab navigates. The
+// window pushes once for all of them, and encodes no icon that it has already
+// encoded.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionIconsAreNotEncodedAgainByANavigation) {
+  constexpr size_t kExtensions = 5;
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string tab = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(tab);
+  content::WebContents *page = service_->Resolve(TabTarget(tab)).contents.get();
+  ASSERT_TRUE(page);
+  Profile *profile = browser()->GetProfile();
+
+  ExtensionActionPushes pushes(view_->gpui_handle());
+  std::vector<extensions::TestExtensionDir> dirs(kExtensions);
+  for (extensions::TestExtensionDir &dir : dirs) {
+    ASSERT_TRUE(LoadExtensionWithRedIcon(profile, dir));
+  }
+  TangentExtensionsController *controller = view_->extensions_controller();
+  ASSERT_TRUE(WaitForRedIcons(controller, pushes, kExtensions));
+  base::RunLoop().RunUntilIdle();
+  const TangentExtensionIconPngs &icons = controller->icon_pngs_for_testing();
+
+  // What a navigation and a closed tab do to the actions.
+  ExtensionActionReports reports(profile);
+  size_t pushed = pushes.count();
+  const size_t encoded = icons.encodes_for_testing();
+  extensions::ExtensionActionDispatcher::Get(profile)->ClearAllValuesForTab(
+      page);
+  EXPECT_EQ(reports.count(), kExtensions);
+  EXPECT_EQ(pushes.count(), pushed);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(pushes.count(), pushed + 1);
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  const size_t reported = reports.count();
+  pushed = pushes.count();
+  ASSERT_TRUE(content::NavigateToURL(
+      page, embedded_test_server()->GetURL("/title1.html")));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_GE(reports.count() - reported, kExtensions);
+  EXPECT_GT(pushes.count(), pushed);
+  EXPECT_LT(pushes.count() - pushed, kExtensions);
+  EXPECT_EQ(icons.encodes_for_testing(), encoded);
+  EXPECT_EQ(pushes.last().size(), kExtensions);
+  ExpectSystemInvariants();
+}
+
+// A badge, a title and an icon that an extension sets arrive, and only the new
+// icon is encoded. A badge for one tab goes when that tab navigates.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionActionChangesArriveAndEncodeOnlyANewIcon) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string tab = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(tab);
+  content::WebContents *page = service_->Resolve(TabTarget(tab)).contents.get();
+  ASSERT_TRUE(page);
+  Profile *profile = browser()->GetProfile();
+
+  ExtensionActionPushes pushes(view_->gpui_handle());
+  extensions::TestExtensionDir changing_dir, other_dir;
+  const auto changing = LoadExtensionWithRedIcon(profile, changing_dir);
+  const auto other = LoadExtensionWithRedIcon(profile, other_dir);
+  ASSERT_TRUE(changing && other);
+  TangentExtensionsController *controller = view_->extensions_controller();
+  ASSERT_TRUE(WaitForRedIcons(controller, pushes, 2));
+  base::RunLoop().RunUntilIdle();
+  const TangentExtensionIconPngs &icons = controller->icon_pngs_for_testing();
+  const size_t encoded = icons.encodes_for_testing();
+
+  const auto run = [&](const std::string &call) {
+    return extensions::BackgroundScriptExecutor::ExecuteScript(
+        profile, changing->id(),
+        call + R"(.then(() => chrome.test.sendScriptResult("done"))
+                   .catch(e => chrome.test.sendScriptResult(e.message));)",
+        extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
+  };
+  const auto shown = [&] {
+    const auto action = pushes.last().find(changing->id());
+    return action == pushes.last().end() ? ExtensionActionPushes::Action()
+                                         : action->second;
+  };
+
+  ASSERT_EQ(run(R"(chrome.action.setBadgeText({text: "7"}))"),
+            base::Value("done"));
+  EXPECT_TRUE(base::test::RunUntil([&] { return shown().badge == "7"; }));
+  ASSERT_EQ(run(R"(chrome.action.setTitle({title: "Seven"}))"),
+            base::Value("done"));
+  EXPECT_TRUE(base::test::RunUntil([&] { return shown().title == "Seven"; }));
+  EXPECT_EQ(icons.encodes_for_testing(), encoded);
+
+  ASSERT_EQ(run(R"(
+      (async () => {
+        const canvas = new OffscreenCanvas(32, 32).getContext("2d");
+        canvas.fillStyle = "#0000ff";
+        canvas.fillRect(0, 0, 32, 32);
+        const icon = canvas.getImageData(0, 0, 32, 32);
+        await chrome.action.setIcon({imageData: {32: icon}});
+      })())"),
+            base::Value("done"));
+  EXPECT_TRUE(
+      base::test::RunUntil([&] { return shown().color == SK_ColorBLUE; }));
+  EXPECT_EQ(icons.encodes_for_testing(), encoded + 1);
+  EXPECT_EQ(pushes.last().at(other->id()).color, SK_ColorRED);
+  EXPECT_EQ(pushes.last().at(other->id()).badge, "");
+
+  ASSERT_EQ(run(base::StringPrintf(
+                R"(chrome.action.setBadgeText({tabId: %d, text: "9"}))",
+                TangentExtensionApi::LogicalTabId(page))),
+            base::Value("done"));
+  EXPECT_TRUE(base::test::RunUntil([&] { return shown().badge == "9"; }));
+  ASSERT_TRUE(embedded_test_server()->Start());
+  ASSERT_TRUE(content::NavigateToURL(
+      page, embedded_test_server()->GetURL("/title1.html")));
+  EXPECT_TRUE(base::test::RunUntil([&] { return shown().badge == "7"; }));
+  EXPECT_EQ(shown().color, SK_ColorBLUE);
+  EXPECT_EQ(icons.encodes_for_testing(), encoded + 1);
   ExpectSystemInvariants();
 }
 
