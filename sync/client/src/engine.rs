@@ -781,7 +781,18 @@ impl Engine {
         Ok(())
     }
 
-    /// Signed in again, or the app was updated.
+    /// The app was updated, or an older version came back. Reads everything only if this version could take more from the account than the ones
+    /// since the last full read: they knew another format or had another [`READER`], or something arrived that they couldn't read. Kinds that
+    /// weren't wanted need no note here, because another [`Choice`] reads everything anyway.
+    pub fn updated(&mut self) -> Result<(), Error> {
+        let last = readable(self.state("read at")?.unwrap_or(0), self.format);
+        if self.state::<String>(READABLE)? != Some(last) {
+            self.read_everything()?;
+        }
+        Ok(())
+    }
+
+    /// Signed in again, or this device may lack something.
     pub fn read_everything(&mut self) -> Result<(), Error> {
         set(&self.db, "read everything", true)
     }
@@ -903,6 +914,7 @@ impl Engine {
         drop_unreadable(&tx, &self.session)?;
         let mut taker = self.taker(corrected)?;
         tx.execute("DELETE FROM newer", [])?;
+        set(&tx, READABLE, readable(now, self.format))?; // until one of these can't be read
         for record in whole.records.values() {
             taker.take(&tx, record)?;
         }
@@ -1297,6 +1309,19 @@ impl Engine {
 /// In the table `state`.
 const LOCAL_KEY: &str = "local key";
 
+/// Raise this when a version takes something from a record that the ones before dropped or got wrong without noticing, as after a mistake in
+/// [`Taker::take`]. Then each device reads everything once more. New kinds and formats, and records that couldn't be read, need no new number.
+/// What was only shown wrong in the browser is here already, so a full read doesn't mend it. That takes [`Engine::arrive_again`].
+const READER: u32 = 1;
+
+/// In the table `state`, as long as every record since the last full read could be read: when that was, the format it knew and its [`READER`].
+/// A version from before this note reads everything when it takes over. That changes `read at`, so the note doesn't speak for what that version skipped.
+const READABLE: &str = "readable";
+
+fn readable(read_at: i64, format: u32) -> String {
+    json!([read_at, format, READER]).to_string()
+}
+
 /// What the tables look like. Give it a new number with every change to them, also to those that a host adds to this database. Only a new table that
 /// other versions can ignore, and that may start empty, needs none.
 const LAYOUT: i64 = 5;
@@ -1360,6 +1385,7 @@ impl Taker {
             self.join(tx, &record.id, theirs.as_ref())?;
         }
         let Some(theirs) = theirs else {
+            tx.execute("DELETE FROM state WHERE name = ?", [READABLE])?;
             tx.execute("UPDATE items SET waiting = 1 WHERE id = ?", [record.id.0])?;
             return Ok(());
         };

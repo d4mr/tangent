@@ -16,9 +16,9 @@ pub use bridge::{Bridge, Committed, Entity, Updates, cache_guid};
 pub use proto::{Field, Message};
 pub use types::Type;
 
-/// What this build calls itself. The browser reads everything again after an update, because
-/// the build before may have skipped what it couldn't use. Two Nightly builds have the same
-/// version, so packaging also gives each its build number.
+/// What this build calls itself. After an update the browser is given again what the build before
+/// may not have been able to use, and the account is read again if that build couldn't read all of
+/// it. Two Nightly builds have the same version, so packaging also gives each its build number.
 pub fn build() -> String {
     named(include_str!("../../../TANGENT_VERSION").trim(), option_env!("TANGENT_BUILD_NUMBER"))
 }

@@ -197,8 +197,8 @@ fn history(seed: u64) -> Result<(), String> {
             }
             965..975 => {
                 mac.format = 2;
-                mac.engine().read_everything().unwrap();
                 mac.restart(mac.engine.as_ref().unwrap().session().clone());
+                mac.engine().updated().unwrap();
             }
             975..980 if mac.phone => {
                 mac.phone = false;
@@ -222,7 +222,11 @@ fn history(seed: u64) -> Result<(), String> {
         story.adopt(mac);
         mac.format = 2;
         mac.engine().format = 2;
-        mac.engine().read_everything().unwrap();
+        mac.engine().updated().unwrap();
+        // What the server lost, or what is damaged here, is only found by the monthly full read. An update doesn't look for it.
+        if damaged || unreadable {
+            mac.engine().read_everything().unwrap();
+        }
     }
     settle(&mut macs, &net, &master, &mut story)?;
     if damaged {
