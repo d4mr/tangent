@@ -10,7 +10,7 @@ description = "Tangent's Secant browser chrome and Chromium FFI bridge"
 build = "build.rs"
 
 [lib]
-crate-type = ["cdylib", "staticlib", "rlib"]
+crate-type = ["cdylib", "rlib"]
 name = "tangent_ui"
 
 [dependencies]
