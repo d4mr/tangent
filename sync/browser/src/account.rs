@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tangent_sync::account::{Account, Who, check_new_password};
 use tangent_sync::crypto::RecoveryKey;
-use tangent_sync::history::{Difference, History, together};
+use tangent_sync::history::{Difference, History, Part, Reading, together};
 use tangent_sync::live::When;
 use tangent_sync::{Engine, Error, Key, Live, Proofs, Session};
 
@@ -158,6 +158,7 @@ pub fn new_key(
 /// Going back to an earlier moment, and changes that lost against a later one.
 #[derive(Default)]
 pub struct Past {
+    reading: Option<(Arc<Network>, Reading)>,
     history: Option<Arc<History>>,
     found: Vec<Difference>,
 }
@@ -167,17 +168,31 @@ impl Past {
         &mut self,
         op: &str,
         input: &Value,
-        network: &Network,
+        network: &Arc<Network>,
         session: &Session,
         live: &Live,
     ) -> Result<Value, Error> {
         let patience = Duration::from_secs(25);
         match op {
             "history" => {
-                let history = History::read(network, session)?;
-                let since = history.since();
-                self.history = Some(Arc::new(history));
-                Ok(json!({"since":since}))
+                // One part for each request, so that others on this queue go
+                // between them. The sheet asks for `more` while its page is open.
+                let (network, reading) = self
+                    .reading
+                    .take()
+                    .filter(|_| input["more"] == true)
+                    .unwrap_or_else(|| (network.clone(), Reading::default()));
+                match reading.next(network.as_ref(), session)? {
+                    Part::More(rest) => {
+                        self.reading = Some((network, rest));
+                        Ok(json!({"more":true}))
+                    }
+                    Part::All(history) => {
+                        let since = history.since();
+                        self.history = Some(Arc::new(history));
+                        Ok(json!({"since":since}))
+                    }
+                }
             }
             "compare" => {
                 let history = self.history.clone().ok_or(Error::Broken("no history"))?;
