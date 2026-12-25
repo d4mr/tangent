@@ -1402,14 +1402,19 @@ int TangentExtensionApi::LogicalWindowId(WindowController* controller) {
 
 // static
 void TangentExtensionApi::OverrideTab(content::WebContents* contents,
-                                      extensions::api::tabs::Tab* tab) {
+                                      extensions::api::tabs::Tab* tab,
+                                      const LogicalTabSnapshot* logical) {
   if (!tab) {
     return;
   }
-  EnsureEventBridgeInstalled();
-  auto logical = ExtensionTopology::GetInstance()->TabForContents(contents);
+  std::optional<LogicalTabSnapshot> found;
   if (!logical) {
-    return;
+    EnsureEventBridgeInstalled();
+    found = ExtensionTopology::GetInstance()->TabForContents(contents);
+    if (!found) {
+      return;
+    }
+    logical = &*found;
   }
   tab->id = logical->extension_tab_id.value();
   tab->window_id = logical->window_id.value();
@@ -1440,8 +1445,11 @@ base::ListValue TangentExtensionApi::CreateTabList(
       continue;
     }
     ExtensionTabUtil::ScrubTabBehavior scrub =
-        ExtensionTabUtil::GetScrubTabBehavior(extension, context, contents);
-    result.Append(ExtensionTabUtil::CreateTabObject(contents, scrub, extension)
+        ExtensionTabUtil::GetScrubTabBehavior(extension, context, contents,
+                                              &logical);
+    result.Append(ExtensionTabUtil::CreateTabObject(contents, scrub, extension,
+                                                    /*tab_list=*/nullptr,
+                                                    /*tab_index=*/-1, &logical)
                       .ToValue());
   }
   return result;

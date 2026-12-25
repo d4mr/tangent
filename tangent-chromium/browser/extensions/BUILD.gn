@@ -83,11 +83,14 @@ source_set("unit_tests") {
 
   deps = [
     "//base",
+    "//chrome/browser/extensions",
     "//chrome/browser/ui:core",
     "//chrome/test:test_support_unit",
     "//components/sessions:session_id",
     "//content/public/browser",
     "//content/test:test_support",
+    "//extensions:test_support",
     "//testing/gtest",
+    "//url",
   ]
 }
