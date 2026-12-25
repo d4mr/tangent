@@ -32,7 +32,7 @@ Note: `manifest.json` and `ublock_files.gni` are build-metadata descriptors.
 - Upstream repository: https://github.com/gorhill/uBlock
 - Upstream tag: `1.77.4`
 - Upstream release asset: `uBlock0_1.77.4.chromium.crx`
-- Tangent modifications (2026-12-16 and 2026-12-21): see [overlay/TANGENT-MODIFICATIONS.txt](./overlay/TANGENT-MODIFICATIONS.txt)
+- Tangent modifications (2026-12-16, 2026-12-21 and 2026-12-25): see [overlay/TANGENT-MODIFICATIONS.txt](./overlay/TANGENT-MODIFICATIONS.txt)
 
 When distributing binary releases of Tangent Browser that bundle this modified
 uBlock Origin component (which includes compiled `.wasm` modules from upstream

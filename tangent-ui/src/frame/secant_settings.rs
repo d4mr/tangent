@@ -3808,7 +3808,7 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
             adblock_privacy_rows.push(adblock_bool_row(
                 &craft,
                 "Disable Pre-fetching",
-                "Prevent the browser from making speculative connections for blocked network requests.",
+                "Sites can ask Tangent to load their own next page before you click. Turn this on to refuse.",
                 ab.prefetching_disabled,
                 "prefetchingDisabled",
                 host,
@@ -5855,7 +5855,7 @@ mod tests {
             host.take_requests(),
             vec![RootRequest::BrowserSettingAction {
                 key: "adblock_user_setting".into(),
-                value: r#"{"name":"prefetchingDisabled","value":false}"#.into(),
+                value: r#"{"name":"prefetchingDisabled","value":true}"#.into(),
             }]
         );
         press_key(&mut ui, "settings-adblock-toggle-noCSPReports");

@@ -94,18 +94,219 @@ index 58852a0..1b7835b 100644
           safe_browsing::SafeBrowsingState::NO_SAFE_BROWSING;
  #else
 diff --git a/chrome/browser/preloading/preloading_prefs.cc b/chrome/browser/preloading/preloading_prefs.cc
-index e798a3b..e0ddc79 100644
+index e798a3b..37ceb39 100644
 --- a/chrome/browser/preloading/preloading_prefs.cc
 +++ b/chrome/browser/preloading/preloading_prefs.cc
-@@ -16,7 +16,7 @@ void RegisterPredictionOptionsProfilePrefs(
-     user_prefs::PrefRegistrySyncable* registry) {
-   registry->RegisterIntegerPref(
-       prefs::kNetworkPredictionOptions,
--      static_cast<int>(NetworkPredictionOptions::kDefault),
-+      static_cast<int>(NetworkPredictionOptions::kDisabled),
+@@ -20,6 +20,11 @@ void RegisterPredictionOptionsProfilePrefs(
        user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
  }
  
++bool IsOwnSiteOnly(const PrefService& prefs) {
++  return prefs.GetInteger(prefs::kNetworkPredictionOptions) ==
++         static_cast<int>(NetworkPredictionOptions::kOwnSite);
++}
++
+ PreloadPagesState GetPreloadPagesState(const PrefService& prefs) {
+   NetworkPredictionOptions network_prediction_options =
+       static_cast<NetworkPredictionOptions>(
+@@ -30,6 +35,10 @@ PreloadPagesState GetPreloadPagesState(const PrefService& prefs) {
+     case NetworkPredictionOptions::kStandard:
+     case NetworkPredictionOptions::kWifiOnlyDeprecated:
+       return PreloadPagesState::kStandardPreloading;
++    // Tangent: whatever reads this state predicts, so for all of it kOwnSite
++    // is off.
++    case NetworkPredictionOptions::kOwnSite:
++      return PreloadPagesState::kNoPreloading;
+     default:
+       // This is what will be used if the enterprise policy sets an invalid
+       // value. Also, if a new value is added in the future and the enterprise
+diff --git a/chrome/browser/preloading/prefetch/prefetch_service/BUILD.gn b/chrome/browser/preloading/prefetch/prefetch_service/BUILD.gn
+index 4318db6..30d481b 100644
+--- a/chrome/browser/preloading/prefetch/prefetch_service/BUILD.gn
++++ b/chrome/browser/preloading/prefetch/prefetch_service/BUILD.gn
+@@ -33,6 +33,8 @@ source_set("impl") {
+     "//components/language/core/browser",
+     "//components/page_load_metrics/browser",
+     "//components/unified_consent",
++    "//tangent/browser/privacy:page_prefetch",
++    "//tangent/common:privacy_runtime",
+   ]
+ 
+   if (is_android) {
+diff --git a/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.cc b/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.cc
+index e2e06ca..603f02c 100644
+--- a/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.cc
++++ b/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.cc
+@@ -23,6 +23,8 @@
+ #include "content/public/browser/web_contents.h"
+ #include "google_apis/google_api_keys.h"
+ #include "net/http/http_util.h"
++#include "tangent/browser/privacy/page_prefetch.h"
++#include "tangent/common/tangent_privacy_prefs.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ 
+@@ -40,7 +42,9 @@ std::string ChromePrefetchServiceDelegate::GetAcceptLanguageHeader() {
+ }
+ 
+ GURL ChromePrefetchServiceDelegate::GetDefaultPrefetchProxyHost() {
+-  return GURL("https://tunnel.googlezip.net/");
++  // Tangent: Google's prefetch proxy needs Google's key. Without an address
++  // there is no proxy, and nothing checks whether it can be reached.
++  return GURL();
+ }
+ 
+ std::string ChromePrefetchServiceDelegate::GetAPIKey() {
+@@ -48,11 +52,11 @@ std::string ChromePrefetchServiceDelegate::GetAPIKey() {
+ }
+ 
+ GURL ChromePrefetchServiceDelegate::GetDefaultDNSCanaryCheckURL() {
+-  return GURL("http://dns-tunnel-check.googlezip.net/connect");
++  return GURL();
+ }
+ 
+ GURL ChromePrefetchServiceDelegate::GetDefaultTLSCanaryCheckURL() {
+-  return GURL("http://tls-tunnel-check.googlezip.net/connect");
++  return GURL();
+ }
+ 
+ void ChromePrefetchServiceDelegate::ReportOriginRetryAfter(
+@@ -82,10 +86,29 @@ bool ChromePrefetchServiceDelegate::DisableDecoysBasedOnUserSettings() {
+ content::PreloadingEligibility
+ ChromePrefetchServiceDelegate::IsSomePreloadingEnabled(
+     bool should_ignore_saver_modes) {
++  // Tangent: MayPrefetch() then decides about each address.
++  if (prefetch::IsOwnSiteOnly(*profile_->GetPrefs())) {
++    if (profile_->IsOffTheRecord()) {
++      return content::PreloadingEligibility::kPreloadingDisabled;
++    }
++    return !should_ignore_saver_modes && tangent::privacy::IsLowPowerModeOn()
++               ? content::PreloadingEligibility::kBatterySaverEnabled
++               : content::PreloadingEligibility::kEligible;
++  }
+   return prefetch::IsSomePreloadingEnabled(*profile_->GetPrefs(),
+                                            should_ignore_saver_modes);
+ }
+ 
++bool ChromePrefetchServiceDelegate::MayPrefetch(
++    const std::optional<url::Origin>& page,
++    const GURL& url) {
++  const PrefService& prefs = *profile_->GetPrefs();
++  return !prefetch::IsOwnSiteOnly(prefs) ||
++         tangent::privacy::IsOwnSitePrefetch(
++             page, url,
++             prefs.GetBoolean(tangent::privacy::kStripTrackingParamsPref));
++}
++
+ bool ChromePrefetchServiceDelegate::IsPreloadingPrefEnabled() {
+   return prefetch::IsSomePreloadingEnabled(*profile_->GetPrefs()) !=
+          content::PreloadingEligibility::kPreloadingDisabled;
+diff --git a/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.h b/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.h
+index a41991e..d79a1eb 100644
+--- a/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.h
++++ b/chrome/browser/preloading/prefetch/prefetch_service/chrome_prefetch_service_delegate.h
+@@ -5,6 +5,7 @@
+ #ifndef CHROME_BROWSER_PRELOADING_PREFETCH_PREFETCH_SERVICE_CHROME_PREFETCH_SERVICE_DELEGATE_H_
+ #define CHROME_BROWSER_PRELOADING_PREFETCH_PREFETCH_SERVICE_CHROME_PREFETCH_SERVICE_DELEGATE_H_
+ 
++#include <optional>
+ #include <string>
+ 
+ #include "base/memory/raw_ptr.h"
+@@ -44,6 +45,8 @@ class ChromePrefetchServiceDelegate : public content::PrefetchServiceDelegate {
+   bool DisableDecoysBasedOnUserSettings() override;
+   content::PreloadingEligibility IsSomePreloadingEnabled(
+       bool should_ignore_saver_modes) override;
++  bool MayPrefetch(const std::optional<url::Origin>& page,
++                   const GURL& url) override;
+   bool IsPreloadingPrefEnabled() override;
+   bool IsDataSaverEnabled() override;
+   bool IsBatterySaverEnabled() override;
+diff --git a/chrome/browser/preloading/preloading_prefs.h b/chrome/browser/preloading/preloading_prefs.h
+index 0c128f1..73f40ab 100644
+--- a/chrome/browser/preloading/preloading_prefs.h
++++ b/chrome/browser/preloading/preloading_prefs.h
+@@ -23,7 +23,10 @@ enum class NetworkPredictionOptions {
+   kWifiOnlyDeprecated = 1,
+   kDisabled = 2,
+   kExtended = 3,
+-  kDefault = kWifiOnlyDeprecated,
++  // Tangent: only what an open page asks for, from its own site.
++  // ChromePrefetchServiceDelegate::MayPrefetch() is the rule.
++  kOwnSite = 4,
++  kDefault = kOwnSite,
+ };
+ 
+ // Enum representing possible values of the Preload Pages opt-in state. These
+@@ -51,6 +54,9 @@ enum class PreloadPagesState {
+ // IsSomePreloadingEnabled in most cases.
+ PreloadPagesState GetPreloadPagesState(const PrefService& prefs);
+ 
++// Tangent: whether the setting is NetworkPredictionOptions::kOwnSite.
++bool IsOwnSiteOnly(const PrefService& prefs);
++
+ // Converts the given PreloadPagesState to a NetworkPredictionOptions and
+ // persist it in prefs.
+ void SetPreloadPagesState(PrefService* prefs, PreloadPagesState state);
+diff --git a/content/browser/preloading/prefetch/prefetch_service.cc b/content/browser/preloading/prefetch/prefetch_service.cc
+index cc5c808..52185bb 100644
+--- a/content/browser/preloading/prefetch/prefetch_service.cc
++++ b/content/browser/preloading/prefetch/prefetch_service.cc
+@@ -893,6 +893,16 @@ PrefetchService::CheckEligibilityOfPrefetch(CheckEligibilityParams params) {
+   TRACE_EVENT_BEGIN("loading", "PrefetchService::CheckEligibility",
+                     params.request().preload_pipeline_info().GetTrack());
+ 
++  // Tangent: first, so that no check below looks at an address, its cookies or
++  // its service worker that the setting rules out.
++  if (delegate_ && !delegate_->MayPrefetch(
++                       params.request().GetRendererInitiatorInfo()
++                           ? params.request().referring_origin()
++                           : std::nullopt,
++                       params.url)) {
++    return std::move(params).Finish(PreloadingEligibility::kPreloadingDisabled);
++  }
++
+   // TODO(crbug.com/40215782): Clean up the following checks by: 1)
+   // moving each check to a separate function, and 2) requiring that failed
+   // checks provide a PrefetchStatus related to the check.
+diff --git a/content/public/browser/prefetch_service_delegate.cc b/content/public/browser/prefetch_service_delegate.cc
+index 7cb6347..5016acc 100644
+--- a/content/public/browser/prefetch_service_delegate.cc
++++ b/content/public/browser/prefetch_service_delegate.cc
+@@ -26,4 +26,10 @@ void PrefetchServiceDelegate::ClearData(BrowserContext* browser_context) {
+   prefetch_service_delegate->ClearData();
+ }
+ 
++bool PrefetchServiceDelegate::MayPrefetch(
++    const std::optional<url::Origin>& page,
++    const GURL& url) {
++  return true;
++}
++
+ }  // namespace content
+diff --git a/content/public/browser/prefetch_service_delegate.h b/content/public/browser/prefetch_service_delegate.h
+index f4bae1d..55690f0 100644
+--- a/content/public/browser/prefetch_service_delegate.h
++++ b/content/public/browser/prefetch_service_delegate.h
+@@ -5,6 +5,7 @@
+ #ifndef CONTENT_PUBLIC_BROWSER_PREFETCH_SERVICE_DELEGATE_H_
+ #define CONTENT_PUBLIC_BROWSER_PREFETCH_SERVICE_DELEGATE_H_
+ 
++#include <optional>
+ #include <string>
+ 
+ #include "base/time/time.h"
+@@ -59,6 +60,10 @@ class CONTENT_EXPORT PrefetchServiceDelegate {
+   // Get the state of the user's preloading settings.
+   virtual PreloadingEligibility IsSomePreloadingEnabled(
+       bool should_ignore_saver_modes) = 0;
++  // Tangent: whether `url` may be prefetched for the open page `page`, or for
++  // the browser itself if that is nullopt. Asked again for every redirect.
++  virtual bool MayPrefetch(const std::optional<url::Origin>& page,
++                           const GURL& url);
+   virtual bool IsExtendedPreloadingEnabled() = 0;
+   virtual bool IsPreloadingPrefEnabled() = 0;
+   virtual bool IsDataSaverEnabled() = 0;
 diff --git a/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts b/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts
 index 87fca50..910ed14 100644
 --- a/chrome/browser/resources/settings/privacy_page/privacy_page.html.ts

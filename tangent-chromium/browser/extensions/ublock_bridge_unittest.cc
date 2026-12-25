@@ -32,7 +32,7 @@ TEST(UBlockBridgeTest, ParsesUserSettingsListsWhitelistAndLocalData) {
     "colorBlindFriendly": true,
     "tooltipsDisabled": true,
     "advancedUserEnabled": true,
-    "prefetchingDisabled": false,
+    "prefetchingDisabled": true,
     "hyperlinkAuditingDisabled": false,
     "webrtcIPAddressHidden": true,
     "canLeakLocalIPAddresses": true,
@@ -61,7 +61,7 @@ TEST(UBlockBridgeTest, ParsesUserSettingsListsWhitelistAndLocalData) {
   EXPECT_TRUE(snapshot.color_blind_friendly);
   EXPECT_TRUE(snapshot.tooltips_disabled);
   EXPECT_TRUE(snapshot.advanced_user_enabled);
-  EXPECT_FALSE(snapshot.prefetching_disabled);
+  EXPECT_TRUE(snapshot.prefetching_disabled);
   EXPECT_FALSE(snapshot.hyperlink_auditing_disabled);
   EXPECT_TRUE(snapshot.webrtc_ip_address_hidden);
   EXPECT_TRUE(snapshot.can_leak_local_ip_addresses);
