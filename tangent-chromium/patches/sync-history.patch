@@ -29,7 +29,20 @@ diff --git a/components/history/core/browser/history_backend.h b/components/hist
    friend class HistoryBackendDBBaseTest;
    FRIEND_TEST_ALL_PREFIXES(OrderingHistoryServiceTest, EnsureCorrectOrder);
  
-@@ -1195,6 +1197,7 @@
+@@ -981,6 +983,12 @@
+   void QueryHistoryText(const std::u16string& text_query,
+                         const QueryOptions& options,
+                         QueryResults* result);
++  // Looks for a page of matches in the newest visits, so a common word is found
++  // without reading every URL. Returns false, with no matches, if the page
++  // needs older visits than are worth reading that way.
++  bool GetNewestTextMatches(const std::u16string& text_query,
++                            const QueryOptions& options,
++                            std::vector<URLResult>* matches);
+ 
+   // Committing ----------------------------------------------------------------
+ 
+@@ -1195,6 +1203,7 @@
    // HistoryBackend::Init() is called. Defined after `observers_` because
    // it unregisters itself as observer during destruction.
    std::unique_ptr<HistorySyncBridge> history_sync_bridge_;
@@ -48,15 +61,15 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
  #include "third_party/skia/include/core/SkBitmap.h"
  #include "ui/base/page_transition_types.h"
  #include "url/gurl.h"
-@@ -449,6 +450,8 @@
-           syncer::HISTORY,
+@@ -450,6 +451,8 @@
            base::BindRepeating(&syncer::ReportUnrecoverableError,
                                history_database_params_->channel)));
-+
-+  history_recorder_ = std::make_unique<HistoryRecorder>(*this);
  
++  history_recorder_ = std::make_unique<HistoryRecorder>(*this);
++
    // Forward the sync transport state if SetSyncTransportState() was called
    // before backend initialization.
+   if (sync_transport_state_.has_value()) {
 @@ -1377,6 +1380,7 @@
  
  void HistoryBackend::CloseAllDatabases() {
@@ -65,7 +78,102 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
    history_sync_bridge_.reset();
    journeys_sync_bridge_.reset();
    expirer_.SetDatabases(/*main_db=*/nullptr, /*favicon_db=*/nullptr);
-@@ -3638,6 +3642,10 @@
+@@ -2999,15 +3003,83 @@
+   return matching_results;
+ }
+ 
++bool HistoryBackend::GetNewestTextMatches(const std::u16string& text_query,
++                                          const QueryOptions& options,
++                                          std::vector<URLResult>* matches) {
++  constexpr int kLargestPage = 1000;
++  // More visits than this can cost as much as reading every URL.
++  constexpr int kMostVisitsPerResult = 100;
++  if (options.max_count <= 0 || options.max_count > kLargestPage ||
++      options.visit_order != QueryOptions::RECENT_FIRST) {
++    return false;
++  }
++
++  // One more than a page tells the caller that there are more.
++  const size_t enough = static_cast<size_t>(options.max_count) + 1;
++  QueryOptions newest = options;
++  newest.max_count = options.max_count * 10;
++  while (true) {
++    VisitVector visits;
++    const bool has_older_visits = db_->GetVisibleVisitsInRange(newest, &visits);
++
++    std::vector<URLID> url_ids = base::ToVector(visits, &VisitRow::url_id);
++    std::ranges::sort(url_ids);
++    const auto repeated = std::ranges::unique(url_ids);
++    url_ids.erase(repeated.begin(), repeated.end());
++    const auto urls = base::MakeFlatMap<URLID, URLRow>(
++        db_->GetTextMatchesWithAlgorithm(
++            text_query,
++            options.matching_algorithm.value_or(
++                query_parser::MatchingAlgorithm::DEFAULT),
++            url_ids),
++        {}, [](const URLRow& row) { return std::make_pair(row.id(), row); });
++
++    for (const VisitRow& visit : visits) {
++      const auto url = urls.find(visit.url_id);
++      if (url == urls.end()) {
++        continue;
++      }
++      URLResult url_result(url->second);
++      url_result.set_visit_id(visit.visit_id);
++      url_result.set_visit_time(visit.visit_time);
++      url_result.set_app_id(visit.app_id);
++      CHECK(visit.source.has_value());
++      url_result.set_actor_source(visit.source == VisitSource::SOURCE_ACTOR);
++      matches->push_back(std::move(url_result));
++      if (matches->size() == enough) {
++        return true;
++      }
++    }
++    if (!has_older_visits) {
++      return true;
++    }
++
++    // At the rate of matches so far, and half as many again, this many visits
++    // have a page of them. It is always more than were just read.
++    const size_t needed = static_cast<size_t>(newest.max_count) * enough * 3 /
++                          2 / std::max<size_t>(matches->size(), 1);
++    matches->clear();
++    if (needed >
++        static_cast<size_t>(options.max_count) * kMostVisitsPerResult) {
++      return false;
++    }
++    newest.max_count = static_cast<int>(needed);
++  }
++}
++
+ // Text-based querying of history.
+ void HistoryBackend::QueryHistoryText(const std::u16string& text_query,
+                                       const QueryOptions& options,
+                                       QueryResults* result) {
+   base::ElapsedTimer timer;
+ 
+-  URLRows text_matches = db_->GetTextMatchesWithAlgorithm(
+-      text_query, options.matching_algorithm.value_or(
+-                      query_parser::MatchingAlgorithm::DEFAULT));
++  std::vector<URLResult> matching_visits;
++  URLRows text_matches;
++  if (!GetNewestTextMatches(text_query, options, &matching_visits)) {
++    text_matches = db_->GetTextMatchesWithAlgorithm(
++        text_query, options.matching_algorithm.value_or(
++                        query_parser::MatchingAlgorithm::DEFAULT));
++  }
+ 
+   if (!options.hostname_suffix.empty()) {
+     const std::string hostname_suffix =
+@@ -3017,7 +3089,6 @@
+     });
+   }
+ 
+-  std::vector<URLResult> matching_visits;
+   // Whether any per-URL visit query was truncated by `options.max_count`. If
+   // so, older matching visits exist beyond what is returned.
+   bool has_more_results = false;
+@@ -3638,6 +3709,10 @@
  
    TRACE_EVENT0("browser", "HistoryBackend::DeleteURLs");
  
@@ -76,7 +184,7 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
    expirer_.DeleteURLs(urls, base::Time::Max());
  
    // Force a commit, if the user is deleting something for privacy reasons, we
-@@ -3651,6 +3659,9 @@
+@@ -3651,6 +3726,9 @@
    }
  
    TRACE_EVENT0("browser", "HistoryBackend::DeleteURL");
@@ -86,7 +194,7 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
  
    expirer_.DeleteURL(url, base::Time::Max());
  
-@@ -3689,6 +3700,10 @@
+@@ -3689,6 +3767,10 @@
        restrict_urls.empty() && !restrict_app_id) {
      // Special case deleting all history so it can be faster and to reduce the
      // possibility of an information leak.
@@ -97,7 +205,7 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
      DeleteAllHistory();
    } else {
      // Clearing parts of history, have the expirer do the dependency following.
-@@ -3768,6 +3783,10 @@
+@@ -3768,6 +3850,10 @@
      Time begin_time,
      Time end_time,
      bool user_initiated) {
@@ -108,7 +216,7 @@ diff --git a/components/history/core/browser/history_backend.cc b/components/his
    std::optional<base::Time> next_begin_time = begin_time;
    while (true) {
      next_begin_time = expirer_.ExpireSomeHistoryBetween(
-@@ -3844,6 +3863,9 @@
+@@ -3844,6 +3930,9 @@
  
    // Notify the sync bridges about storage error. It'll report failures to the
    // sync engine and stop accepting remote updates.

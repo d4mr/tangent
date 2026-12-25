@@ -128,6 +128,7 @@ source_set("unit_tests") {
     "tangent_frame_clock_policy_unittest.cc",
     "tangent_gpui_event_router_unittest.cc",
     "tangent_history_pager_unittest.cc",
+    "tangent_history_search_unittest.cc",
     "tangent_image_ingest_unittest.cc",
     "tangent_page_placements_unittest.cc",
   ]
@@ -140,11 +141,17 @@ source_set("unit_tests") {
     ":history_pager",
     ":page_placements",
     "//base",
+    "//base:i18n",
     "//base/test:test_support",
+    "//components/history/core/browser",
+    "//components/query_parser",
+    "//components/url_formatter",
+    "//components/version_info:channel",
     "//tangent/browser/import:unit_tests",
     "//testing/gmock",
     "//testing/gtest",
     "//ui/gfx/codec",
+    "//url",
   ]
 }
 
