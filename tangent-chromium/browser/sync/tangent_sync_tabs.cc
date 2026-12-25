@@ -3,15 +3,19 @@
 
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ref.h"
 #include "base/path_service.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/current_thread.h"
 #include "base/task/task_observer.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+#include "chrome/browser/ui/tabs/tab_change_type.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/test_tab_strip_model_delegate.h"
@@ -45,6 +49,9 @@ class TangentSyncTabs : public testing::Test {
   sync_test::ProfileTestProcess process;
 
  protected:
+  using Time = base::test::TaskEnvironment::TimeSource;
+  explicit TangentSyncTabs(Time time = Time::DEFAULT) : tasks(time) {}
+
   content::WebContents* Add(std::string url) {
     auto page =
         content::WebContentsTester::CreateTestWebContents(&profile, nullptr);
@@ -101,6 +108,7 @@ TEST_F(TangentSyncTabs, PrivateAndUnsafePagesAreNotShared) {
   ASSERT_EQ(pages.size(), 1u);
   EXPECT_EQ(*pages[0].GetDict().FindString("url"), "http://public.test/");
   strip.CloseAllTabs();
+  reporter.Changed();
   tasks.RunUntilIdle();
   ASSERT_EQ(reports.size(), 2u);
   EXPECT_TRUE(reports[1].FindList("tabs")->empty());
@@ -309,7 +317,103 @@ TEST_F(TangentSyncTabs, SwitchingTabsChangesNoReport) {
   EXPECT_EQ(reports[1], reports[0]);
 }
 
-TEST_F(TangentSyncTabs, SplitAndLabelAreOneReport) {
+class TangentTabPace : public TangentSyncTabs {
+ protected:
+  TangentTabPace() : TangentSyncTabs(Time::MOCK_TIME) {}
+
+  void Title(int number) {
+    content::WebContentsTester::For(strip.GetWebContentsAt(0))
+        ->SetTitle(u"Title " + base::NumberToString16(number));
+    strip.NotifyTabChanged(strip.GetTabAtIndex(0), TabChangeType::kAll);
+  }
+  std::string LastTitle() {
+    return *reports.back().FindList("tabs")->front().GetDict().FindString(
+        "title");
+  }
+};
+
+TEST_F(TangentTabPace, ATickingTitleIsReportedEvery30Seconds) {
+  Add("https://clock.test/");
+  TabReporter reporter(strip, "study", Capture());
+  reporter.Loaded();
+  tasks.RunUntilIdle();
+  ASSERT_EQ(reports.size(), 1u);
+
+  tasks.FastForwardBy(base::Minutes(1));
+  for (int i = 1; i <= 100; ++i) {
+    Title(i);
+    tasks.FastForwardBy(base::Milliseconds(600));
+    if (i == 2) {
+      // After a quiet time a change takes a second.
+      ASSERT_EQ(reports.size(), 2u);
+      EXPECT_EQ(LastTitle(), "Title 2");
+    }
+  }
+  EXPECT_EQ(reports.size(), 3u);
+  tasks.FastForwardBy(base::Seconds(30));
+  EXPECT_EQ(reports.size(), 4u);
+  EXPECT_EQ(LastTitle(), "Title 100");
+
+  // Nothing changes, so nothing is reported.
+  tasks.FastForwardBy(base::Hours(1));
+  EXPECT_EQ(reports.size(), 4u);
+
+  // The account asks again when a space has joined, and doesn't wait.
+  Title(101);
+  reporter.Changed();
+  tasks.RunUntilIdle();
+  EXPECT_EQ(reports.size(), 5u);
+  tasks.FastForwardBy(base::Minutes(1));
+  EXPECT_EQ(reports.size(), 5u);
+}
+
+TEST_F(TangentTabPace, WhatIsNotReportedDelaysNoAddress) {
+  Add("https://one.test/");
+  Add("https://two.test/");
+  TabReporter reporter(strip, "study", Capture());
+  reporter.Loaded();
+  tasks.FastForwardBy(base::Minutes(1));
+  ASSERT_EQ(reports.size(), 1u);
+  strip.ActivateTabAt(1 - strip.active_index());
+  strip.NotifyTabChanged(strip.GetTabAtIndex(0), TabChangeType::kLoadingOnly);
+  tasks.FastForwardBy(base::Seconds(5));
+  EXPECT_EQ(reports.size(), 1u);
+  Add("https://three.test/");
+  tasks.FastForwardBy(base::Seconds(1));
+  ASSERT_EQ(reports.size(), 2u);
+  EXPECT_EQ(reports[1].FindList("tabs")->size(), 3u);
+}
+
+TEST_F(TangentTabPace, QuittingSendsTheWholeListThatWaits) {
+  base::ScopedClosureRunner reset(
+      base::BindOnce(&browser_shutdown::ResetShutdownGlobalsForTesting));
+  Add("https://one.test/");
+  Add("https://two.test/");
+  TabReporter reporter(strip, "study", Capture());
+  reporter.Loaded();
+  tasks.RunUntilIdle();
+  Title(1);
+  browser_shutdown::SetTryingToQuit(true);
+  tasks.FastForwardBy(base::Minutes(1));
+  EXPECT_EQ(reports.size(), 1u);
+
+  // A page asked to stay, so the list that waited goes out as usual.
+  browser_shutdown::ResetShutdownGlobalsForTesting();
+  tasks.FastForwardBy(base::Seconds(30));
+  ASSERT_EQ(reports.size(), 2u);
+  EXPECT_EQ(LastTitle(), "Title 1");
+
+  Title(2);
+  browser_shutdown::SetTryingToQuit(true);
+  strip.CloseAllTabs();
+  ASSERT_EQ(reports.size(), 3u);
+  EXPECT_EQ(LastTitle(), "Title 2");
+  EXPECT_EQ(reports[2].FindList("tabs")->size(), 2u);
+  tasks.FastForwardBy(base::Minutes(1));
+  EXPECT_EQ(reports.size(), 3u);
+}
+
+TEST_F(TangentTabPace, SplitAndLabelAreOneReport) {
   auto* page = Add("https://left.test/");
   Add("https://right.test/");
   TabReporter reporter(strip, "study", Capture());
@@ -322,7 +426,7 @@ TEST_F(TangentSyncTabs, SplitAndLabelAreOneReport) {
                       split_tabs::SplitTabVisualData(
                           split_tabs::SplitTabLayout::kStacked, 0.375),
                       split_tabs::SplitTabCreatedSource::kToolbarButton);
-  tasks.RunUntilIdle();
+  tasks.FastForwardBy(base::Seconds(30));
   ASSERT_EQ(reports.size(), 2u);
   const auto& groups = *reports[1].FindList("tabs");
   ASSERT_EQ(groups.size(), 1u);

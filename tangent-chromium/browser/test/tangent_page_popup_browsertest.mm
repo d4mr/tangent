@@ -891,11 +891,12 @@ IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, IsNoOpenTabForOtherMacs) {
   reporter.Loaded();
   EXPECT_TRUE(base::test::RunUntil([&] { return !report.empty(); }));
   content::WebContents* shop = Page(host_, shops_[0]);
-  report.clear();
   content::WebContents* popup = PressForPopup(shop, host_);
   ASSERT_TRUE(popup);
   WaitForPanes({shop, popup});
-  Frames(300);
+  report.clear();
+  reporter.Changed();
+  ASSERT_TRUE(base::test::RunUntil([&] { return !report.empty(); }));
   EXPECT_NE(report.find("shop.test"), std::string::npos);
   EXPECT_EQ(report.find("login.test"), std::string::npos);
   EXPECT_EQ(report.find("side-by-side"), std::string::npos);

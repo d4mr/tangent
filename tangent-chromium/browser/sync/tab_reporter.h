@@ -7,6 +7,7 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 
@@ -28,6 +29,7 @@ class TabReporter final : public TabStripModelObserver {
                                    Publish result);
   bool Observes(TabStripModel* strip) const { return strip_ == strip; }
   void Loaded();
+  // Reports at once, also what was already reported.
   void Changed();
   void Stop();
 
@@ -37,14 +39,21 @@ class TabReporter final : public TabStripModelObserver {
                               const TabStripSelectionChange&) override;
   void OnTabChangedAt(tabs::TabInterface*, TabChangeType) override;
   void OnSplitTabChanged(const SplitTabChange&) override;
+  void WillCloseAllTabs(TabStripModel*) override;
   void OnTabStripModelDestroyed(TabStripModel*) override;
+  // For what changes all the time. The first report after a quiet time takes a
+  // second, and the next ones come every 30 seconds at most.
+  void Soon();
+  void Post(base::TimeDelta delay);
   void Report();
+  void Send();
 
   raw_ptr<TabStripModel> strip_;
   const std::string space_;
   Publish publish_;
   enum class Phase { kLoading, kIdle, kPosted, kStopped };
   Phase phase_ = Phase::kLoading;
+  base::TimeTicks sent_;
   base::WeakPtrFactory<TabReporter> weak_{this};
 };
 
