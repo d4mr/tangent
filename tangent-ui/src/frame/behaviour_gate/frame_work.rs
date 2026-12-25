@@ -722,4 +722,113 @@ fn every_motion_keeps_to_its_work_per_frame() {
     assert!(report.broken.is_empty(), "{}", report.broken.join("\n"));
 }
 
+/// A long list of saved logins costs what shows of it, and nothing while the
+/// rest of the window changes. What the page shows, it still follows.
+#[test]
+fn a_page_of_saved_passwords_is_built_only_when_it_changes() {
+    use crate::frame::secant_saved_data::Model;
+    let model = |status: &str, more: serde_json::Value| {
+        let rows: Vec<_> = (0..1000)
+            .map(|i| serde_json::json!({"title": format!("site-{i}.example"), "detail": format!("person-{i}")}))
+            .collect();
+        let mut all = serde_json::json!({"token": "t", "category": "passwords", "status": status, "rows": rows});
+        all.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        serde_json::from_value::<Model>(all).unwrap()
+    };
+    let none = || serde_json::json!({});
+    let mut window = Window::new();
+    let shows = |window: &Window, label: &str| {
+        window
+            .driver
+            .root
+            .borrow_mut()
+            .ui()
+            .find_label(label)
+            .is_some()
+    };
+    let built = |cost: &Cost| cost.frames.iter().map(|work| work.built).sum::<u64>();
+    let opened = window.push(|state| {
+        let mut row = tab(91, "Passwords");
+        row.url = "tangent://passwords".into();
+        state.tabs.push(row);
+        state.active_tab_id = Some(key(91));
+        state.url_text = "tangent://passwords".into();
+        state.saved_data = Some(Rc::new(model("ready", none())));
+    });
+    assert!(shows(&window, "Show password for site-0.example"));
+    assert!(
+        opened.most(|work| work.built) < 2500,
+        "{}",
+        opened.line("passwords.open")
+    );
+
+    // Another tab's title is the sidebar's business alone.
+    let title = window.push(|state| {
+        state
+            .tabs
+            .iter_mut()
+            .find(|row| row.key == key(22))
+            .unwrap()
+            .title = "Progress".into()
+    });
+    assert!(
+        built(&title) <= LIST.built,
+        "{}",
+        title.line("passwords.title")
+    );
+
+    // The device prompt takes the list away, the password comes, and hides.
+    window.push(|state| state.saved_data = Some(Rc::new(model("checking", none()))));
+    assert!(shows(&window, "Autofill") && !shows(&window, "Show password for site-0.example"));
+    let mut revealed = model("ready", serde_json::json!({"selected": 0}));
+    revealed.reveal = Some(secant::Bitmap::from_png(icon(0).unwrap().bytes()).unwrap());
+    let revealed = Rc::new(revealed);
+    let held = Rc::downgrade(&revealed);
+    window.push(|state| state.saved_data = Some(revealed));
+    assert!(shows(&window, "Hide password for site-0.example"));
+    window.push(|state| state.saved_data = Some(Rc::new(model("ready", none()))));
+    assert!(shows(&window, "Show password for site-0.example"));
+    assert!(
+        held.upgrade().is_none(),
+        "something keeps a password that is hidden"
+    );
+
+    // A theme colors it, and a narrow window has room for the list alone.
+    let themed = window.push(|_| {
+        BROWSER.with(|browser| {
+            let mut browser = browser.borrow_mut();
+            let space = browser.spaces.iter_mut().find(|space| space.id == SPACE);
+            space.unwrap().theme = crate::theme::PRESETS[5].space_theme();
+        });
+    });
+    assert!(
+        built(&themed) > 2 * built(&title),
+        "{}",
+        themed.line("passwords.theme")
+    );
+    window.driver.size.0 = 760.0;
+    window.driver.state.borrow_mut().width = 760.0;
+    window
+        .driver
+        .root
+        .borrow_mut()
+        .set_size(760.0, window.driver.size.1);
+    window.schedule.invalidate();
+    window.rest();
+    assert!(
+        shows(&window, "Open site-0.example")
+            && !shows(&window, "Show password for site-0.example")
+    );
+
+    // Leaving the page takes all of it along.
+    let last = Rc::downgrade(window.driver.state.borrow().saved_data.as_ref().unwrap());
+    window.push(|state| {
+        state.saved_data = None;
+        state.active_tab_id = Some(key(3));
+    });
+    assert!(last.upgrade().is_none() && !shows(&window, "Autofill"));
+}
+
 mod sidebar_drag;

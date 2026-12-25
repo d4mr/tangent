@@ -602,8 +602,19 @@ const TOP_BAR_VIEW: &str = "chrome-top-bar";
 const SIDEBAR_VIEW: &str = "chrome-sidebar";
 const RESUME_ACCOUNT: &str = "resume-account";
 const SETTINGS_VIEW: &str = "chrome-settings";
+const SAVED_DATA_VIEW: &str = "chrome-saved-data";
 const EXTENSIONS_VIEW: &str = "chrome-extensions";
 const DEV_VIEW: &str = "chrome-dev";
+
+/// Which push of the saved data a view was built from. It neither reads nor
+/// keeps the data.
+struct SavedDataModel(std::rc::Weak<super::secant_saved_data::Model>);
+
+impl PartialEq for SavedDataModel {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
 
 /// The root: every surface, in z-order.
 ///
@@ -664,7 +675,12 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
         let is = |page: DrawnPage| overlay.drawn_page == Some(page);
         if let Some((rect, bar, model)) = &overlay.saved_data {
             root = start(root, overlay.drawn_page.is_some_and(DrawnPage::is_saved_data), super::secant_saved_data::PANEL);
-            root = root.child(super::secant_saved_data::element(cx, model.as_deref(), host, *rect, *bar));
+            // Only which model it is, never what it holds: a new one replaces
+            // the last one here at once, and with it a password on show.
+            let facts = (Through(host.clone()), model.as_ref().map(Rc::downgrade).map(SavedDataModel), *rect, *bar, overlay.sidebar_extras.assistive_navigation);
+            root = root.child(cx.memo(SAVED_DATA_VIEW, facts, |cx, (host, _, rect, bar, every_row)| {
+                super::secant_saved_data::element(cx, model.as_deref(), &host.0, *rect, *bar, *every_row)
+            }));
         }
         if let Some(settings) = &overlay.settings {
             root = start(root, is(DrawnPage::SETTINGS), super::secant_settings::PANEL);
