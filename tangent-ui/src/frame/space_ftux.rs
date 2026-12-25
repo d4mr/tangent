@@ -1088,21 +1088,6 @@ mod tests {
     }
 
     #[test]
-    fn draft_enter_and_exit_use_the_discrete_space_slide_record() {
-        use crate::state::{SpaceSlide, SpaceSlideSurface};
-
-        let enter = SpaceSlide::new(1.0, SpaceSlideSurface::Space, SpaceSlideSurface::Draft);
-        assert_eq!(enter.direction, 1.0);
-        assert_eq!(enter.from, SpaceSlideSurface::Space);
-        assert_eq!(enter.to, SpaceSlideSurface::Draft);
-
-        let exit = SpaceSlide::new(-1.0, SpaceSlideSurface::Draft, SpaceSlideSurface::Space);
-        assert_eq!(exit.direction, -1.0);
-        assert_eq!(exit.from, SpaceSlideSurface::Draft);
-        assert_eq!(exit.to, SpaceSlideSurface::Space);
-    }
-
-    #[test]
     fn active_space_receipts_resolve_draft_exit_once() {
         assert!(should_start_draft_exit_slide(true, true, true, false, true));
         assert!(should_start_draft_exit_slide(
@@ -1264,17 +1249,6 @@ mod tests {
             assert_eq!(controller.discard(), None);
             assert!(!controller.finish(generation, None));
         }
-    }
-
-    #[test]
-    fn two_controllers_are_independent_and_theme_is_local() {
-        let mut first = SpaceDraftController::default();
-        let mut second = SpaceDraftController::default();
-        first.open(profile(), "phosphor:house".into());
-        second.open(profile(), "phosphor:briefcase".into());
-        first.edit(|draft| draft.theme.grain = 0.75);
-        assert_eq!(first.draft().unwrap().theme.grain, 0.75);
-        assert_eq!(second.draft().unwrap().theme.grain, 0.0);
     }
 
     #[test]

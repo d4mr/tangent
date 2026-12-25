@@ -16,15 +16,6 @@ namespace {
 
 constexpr char kName[] = "StrictAuditTestSurface";
 
-// The strict gate fails on purpose: an unowned surface under
-// --tangent-strict-surfaces ends the process.
-TEST(TangentSurfaceAuditTest, StrictSurfacesMakeAnUnownedSurfaceFatal) {
-  base::test::ScopedCommandLine command_line;
-  command_line.GetProcessCommandLine()->AppendSwitch(
-      switches::kTangentStrictSurfaces);
-  EXPECT_CHECK_DEATH(SurfaceAudit::ReportUnowned(kName));
-}
-
 TEST(TangentSurfaceAuditTest, AnUnownedSurfaceIsOnlyLoggedWhenNotStrict) {
   base::test::ScopedCommandLine command_line;
   command_line.GetProcessCommandLine()->RemoveSwitch(

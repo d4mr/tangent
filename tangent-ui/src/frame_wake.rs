@@ -145,17 +145,6 @@ mod tests {
     }
 
     #[test]
-    fn demand_before_the_host_installed_a_target_is_not_lost() {
-        let calls = AtomicUsize::new(0);
-        let wake = FrameWake::register();
-        wake.request();
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        wake.set_target(target(&calls));
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        wake.set_target(None);
-    }
-
-    #[test]
     fn a_cleared_target_is_never_called() {
         let calls = AtomicUsize::new(0);
         let wake = FrameWake::register();

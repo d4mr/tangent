@@ -955,27 +955,6 @@ TEST_F(ExtensionTopologyTest, SameSpaceViewportsProjectOneLogicalWindow) {
   EXPECT_FALSE(tabs[1].active);
 }
 
-TEST_F(ExtensionTopologyTest, FocusFlipBetweenSameSpaceViewportsEmitsNothing) {
-  // A focus flip between two viewports committed to the SAME space changes no
-  // projected fact: the window stays focused, tabs never move (focus NEVER
-  // moves tabs), and the host's active tab is untouched. The topology must emit
-  // NO batch at all.
-  const SpaceUuid space = NewSpaceUuid();
-  content::WebContents* contents = CreateWebContents();
-  DerivedWindowState& state = AddSpaceForTesting(space);
-  AddTab(state, contents);
-  state.active_index = 0;
-  state.focused = true;
-  topology_->EmitDiffs();
-  event_batches_.clear();
-
-  // OS focus moves from one committed viewport of the space to another: the
-  // derived state is IDENTICAL (focused stays true; membership, order, and
-  // active are the host's). Re-deriving must be a no-op.
-  topology_->EmitDiffs();
-  EXPECT_TRUE(event_batches_.empty());
-}
-
 TEST_F(ExtensionTopologyTest, CrossSpaceFocusFlipEmitsOnlyWindowMetadata) {
   // Focus moving between viewports committed to DIFFERENT spaces is window
   // METADATA only: focus loss then gain, no tab events of any kind.

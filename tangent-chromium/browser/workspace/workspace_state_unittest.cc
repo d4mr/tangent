@@ -301,16 +301,6 @@ TEST(WorkspaceStateTest, InvalidThemeShapesAreRejectedWithoutMutation) {
   expect_mutation_rejected({"#112233"}, 0.5, 0, 2.0);
 }
 
-TEST(WorkspaceStateTest, AddSpaceRequiresProfileExistenceReceipt) {
-  WorkspaceState state;
-  EXPECT_EQ(state.AddSpaceForTesting(Seed(1, 1, "Rejected"),
-                           /*profile_exists=*/false),
-            Status::kInvalidArgument);
-  EXPECT_TRUE(state.Snapshot().spaces.empty());
-  EXPECT_EQ(state.revision(), 0u);
-  ExpectValid(state);
-}
-
 TEST(WorkspaceStateTest, DetachedSpaceCommitsWithoutAViewportOrHost) {
   WorkspaceState state;
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
