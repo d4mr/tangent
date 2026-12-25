@@ -6,6 +6,7 @@
 //! the host's main thread.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -528,12 +529,20 @@ pub struct SavedTab {
     pub folder_open: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often a row was asked for its key, for tests of what a search reads.
+    pub(crate) static SAVED_KEYS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl SavedTab {
     pub(crate) fn target(&self) -> SavedTarget {
         self.target.clone()
     }
 
     pub(crate) fn key(&self) -> SavedKey {
+        #[cfg(test)]
+        SAVED_KEYS_READ.set(SAVED_KEYS_READ.get() + 1);
         self.target.key()
     }
 
@@ -3034,15 +3043,26 @@ impl WindowState {
     /// Ctrl+Tab's ring for space `id`: [`Self::visible_tabs`] without the
     /// entries that have no open page, so stepping never loads one.
     pub fn tab_cycle(&self, id: Uuid) -> Vec<VisibleTab> {
+        self.open_ring(id).into_iter().map(|(entry, _)| entry).collect()
+    }
+
+    /// [`Self::tab_cycle`], each Saved entry with its row. The rows are
+    /// indexed once: with hundreds on screen, finding each by itself reads
+    /// the whole list hundreds of times.
+    fn open_ring(&self, id: Uuid) -> Vec<(VisibleTab, Option<&SavedTab>)> {
+        let mut rows: HashMap<(&ProfileKey, Uuid), &SavedTab> = HashMap::with_capacity(self.saved_tabs.len());
+        for row in self.saved_tabs.iter().filter(|row| row.space_id() == id) {
+            // Of two rows with one key, the first counts.
+            rows.entry((&row.target.profile, row.target.saved_id)).or_insert(row);
+        }
         self.visible_tabs(id)
             .into_iter()
-            .filter(|entry| match entry {
-                VisibleTab::Live(_) => true,
-                VisibleTab::Saved(key) => self
-                    .saved_tabs
-                    .iter()
-                    .find(|row| row.space_id() == id && &row.key() == key)
-                    .is_some_and(|row| self.saved_is_loaded(row)),
+            .filter_map(|entry| {
+                let row = match &entry {
+                    VisibleTab::Live(_) => None,
+                    VisibleTab::Saved(key) => Some(*rows.get(&(&key.profile, key.id)).filter(|row| self.saved_is_loaded(row))?),
+                };
+                Some((entry, row))
             })
             .collect()
     }
@@ -3052,16 +3072,10 @@ impl WindowState {
     /// a tab outside the ring (Landing, a row in a collapsed folder) it
     /// starts at the first or the last. A ring of one is a no-op.
     pub fn tab_cycle_selection(&self, forward: bool) -> Option<crate::host_event::HostEvent> {
-        let space_id = self.active_space_id?;
-        let ring = self.tab_cycle(space_id);
-        let row_of = |key: &SavedKey| {
-            self.saved_tabs
-                .iter()
-                .find(|row| row.space_id() == space_id && &row.key() == key)
-        };
-        let shown = ring.iter().position(|entry| match entry {
+        let ring = self.open_ring(self.active_space_id?);
+        let shown = ring.iter().position(|(entry, row)| match entry {
             VisibleTab::Live(key) => self.active_tab_id.as_ref() == Some(key),
-            VisibleTab::Saved(key) => row_of(key).is_some_and(|row| self.saved_is_active(row)),
+            VisibleTab::Saved(_) => row.is_some_and(|row| self.saved_is_active(row)),
         });
         let next = match shown {
             Some(_) if ring.len() < 2 => return None,
@@ -3072,13 +3086,14 @@ impl WindowState {
             None if forward => 0,
             None => ring.len() - 1,
         };
-        Some(match &ring[next] {
+        let (entry, row) = &ring[next];
+        Some(match entry {
             VisibleTab::Live(target) => crate::host_event::HostEvent::TabSelected {
                 target: target.clone(),
             },
             // The row's own captured target, never rebuilt from a key.
-            VisibleTab::Saved(key) => crate::host_event::HostEvent::SavedTabActivated {
-                target: row_of(key)?.target(),
+            VisibleTab::Saved(_) => crate::host_event::HostEvent::SavedTabActivated {
+                target: (*row)?.target(),
             },
         })
     }
@@ -5330,6 +5345,61 @@ mod today_section_tests {
         state.active_space_id = Some(space());
         assert!(state.tab_cycle_selection(true).is_none());
         assert!(state.tab_cycle_selection(false).is_none());
+    }
+
+    /// A step reads each saved row a few times, however many are on screen.
+    #[test]
+    fn ctrl_tab_reads_a_long_saved_list_once() {
+        let rows = 400;
+        let mut saved: Vec<_> = (0..rows).map(|n| row(1000 + n, space(), None, false)).collect();
+        saved.push(row(9, space(), Some(1), false));
+        let mut state = window(vec![tab(1, space()), tab(2, space())], saved);
+        state.active_space_id = Some(space());
+        state.active_tab_id = Some(TabKey::new(profile_a(), Uuid::from_u128(2)));
+        assert_eq!(state.visible_saved_rows(space()).len(), rows as usize + 1);
+        super::SAVED_KEYS_READ.set(0);
+        let event = state.tab_cycle_selection(true).and_then(|event| event.to_json());
+        let read = super::SAVED_KEYS_READ.get();
+        assert_eq!(event, state.saved_tabs.last().and_then(|row| {
+            crate::host_event::HostEvent::SavedTabActivated { target: row.target() }.to_json()
+        }));
+        assert!(read <= 3 * state.saved_tabs.len(), "{read} keys read for {} rows", state.saved_tabs.len());
+    }
+
+    /// Of two rows with one key the first counts, open or not. A row of
+    /// another space with that key never does, but its tab is not in Today.
+    #[test]
+    fn ctrl_tab_takes_the_first_of_two_rows_with_one_key() {
+        let cycle = |saved: Vec<SavedTab>| {
+            let mut state = window(vec![tab(1, space()), tab(2, space()), tab(3, space())], saved);
+            state.active_space_id = Some(space());
+            state.tab_cycle(space())
+        };
+        let live = |id: u128| VisibleTab::Live(TabKey::new(profile_a(), Uuid::from_u128(id)));
+        let nine = VisibleTab::Saved(SavedKey::new(profile_a(), Uuid::from_u128(9)));
+        let (open, shut) = (row(9, space(), Some(1), false), row(9, space(), None, false));
+        let elsewhere = row(9, other_space(), Some(1), false);
+        assert_eq!(cycle(vec![open.clone(), shut.clone()]), vec![nine.clone(), nine.clone(), live(2), live(3)]);
+        assert_eq!(cycle(vec![shut.clone(), open]), vec![live(2), live(3)]);
+        assert_eq!(cycle(vec![elsewhere, shut]), vec![live(2), live(3)]);
+    }
+
+    /// A tab hidden in a closed folder shows there while it is open, so it is
+    /// in the ring; its closed neighbours are not.
+    #[test]
+    fn ctrl_tab_finds_the_open_tabs_of_a_closed_folder() {
+        let mut folder = row(20, space(), None, false);
+        folder.is_folder = true;
+        let mut inside = [row(21, space(), None, false), row(22, space(), Some(1), false)];
+        for row in &mut inside {
+            row.depth = 1;
+        }
+        let [closed, open] = inside;
+        let mut state = window(vec![tab(1, space()), tab(2, space())], vec![folder, closed, open]);
+        state.active_space_id = Some(space());
+        state.active_tab_id = Some(TabKey::new(profile_a(), Uuid::from_u128(2)));
+        let event = state.tab_cycle_selection(true).and_then(|event| event.to_json());
+        assert_eq!(event, crate::host_event::HostEvent::SavedTabActivated { target: state.saved_tabs[2].target() }.to_json());
     }
 
     #[test]
