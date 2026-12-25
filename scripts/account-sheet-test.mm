@@ -993,10 +993,91 @@ static void Exercise(NSString* directory, BOOL lab) {
   account(quiet);
   Capture(panel, directory, @"account");
 
+  // The way back is there at once, without asking the server again, and
+  // leaves nothing of what was typed.
+  __block int sent = host.sends;
+  auto back = ^(int count) {
+    sent += count;
+    press(@"back");
+    assert(host.sends == sent && [panel.title isEqual:@"Your account"]);
+    assert(panel.defaultButtonCell.enabled &&
+           [panel.defaultButtonCell.title isEqual:@"Done"]);
+    for (NSString* title in @[
+           @"Change password", @"Change email address", @"New recovery key",
+           @"New encryption key", @"Erase account"
+         ])
+      assert(button(title).enabled);
+    assert(![panel valueForKey:@"draft"] &&
+           ![[panel valueForKey:@"recovering"] boolValue]);
+  };
+  for (NSString* title in @[
+         @"Change password", @"Change email address", @"New recovery key",
+         @"New encryption key", @"Erase account"
+       ]) {
+    option(title);
+    back(0);
+  }
+  option(@"Change password");
+  option(@"Forgot password?");
+  host.reply(@{});
+  back(1);
+  option(@"Change password");
+  option(@"Forgot password?");
+  host.reply(@{});
+  type(@[ @"012345" ]);
+  press(@"primary");
+  back(1);
+  option(@"Change email address");
+  type(@[ @"new@example.test", @"test secret" ]);
+  press(@"primary");
+  host.reply(@{});
+  host.reply(@{});
+  back(2);
+  option(@"New recovery key");
+  type(@[ @"test secret" ]);
+  press(@"primary");
+  host.reply(@{});
+  back(1);
+  option(@"New encryption key");
+  type(@[ @"test secret", strong, strong ]);
+  press(@"primary");
+  host.reply(@{});
+  back(1);
+  // It asks when the answer may be wrong by now: after a change that seemed to
+  // fail, after a minute, after a failed load and once the sheet was closed.
+  auto asks = ^{
+    press(@"back");
+    sent = host.sends;
+    assert([host.request isEqual:@{@"op" : @"account"}]);
+    assert(!panel.defaultButtonCell.enabled && !button(@"Change password"));
+    host.reply(quiet);
+  };
+  option(@"Erase account");
+  type(@[ @"test secret" ]);
+  press(@"primary");
+  host.reply(@{@"error" : @"The server is unavailable. Try again later."});
+  asks();
+  option(@"Erase account");
+  [panel setValue:[NSDate dateWithTimeIntervalSinceNow:-61]
+           forKey:@"accountAt"];
+  asks();
+  account(@{@"error" : @"This device was signed out."});
+  [panel changePassword:nil];
+  asks();
+  [panel cancelOperation:nil];
+  [panel changePassword:nil];
+  asks();
+  option(@"Erase account");
+  type(@[ @"test secret" ]);
+  press(@"primary");
+  host.reply(@{});
+  assert([host.request isEqual:@{@"op" : @"account"}]);
+  host.reply(quiet);
+
   option(@"Change password");
   Capture(panel, directory, @"changepassword");
   type(@[ @"test secret", strong, @"something else entirely" ]);
-  int sent = host.sends;
+  sent = host.sends;
   press(@"primary");
   assert(host.sends == sent && field(@"error").stringValue.length);
   type(@[ @"test secret", strong, strong ]);
