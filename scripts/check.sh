@@ -17,6 +17,7 @@ case "${1:-}" in
 esac
 
 cd "$PROJECT_ROOT"
+python3 scripts/share_cores_test.py
 python3 scripts/patch_series_test.py
 python3 scripts/check_wiring_complete_test.py
 python3 scripts/point_chromium_tree_test.py
@@ -65,8 +66,8 @@ while IFS= read -r -d '' source; do
 done < <(find src tests -type f -name '*.rs' -print0)
 
 "$RUSTFMT_BIN" --edition 2024 --check "${RUST_SOURCES[@]}"
-"$CARGO_BIN" test --locked
-"$CARGO_BIN" clippy --locked --all-targets -- -D warnings
+"$SCRIPT_DIR/share-cores.py" "$CARGO_BIN" test --locked
+"$SCRIPT_DIR/share-cores.py" "$CARGO_BIN" clippy --locked --all-targets -- -D warnings
 
 cd "$PROJECT_ROOT"
 for script in scripts/*.sh scripts/lib/*.sh; do

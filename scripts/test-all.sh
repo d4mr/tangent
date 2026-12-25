@@ -32,7 +32,7 @@ run_rust_tests() {
         cd "$TANGENT_PROJECT_ROOT/tangent-ui"
         TANGENT_CARGO_BIN="$(rustup which cargo)"
         TANGENT_RUSTC_BIN="$(rustup which rustc)"
-        RUSTC="$TANGENT_RUSTC_BIN" "$TANGENT_CARGO_BIN" test
+        RUSTC="$TANGENT_RUSTC_BIN" "$TANGENT_SCRIPT_DIR/share-cores.py" "$TANGENT_CARGO_BIN" test
     )
 }
 
