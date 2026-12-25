@@ -10,14 +10,28 @@ use serde_json::Value;
 use crate::account::Session;
 use crate::engine::{Engine, page};
 use crate::record::{Contents, FORMAT, Key, lasts};
-use crate::wire::{Error, Transport};
+use crate::wire::{Bytes, Error, Transport};
 
 const MONTH: i64 = 30 * 86_400_000;
 
 /// Every version the account still has of what doesn't end by itself.
+#[derive(Default)]
 pub struct History {
     since: i64,
     versions: Vec<(i64, Contents)>,
+}
+
+/// A download of the [`History`] that can end after any part of about 1 MiB: whoever drops this asks for nothing more.
+#[derive(Default)]
+pub struct Reading {
+    store: Option<Bytes<16>>,
+    after: u64,
+    history: History,
+}
+
+pub enum Part {
+    More(Reading),
+    All(History),
 }
 
 /// When something changed, so that the person can find the moment before it went wrong.
@@ -39,24 +53,12 @@ pub struct Difference {
 impl History {
     /// Downloads it, which can take a while. It doesn't need the engine, so the device can go on syncing.
     pub fn read(net: &dyn Transport, session: &Session) -> Result<History, Error> {
-        let mut part = page(net, session, None, 0)?;
-        if part.key != session.master.number {
-            return Err(Error::StoreChanged); // sync first
-        }
-        let store = part.store;
-        let mut history = History { since: part.since, versions: Vec::new() };
+        let mut reading = Reading::default();
         loop {
-            history.since = history.since.max(part.now - MONTH);
-            let end = part.uploads.last().map(|u| u.n);
-            for upload in part.uploads {
-                let lasting = upload.records.iter().filter(|r| r.days == 0);
-                let open = lasting.filter_map(|r| Contents::open(r, &session.account.0, &session.master).ok()).filter(|c| c.format <= FORMAT);
-                history.versions.extend(open.map(|c| (upload.at, c)));
+            match reading.next(net, session)? {
+                Part::More(rest) => reading = rest,
+                Part::All(history) => return Ok(history),
             }
-            if !part.more {
-                return Ok(history);
-            }
-            part = page(net, session, Some(store), end.unwrap_or(0))?;
         }
     }
 
@@ -73,6 +75,29 @@ impl History {
             *if version.deleted { &mut moment.deleted } else { &mut moment.changed } += 1;
         }
         moments.into_values().rev().collect()
+    }
+}
+
+impl Reading {
+    /// Downloads the next part.
+    pub fn next(mut self, net: &dyn Transport, session: &Session) -> Result<Part, Error> {
+        let part = page(net, session, self.store, self.after)?;
+        let history = &mut self.history;
+        if self.store.is_none() {
+            if part.key != session.master.number {
+                return Err(Error::StoreChanged); // sync first
+            }
+            self.store = Some(part.store);
+            history.since = part.since;
+        }
+        history.since = history.since.max(part.now - MONTH);
+        self.after = part.uploads.last().map_or(0, |u| u.n);
+        for upload in part.uploads {
+            let lasting = upload.records.iter().filter(|r| r.days == 0);
+            let open = lasting.filter_map(|r| Contents::open(r, &session.account.0, &session.master).ok()).filter(|c| c.format <= FORMAT);
+            history.versions.extend(open.map(|c| (upload.at, c)));
+        }
+        Ok(if part.more { Part::More(self) } else { Part::All(self.history) })
     }
 }
 

@@ -514,6 +514,55 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// A page of the account that is gone asks for nothing more.
+    #[test]
+    fn earlier_data_downloads_one_part_at_a_time() {
+        use std::io::{Read, Write};
+        const PARTS: u64 = 5;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (asked, asks) = mpsc::channel();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut bytes = [0; 4096];
+                let n = stream.read(&mut bytes).unwrap();
+                let path = String::from_utf8_lossy(&bytes[..n]).split(' ').nth(1).unwrap().to_owned();
+                let after: u64 = path.split(['=', '&']).nth(1).unwrap().parse().unwrap();
+                asked.send(after).unwrap();
+                let part = json!({
+                    "store":tangent_sync::wire::Bytes([3; 16]), "key":1, "since":7, "last":PARTS, "now":9,
+                    "more":after + 1 < PARTS, "uploads":[{"n":after + 1, "at":8, "records":[]}],
+                }).to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{part}", part.len()).unwrap();
+            }
+        });
+        let root = std::env::temp_dir().join(tangent_sync::new_id());
+        let session = json!(Session {
+            account: tangent_sync::wire::Bytes([1; 16]),
+            device: Device::new("test"),
+            master: tangent_sync::crypto::Master::from_bytes(1, [2; 32]),
+            old: vec![],
+        });
+        let mut browser = Browser { origin, running: None };
+        call(&mut browser, json!({"op":"start","paused":true,"session":session,"directory":root}));
+        let read = |b: &mut Browser, more: bool| call(b, json!({"op":"history","more":more,"session":session}));
+        let asks = || asks.try_iter().collect::<Vec<_>>();
+        assert_eq!(read(&mut browser, false), json!({"more":true}));
+        assert_eq!(read(&mut browser, true), json!({"more":true}));
+        assert_eq!(asks(), [0, 1]);
+        // What was left behind isn't earlier data, and the next page starts over.
+        let compare = json!({"op":"compare","moment":8,"session":session});
+        assert!(browser.request(compare.clone())["error"].is_string());
+        for part in 1..PARTS {
+            assert_eq!(read(&mut browser, part > 1), json!({"more":true}));
+        }
+        assert_eq!(read(&mut browser, true), json!({"since":7}));
+        assert_eq!(asks(), [0, 1, 2, 3, 4]);
+        assert!(browser.request(compare)["error"].is_null());
+        call(&mut browser, json!({"op":"stop","immediate":true}));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[track_caller]
     fn until(mut condition: impl FnMut() -> bool) {
         let start = Instant::now();

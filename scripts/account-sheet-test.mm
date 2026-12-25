@@ -958,6 +958,30 @@ static void Exercise(NSString* directory, BOOL lab) {
   loads(@"Bring back earlier data", @"history", @{@"since" : since}, ^{
     [panel past:nil];
   });
+  // It downloads in parts while the page is open. Leaving it ends that.
+  NSDictionary* rest = @{@"op" : @"history", @"more" : @YES};
+  for (BOOL close : {NO, YES}) {
+    [panel past:nil];
+    int count = host.sends;
+    NSArray* page = panel.contentView.subviews;
+    for (int i = 0; i < 2; i++) {
+      host.reply(@{@"more" : @YES});
+      assert(host.sends == ++count && [host.request isEqual:rest]);
+      assert([panel.contentView.subviews isEqual:page]);
+    }
+    if (close)
+      [panel cancelOperation:nil];
+    else
+      [panel showEmail];
+    host.reply(@{@"more" : @YES});
+    assert(host.sends == count);
+  }
+  [panel past:nil];
+  assert([host.request isEqual:@{@"op" : @"history"}]);
+  host.reply(@{@"more" : @YES});
+  host.reply(@{@"since" : since});
+  assert([panel valueForKey:@"moment"] &&
+         [panel.defaultButtonCell.title isEqual:@"Show what changed"]);
 
   // The account
   auto type = ^(NSArray<NSString*>* texts) {
