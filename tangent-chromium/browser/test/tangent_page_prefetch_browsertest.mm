@@ -27,6 +27,7 @@
 #include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/extensions/ublock_bridge.h"
 #include "tangent/browser/privacy/page_prefetch.h"
+#include "tangent/browser/tangent_browser_for_interface.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/common/ublock_constants.h"
 
@@ -189,9 +190,11 @@ IN_PROC_BROWSER_TEST_F(TangentPagePrefetchTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentPagePrefetchTest, NotInIncognito) {
-  Browser* incognito = CreateIncognitoBrowser();
+  Browser* incognito =
+      BrowserForInterface(CreateIncognitoBrowser(browser()->GetProfile()));
   content::WebContents* page =
       incognito->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(page);
   ASSERT_TRUE(content::NavigateToURL(page, Url(kSite, "/start")));
   Ask(page, "prefetch", Url(kSite, "/next"));
   Click(page, Url(kSite, "/next"));
@@ -247,7 +250,7 @@ IN_PROC_BROWSER_TEST_F(TangentPagePrefetchBlockerTest,
                        ARefusedPrefetchLeavesThePageAlone) {
   ReadyBridge();
   const base::Value done = extensions::BackgroundScriptExecutor::ExecuteScript(
-      browser()->GetProfile(), kUBlockOriginExtensionId,
+      browser()->GetProfile(), kTangentUBlockOriginExtensionId,
       R"js((async () => {
         const µb = (await import('/js/background.js')).default;
         await µb.saveUserFilters('||site.localhost^*/refused^$document');
@@ -267,7 +270,7 @@ IN_PROC_BROWSER_TEST_F(TangentPagePrefetchBlockerTest,
   WaitForRequest("/next");
   // A round trip through uBlock Origin, after its answers above.
   extensions::BackgroundScriptExecutor::ExecuteScript(
-      browser()->GetProfile(), kUBlockOriginExtensionId,
+      browser()->GetProfile(), kTangentUBlockOriginExtensionId,
       "chrome.tabs.query({}, () => chrome.test.sendScriptResult(true))",
       extensions::BackgroundScriptExecutor::ResultCapture::kSendScriptResult);
   EXPECT_TRUE(RequestsFor("/x/refused").empty());
