@@ -79,6 +79,7 @@ source_set("browser_tests") {
     "tangent_idle_cost_browsertest.mm",
     "tangent_tab_sleep_browsertest.mm",
     "tangent_ublock_browsertest.mm",
+    "tangent_ublock_dns_browsertest.cc",
     "tangent_workspace_presentation_browsertest.mm",
     "workspace_presentation_test.h",
     "workspace_presentation_test.mm",
