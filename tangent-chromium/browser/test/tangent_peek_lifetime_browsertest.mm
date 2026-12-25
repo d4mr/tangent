@@ -1236,7 +1236,7 @@ class TangentPeekPictureTest : public TangentPeekNavigationBrowserTest {
           watch(window);
           document.body.style.margin = 0;
           const link = document.getElementById('peek-link');
-          link.style = `display: block; width: ${$1}px; height: ${$2}px;
+          link.style = `display: block; width: $1px; height: $2px;
               background: repeating-linear-gradient(
                   45deg, red, blue 7px, green 13px)`;
           const text = document.createElement('p');
@@ -1249,17 +1249,24 @@ class TangentPeekPictureTest : public TangentPeekNavigationBrowserTest {
           frame.onload = () => { watch(frame.contentWindow); ready(); };
           document.body.append(text, frame);
         }))", link.width(), link.height())));
+    ASSERT_EQ(content::EvalJs(page, R"((() => {
+        const box =
+            document.getElementById('peek-link').getBoundingClientRect();
+        return `${box.x},${box.y} ${box.width}x${box.height}`; })())")
+                  .ExtractString(),
+              "0,0 " + link.ToString());
     PointLinkAt(page, "destination.test", "_self");
     Settle(page);
   }
 
   void PointLinkAt(content::WebContents* page, const std::string& site,
-                   const std::string& target) {
+                   const std::string& target,
+                   const std::string& path = "/peek") {
     ASSERT_TRUE(content::ExecJs(
         page, content::JsReplace(
                   "document.getElementById('peek-link').href = $1;"
                   "document.getElementById('peek-link').target = $2;",
-                  embedded_test_server()->GetURL(site, "/peek"), target)));
+                  embedded_test_server()->GetURL(site, path), target)));
   }
 
   // From here on the page takes input and its pixels can be copied.
@@ -1321,6 +1328,18 @@ class TangentPeekPictureTest : public TangentPeekNavigationBrowserTest {
     EXPECT_EQ(work.pictures, pictures);
     EXPECT_EQ(work.refreshes, refreshes);
     work = {};
+  }
+
+  void DismissOnlyPeek(content::WebContents* anchor) {
+    const auto peeks = service_->CatalogSnapshot().peeks;
+    ASSERT_EQ(peeks.size(), 1u);
+    AttachedPeek peek;
+    peek.anchor = anchor;
+    peek.target = workspace::PeekCommandTarget{
+        workspace::ViewportId(view_->viewport_id()),
+        peeks[0].anchor.profile_key, peeks[0].anchor.anchor_tab_id,
+        peeks[0].generation, peeks[0].peek_tab_id};
+    DismissPeek(peek);
   }
 
   static gfx::Rect LinkInScreen(content::WebContents* page) {
@@ -1412,20 +1431,33 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPictureTest,
     Click(peek, "inner");
     ExpectWork(/*hit_tests=*/0, /*pictures=*/0, /*refreshes=*/0);
 
-    // A picture that lands while there is a Peek is projected.
-    ASSERT_TRUE(content::ExecJs(page, "hold = true"));
-    Click(page, "peek-link");
-    ExpectWork(/*hit_tests=*/1, /*pictures=*/1, /*refreshes=*/1);
-
-    const workspace::PeekRecord record =
-        service_->CatalogSnapshot().peeks.front();
-    AttachedPeek attached;
-    attached.anchor = page;
-    attached.target = workspace::PeekCommandTarget{
-        workspace::ViewportId(view_->viewport_id()), record.anchor.profile_key,
-        record.anchor.anchor_tab_id, record.generation, record.peek_tab_id};
-    ASSERT_NO_FATAL_FAILURE(DismissPeek(attached));
+    ASSERT_NO_FATAL_FAILURE(DismissOnlyPeek(page));
   }
+  ExpectSystemInvariants();
+}
+
+// The page never answers, so the Peek stays Opening, and the window still
+// observes the favourite under it.
+IN_PROC_BROWSER_TEST_F(TangentPeekPictureTest,
+                       APictureThatLandsWhileAPeekOpensIsProjected) {
+  std::string tab;
+  ASSERT_NO_FATAL_FAILURE(ShowPage(&tab));
+  ASSERT_NO_FATAL_FAILURE(MakeFavorite(tab));
+  content::WebContents* page = Page(tab);
+  Settle(page);
+  PointLinkAt(page, "destination.test", "_self", "/hung");
+  ASSERT_TRUE(content::ExecJs(page, "hold = false"));
+  Click(page, "peek-link");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return service_->CatalogSnapshot().peeks.size() == 1u; }));
+  ASSERT_TRUE(content::ExecJs(page, "hold = true"));
+  control_test::Frames(300);
+  PeekPressWorkForTesting() = {};
+  Click(page, "peek-link");
+  ExpectWork(/*hit_tests=*/1, /*pictures=*/1, /*refreshes=*/1);
+  EXPECT_EQ(service_->CatalogSnapshot().peeks.front().phase,
+            workspace::PeekPhase::kOpening);
+  ASSERT_NO_FATAL_FAILURE(DismissOnlyPeek(page));
   ExpectSystemInvariants();
 }
 
