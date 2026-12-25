@@ -12,7 +12,7 @@ use std::time::Duration;
 use network::Network;
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use tangent_sync::account::{Who, check_new_password};
+use tangent_sync::account::{KnownSalts, Who, check_new_password};
 use tangent_sync::live::{Pace, State, When};
 use tangent_sync::{Account, Choice, Device, Engine, Error, Live, Proofs, Question, Session};
 
@@ -30,6 +30,8 @@ const AGAIN: u64 = 5;
 pub struct Browser {
     origin: String,
     running: Option<Running>,
+    /// Between the two steps of signing in on a new device.
+    salts: KnownSalts,
 }
 
 struct Running {
@@ -51,6 +53,7 @@ impl Browser {
         (origin == SERVICE || LABS.contains(&origin)).then(|| Self {
             origin: origin.into(),
             running: None,
+            salts: KnownSalts::default(),
         })
     }
 
@@ -139,6 +142,10 @@ impl Browser {
             }
             return Ok(json!({"accepted":false}));
         }
+        // The app asks for `device` before each step of signing in.
+        if !matches!(op, "device" | "login") {
+            self.salts = KnownSalts::default();
+        }
         if op == "stop" {
             if let Some(running) = self.running.take() {
                 // When policy or consent changes, never use the graceful
@@ -213,7 +220,7 @@ impl Browser {
                     code: input["code"].as_str(),
                     ..Default::default()
                 };
-                match account.sign_in(email, &proofs, device()?) {
+                match account.sign_in_with(email, &proofs, device()?, &mut self.salts) {
                     Err(Error::CodeNeeded) => Ok(json!({"needsCode":true})),
                     result => Ok(login(json!({"session":result?}))),
                 }
@@ -528,6 +535,7 @@ mod tests {
     #[derive(Default)]
     struct Way {
         lost: std::sync::atomic::AtomicU64,
+        salts: std::sync::atomic::AtomicU64,
         away: std::sync::atomic::AtomicBool,
         open: std::sync::Mutex<Vec<std::net::TcpStream>>,
     }
@@ -554,6 +562,7 @@ mod tests {
                         std::thread::spawn(move || {
                             let mut bytes = [0; 4096];
                             while let Ok(n @ 1..) = from.read(&mut bytes) {
+                                all.salts.fetch_add(bytes[..n].starts_with(b"POST /v1/salts").into(), SeqCst);
                                 if all.lost.load(SeqCst) == since && to.write_all(&bytes[..n]).is_err() {
                                     break;
                                 }
@@ -590,7 +599,7 @@ mod tests {
         const PING: Duration = Duration::from_secs(3);
         let server = Server::start();
         let email = &server.new_email();
-        let mut a = Browser { origin: server.url.clone(), running: None };
+        let mut a = Browser { origin: server.url.clone(), running: None, salts: KnownSalts::default() };
         call(&mut a, json!({"op":"code","for":"sign-up","email":email,"session":null}));
         let mut code = server.code(email);
         let device = |b: &mut Browser| call(b, json!({"op":"device"}))["device"].clone();
@@ -662,6 +671,57 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// The app asks for `device` before every `login`, as here.
+    #[test]
+    #[ignore = "starts the local sync Worker"]
+    fn the_code_step_asks_for_no_salts() {
+        const NEW: &str = "another long password for local tests";
+        let server = Server::start();
+        let email = &server.new_email();
+        let mut a = Browser { origin: server.url.clone(), running: None, salts: KnownSalts::default() };
+        let (way, url) = Way::to(&server.url);
+        let mut b = Browser { origin: url, running: None, salts: KnownSalts::default() };
+        let device = call(&mut a, json!({"op":"device"}))["device"].clone();
+        call(&mut a, json!({"op":"code","for":"sign-up","email":email,"session":null}));
+        let create = json!({"op":"create","email":email,"password":PASSWORD,"code":server.code(email),"device":device});
+        let mine = call(&mut a, create)["session"].clone();
+
+        // What it answers, and how many times it asked for salts.
+        let step = |b: &mut Browser, device: &Value, password: &str, code: Option<&str>| {
+            let before = way.salts.load(std::sync::atomic::Ordering::SeqCst);
+            let device = call(b, json!({"op":"device","device":device}))["device"].clone();
+            let start = Instant::now();
+            let answer = b.request(json!({"op":"login","email":email,"password":password,"device":device,"code":code}));
+            let asked = way.salts.load(std::sync::atomic::Ordering::SeqCst) - before;
+            println!("code: {}, salts asked: {asked}, {:.0?}", code.is_some(), start.elapsed());
+            (answer, asked)
+        };
+        let first = |b: &mut Browser| {
+            let device = call(b, json!({"op":"device"}))["device"].clone();
+            assert_eq!(step(b, &device, PASSWORD, None), (json!({"needsCode":true}), 1));
+            (device, server.code(email))
+        };
+        let (device, code) = first(&mut b);
+        let (answer, asked) = step(&mut b, &device, PASSWORD, Some(&code));
+        assert!(answer["session"].is_object(), "{answer}");
+        assert_eq!(asked, 0);
+
+        // Stopped in between.
+        let (device, code) = first(&mut b);
+        call(&mut b, json!({"op":"stop"}));
+        let (answer, asked) = step(&mut b, &device, PASSWORD, Some(&code));
+        assert!(answer["session"].is_object() && asked == 1, "{answer}");
+
+        // Another device changes the password in between. One try fails, and the next one asks.
+        let (device, code) = first(&mut b);
+        call(&mut a, json!({"op":"change-password","email":email,"session":mine,"password":PASSWORD,"new":NEW}));
+        let (answer, asked) = step(&mut b, &device, NEW, Some(&code));
+        assert!(answer["error"].as_str().unwrap().starts_with("Check the password"));
+        assert_eq!(asked, 0);
+        let (answer, asked) = step(&mut b, &device, NEW, Some(&code));
+        assert!(answer["session"].is_object() && asked == 1, "{answer}");
+    }
+
     /// Everything that a person can do in "Password and account".
     #[test]
     #[ignore = "starts the local sync Worker"]
@@ -672,6 +732,7 @@ mod tests {
         let browser = || Browser {
             origin: server.url.clone(),
             running: None,
+            salts: KnownSalts::default(),
         };
         let (mut a, mut b) = (browser(), browser());
         let code = |b: &mut Browser, purpose: &str, session: &Value| {
