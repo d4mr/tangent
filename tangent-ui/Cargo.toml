@@ -49,8 +49,18 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 # __LINKEDIT misaligned; the linker's own output is fine. Upstream:
 # rust-lang/rust#157750, fixed by llvm/llvm-project#203680.
 # Stripping stays off until the pinned toolchain carries that fix.
+# What development builds and their tests use: optimised, compiled in parallel.
+# With lto unset, rustc would still optimise across the crate's own units,
+# which takes back most of the time.
 [profile.release]
 strip = "none"
+lto = "off"
+codegen-units = 16
+
+# What an official build ships, in target/ship. One codegen unit makes a
+# better library and takes much longer. scripts/build-chromium.sh picks it.
+[profile.ship]
+inherits = "release"
 lto = "thin"
 codegen-units = 1
 

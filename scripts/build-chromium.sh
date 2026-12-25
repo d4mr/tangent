@@ -126,7 +126,15 @@ if [ "${#BUILD_TARGETS[@]}" -eq 0 ]; then
     BUILD_TARGETS=("chrome")
 fi
 BUILD_LOG="$CHROMIUM_SRC/$BUILD_DIR/tangent-build.log"
-UI_DYLIB="$PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
+# An official build ships the slow, better optimised library. Everything else
+# takes the one that compiles in parallel. Each has a folder of its own, and
+# //tangent/browser/ui/views/BUILD.gn makes the same choice from the same
+# argument, so neither can end up in the other's app.
+UI_PROFILE=release
+if grep -qs '^is_official_build = true' "$CHROMIUM_SRC/$BUILD_DIR/args.gn"; then
+    UI_PROFILE=ship
+fi
+UI_DYLIB="$PROJECT_ROOT/tangent-ui/target/$UI_PROFILE/libtangent_ui.dylib"
 
 export PATH="$DEPOT_TOOLS:$PATH"
 
@@ -182,7 +190,7 @@ if [ "$building_chrome" -eq 1 ] && [ "$dry_run" -eq 0 ]; then
         echo "Tangent exited after ${waited}s; continuing." >&2
     fi
 
-    "$SCRIPT_DIR/build-ui.sh" --release
+    "$SCRIPT_DIR/build-ui.sh" --profile "$UI_PROFILE"
 
     EXPECTED_INSTALL_NAME="@loader_path/Libraries/libtangent_ui.dylib"
     ACTUAL_INSTALL_NAME="$(

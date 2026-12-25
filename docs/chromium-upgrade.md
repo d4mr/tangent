@@ -17,7 +17,7 @@ checkout that calls it. Tangent enters the tree in three ways:
 | --- | --- |
 | Tangent's C++ and branding | Symbolic links, such as `chromium/src/tangent` |
 | Changes to Chromium's files | The patches, replayed over clean copies. Only files that differ are written. An edit that is in no patch stops the switch |
-| The interface library | A tracked link to `tangent-ui/target/release/libtangent_ui.dylib` |
+| The interface library | A tracked link to `tangent-ui/target/release/libtangent_ui.dylib`. An official build takes `target/ship`, the profile people get |
 
 Siso judges a file by its modification time alone, so the switch also sets the times
 of what it presents. Always build through `build-chromium.sh`. A build started another
