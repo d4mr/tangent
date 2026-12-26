@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HISTORY, Stores, TABLES, type Upload } from "../src/store.ts";
 import { DAY, MIB } from "../src/db.ts";
-import { DAYS, expired, random, stateAt } from "./histories.ts";
+import { DAYS, expired, lasting, random, stateAt } from "./histories.ts";
 import { openDb } from "./sqlite.ts";
 
-function setUp(sizes?: { answer: number; row: number; step: number }, limit = 1e9) {
+function setUp(sizes?: { answer: number; row: number; step: number; growth: number }, limit = 1e9) {
   const db = openDb();
   for (const table of TABLES) db.run(table);
   const stores = new Stores(db, limit, sizes);
@@ -34,7 +34,9 @@ function check(history: Upload[], { stores, downloadAll, rows }: ReturnType<type
     assert.ok(index === 0 || served[index - 1]!.n < n, "numbers go up");
     for (const record of records) assert.deepEqual(record, original.records.find(({ id }) => id === record.id), "a record keeps its number");
   }
-  for (const moment of moments) assert.deepEqual(stateAt(served, moment, now), stateAt(history, moment, now), `the state ${(now - moment) / DAY} days ago`);
+  assert.deepEqual(stateAt(served, now, now), stateAt(history, now, now), "the state now");
+  const [kept, whole] = [lasting(served), lasting(history)];
+  for (const moment of moments) assert.deepEqual(stateAt(kept, moment, now), stateAt(whole, moment, now), `the state ${(now - moment) / DAY} days ago`);
   const all = rows();
   assert.equal(all.at(-1)?.total ?? 0, all.reduce((sum, { bytes }) => sum + bytes, 0), "the size of the store");
   for (const { bytes, body } of all) assert.equal(bytes, body.length);
@@ -47,9 +49,10 @@ test("any moment of the last 30 days can be rebuilt, however the history was mer
   let sliced = 0;
   const rounds = Number(process.env.MERGE_ROUNDS ?? 600);
   const firstSeed = Number(process.env.MERGE_SEED ?? 1);
-  for (let seed = firstSeed; seed < firstSeed + rounds; seed++) {
+  // In 1074 both jobs want the same rows.
+  for (const seed of [1074, ...Array.from({ length: rounds }, (_, n) => firstSeed + n)]) {
     const { next, below, pick } = random(seed);
-    const sizes = { answer: 1500, row: 1000, step: pick([500, 2000, 8000]) };
+    const sizes = { answer: 1500, row: 1000, step: pick([500, 2000, 8000]), growth: pick([300, 3000, 1e9]) };
     const context = setUp(sizes);
     const { db, stores } = context;
     const forEver = seed % 3 === 0;
@@ -85,19 +88,20 @@ test("any moment of the last 30 days can be rebuilt, however the history was mer
         const moments = [now, start, start + 1, start + next() * HISTORY, ...recent.slice(0, 3), ...(recent.length > 0 ? [pick(recent), pick(recent) - 1] : [])];
         check(history, context, now, moments.filter((moment) => moment >= start));
       }
-      // Merged completely, every ID is there once among the old uploads.
-      while (db.transaction(() => stores.expire(now) || stores.merge(now)));
-      const old = check(history, context, now, [now, now - HISTORY]).filter(({ at }) => at <= now - HISTORY);
+      // Merged completely, every ID is there once among the merged uploads.
+      while (db.transaction(() => stores.expire(now) || stores.thin() || stores.merge(now)));
+      const { merged } = stores.current();
+      const old = check(history, context, now, [now, now - HISTORY]).filter(({ n }) => n <= merged);
       const left = old.flatMap(({ records }) => records.map(({ id }) => id));
       assert.equal(new Set(left).size, left.length);
       dropped += history.filter(({ at }) => at <= now - HISTORY).flatMap(({ records }) => records).length - left.length;
       assert.equal(stores.merge(now), false);
       // And small rows were packed together. Removing records past their days can make rows small again until the next merge,
       // and the job counts 2 bytes for an upload that became empty.
-      const merged = context.rows().filter(({ id }) => id <= stores.current().merged);
-      for (const [index, { bytes }] of merged.entries()) {
-        assert.ok(bytes <= sizes.row || (JSON.parse(merged[index]!.body) as Upload[]).length === 1);
-        if (index > 0 && forEver) assert.ok(merged[index - 1]!.bytes + bytes > sizes.row - 2 * history.length, "two small rows next to each other");
+      const rows = context.rows().filter(({ id }) => id <= merged);
+      for (const [index, { bytes }] of rows.entries()) {
+        assert.ok(bytes <= sizes.row || (JSON.parse(rows[index]!.body) as Upload[]).length === 1);
+        if (index > 0 && forEver) assert.ok(rows[index - 1]!.bytes + bytes > sizes.row - 2 * history.length, "two small rows next to each other");
       }
     } catch (error) {
       throw new Error(`seed ${seed}`, { cause: error });
@@ -132,7 +136,7 @@ test("at real sizes: rows of at most 1 MiB, in steps that read a bounded amount"
 });
 
 test("a merge ends although the upload it was to end with is gone", () => {
-  const { db, stores, rows } = setUp({ answer: 1500, row: 1000, step: 500 });
+  const { db, stores, rows } = setUp({ answer: 1500, row: 1000, step: 500, growth: 1e9 });
   const start = 1_765_843_200_000;
   const store = stores.create(1, start);
   const upload = (size: number, days: number, at = start) =>
@@ -155,7 +159,7 @@ test("a merge ends although the upload it was to end with is gone", () => {
 });
 
 test("removed and unused stores go away in steps", () => {
-  const { db, stores, rows } = setUp({ answer: 1500, row: 1000, step: 500 });
+  const { db, stores, rows } = setUp({ answer: 1500, row: 1000, step: 500, growth: 1e9 });
   const now = 1_765_843_200_000;
   const first = stores.create(1, now);
   const fill = (store = first) => {
@@ -191,4 +195,32 @@ test("the limit counts what is stored, and merging makes room", () => {
   assert.throws(() => upload(3, now), /full/);
   while (stores.merge(now + 31 * DAY));
   upload(3, now + 31 * DAY);
+});
+
+test("an account whose sign-ins change all day stays small, also one from before that", (t) => {
+  const { db, stores, downloadAll, rows } = setUp();
+  const start = 1_765_843_200_000;
+  stores.create(1, start);
+  const { below } = random(3);
+  const history: Upload[] = [];
+  // 2,000 cookies, of which a few change in each upload, and now and then a bookmark that has old versions.
+  const cookie = (id: number) => ({ id: `cookie${id}`, days: 400, sealed: `${history.length} ${"x".repeat(700)}` });
+  const upload = (records: Upload["records"]) => history.push(stores.upload(stores.current(), history.length, records, start + history.length * 20_000));
+  for (let first = 0; first < 2000; first += 500) upload(Array.from({ length: 500 }, (_, n) => cookie(first + n)));
+  const live = stores.last(stores.current()).total;
+  while (history.length < 12_000) {
+    upload([...new Set(Array.from({ length: 6 }, () => below(200)))].map(cookie));
+    if (history.length % 50 === 0) upload([{ id: "bookmark", days: 0, sealed: `${history.length}` }]);
+  }
+  db.run("DROP TABLE thinned");
+  const now = start + 3 * DAY;
+  const before = stores.last(stores.current()).total;
+  let steps = 0;
+  for (; (stores.due(now) ?? Infinity) <= now; steps++) db.transaction(() => stores.tidy(now));
+  const after = stores.last(stores.current()).total;
+  assert.ok(before > 40 * MIB && after < live + 10 * MIB, `${before} ${after}`);
+  assert.deepEqual(stateAt(downloadAll(), now, now), stateAt(history, now, now));
+  assert.equal(downloadAll().flatMap(({ records }) => records).filter(({ days }) => days === 0).length, history.filter(({ records }) => records[0]!.days === 0).length);
+  assert.equal(after, rows().reduce((sum, { bytes }) => sum + bytes, 0));
+  t.diagnostic(`${history.length} uploads, ${(before / MIB).toFixed(1)} MiB before, ${(after / MIB).toFixed(1)} after, ${steps} steps`);
 });

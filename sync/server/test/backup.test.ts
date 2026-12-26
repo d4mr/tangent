@@ -9,7 +9,7 @@ import { Secrets } from "../src/secrets.ts";
 import { HISTORY, Stores, type Upload } from "../src/store.ts";
 import { Refusal, type SyncRecord } from "../src/wire.ts";
 import { bytes, newDevice, newPassword, newRecovery } from "./client.ts";
-import { DAYS, expired, random, stateAt } from "./histories.ts";
+import { DAYS, expired, lasting, random, stateAt } from "./histories.ts";
 import { openDb } from "./sqlite.ts";
 
 const START = 1_765_843_200_000;
@@ -42,12 +42,12 @@ class World {
   opens = { password: newPassword(), recovery: newRecovery(), keyProof: bytes(32), key: 1 };
   recorded: World["opens"] | null = null;
   addressTaken = false;
-  sizes: { answer: number; row: number; step: number };
+  sizes: { answer: number; row: number; step: number; growth: number };
   /** The least names in one answer of the bucket. Mostly there are three answers. */
   page = 3;
   alarms = 0;
 
-  constructor(sizes = { answer: 1500, row: 1000, step: 8000 }) {
+  constructor(sizes = { answer: 1500, row: 1000, step: 8000, growth: 1e9 }) {
     this.sizes = sizes;
     this.#open();
     const { store } = this.rules.create(
@@ -186,7 +186,7 @@ class World {
     const store = this.rules.stores.current();
     assert.notEqual(store.id, id);
     assert.ok(store.key <= this.opens.key, "nobody has a later key");
-    assert.deepEqual(stateAt(this.downloadAll(), moment, this.now), stateAt(expected, moment, this.now), `the state ${(this.now - moment) / DAY} days ago`);
+    assert.deepEqual(stateAt(lasting(this.downloadAll()), moment, this.now), stateAt(lasting(expected), moment, this.now), `the state ${(this.now - moment) / DAY} days ago`);
     const rows = this.db.all<{ bytes: number; total: number; id: number }>("SELECT * FROM upload WHERE id > ? AND id < ? ORDER BY id", store.slot * 2 ** 40, (store.slot + 1) * 2 ** 40);
     assert.equal(rows.at(-1)?.total ?? 0, rows.reduce((sum, { bytes }) => sum + bytes, 0));
     this.stores.set(store.id, { made: store.made, uploads: expected, saved: -1 });
@@ -257,7 +257,7 @@ test("what was stored comes back as it was at any moment of the last 30 days", a
   const firstSeed = Number(process.env.BACKUP_SEED ?? 1);
   for (let seed = firstSeed; seed < firstSeed + rounds; seed++) {
     const { next, below, pick } = random(seed);
-    const world = new World({ answer: 1500, row: 1000, step: pick([300, 1000, 8000]) });
+    const world = new World({ answer: 1500, row: 1000, step: pick([300, 1000, 8000]), growth: pick([500, 5000, 1e9]) });
     const risk = pick([0, 0, 0.02, 0.2]);
     world.trouble = () => (next() < risk ? (count.stopped++, pick(["before", "after"] as const)) : null);
     const ids = Array.from({ length: 4 + below(15) }, (_, index) => ({ id: `id${index}`, days: pick(DAYS) }));
@@ -354,7 +354,7 @@ test("what was stored comes back as it was at any moment of the last 30 days", a
 
 test("what it costs", async (t) => {
   const { below } = random(5);
-  const world = new World({ answer: 2 ** 20, row: 2 ** 20, step: 8 * 2 ** 20 });
+  const world = new World({ answer: 2 ** 20, row: 2 ** 20, step: 8 * 2 ** 20, growth: 8 * 2 ** 20 });
   world.page = 1000;
   const day = async () => {
     for (let n = 0; n < 40; n++) {
@@ -376,7 +376,7 @@ test("what it costs", async (t) => {
 
 test("a file that's missing or damaged ends the restore, and the store stays as it is", async () => {
   for (const damage of ["missing", "cut off"]) {
-    const world = new World({ answer: 1500, row: 1000, step: 300 });
+    const world = new World({ answer: 1500, row: 1000, step: 300, growth: 1e9 });
     for (let n = 0; n < 12; n++) world.upload([{ id: `id${n}`, days: 0, sealed: "x".repeat(100) }]);
     await world.pass(2 * DAY);
     const names = [...world.files.keys()].filter((name) => name.includes("/store/"));
@@ -410,7 +410,7 @@ test("uploads that the server lost come back, also after the damaged store was c
 });
 
 test("asking again in the same run tells how it's going, and a new run starts over", async () => {
-  const world = new World({ answer: 1500, row: 1000, step: 300 });
+  const world = new World({ answer: 1500, row: 1000, step: 300, growth: 1e9 });
   for (let n = 0; n < 12; n++) world.upload([{ id: `id${n}`, days: 0, sealed: "x".repeat(100) }]);
   await world.pass(HOUR);
   const ask = (run: string) => world.backups.restore(run, ACCOUNT, world.now, world.now);

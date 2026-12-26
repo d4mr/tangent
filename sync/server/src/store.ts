@@ -24,6 +24,9 @@ export interface Store {
   merge_to: number;
 }
 
+/** How far replaced records with `days` are gone from a store, the work on that, and how big everything up to `done` was then. */
+interface Thinned { store: string; done: number; total: number; from: number; to: number }
+
 interface Row { n: number; at: number; bytes: number }
 
 /** Room for the uploads of one store. SQLite's row numbers are exact in JavaScript up to 8,191 stores at a time. */
@@ -37,6 +40,7 @@ export const HISTORY = 30 * DAY;
 /** Old uploads are merged about once a week, and records past their days removed about once a day. */
 const MERGE_AFTER = HISTORY + WEEK;
 const EXPIRE_AFTER = DAY;
+const THINNED = "CREATE TABLE IF NOT EXISTS thinned (one INTEGER PRIMARY KEY, job TEXT NOT NULL)";
 
 export const TABLES = [
   `CREATE TABLE store (slot INTEGER PRIMARY KEY, id TEXT NOT NULL, key INTEGER NOT NULL, state TEXT NOT NULL, device TEXT,
@@ -46,6 +50,7 @@ export const TABLES = [
   // in its last row. `body` is a list of uploads in JSON, and comes last so that the rest can be read without it.
   `CREATE TABLE upload (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, expires INTEGER, bytes INTEGER NOT NULL, total INTEGER NOT NULL,
     body TEXT NOT NULL)`,
+  THINNED,
 ];
 
 const expiry = (record: SyncRecord, at: number) => (record.days === 0 ? Infinity : at + record.days * DAY);
@@ -62,8 +67,11 @@ function filter(uploads: Upload[], last: number, keep: (record: SyncRecord, uplo
     .filter(({ n, records }) => records.length > 0 || n === last);
 }
 
-/** In bytes. `step` is what one step of the alarm job reads at most, so that it never holds up the devices for long. */
-const SIZES = { answer: MIB, row: MIB, step: 8 * MIB };
+/**
+ * In bytes. `step` is what one step of the alarm job reads at most, so that it never holds up the devices for long. Replaced records with `days` have no
+ * history (section 9.2) and go when the store has grown by `growth`, so that a new device downloads few of them.
+ */
+const SIZES = { answer: MIB, row: MIB, step: 8 * MIB, growth: 8 * MIB };
 
 export class Stores {
   #db: Db;
@@ -283,7 +291,7 @@ export class Stores {
         "SELECT at FROM upload WHERE id > ? AND id < ? ORDER BY id LIMIT 1", range[0]! + store.merged, range[1]!);
       const [{ expires } = { expires: null }] = this.#db.all<{ expires: number | null }>(
         "SELECT min(expires) AS expires FROM upload WHERE id > ? AND id < ?", ...(range as [number, number]));
-      if (store.merge_to > 0) times.push(now);
+      if (store.merge_to > 0 || this.#isGrown(store)) times.push(now);
       if (first) times.push(first.at + MERGE_AFTER);
       if (expires !== null) times.push(expires + EXPIRE_AFTER);
     }
@@ -300,7 +308,7 @@ export class Stores {
     this.#db.run("UPDATE store SET state = 'gone' WHERE state = 'new' AND made <= ?", now - NEW_STORE_LASTS);
     const [gone] = this.#db.all<Store>("SELECT * FROM store WHERE state = 'gone' LIMIT 1");
     if (gone) this.#remove(gone);
-    else if (!this.expire(now)) this.merge(now);
+    else if (!this.expire(now) && !this.thin()) this.merge(now);
   }
 
   #remove(store: Store): void {
@@ -336,23 +344,64 @@ export class Stores {
       store.merge_from = 0;
       store.merge_to = old.at(-1)!.n;
     }
-    const newest = new Map<string, number>();
-    for (const { n, records } of this.#read(store, store.merged, store.merge_to)) for (const { id } of records) newest.set(id, n);
-    const more = this.#pack(store, (record, { n }) => (newest.get(record.id) ?? 0) <= n);
-    if (!more) Object.assign(store, { merged: store.merge_to, merge_from: 0, merge_to: 0 });
+    const isNewest = this.#newest(store, store.merged, store.merge_to);
+    const next = this.#pack(store, store.merge_from, store.merge_to, isNewest);
+    if (next !== null) store.merge_from = next;
+    else Object.assign(store, { merged: store.merge_to, merge_from: 0, merge_to: 0 });
     this.#db.run("UPDATE store SET merged = ?, merge_from = ?, merge_to = ? WHERE slot = ?",
       store.merged, store.merge_from, store.merge_to, store.slot);
     return true;
   }
 
+  /** The same for records with `days`, however new they are. Those of a cookie are most of what an account ever uploads. */
+  thin(): boolean {
+    const store = this.current();
+    if (store.merge_to > 0) return false; // it could pack the row that the merge is to end with into a later one
+    const job = this.#thinned(store);
+    if (job.to === 0) {
+      if (!this.#isGrown(store)) return false;
+      job.to = this.#rows(store, job.done, this.last(store).n, this.#sizes.step).at(-1)?.n ?? job.done;
+    }
+    const isNewest = this.#newest(store, job.done, job.to);
+    const next = this.#pack(store, job.from, job.to, (record, upload) => record.days === 0 || isNewest(record, upload));
+    if (next !== null) job.from = next;
+    else {
+      const [{ later }] = this.#db.all<{ later: number }>("SELECT coalesce(sum(bytes), 0) AS later FROM upload WHERE id > ? AND id < ?",
+        store.slot * SPAN + job.to, (store.slot + 1) * SPAN) as [{ later: number }];
+      Object.assign(job, { done: job.to, total: this.last(store).total - later, from: 0, to: 0 });
+    }
+    this.#db.run(THINNED); // accounts from before this don't have it
+    this.#db.run("INSERT OR REPLACE INTO thinned VALUES (1, ?)", JSON.stringify(job));
+    return true;
+  }
+
+  /** A store that replaced another one begins anew. */
+  #thinned({ id }: Store): Thinned {
+    const [row] = this.#db.has("thinned") ? this.#db.all<{ job: string }>("SELECT job FROM thinned") : [];
+    const job = row && (JSON.parse(row.job) as Thinned);
+    return job?.store === id ? job : { store: id, done: 0, total: 0, from: 0, to: 0 };
+  }
+
+  #isGrown(store: Store): boolean {
+    const { total, to } = this.#thinned(store);
+    return to > 0 || this.last(store).total - total > this.#sizes.growth;
+  }
+
+  /** Whether none of the uploads after `from` up to `to` replaces a record. */
+  #newest(store: Store, from: number, to: number) {
+    const newest = new Map<string, number>();
+    for (const { n, records } of this.#read(store, from, to)) for (const { id } of records) newest.set(id, n);
+    return ({ id }: SyncRecord, { n }: Upload) => (newest.get(id) ?? 0) <= n;
+  }
+
   /**
-   * Looks at the next rows of a merge and writes those that changed, or that fit into one row together. Returns whether there can be more.
+   * Looks at the next rows of a merge and writes those that changed, or that fit into one row together. Returns where to go on, or null at the end.
    * The row that the merge was to end with may be gone by now, because its records were past their days.
    */
-  #pack(store: Store, keep: (record: SyncRecord, upload: Upload) => boolean): boolean {
+  #pack(store: Store, from: number, to: number, keep: (record: SyncRecord, upload: Upload) => boolean): number | null {
     const last = this.last(store).n;
-    const rows = this.#rows(store, store.merge_from, store.merge_to, this.#sizes.step);
-    let pack = this.#rowBefore(store, store.merge_from);
+    const rows = this.#rows(store, from, to, this.#sizes.step);
+    let pack = this.#rowBefore(store, from);
     const write = () => {
       if (pack?.changed) this.#replace(store, pack.from, pack.to, pack.uploads, pack.bytesBefore);
     };
@@ -369,10 +418,10 @@ export class Stores {
         write();
         pack = { from: n - 1, to: n, uploads, bytes: size, bytesBefore: bytes, changed: size !== bytes };
       }
-      store.merge_from = n;
     }
     write();
-    return rows.length > 0 && store.merge_from < store.merge_to;
+    const end = rows.at(-1)?.n ?? to;
+    return end < to ? end : null;
   }
 
   #rowBefore(store: Store, n: number): Pack | null {

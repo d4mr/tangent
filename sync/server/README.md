@@ -94,7 +94,8 @@ There is one object per account, and one small object per email address, named b
 then stores it. If the server stops in between, the same call can be repeated. Anyone else who shows a code for that address makes the
 account let go of a claim it doesn't use.
 
-**One row per upload.** Rows older than 30 days are merged into rows of up to 1 MiB, about once a week and only for accounts with such rows.
+**One row per upload.** Rows older than 30 days are merged into rows of up to 1 MiB, about once a week and only for accounts with such rows. Replaced
+records with `days`, such as cookies, have no old versions to keep. They go each time that the store has grown by 8 MiB, so a new device downloads few of them.
 
 **Emails about the account** are stored in the same transaction as the change, and sent after it. If that fails, the alarm tries again every 5
 minutes for a day. Codes are sent at once or the call fails.

@@ -18,6 +18,9 @@ export function random(seed: number) {
 export const DAYS = [0, 0, 0, 0, 5, 30, 90, 400];
 export const expired = (record: SyncRecord, at: number, now: number) => record.days > 0 && at + record.days * DAY <= now;
 
+/** Records with `days` have no old versions, so an earlier moment only has the others. */
+export const lasting = (uploads: Upload[]): Upload[] => uploads.map((upload) => ({ ...upload, records: upload.records.filter(({ days }) => days === 0) }));
+
 /** What a device has after processing everything up to a moment, without what's past its days by now. */
 export function stateAt(uploads: Upload[], moment: number, now: number): Map<string, string> {
   const state = new Map<string, { record: SyncRecord; at: number }>();
