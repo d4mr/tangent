@@ -19,6 +19,7 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "extensions/browser/disable_reason.h"
+#include "extensions/browser/extension_icon_image.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/management_policy.h"
@@ -29,9 +30,7 @@
 #include "tangent/browser/extensions/bundled_extensions.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
-#include "ui/gfx/codec/png_codec.h"
-#include "ui/gfx/image/image_skia.h"
-#include "ui/gfx/image/image_skia_rep.h"
+#include "ui/gfx/image/image.h"
 #include "ui/views/controls/webview/unhandled_keyboard_event_handler.h"
 #include "ui/views/widget/widget.h"
 
@@ -81,40 +80,6 @@ class TangentExtensionsController::SidePanelExtensionView
 };
 
 using browser_view_internal::CommittedDisplayContext;
-
-namespace {
-
-// Encode the 2x Retina ImageSkiaRep (e.g. 32×32+ px) so extension icons stay
-// sharp on HiDPI displays instead of shipping a blurry 16×16 1x bitmap.
-// Sets `*needs_resync = true` when the 2x rep has not finished decoding yet.
-std::vector<uint8_t> EncodeRetinaIconPng(const gfx::Image& icon,
-                                         bool* needs_resync = nullptr) {
-  if (icon.IsEmpty()) {
-    return {};
-  }
-  const gfx::ImageSkia skia = icon.AsImageSkia();
-  if (!skia.isNull()) {
-    const gfx::ImageSkiaRep& rep = skia.GetRepresentation(2.0f);
-    if (!rep.is_null() && !rep.GetBitmap().drawsNothing()) {
-      if (needs_resync && rep.scale() < 1.9f) {
-        *needs_resync = true;
-      }
-      if (std::optional<std::vector<uint8_t>> png =
-              gfx::PNGCodec::FastEncodeBGRASkBitmap(
-                  rep.GetBitmap(), /*discard_transparency=*/false);
-          png && !png->empty()) {
-        return std::move(*png);
-      }
-    }
-  }
-  scoped_refptr<base::RefCountedMemory> png = icon.As1xPNGBytes();
-  if (png && png->size() > 0) {
-    return std::vector<uint8_t>(png->begin(), png->end());
-  }
-  return {};
-}
-
-}  // namespace
 
 TangentExtensionsController::TangentExtensionsController(
     TangentBrowserView& view)
@@ -317,7 +282,7 @@ void TangentExtensionsController::OpenSidePanel(
       if (icon.IsEmpty()) {
         icon = action->GetDefaultIconImage();
       }
-      icon_png = EncodeRetinaIconPng(icon);
+      icon_png = icon_pngs_.Get(icon);
     }
   }
   side_panel_icon_png_ = icon_png;
@@ -427,18 +392,21 @@ void TangentExtensionsController::SyncActions() {
     // default (which falls back to the puzzle placeholder). GetDefaultIconImage
     // is safe to call — GetExtensionAction sets the default IconImage whenever
     // the action has a default_icon (extension_action_manager.cc:112-117), and
-    // it returns the placeholder otherwise. During async IconImage decode the
-    // first push may carry the fallback; the OnToolbarActionUpdated re-push
-    // then delivers the real bitmap. Encoded as 1x PNG like the favicon path.
+    // it returns the placeholder otherwise. While an IconImage loads, a push
+    // carries its blank picture. Nobody reports the loaded one, so push again.
     gfx::Image icon = action->GetExplicitlySetIcon(tab_id);
     if (icon.IsEmpty()) {
       icon = action->GetDeclarativeIcon(tab_id);
     }
     if (icon.IsEmpty()) {
       icon = action->GetDefaultIconImage();
+      const extensions::IconImage* loading = action->default_icon_image();
+      if (loading && !loading->did_complete_initial_load()) {
+        needs_retina_resync = true;
+      }
     }
     if (!icon.IsEmpty()) {
-      info.icon_png = EncodeRetinaIconPng(icon, &needs_retina_resync);
+      info.icon_png = icon_pngs_.Get(icon, &needs_retina_resync);
     }
     actions.push_back(std::move(info));
   }
@@ -487,10 +455,12 @@ void TangentExtensionsController::SyncInstalledExtensions() {
 
   SetInstalledExtensionsGpuiMac(view_->gpui_handle_, InstalledExtensions(),
                                 dev_mode);
+  // Every push of icons ends here, so no more than one push's icons are kept.
+  icon_pngs_.DropUnused();
 }
 
 std::vector<GpuiInstalledExtensionInfo>
-TangentExtensionsController::InstalledExtensions() const {
+TangentExtensionsController::InstalledExtensions() {
   Profile* profile = view_->DisplayedProfile();
   extensions::ExtensionRegistry* registry =
       profile ? extensions::ExtensionRegistry::Get(profile) : nullptr;
@@ -525,7 +495,7 @@ TangentExtensionsController::InstalledExtensions() const {
                 action_manager->GetExtensionAction(*ext)) {
           gfx::Image icon = action->GetDefaultIconImage();
           if (!icon.IsEmpty()) {
-            info.icon_png = EncodeRetinaIconPng(icon);
+            info.icon_png = icon_pngs_.Get(icon);
           }
         }
       }
@@ -599,6 +569,20 @@ void TangentExtensionsController::OnToolbarActionRemoved(
 
 void TangentExtensionsController::OnToolbarActionUpdated(
     const ToolbarActionsModel::ActionId& id) {
+  // Chromium reports every extension of the profile in turn when a tab
+  // navigates or closes. One push after the last report covers them all.
+  if (actions_sync_pending_) {
+    return;
+  }
+  actions_sync_pending_ = true;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&TangentExtensionsController::RunPendingActionsSync,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void TangentExtensionsController::RunPendingActionsSync() {
+  actions_sync_pending_ = false;
   SyncActions();
 }
 

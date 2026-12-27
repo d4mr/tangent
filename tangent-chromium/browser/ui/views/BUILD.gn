@@ -41,6 +41,21 @@ source_set("frame_clock_policy") {
   public_deps = [ "//base" ]
 }
 
+# The extension icons' PNGs. Its unit tests link it without a BrowserView.
+source_set("extension_icon_pngs") {
+  sources = [
+    "tangent_extension_icon_pngs.cc",
+    "tangent_extension_icon_pngs.h",
+  ]
+
+  deps = [
+    "//base",
+    "//skia",
+    "//ui/gfx",
+    "//ui/gfx/codec",
+  ]
+}
+
 # The history panel's paging window. Pure over HistoryService's result types,
 # so its unit tests link it without a BrowserView.
 source_set("history_pager") {
@@ -124,6 +139,7 @@ source_set("unit_tests") {
   sources = [
     "space_selection_request_receipt_unittest.cc",
     "tangent_backdrop_luminance_unittest.cc",
+    "tangent_extension_icon_pngs_unittest.cc",
     "tangent_file_pictures_unittest.mm",
     "tangent_frame_clock_policy_unittest.cc",
     "tangent_gpui_event_router_unittest.cc",
@@ -134,6 +150,7 @@ source_set("unit_tests") {
 
   deps = [
     ":backdrop_luminance",
+    ":extension_icon_pngs",
     ":file_pictures",
     ":frame_clock_policy",
     ":gpui_boundary",
@@ -144,6 +161,7 @@ source_set("unit_tests") {
     "//tangent/browser/import:unit_tests",
     "//testing/gmock",
     "//testing/gtest",
+    "//ui/gfx",
     "//ui/gfx/codec",
   ]
 }

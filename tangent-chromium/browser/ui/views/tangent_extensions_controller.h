@@ -18,6 +18,7 @@
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_registry_observer.h"
 #include "tangent/browser/surfaces/tangent_extension_popup.h"
+#include "tangent/browser/ui/views/tangent_extension_icon_pngs.h"
 
 class Browser;
 class Profile;
@@ -67,7 +68,10 @@ class TangentExtensionsController
   // Push the DISPLAYED SPACE profile's full installed extension catalog and
   // Developer Mode flag to GPUI for `tangent://extensions`.
   void SyncInstalledExtensions();
-  std::vector<GpuiInstalledExtensionInfo> InstalledExtensions() const;
+  std::vector<GpuiInstalledExtensionInfo> InstalledExtensions();
+  const TangentExtensionIconPngs& icon_pngs_for_testing() const {
+    return icon_pngs_;
+  }
   // The same Chromium permissions govern cards and toolbar menus.
   struct Permissions {
     bool can_modify;
@@ -109,6 +113,7 @@ class TangentExtensionsController
                        float corner_radius);
 
  private:
+  void RunPendingActionsSync();
   void SyncSidePanelVisibility();
   void OpenSidePanel(const extensions::Extension& extension,
                      const std::string& path,
@@ -162,7 +167,9 @@ class TangentExtensionsController
   int side_panel_width_ = 360;
   bool side_panel_closing_ = false;
   bool side_panel_close_widened_ = false;
+  TangentExtensionIconPngs icon_pngs_;
   bool retina_icon_resync_scheduled_ = false;
+  bool actions_sync_pending_ = false;
   base::ScopedObservation<ToolbarActionsModel, ToolbarActionsModel::Observer>
       toolbar_observation_{this};
   base::ScopedObservation<extensions::ExtensionRegistry,
