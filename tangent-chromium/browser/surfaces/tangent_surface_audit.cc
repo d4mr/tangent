@@ -272,6 +272,9 @@ SurfaceDisposition SurfaceAudit::Classify(views::Widget* widget,
       BrowserView::GetBrowserViewForNativeWindow(widget->GetNativeWindow())) {
     return SurfaceDisposition::kFrame;
   }
+  if (surface_name == "TangentAutoPipCardView") {
+    return SurfaceDisposition::kFrame;
+  }
   // A rule tolerates a stock surface because it shows; on a hidden host's
   // window nobody sees it.
   if (OnHiddenHost(widget)) {

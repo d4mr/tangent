@@ -1756,3 +1756,679 @@ index 0623f25..e8de9d5 100644
    // The given |player_id| has been requested to mute or unmute.
    virtual void OnSetMute(int player_id, bool mute) {}
  
+diff --git a/chrome/browser/picture_in_picture/auto_pip_setting_overlay_view.cc b/chrome/browser/picture_in_picture/auto_pip_setting_overlay_view.cc
+index 5a1330d..1b731d7 100644
+--- a/chrome/browser/picture_in_picture/auto_pip_setting_overlay_view.cc
++++ b/chrome/browser/picture_in_picture/auto_pip_setting_overlay_view.cc
+@@ -20,10 +20,11 @@
+ 
+ namespace {
+ 
+-constexpr float kOverlayViewOpacity = 0.60f;
++// TANGENT_AUTO_PIP_SCRIM
++constexpr float kOverlayViewOpacity = 0.68f;
+ 
+-// The time duration for |background_| to fade in.
+-constexpr int kFadeInDurationMs = 500;
++// Snappy glass scrim fade-in.
++constexpr int kFadeInDurationMs = 180;
+ 
+ }  // namespace
+ 
+@@ -45,20 +46,19 @@ AutoPipSettingOverlayView::AutoPipSettingOverlayView(
+   SetPaintToLayer(ui::LAYER_NOT_DRAWN);
+   SetEventTargeter(std::make_unique<views::ViewTargeter>(this));
+ 
+-  // Add the semi-opaque background layer.
+-  background_ = AddChildView(views::Builder<views::View>()
+-                                 .SetPaintToLayer()
+-                                 .SetBackground(views::CreateSolidBackground(
+-                                     kColorPipWindowBackground))
+-                                 .Build());
++  // Add the semi-opaque obsidian backdrop layer.
++  background_ = AddChildView(
++      views::Builder<views::View>()
++          .SetPaintToLayer()
++          .SetBackground(
++              views::CreateSolidBackground(SkColorSetRGB(0x0A, 0x0B, 0x10)))
++          .Build());
+   background_->layer()->SetOpacity(0.0f);
+ 
+-  // TODO(crbug.com/356210387): Apply blur directly to `background_` layer.
+-  //
+-  // Add layer to blur the web contents.
++  // Frosted blur over the underlying PiP content.
+   blur_view_ =
+       AddChildView(views::Builder<views::View>().SetPaintToLayer().Build());
+-  blur_view_->layer()->SetBackgroundBlur(4.0f);
++  blur_view_->layer()->SetBackgroundBlur(10.0f);
+ 
+   FadeInLayer(background_->layer());
+ }
+diff --git a/chrome/browser/picture_in_picture/auto_pip_setting_view.cc b/chrome/browser/picture_in_picture/auto_pip_setting_view.cc
+index ba92bd4..ec4b44a 100644
+--- a/chrome/browser/picture_in_picture/auto_pip_setting_view.cc
++++ b/chrome/browser/picture_in_picture/auto_pip_setting_view.cc
+@@ -8,53 +8,26 @@
+ #include "chrome/grit/generated_resources.h"
+ #include "components/strings/grit/components_strings.h"
+ #include "components/url_formatter/url_formatter.h"
++#include "tangent/browser/ui/views/tangent_document_pip_views.h"
+ #include "ui/base/l10n/l10n_util.h"
++#include "ui/color/color_provider_key.h"
+ #include "ui/base/mojom/dialog_button.mojom.h"
+ #include "ui/gfx/text_elider.h"
+ #include "ui/views/layout/flex_layout_view.h"
+ #include "ui/views/metadata/view_factory.h"
+ 
+-// Represents the bubble top border offset, with respect to the
+-// Picture-in-Picture window title bar. Used to allow the Bubble to overlap the
+-// title bar.
+-constexpr int kBubbleTopOffset = -4;
++// TANGENT_AUTO_PIP_OFFSET: float cleanly below the frosted 44px top bar.
++constexpr int kBubbleTopOffset = 10;
+ 
+-// Used to set the control view buttons corner radius.
++// Control view buttons corner radius & size (retained for
++// InitControlViewButton if referenced).
+ constexpr int kControlViewButtonCornerRadius = 20;
+-
+-// Control view buttons width and height.
+ constexpr int kControlViewButtonWidth = 280;
+ constexpr int kControlViewButtonHeight = 36;
+ 
+-// Spacing between the BoxLayout children.
+-constexpr int kLayoutBetweenChildSpacing = 8;
+-
+-// Control AutoPiP description view width and height.
+-constexpr int kDescriptionViewWidth = 280;
+-constexpr int kDescriptionViewHeight = 32;
+-
+-// Bubble fixed width.
+-constexpr int kBubbleFixedWidth = 320;
+-
+-// Bubble border corner radius.
+-constexpr int kBubbleBorderCornerRadius = 12;
+-
+-// Bubble border MD shadow elevation.
+-constexpr int kBubbleBorderMdShadowElevation = 2;
+-
+-// Bubble margins.
+-constexpr gfx::Insets kBubbleMargins = gfx::Insets::TLBR(0, 20, 20, 20);
+-
+-// Bubble title margins.
+-constexpr gfx::Insets kBubbleTitleMargins = gfx::Insets::TLBR(20, 20, 10, 20);
+-
+ // Maximum origin text width, for cases where the origin needs to be
+ // elided.
+-constexpr int kBubbleOriginTextMaximumWidth = 230;
+-
+-// Control view margins. The bubble control view refers to the view containing
+-// the permission buttons.
+-constexpr gfx::Insets kControlViewMargins = gfx::Insets::TLBR(8, 0, 0, 0);
++constexpr int kBubbleOriginTextMaximumWidth = 210;
+ 
+ AutoPipSettingView::AutoPipSettingView(
+     ResultCb result_cb,
+@@ -68,17 +41,12 @@ AutoPipSettingView::AutoPipSettingView(
+   DialogDelegate::SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
+   CHECK(result_cb_);
+   SetAnchorView(anchor_view);
+-  set_fixed_width(kBubbleFixedWidth);
+ 
+   // Set up callback to hide AutoPiP overlay view semi-opaque background layer.
+   SetCloseCallback(std::move(hide_view_cb));
+ 
+-  set_use_custom_frame(true);
+-  set_frame_margins({.contents = kBubbleMargins, .title = kBubbleTitleMargins});
+-  set_shadow_config({.shadow_type = views::BubbleBorder::STANDARD_SHADOW,
+-                     .elevation = kBubbleBorderMdShadowElevation});
+-  set_border_style({.draw_border_stroke = true});
+-  set_corner_radius(kBubbleBorderCornerRadius);
++  // TANGENT_AUTO_PIP_BUBBLE
++  tangent::ConfigureTangentAutoPipBubble(this);
+ 
+   set_close_on_deactivate(false);
+ 
+@@ -86,7 +54,7 @@ AutoPipSettingView::AutoPipSettingView(
+       std::make_unique<AutoPipSettingView::AnchorViewObserver>(anchor_view,
+                                                                this);
+ 
+-  // Init Bubble title view.
++  // Compute security-elided origin text for the card header.
+   InitBubbleTitleView(origin);
+ 
+   // Initialize Bubble.
+@@ -101,54 +69,25 @@ AutoPipSettingView::~AutoPipSettingView() {
+ }
+ 
+ void AutoPipSettingView::InitBubble() {
+-  std::unique_ptr<views::View> primary_view = std::make_unique<views::View>();
+-
+-  auto* layout_manager =
+-      primary_view->SetLayoutManager(std::make_unique<views::BoxLayout>());
+-  layout_manager->SetOrientation(views::BoxLayout::Orientation::kVertical);
+-  layout_manager->set_between_child_spacing(kLayoutBetweenChildSpacing);
+-
+-  auto* description_view = primary_view->AddChildView(
+-      views::Builder<views::BoxLayoutView>()
+-          .SetOrientation(views::BoxLayout::Orientation::kVertical)
+-          .SetBetweenChildSpacing(kLayoutBetweenChildSpacing)
+-          .SetMainAxisAlignment(views::BoxLayout::MainAxisAlignment::kStart)
+-          .Build());
+-
+-  description_view->AddChildView(
+-      views::Builder<views::Label>()
+-          .CopyAddressTo(&autopip_description_)
+-          .SetHorizontalAlignment(gfx::ALIGN_LEFT)
+-          .SetElideBehavior(gfx::NO_ELIDE)
+-          .SetMultiLine(true)
+-          .SetTextContext(views::style::CONTEXT_DIALOG_BODY_TEXT)
+-          .SetTextStyle(views::style::STYLE_BODY_3)
+-          .SetText(l10n_util::GetStringUTF16(
+-              IDS_AUTO_PICTURE_IN_PICTURE_DESCRIPTION))
+-          .Build());
+-  autopip_description_->SetSize(
+-      gfx::Size(kDescriptionViewWidth, kDescriptionViewHeight));
+-
+-  auto* controls_view = primary_view->AddChildView(
+-      views::Builder<views::BoxLayoutView>()
+-          .SetOrientation(views::BoxLayout::Orientation::kVertical)
+-          .SetBetweenChildSpacing(kLayoutBetweenChildSpacing)
+-          .SetCrossAxisAlignment(views::BoxLayout::CrossAxisAlignment::kCenter)
+-          .SetMainAxisAlignment(views::BoxLayout::MainAxisAlignment::kStart)
+-          .SetInsideBorderInsets(kControlViewMargins)
+-          .Build());
+-
+-  allow_once_button_ = InitControlViewButton(
+-      controls_view, UiResult::kAllowOnce,
+-      l10n_util::GetStringUTF16(IDS_PERMISSION_ALLOW_THIS_TIME));
+-  allow_on_every_visit_button_ = InitControlViewButton(
+-      controls_view, UiResult::kAllowOnEveryVisit,
+-      l10n_util::GetStringUTF16(IDS_PERMISSION_ALLOW_EVERY_VISIT));
+-  block_button_ = InitControlViewButton(
+-      controls_view, UiResult::kBlock,
+-      l10n_util::GetStringUTF16(IDS_PERMISSION_DONT_ALLOW));
+-
+-  SetContentsView(std::move(primary_view));
++  // TANGENT_AUTO_PIP_CARD
++  tangent::TangentAutoPipCardParts parts =
++      tangent::BuildTangentAutoPipCardContent(
++          origin_text_,
++          base::BindRepeating(&AutoPipSettingView::OnButtonPressed,
++                              base::Unretained(this),
++                              UiResult::kAllowOnEveryVisit),
++          base::BindRepeating(&AutoPipSettingView::OnButtonPressed,
++                              base::Unretained(this), UiResult::kAllowOnce),
++          base::BindRepeating(&AutoPipSettingView::OnButtonPressed,
++                              base::Unretained(this), UiResult::kBlock),
++          static_cast<int>(UiResult::kAllowOnEveryVisit),
++          static_cast<int>(UiResult::kAllowOnce),
++          static_cast<int>(UiResult::kBlock));
++
++  allow_on_every_visit_button_ = parts.allow_every_visit_button;
++  allow_once_button_ = parts.allow_once_button;
++  block_button_ = parts.block_button;
++  SetContentsView(std::move(parts.root));
+ }
+ 
+ raw_ptr<views::MdTextButton> AutoPipSettingView::InitControlViewButton(
+@@ -172,16 +111,6 @@ raw_ptr<views::MdTextButton> AutoPipSettingView::InitControlViewButton(
+ void AutoPipSettingView::InitBubbleTitleView(const GURL& origin) {
+   CHECK(origin.has_host() || origin.SchemeIsFile(), base::NotFatalUntil::M162);
+ 
+-  dialog_title_view_ = std::make_unique<views::View>();
+-  auto* layout_manager = dialog_title_view_->SetLayoutManager(
+-      std::make_unique<views::FlexLayout>());
+-  layout_manager->SetOrientation(views::LayoutOrientation::kHorizontal);
+-
+-  dialog_title_view_->AddChildView(
+-      views::Builder<views::FlexLayoutView>()
+-          .SetOrientation(views::LayoutOrientation::kHorizontal)
+-          .Build());
+-
+   // For file URLs, we want to elide the tail, since the file name and/or query
+   // part of the file URL can be made to look like an origin for spoofing. For
+   // HTTPS URLs, we elide the head to prevent spoofing via long origins, since
+@@ -197,17 +126,6 @@ void AutoPipSettingView::InitBubbleTitleView(const GURL& origin) {
+           : url_formatter::IDNToUnicode(origin.GetHost());
+   origin_text_ = gfx::ElideText(host, gfx::FontList(),
+                                 kBubbleOriginTextMaximumWidth, elide_behavior);
+-
+-  dialog_title_view_->AddChildView(
+-      views::Builder<views::Label>()
+-          .SetHorizontalAlignment(gfx::ALIGN_LEFT)
+-          .SetElideBehavior(gfx::NO_ELIDE)
+-          .SetMultiLine(false)
+-          .SetTextContext(views::style::CONTEXT_DIALOG_TITLE)
+-          .SetTextStyle(views::style::STYLE_HEADLINE_4)
+-          .SetText(l10n_util::GetStringFUTF16(IDS_PERMISSIONS_BUBBLE_PROMPT,
+-                                              origin_text_))
+-          .Build());
+ }
+ 
+ void AutoPipSettingView::OnButtonPressed(UiResult result) {
+@@ -252,7 +170,12 @@ gfx::Rect AutoPipSettingView::GetAnchorRect() const {
+ ///////////////////////////////////////////////////////////////////////////////
+ // views::WidgetDelegate:
+ void AutoPipSettingView::OnWidgetInitialized() {
+-  GetBubbleFrameView()->SetTitleView(std::move(dialog_title_view_));
++  if (views::Widget* widget = GetWidget()) {
++    widget->SetColorModeOverride(ui::ColorProviderKey::ColorMode::kDark);
++  }
++  if (dialog_title_view_) {
++    GetBubbleFrameView()->SetTitleView(std::move(dialog_title_view_));
++  }
+ }
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+diff --git a/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc b/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc
+index d96d3a7..44a92aa 100644
+--- a/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc
++++ b/chrome/browser/picture_in_picture/picture_in_picture_window_manager.cc
+@@ -36,6 +36,7 @@
+ #include "chrome/browser/ui/views/picture_in_picture/document_pip_host.h"
+ #include "components/webapps/isolated_web_apps/scheme.h"
+ #include "media/base/media_switches.h"
++#include "tangent/browser/ui/views/tangent_document_pip_views.h"
+ #include "ui/views/view.h"
+ #include "ui/views/widget/widget.h"
+ #endif  // !BUILDFLAG(IS_ANDROID)
+@@ -264,9 +265,26 @@ bool PictureInPictureWindowManager::ExitPictureInPictureViaWindowUi(
+     case UiBehavior::kCloseWindowAndPauseVideo:
+       pip_window_controller_->Close(/*should_pause_video=*/true);
+       break;
+-    case UiBehavior::kCloseWindowAndFocusOpener:
++    case UiBehavior::kCloseWindowAndFocusOpener: {
++#if !BUILDFLAG(IS_ANDROID)
++      base::WeakPtr<content::WebContents> opener =
++          pip_window_controller_->GetWebContents()
++              ? pip_window_controller_->GetWebContents()->GetWeakPtr()
++              : nullptr;
++      if (opener && tangent::HasTangentWorkspaceTab(opener.get())) {
++        // Close PiP first so it does not compete with key focus or auto-PiP
++        // visibility callbacks, then select and activate the opener's Tangent
++        // viewport through TangentWorkspaceService.
++        pip_window_controller_->Close(/*should_pause_video=*/false);
++        if (opener) {
++          tangent::FocusPictureInPictureOpener(opener.get());
++        }
++        break;
++      }
++#endif  // !BUILDFLAG(IS_ANDROID)
+       pip_window_controller_->CloseAndFocusInitiator();
+       break;
++    }
+   }
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+@@ -300,8 +318,16 @@ void PictureInPictureWindowManager::ExitPictureInPictureSoon() {
+ }
+ 
+ void PictureInPictureWindowManager::FocusInitiator() {
+-  if (pip_window_controller_)
+-    pip_window_controller_->FocusInitiator();
++  if (!pip_window_controller_) {
++    return;
++  }
++#if !BUILDFLAG(IS_ANDROID)
++  if (content::WebContents* opener = pip_window_controller_->GetWebContents();
++      opener && tangent::FocusPictureInPictureOpener(opener)) {
++    return;
++  }
++#endif  // !BUILDFLAG(IS_ANDROID)
++  pip_window_controller_->FocusInitiator();
+ }
+ 
+ bool PictureInPictureWindowManager::IsInPictureInPicture() const {
+diff --git a/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.cc b/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.cc
+index aae263c..3ac2a33 100644
+--- a/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.cc
++++ b/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.cc
+@@ -37,6 +37,11 @@
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/common/content_constants.h"
+ #include "media/base/media_switches.h"
++#include "tangent/browser/ui/views/tangent_document_pip_views.h"
++#include "tangent/browser/ui/views/tangent_pip_icons.h"
++#if BUILDFLAG(IS_MAC)
++#include "tangent/browser/ui/views/tangent_document_pip_mac.h"
++#endif
+ #include "ui/base/hit_test.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -50,6 +55,7 @@
+ #include "ui/gfx/text_constants.h"
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
++#include "ui/views/controls/highlight_path_generator.h"
+ #include "ui/views/event_monitor.h"
+ #include "ui/views/layout/animating_layout_manager.h"
+ #include "ui/views/layout/flex_layout_view.h"
+@@ -76,14 +82,15 @@
+ 
+ namespace {
+ 
+-constexpr int kWindowIconImageSize = 16;
+-constexpr int kBackToTabImageSize = 16;
+-constexpr int kContentSettingIconSize = 16;
++// TANGENT_DOC_PIP_METRICS
++constexpr int kWindowIconImageSize = tangent::kTangentDocPipLocationIconSize;
++constexpr int kBackToTabImageSize = tangent::kTangentDocPipIconSize;
++constexpr int kContentSettingIconSize = tangent::kTangentDocPipMediaIconSize;
+ 
+ // The height of the controls bar at the top of the window.
+-constexpr int kTopControlsHeight = 34;
+-// The vertical margin for IconLabelBubbleView to have 24px height.
+-constexpr int KIconViewVerticalMargin = 5;
++constexpr int kTopControlsHeight = tangent::kTangentDocPipTopBarHeight;
++// Vertical margin for the 28px controls centered inside the 44px bar.
++constexpr int KIconViewVerticalMargin = tangent::kTangentDocPipVerticalInset;
+ 
+ constexpr int kResizeBorder = 10;
+ constexpr int kResizeAreaCornerSize = 16;
+@@ -94,12 +101,14 @@ class BackToTabButton : public OverlayWindowImageButton {
+  public:
+   explicit BackToTabButton(PressedCallback callback)
+       : OverlayWindowImageButton(std::move(callback)) {
+-    auto* icon = &(features::IsRoundedIconsEnabled()
+-                       ? vector_icons::kBackToTabIcon
+-                       : vector_icons::kBackToTabChromeRefreshOldIcon);
++    SetSize(gfx::Size(tangent::kTangentDocPipActionSize,
++                      tangent::kTangentDocPipActionSize));
++    SetPreferredSize(gfx::Size(tangent::kTangentDocPipActionSize,
++                               tangent::kTangentDocPipActionSize));
+     SetImageModel(views::Button::STATE_NORMAL,
+-                  ui::ImageModel::FromVectorIcon(
+-                      *icon, kColorPipWindowForeground, kBackToTabImageSize));
++                  ui::ImageModel::FromVectorIcon(tangent::pip_icons::kBackToTab,
++                                                 kColorPipWindowForeground,
++                                                 kBackToTabImageSize));
+ 
+     const std::u16string back_to_tab_button_label = l10n_util::GetStringUTF16(
+         IDS_PICTURE_IN_PICTURE_BACK_TO_TAB_CONTROL_TEXT);
+@@ -215,6 +224,7 @@ PictureInPictureBrowserFrameView::PictureInPictureBrowserFrameView(
+   location_bar_model_ = std::make_unique<LocationBarModelImpl>(
+       this, content::kMaxURLDisplayChars);
+ 
++  // TANGENT_DOC_PIP_TOP_BAR
+   // Creates a view for the top bar area.
+   AddChildView(views::Builder<views::FlexLayoutView>()
+                    .CopyAddressTo(&top_bar_container_view_)
+@@ -223,29 +233,46 @@ PictureInPictureBrowserFrameView::PictureInPictureBrowserFrameView(
+                    .Build());
+ 
+   top_bar_container_view_->SetBackground(
+-      views::CreateSolidBackground(kColorPipWindowTopBarBackground));
++      tangent::CreateTangentDocPipTopBarBackground());
++
++  // Frosted glass origin pill on the left, matching Video PiP's origin pill.
++  origin_pill_view_ = top_bar_container_view_->AddChildView(
++      views::Builder<views::FlexLayoutView>()
++          .SetOrientation(views::LayoutOrientation::kHorizontal)
++          .SetCrossAxisAlignment(views::LayoutAlignment::kCenter)
++          .SetInteriorMargin(gfx::Insets::TLBR(0, 6, 0, 12))
++          .SetProperty(
++              views::kMarginsKey,
++              gfx::Insets::TLBR(tangent::kTangentDocPipVerticalInset,
++                                tangent::kTangentDocPipHorizontalInset,
++                                tangent::kTangentDocPipVerticalInset, 8))
++          .SetProperty(
++              views::kFlexBehaviorKey,
++              views::FlexSpecification(views::LayoutOrientation::kHorizontal,
++                                       views::MinimumFlexSizeRule::kScaleToZero,
++                                       views::MaximumFlexSizeRule::kPreferred))
++          .Build());
++  origin_pill_view_->SetBackground(
++      tangent::CreateTangentDocPipOriginPillBackground());
+ 
+   // Creates the window icon.
+   const gfx::FontList& font_list = views::TypographyProvider::Get().GetFont(
+       CONTEXT_OMNIBOX_PRIMARY, views::style::STYLE_PRIMARY);
+-  location_icon_view_ = top_bar_container_view_->AddChildView(
++  location_icon_view_ = origin_pill_view_->AddChildView(
+       std::make_unique<LocationIconView>(font_list, this, this));
+-  // The PageInfo icon should be 8px from the left of the window and 4px from
+-  // the right of the origin. Meanwhile, it should have vertical margins set to
+-  // keep the hover-over highlight circular.
+-  location_icon_view_->SetProperty(
+-      views::kMarginsKey, gfx::Insets::TLBR(KIconViewVerticalMargin, 8,
+-                                            KIconViewVerticalMargin, 4));
++  location_icon_view_->SetPreferredSize(gfx::Size(22, 22));
++  location_icon_view_->SetProperty(views::kMarginsKey,
++                                   gfx::Insets::TLBR(3, 0, 3, 4));
+ 
+   // TODO(crbug.com/424715850): use IWA app name in title (plus why registrar
+   // based on browser_view->GetProfile doesn't know about the app).
+ 
+-  // Creates the window title.
+-  top_bar_container_view_->AddChildView(
++  // Creates the window title inside the frosted origin pill.
++  origin_pill_view_->AddChildView(
+       views::Builder<views::Label>(
+           std::make_unique<views::Label>(
+               location_bar_model_->GetURLForDisplay(),
+-              views::style::CONTEXT_LABEL, views::style::STYLE_PRIMARY,
++              views::style::CONTEXT_LABEL, views::style::STYLE_BODY_4,
+               gfx::DirectionalityMode::DIRECTIONALITY_AS_URL))
+           .CopyAddressTo(&window_title_)
+           .SetHorizontalAlignment(gfx::ALIGN_LEFT)
+@@ -255,16 +282,32 @@ PictureInPictureBrowserFrameView::PictureInPictureBrowserFrameView(
+               views::kFlexBehaviorKey,
+               views::FlexSpecification(views::LayoutOrientation::kHorizontal,
+                                        views::MinimumFlexSizeRule::kScaleToZero,
+-                                       views::MaximumFlexSizeRule::kUnbounded))
++                                       views::MaximumFlexSizeRule::kPreferred))
+           .Build());
+ 
+-  window_title_->SetBackgroundColor(kColorPipWindowTopBarBackground);
+-  window_title_->SetEnabledColor(kColorPipWindowForeground);
++  window_title_->SetBackgroundColor(SK_ColorTRANSPARENT);
++  window_title_->SetAutoColorReadabilityEnabled(false);
++  window_title_->SetEnabledColor(tangent::kTangentDocPipForegroundActive);
++
++  // Flexible drag spacer between the origin pill and the right action circles.
++  auto* drag_spacer =
++      top_bar_container_view_->AddChildView(std::make_unique<views::View>());
++  drag_spacer->SetProperty(
++      views::kFlexBehaviorKey,
++      views::FlexSpecification(views::LayoutOrientation::kHorizontal,
++                               views::MinimumFlexSizeRule::kScaleToZero,
++                               views::MaximumFlexSizeRule::kUnbounded));
+ 
+   // Creates a container view for the top right buttons to handle the button
+   // animations.
+   button_container_view_ = top_bar_container_view_->AddChildView(
+-      std::make_unique<views::FlexLayoutView>());
++      views::Builder<views::FlexLayoutView>()
++          .SetOrientation(views::LayoutOrientation::kHorizontal)
++          .SetCrossAxisAlignment(views::LayoutAlignment::kCenter)
++          .SetProperty(
++              views::kMarginsKey,
++              gfx::Insets::TLBR(0, 0, 0, tangent::kTangentDocPipHorizontalInset))
++          .Build());
+ 
+   // Creates the content setting models. Currently we only support camera and
+   // microphone settings.
+@@ -275,21 +318,23 @@ PictureInPictureBrowserFrameView::PictureInPictureBrowserFrameView(
+     models.push_back(ContentSettingImageModel::CreateForContentType(type));
+   }
+ 
+-  // Creates the content setting views based on the models.
++  // Creates the content setting views based on the models, styled as 28x28
++  // frosted glass circles matching the Back-to-Tab and Close buttons.
+   for (auto& model : models) {
+     model->SetIconSize(kContentSettingIconSize);
+     auto image_view = std::make_unique<ContentSettingImageView>(
+         std::move(model), this, this, browser_view->browser(), font_list);
+ 
+-    // The ContentSettingImageView should have vertical margins set to keep the
+-    // hover-over highlight circular. Otherwise, the highlight will occupy the
+-    // full height of the top control.
+-    image_view->SetProperty(views::kMarginsKey,
+-                            gfx::Insets::VH(KIconViewVerticalMargin, 0));
+-    // Adjust internal padding on each side to 4px to ensure a min size of
+-    // 24x24, consistent with other icon views. The default paddings are
+-    // narrower.
+-    image_view->SetBorder(views::CreateEmptyBorder((gfx::Insets(4))));
++    image_view->SetPreferredSize(gfx::Size(tangent::kTangentDocPipActionSize,
++                                           tangent::kTangentDocPipActionSize));
++    image_view->SetProperty(
++        views::kMarginsKey,
++        gfx::Insets::TLBR(KIconViewVerticalMargin, 0, KIconViewVerticalMargin,
++                          tangent::kTangentDocPipActionSpacing));
++    image_view->SetBorder(views::CreateEmptyBorder(gfx::Insets(6)));
++    image_view->SetBackground(
++        tangent::CreateTangentDocPipMediaIndicatorBackground());
++    views::InstallCircleHighlightPathGenerator(image_view.get());
+ 
+     content_setting_views_.push_back(
+         button_container_view_->AddChildView(std::move(image_view)));
+@@ -311,6 +356,10 @@ PictureInPictureBrowserFrameView::PictureInPictureBrowserFrameView(
+                                      kCloseWindowAndFocusOpener);
+               },
+               base::Unretained(this))));
++      back_to_tab_button_->SetProperty(
++          views::kMarginsKey,
++          gfx::Insets::TLBR(KIconViewVerticalMargin, 0, KIconViewVerticalMargin,
++                            tangent::kTangentDocPipActionSpacing));
+     }
+   }
+ 
+@@ -323,6 +372,15 @@ PictureInPictureBrowserFrameView::PictureInPictureBrowserFrameView(
+                 PictureInPictureWindowManager::UiBehavior::kCloseWindowOnly);
+           },
+           base::Unretained(this))));
++  close_image_button_->SetPreferredSize(
++      gfx::Size(tangent::kTangentDocPipActionSize,
++                tangent::kTangentDocPipActionSize));
++  close_image_button_->SetProperty(
++      views::kMarginsKey, gfx::Insets::VH(KIconViewVerticalMargin, 0));
++
++  // Full-window 1px specular glass border overlay matching Video PiP.
++  border_overlay_view_ =
++      AddChildView(tangent::CreateTangentDocPipBorderOverlay());
+ 
+   // Creates the controller that owns and drives the top-bar hover animations,
+   // now that the buttons and content-setting views it references exist. It
+@@ -545,6 +603,10 @@ void PictureInPictureBrowserFrameView::Layout(PassKey) {
+ #endif
+ 
+   LayoutSuperclass<BrowserFrameView>(this);
++  if (border_overlay_view_) {
++    border_overlay_view_->SetBoundsRect(GetLocalBounds());
++    ReorderChildView(border_overlay_view_, children().size());
++  }
+ }
+ 
+ void PictureInPictureBrowserFrameView::AddedToWidget() {
+@@ -561,6 +623,9 @@ void PictureInPictureBrowserFrameView::AddedToWidget() {
+   // TODO(crbug.com/40279642): Don't force dark mode once we support a
+   // light mode window.
+   GetWidget()->SetColorModeOverride(ui::ColorProviderKey::ColorMode::kDark);
++#if BUILDFLAG(IS_MAC)
++  tangent::ApplyDocumentPipWindowStyleMac(GetWidget());
++#endif
+ 
+ // Fade in animation is disabled for Document and Video Picture-in-Picture on
+ // Windows. On Windows, resizable windows can not be translucent. See
+@@ -829,7 +894,7 @@ ui::ImageModel PictureInPictureBrowserFrameView::GetLocationIcon(
+ std::optional<ui::ColorId>
+ PictureInPictureBrowserFrameView::GetLocationIconBackgroundColorOverride()
+     const {
+-  return kColorPipWindowTopBarBackground;
++  return std::nullopt;
+ }
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+@@ -843,7 +908,7 @@ PictureInPictureBrowserFrameView::GetIconLabelBubbleSurroundingForegroundColor()
+ 
+ SkColor PictureInPictureBrowserFrameView::GetIconLabelBubbleBackgroundColor()
+     const {
+-  return GetColorProvider()->GetColor(kColorPipWindowTopBarBackground);
++  return SK_ColorTRANSPARENT;
+ }
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+@@ -997,8 +1062,7 @@ gfx::Rect PictureInPictureBrowserFrameView::ConvertTopBarControlViewBounds(
+ 
+ gfx::Rect PictureInPictureBrowserFrameView::GetLocationIconViewBounds() const {
+   CHECK(location_icon_view_, base::NotFatalUntil::M162);
+-  return ConvertTopBarControlViewBounds(location_icon_view_,
+-                                        top_bar_container_view_);
++  return ConvertTopBarControlViewBounds(location_icon_view_, origin_pill_view_);
+ }
+ 
+ gfx::Rect PictureInPictureBrowserFrameView::GetContentSettingViewBounds(
+@@ -1027,23 +1091,12 @@ LocationIconView* PictureInPictureBrowserFrameView::GetLocationIconView() {
+ }
+ 
+ void PictureInPictureBrowserFrameView::UpdateContentSettingsIcons() {
+-  const auto kButtonContainerViewWithCameraButtonInsets = gfx::Insets::TLBR(
+-      0, 0, 0, GetLayoutConstant(LayoutConstant::kTabAfterTitlePadding));
+-  const auto kButtonContainerViewInsets = gfx::Insets::VH(
+-      0, GetLayoutConstant(LayoutConstant::kTabAfterTitlePadding));
+-
+   for (ContentSettingImageView* view : content_setting_views_) {
+     view->Update();
+-
+-    // Currently the only content setting view we have is for camera and
+-    // microphone settings, and we add margin insets based on its visibility to
+-    // the button container view to be consistent with the normal browser
+-    // window.
+-    button_container_view_->SetProperty(
+-        views::kMarginsKey,
+-        (view->GetVisible() ? kButtonContainerViewWithCameraButtonInsets
+-                            : kButtonContainerViewInsets));
+   }
++  button_container_view_->SetProperty(
++      views::kMarginsKey,
++      gfx::Insets::TLBR(0, 0, 0, tangent::kTangentDocPipHorizontalInset));
+ }
+ 
+ void PictureInPictureBrowserFrameView::UpdateTopBarView(bool render_active) {
+diff --git a/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h b/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h
+index d5294f5..728bfce 100644
+--- a/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h
++++ b/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h
+@@ -265,6 +265,9 @@ class PictureInPictureBrowserFrameView
+   std::unique_ptr<LocationBarModel> location_bar_model_;
+ 
+   raw_ptr<views::FlexLayoutView> top_bar_container_view_ = nullptr;
++  // TANGENT_DOC_PIP_MEMBERS
++  raw_ptr<views::FlexLayoutView> origin_pill_view_ = nullptr;
++  raw_ptr<views::View> border_overlay_view_ = nullptr;
+ 
+   // An icon to the left of the window title, which reuses the location icon in
+   // the location bar of a normal browser. Since the web contents to PiP is
+diff --git a/chrome/browser/ui/views/picture_in_picture/pip_top_bar_animation_controller.cc b/chrome/browser/ui/views/picture_in_picture/pip_top_bar_animation_controller.cc
+index 8a441d9..384c79c 100644
+--- a/chrome/browser/ui/views/picture_in_picture/pip_top_bar_animation_controller.cc
++++ b/chrome/browser/ui/views/picture_in_picture/pip_top_bar_animation_controller.cc
+@@ -297,21 +297,12 @@ void PipTopBarAnimationController::AnimationProgressed(
+   if (animation == &move_camera_button_to_left_animation_ ||
+       animation == &move_camera_button_to_right_animation_) {
+     // Slide the content-setting icon(s) between their resting position (0) and
+-    // the space occupied by the (now-hidden) window-control buttons.
+-    int close_and_back_to_tab_button_combined_widths =
+-        close_image_button_->width();
+-    if (back_to_tab_button_) {
+-      close_and_back_to_tab_button_combined_widths +=
+-          back_to_tab_button_->width();
+-    }
+-#if BUILDFLAG(IS_CHROMEOS)
+-    if (pin_button_) {
+-      close_and_back_to_tab_button_combined_widths += pin_button_->width();
+-    }
+-#endif
++    // the right edge occupied by the (now-hidden) window-control buttons,
++    // including inter-button spacing.
++    const int resting_right = close_image_button_->bounds().right();
+     for (ContentSettingImageView* view : content_setting_views_) {
+-      view->SetX(animation->CurrentValueBetween(
+-          close_and_back_to_tab_button_combined_widths, 0));
++      const int target_x = std::max(0, resting_right - view->width());
++      view->SetX(animation->CurrentValueBetween(target_x, 0));
+     }
+     return;
+   }
