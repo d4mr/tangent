@@ -179,29 +179,6 @@ TEST(SpaceRegistryTest, UnknownThemeFieldsDiscardCatalogWholesale) {
   EXPECT_FALSE(valid);
 }
 
-TEST(SpaceRegistryTest, RemovedPerSurfaceGlassFieldsDiscardCatalogWholesale) {
-  const std::string catalog = R"json({
-    "schema_version": 2,
-    "spaces": [{
-      "id": "11111111-1111-4111-8111-111111111111",
-      "name": "Old glass shape",
-      "icon": "",
-      "profile": "aaaaaaaa-1111-4111-8111-111111111111",
-      "theme": {
-        "colors": [],
-        "grain": 0.0,
-        "appearance": 0,
-        "translucency": 0.0,
-        "sidebar_glass": 0.0,
-        "palette_glass": 0.0
-      }
-    }]
-  })json";
-  bool valid = true;
-  SpaceRegistry::ParseCatalogForTesting(catalog, &valid);
-  EXPECT_FALSE(valid);
-}
-
 TEST(SpaceRegistryTest, RemovedLucideIconShapeDiscardsCatalogWholesale) {
   const std::string catalog = R"json({
     "schema_version": 2,
@@ -341,7 +318,14 @@ TEST(SpaceRegistryTest, EmptyProfileDiscardsCatalogWholesale) {
     "spaces": [{
       "id": "22222222-2222-4222-8222-222222222222",
       "name": "Invalid",
-      "profile": ""
+      "icon": "",
+      "profile": "",
+      "theme": {
+        "colors": [],
+        "grain": 0.0,
+        "appearance": 0,
+        "translucency": 0.0
+      }
     }]
   })json";
   bool valid = true;
@@ -383,9 +367,13 @@ TEST(SpaceRegistryTest, OutOfRangeAppearanceDiscardsCatalogBeforeIntegerCast) {
     "spaces": [{
       "id": "33333333-3333-4333-8333-333333333333",
       "name": "Invalid appearance",
+      "icon": "",
       "profile": "aaaaaaaa-1111-4111-8111-111111111111",
       "theme": {
-        "appearance": 1e100
+        "colors": [],
+        "grain": 0.0,
+        "appearance": 1e100,
+        "translucency": 0.0
       }
     }]
   })json";

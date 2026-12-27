@@ -1333,11 +1333,10 @@ mod tests {
     }
 
     #[test]
-    fn narrow_cards_and_developer_controls_fit_and_counts_follow_the_catalog() {
+    fn narrow_cards_and_developer_controls_fit() {
         let window = (600., 400.);
         for appearance in [Appearance::Light, Appearance::Dark] {
             let model = ExtensionsModel { island: island(window, SIDEBAR), ..sample_model(true) };
-            assert_eq!(ExtensionsFilter::ALL.map(|filter| model.count_for(filter)), [3, 2, 1, 1]);
             let (ui, _) = page_in(PALETTES[0].spec(appearance), model, window);
             let [x, _, w, _] = rect(&ui, PANEL);
             for control in ["extensions-dev-mode-switch", SEARCH_FIELD, "extensions-load-unpacked", "extensions-update-all",

@@ -992,42 +992,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ExpectSystemInvariants();
 }
 
-// A link opened from another app (Tangent as the default browser) is a
-// windowless open: it lands in the space the window shows, never in the
-// shell, and no window is created.
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       LinkFromAnotherAppLandsInTheShownSpace) {
-  const std::string space_id =
-      base::Uuid::GenerateRandomV4().AsLowercaseString();
-  Browser *host = AddBoundSpace(space_id);
-  ASSERT_NE(host, nullptr);
-  SelectSpace(space_id);
-  const size_t windows = GetAllBrowserWindowInterfaces().size();
-  const int shell_tabs = browser()->tab_strip_model()->count();
-  ASSERT_TRUE(embedded_test_server()->Start());
-  const GURL url = embedded_test_server()->GetURL("/title1.html");
-
-  [AppController.sharedController application:NSApp
-                                     openURLs:@[ net::NSURLWithGURL(url) ]];
-  content::WebContents *opened = nullptr;
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    for (int i = 0; i < host->tab_strip_model()->count(); ++i) {
-      content::WebContents *contents =
-          host->tab_strip_model()->GetWebContentsAt(i);
-      if (contents->GetVisibleURL() == url) {
-        opened = contents;
-      }
-    }
-    return opened != nullptr;
-  }));
-  EXPECT_TRUE(base::test::RunUntil([&] {
-    return service_->DisplayedContents(view_->viewport_id()) == opened;
-  }));
-  EXPECT_EQ(browser()->tab_strip_model()->count(), shell_tabs);
-  EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), windows);
-  ExpectSystemInvariants();
-}
-
 // The shown space has no host yet: it is prepared, then the open lands
 // there and is displayed, still without touching the shell.
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

@@ -18,6 +18,8 @@ SNAPSHOT_PY = LIB / "build_snapshot.py"
 TEST_SNAPSHOT = Path(__file__).resolve().parent / "test-snapshot.sh"
 sys.path.insert(0, str(LIB))
 import build_snapshot  # noqa: E402
+# Fixture commits must not need the signing key or hooks of whoever runs this.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
 
 
 def git(repo: Path, *args: str) -> None:
@@ -47,7 +49,8 @@ class SnapshotTest(unittest.TestCase):
         self.lock.touch()
         self.env = {**os.environ, "TANGENT_CHROMIUM_DIR": str(self.chromium),
                     "TANGENT_BUILD_LOCK": str(self.lock)}
-        for key in ("TANGENT_UPGRADE_FROM", "TANGENT_UPGRADE_TO", *build_snapshot.LAB):
+        for key in ("TANGENT_UPGRADE_FROM", "TANGENT_UPGRADE_TO", "TANGENT_XCODE",
+                    *build_snapshot.LAB):
             self.env.pop(key, None)
 
     def make_checkout(self, name: str) -> Path:

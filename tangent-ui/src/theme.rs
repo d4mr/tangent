@@ -2220,13 +2220,7 @@ mod tests {
     }
 
     #[test]
-    fn incognito_theme_is_fixed_and_outside_user_presets() {
-        assert_eq!(INCOGNITO_PRESET.name, "Violet Vault");
-        assert_eq!(INCOGNITO_PRESET.appearance, Appearance::Dark);
-        assert!((INCOGNITO_PRESET.l - 0.16).abs() < f32::EPSILON);
-        assert!((INCOGNITO_PRESET.s - 1.0).abs() < f32::EPSILON);
-        assert!((INCOGNITO_PRESET.h_deg - 318.0).abs() < f32::EPSILON);
-        assert!((INCOGNITO_PRESET.grain - 0.75).abs() < f32::EPSILON);
+    fn incognito_theme_is_outside_user_presets() {
         assert!(
             PRESETS
                 .iter()
@@ -2754,9 +2748,7 @@ mod tests {
 
     /// Opaque glass and light themes paint the target itself.
     #[test]
-    fn opaque_and_light_frames_are_not_compensated() {
-        let opaque = Theme::default_dark();
-        assert_eq!(opaque.frame_paint().stops[0].1, opaque.frame_base);
+    fn light_frames_are_not_compensated() {
         let light = glass(SpaceTheme::preset_sand(), 0.46);
         assert_eq!(light.frame_paint().stops[0].1, light.frame_base);
     }

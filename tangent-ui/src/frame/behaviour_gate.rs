@@ -2990,32 +2990,65 @@ pub(super) fn swipe_scripts() -> Vec<Script> {
     ]
 }
 
-fn all_scripts() -> Vec<Script> {
-    [
-        sidebar_scripts(),
-        top_bar_scripts(),
-        command_bar_scripts(),
-        prompt_scripts(),
-        space_draft_scripts(),
-        library_scripts(),
-        history_scripts(),
-        extension_popup_scripts(),
-        devtools_divider_scripts(),
-        reading_list_scripts(),
-        overview_scripts(),
-        sidebar_edge_scripts(),
-        sidebar_part_scripts(),
-        rename_scripts(),
-        profile_sheet_scripts(),
-        site_tooltip_scripts(),
-        icon_picker_scripts(),
-        theme_picker_scripts(),
-        peek_scripts(),
-        swipe_scripts(),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+/// One test for each surface: what it does is what its expected logs say. The
+/// same list makes up [`all_scripts`], so no surface can be in the gate
+/// without a test that runs it.
+macro_rules! surfaces {
+    ($($test:ident: $scripts:ident,)*) => {
+        fn all_scripts() -> Vec<Script> {
+            [$($scripts()),*].into_iter().flatten().collect()
+        }
+
+        $(#[test]
+        fn $test() {
+            hold_to_logs($scripts());
+        })*
+    };
+}
+
+surfaces! {
+    the_secant_sidebar_matches_its_logs: sidebar_scripts,
+    the_secant_top_bar_matches_its_logs: top_bar_scripts,
+    the_secant_command_bar_matches_its_logs: command_bar_scripts,
+    the_secant_prompt_cards_match_their_logs: prompt_scripts,
+    the_secant_space_draft_matches_its_logs: space_draft_scripts,
+    the_secant_library_matches_its_logs: library_scripts,
+    the_secant_history_matches_its_logs: history_scripts,
+    the_secant_extension_popup_matches_its_logs: extension_popup_scripts,
+    the_secant_devtools_dividers_match_their_logs: devtools_divider_scripts,
+    the_secant_reading_list_matches_its_logs: reading_list_scripts,
+    the_secant_spaces_overview_matches_its_logs: overview_scripts,
+    the_secant_sidebar_edge_matches_its_logs: sidebar_edge_scripts,
+    the_secant_sidebar_parts_match_their_logs: sidebar_part_scripts,
+    the_secant_rename_matches_its_logs: rename_scripts,
+    the_secant_profile_sheet_matches_its_logs: profile_sheet_scripts,
+    the_secant_site_menu_tooltips_match_their_logs: site_tooltip_scripts,
+    the_secant_icon_picker_matches_its_logs: icon_picker_scripts,
+    the_secant_theme_picker_matches_its_logs: theme_picker_scripts,
+    the_secant_peek_matches_its_logs: peek_scripts,
+    the_secant_swipe_matches_its_logs: swipe_scripts,
+}
+
+/// Run `scripts` on the product's root and fail with every difference from
+/// their expected logs, by script. Each one runs in two windows in turn, so a
+/// run that is not deterministic, or that one window leaves something behind
+/// for, differs from its log too.
+fn hold_to_logs(scripts: Vec<Script>) {
+    let mut failures = String::new();
+    for script in scripts {
+        let Some(want) = held_to(script.name) else {
+            failures.push_str(&format!("{}: no expected log\n", script.name));
+            continue;
+        };
+        for window in ["first", "second"] {
+            let log = run(&mut SecantDriver::mount_product(script.seed), &script);
+            if let Some(report) = diff(&want, &log) {
+                failures.push_str(&format!("{}, {window} window:\n{report}", script.name));
+                break;
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures}");
 }
 
 // ---- tests -------------------------------------------------------------------------
@@ -3029,28 +3062,6 @@ fn a_new_popup_cannot_inherit_old_window_drag_zones() {
     zones.digest(vec![r#"{"type":"transient_ui_opened"}"#.into()], &mut log);
 }
 
-/// Every script does what its expected log says: the whole chrome, against all
-/// of the logs, on the one comparator.
-#[test]
-fn every_script_matches_its_expected_log() {
-    let mut failures = String::new();
-    let mut compared = 0;
-    for script in all_scripts() {
-        let log = run(&mut SecantDriver::mount_product(script.seed), &script);
-        match held_to(script.name) {
-            None => failures.push_str(&format!("{}: no expected log\n", script.name)),
-            Some(want) => {
-                compared += 1;
-                if let Some(report) = diff(&want, &log) {
-                    failures.push_str(&format!("{}:\n{report}", script.name));
-                }
-            }
-        }
-    }
-    assert!(failures.is_empty(), "{failures}");
-    assert_eq!(compared, 165, "every script ran");
-}
-
 /// Every expected log belongs to a script, so none can quietly stop running.
 #[test]
 fn every_expected_log_has_a_script() {
@@ -3062,6 +3073,9 @@ fn every_expected_log_has_a_script() {
         let name = file.expect("a log").file_name().into_string().expect("a UTF-8 name");
         let script = name.strip_suffix(".txt").expect("only logs");
         assert!(scripts.contains(&script), "{name} has no script");
+        // Host events, or what the digest folds them into.
+        let hosted = |line: &String| ["  event ", "  zones ", "  claims ", "  glass "].iter().any(|kind| line.starts_with(kind));
+        assert!(expected(script).expect("a log").iter().any(hosted), "{name} records no host event");
         logs += 1;
     }
     assert_eq!(logs, scripts.len(), "one log per script");
@@ -3084,19 +3098,6 @@ fn the_comparator_holds_order_and_counts() {
     assert!(diff(&base, &lost).is_some(), "a lost event is a different log");
     let renamed = log(&["step 1: x", "  event a", "  zones present", "  event b", "  names Tab \"A\"", "  names Tab \"B\""]);
     assert!(diff(&base, &renamed).is_some(), "the steps themselves are compared");
-}
-
-/// The gate is deterministic: the same script on a fresh frame logs the same.
-#[test]
-fn the_gate_is_deterministic() {
-    for script in all_scripts() {
-        let first = run(&mut SecantDriver::mount_product(script.seed), &script);
-        let second = run(&mut SecantDriver::mount_product(script.seed), &script);
-        assert_eq!(diff(&first, &second), None, "{}", script.name);
-        // Host events, or what the digest folds them into.
-        let hosted = |line: &&String| ["  event ", "  zones ", "  claims ", "  glass "].iter().any(|kind| line.starts_with(kind));
-        assert!(first.iter().any(|line| hosted(&line)), "{}: the log records host events", script.name);
-    }
 }
 
 /// A Secant Today list that selects the row BELOW the one pressed: plausible
@@ -3141,58 +3142,6 @@ fn the_gate_fails_a_wrong_secant_surface() {
     assert!(report.lines().any(|line| line.starts_with("  + event") && line.contains("tab_selected") && line.contains(&alpha)), "{report}");
 }
 
-/// Run `names` of the sidebar's scripts against their expected logs; every
-/// difference, by script.
-fn secant_sidebar_differences(names: &[&str]) -> String {
-    secant_differences(sidebar_scripts(), names)
-}
-
-/// Run `names` of `scripts` on the product's root against their expected logs;
-/// every difference, by script.
-fn secant_differences(scripts: Vec<Script>, names: &[&str]) -> String {
-    let mut failures = String::new();
-    for script in scripts.into_iter().filter(|script| names.contains(&script.name)) {
-        let log = run(&mut SecantDriver::mount_product(script.seed), &script);
-        let want = held_to(script.name).expect("an expected log");
-        if let Some(report) = diff(&want, &log) {
-            failures.push_str(&format!("{}:\n{report}", script.name));
-        }
-    }
-    failures
-}
-
-/// The sidebar does what its logs say.
-#[test]
-fn the_secant_sidebar_matches_its_logs() {
-    let names = [
-        "today_select_close",
-        "favorites",
-        "new_tab",
-        "today_drag_reorder",
-        "today_drag_split",
-        "today_drag_to_saved",
-        "regions",
-        "commands",
-        "peek_exit",
-        "saved_rows",
-        "folder",
-        "keyboard_walk",
-        "today_mute_context",
-        "spaces",
-    ];
-    let failures = secant_sidebar_differences(&names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The Peek card does what its logs say.
-#[test]
-fn the_secant_peek_matches_its_logs() {
-    let scripts = peek_scripts();
-    let names: Vec<&str> = scripts.iter().map(|script| script.name).collect();
-    let failures = secant_differences(scripts, &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
 #[test]
 fn sidebar_vertical_scroll_rejects_sideways_drift_until_a_new_swipe() {
     let mut driver = SecantDriver::mount_product(long_list_seed);
@@ -3204,15 +3153,6 @@ fn sidebar_vertical_scroll_rejects_sideways_drift_until_a_new_swipe() {
     driver.scroll(3, 100., 700., -140., 1.);
     assert!(driver.frame.swipe_ui.borrow().is_some());
     driver.scroll(6, 100., 700., 0., 0.);
-}
-
-/// The sheet swipes as its logs say.
-#[test]
-fn the_secant_swipe_matches_its_logs() {
-    let scripts = swipe_scripts();
-    let names: Vec<&str> = scripts.iter().map(|script| script.name).collect();
-    let failures = secant_differences(scripts, &names);
-    assert!(failures.is_empty(), "{failures}");
 }
 
 /// Mid-swipe the sheet holds both columns side by side, clipped to the
@@ -3279,143 +3219,6 @@ fn the_sheet_model_places_its_columns() {
     assert!(at(SheetMotion::Draft { to_draft: true, direction: 1.0, eased: 0.5 }, false).is_none(), "no draft to slide to");
 }
 
-/// The top bar does what its logs say.
-#[test]
-fn the_secant_top_bar_matches_its_logs() {
-    let names = [
-        "top_bar_navigation",
-        "top_bar_regions",
-        "top_bar_sidebar_toggle",
-        "top_bar_zoom",
-        "top_bar_peek_recede",
-        "top_bar_notice",
-        "top_bar_address",
-        "top_bar_pinned",
-        "top_bar_site_settings",
-        "site_menu",
-        "top_bar_page_info",
-        "top_bar_surfaces",
-    ];
-    let failures = secant_differences(top_bar_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The prompt cards do what their logs say.
-#[test]
-fn the_secant_prompt_cards_match_their_logs() {
-    let names = [
-        "prompt_permission",
-        "prompt_quiet_permission",
-        "prompt_extension_install",
-        "prompt_device_chooser",
-        "prompt_download_warning",
-        "prompt_password_save",
-        "prompt_sad_tab",
-        "prompt_find",
-        "prompt_infobar",
-        "prompt_content_chip",
-        "prompt_http_auth",
-        "prompt_feedback",
-    ];
-    let failures = secant_differences(prompt_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The command bar does what its logs say.
-#[test]
-fn the_secant_command_bar_matches_its_logs() {
-    let names = ["command_bar_navigate", "command_bar_switch_tab", "command_bar_click_row", "command_bar_command", "command_bar_dismiss"];
-    let failures = secant_differences(command_bar_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The space draft does what its logs say.
-#[test]
-fn the_secant_space_draft_matches_its_logs() {
-    let names = ["space_create", "space_create_keys", "space_create_cancel"];
-    let failures = secant_differences(space_draft_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The Library does what its logs say.
-#[test]
-fn the_secant_library_matches_its_logs() {
-    let names = ["library_search", "library_filter", "library_remove", "library_sections", "library_download_controls", "library_show_more"];
-    let failures = secant_differences(library_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The History page routes real result rows through the host contract.
-#[test]
-fn the_secant_history_matches_its_logs() {
-    let names = ["history_search", "history_navigate", "history_delete", "history_dismiss"];
-    let failures = secant_differences(history_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The extension popup does what its logs say.
-#[test]
-fn the_secant_extension_popup_matches_its_logs() {
-    let names = ["extension_popup_dismiss", "extension_popup_right_click", "extension_popup_resize_and_close", "extension_popup_from_site_menu"];
-    let failures = secant_differences(extension_popup_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The sidebar edge does what its logs say.
-#[test]
-fn the_secant_sidebar_edge_matches_its_logs() {
-    let names = [
-        "sidebar_resize",
-        "sidebar_resize_limits",
-        "sidebar_resize_released_outside",
-        "sidebar_resize_right_button",
-        "sidebar_resize_collapsed",
-        "sidebar_autohide",
-        "sidebar_autohide_released_outside",
-    ];
-    let failures = secant_differences(sidebar_edge_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The rebind notice, media chip and split pair do what their logs say.
-#[test]
-fn the_secant_sidebar_parts_match_their_logs() {
-    let names = ["rebind_notice", "media_chip", "media_chip_paused", "split_pair", "split_pair_drag", "split_pair_drag_onto", "split_pair_menu"];
-    let failures = secant_differences(sidebar_part_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The inline rename does what its logs say.
-#[test]
-fn the_secant_rename_matches_its_logs() {
-    let names: Vec<&str> = rename_scripts().iter().map(|script| script.name).collect();
-    let failures = secant_differences(rename_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The profile sheet does what its logs say.
-#[test]
-fn the_secant_profile_sheet_matches_its_logs() {
-    let names: Vec<&str> = profile_sheet_scripts().iter().map(|script| script.name).collect();
-    let failures = secant_differences(profile_sheet_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The site menu's tooltips do what their logs say.
-#[test]
-fn the_secant_site_menu_tooltips_match_their_logs() {
-    let failures = secant_differences(site_tooltip_scripts(), &["site_menu_tooltips"]);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The theme picker does what its logs say.
-#[test]
-fn the_secant_theme_picker_matches_its_logs() {
-    let names: Vec<&str> = theme_picker_scripts().iter().map(|script| script.name).collect();
-    let failures = secant_differences(theme_picker_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
 #[test]
 fn icon_picker_points_to_the_edited_space_and_keeps_search_focus() {
     let mut driver = SecantDriver::mount_product(profiles_seed);
@@ -3436,55 +3239,6 @@ fn icon_picker_points_to_the_edited_space_and_keeps_search_focus() {
         assert!((bx + bw / 2.0 - x - w / 2.0).abs() < 0.5);
         assert!((by - y - h).abs() < 0.5);
     }
-}
-
-/// The icon picker does what its logs say.
-#[test]
-fn the_secant_icon_picker_matches_its_logs() {
-    let names: Vec<&str> = icon_picker_scripts().iter().map(|script| script.name).collect();
-    let failures = secant_differences(icon_picker_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The DevTools dividers do what their logs say.
-#[test]
-fn the_secant_devtools_dividers_match_their_logs() {
-    let names = [
-        "devtools_divider_drag",
-        "devtools_divider_below",
-        "devtools_divider_menu",
-        "devtools_divider_two_panes",
-        "devtools_divider_missed_release",
-        "devtools_divider_panel_closes",
-    ];
-    let failures = secant_differences(devtools_divider_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The Reading List does what its logs say.
-#[test]
-fn the_secant_reading_list_matches_its_logs() {
-    let names = ["reading_list_open", "reading_list_mark", "reading_list_remove", "reading_list_collapse"];
-    let failures = secant_differences(reading_list_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
-}
-
-/// The Spaces overview does what its logs say.
-#[test]
-fn the_secant_spaces_overview_matches_its_logs() {
-    let names = [
-        "spaces_overview_keys",
-        "spaces_overview_header_key",
-        "spaces_overview_past_the_last",
-        "spaces_overview_header",
-        "spaces_overview_saved",
-        "spaces_overview_folder",
-        "spaces_overview_tab",
-        "spaces_overview_drag",
-        "spaces_overview_escape",
-    ];
-    let failures = secant_differences(overview_scripts(), &names);
-    assert!(failures.is_empty(), "{failures}");
 }
 
 /// One pass over every script, for the record of how close a run is to its

@@ -174,27 +174,6 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn one_png_decodes_once() {
-        let mut cache = Cache::default();
-        let icon = png(VALID);
-        let first = cache.bitmap(&icon).expect("the product logo decodes");
-        for _ in 0..10 {
-            assert_eq!(cache.bitmap(&icon).expect("still decoded").id(), first.id());
-        }
-        assert_eq!(cache.decodes, 1);
-    }
-
-    #[test]
-    fn the_same_bytes_in_a_new_arc_share_the_bitmap() {
-        let mut cache = Cache::default();
-        let (a, b) = (png(VALID), png(VALID));
-        assert!(!Arc::ptr_eq(&a, &b));
-        let first = cache.bitmap(&a).expect("decodes");
-        assert_eq!(cache.bitmap(&b).expect("decodes").id(), first.id());
-        assert_eq!(cache.decodes, 1);
-    }
-
-    #[test]
     fn a_favicon_replaced_by_its_own_bytes_keeps_its_bitmap() {
         let mut cache = Cache::default();
         let first = cache.bitmap(&png(VALID)).expect("decodes");

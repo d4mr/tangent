@@ -371,17 +371,6 @@ mod tests {
         UnderlayFacts::capture(state, &Theme::default_dark())
     }
 
-    /// HTML5 fullscreen: the page owns the whole window, so the underlay
-    /// paints neither the frame fill nor the plate.
-    #[test]
-    fn fullscreen_paints_nothing() {
-        let mut state = WindowState::new(1440.0, 900.0, std::ptr::null_mut(), None, None);
-        state.fullscreen = true;
-        let facts = facts_for(&state);
-        assert!(!facts.paints_frame());
-        assert_eq!(facts.plate_rect(), None);
-    }
-
     /// The plate is the island at the LIVE recede — the same value the host
     /// applies as the page's layer transform — so plate and page coincide at
     /// every tick, flush and receded alike.

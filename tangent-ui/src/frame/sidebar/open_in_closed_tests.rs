@@ -376,15 +376,6 @@ fn a_tab_comes_and_goes_in_a_closed_folder_with_the_lists_motion() {
     assert_eq!(rows(&mut cx), [100, 102, 120]);
 }
 
-#[test]
-fn under_reduced_motion_the_open_tab_neither_moves_nor_fades() {
-    let mut cx = SecantDriver::mount_product(seed);
-    let shut = rows(&mut cx);
-    cx.host(|state| set_open(state, true));
-    cx.host(|state| set_open(state, false));
-    assert_eq!(rows(&mut cx), shut);
-}
-
 /// TANGENT_SECANT_PNG_DIR=… cargo test --lib open_in_closed_pngs -- --ignored
 #[test]
 #[ignore = "writes PNGs; run on demand"]

@@ -375,8 +375,6 @@ pub(super) fn push_drag_zones(cell: &RefCell<DragRegionUi>, bridge: &HostBridge,
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use super::*;
 
     /// A representative expanded-window layout: 1440x900, 240px sidebar,
@@ -544,14 +542,17 @@ mod tests {
 
     #[test]
     fn dedup_pushes_only_on_change() {
-        let cell: Rc<RefCell<DragRegionUi>> = Rc::default();
-        // No bridge to emit through here — exercise the cache directly.
+        use crate::frame::test_frame::{mount, take_events};
+        let (_frame, state) = mount(|_| {});
+        let bridge = HostBridge::for_window(state);
+        let cell = RefCell::<DragRegionUi>::default();
         let zones = compute_drag_zones(&layout());
-        {
-            let mut ui = cell.borrow_mut();
-            assert_ne!(ui.last_sent.as_ref(), Some(&zones));
-            ui.last_sent = Some(zones.clone());
-        }
-        assert_eq!(cell.borrow().last_sent.as_ref(), Some(&zones));
+        take_events();
+        push_drag_zones(&cell, &bridge, zones.clone());
+        assert_eq!(take_events().len(), 1);
+        push_drag_zones(&cell, &bridge, zones);
+        assert!(take_events().is_empty(), "the same zones went to the host again");
+        push_drag_zones(&cell, &bridge, Vec::new());
+        assert_eq!(take_events().len(), 1);
     }
 }

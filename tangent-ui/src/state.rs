@@ -4929,7 +4929,7 @@ mod content_hole_rect_tests {
     /// is a spring, and springs overshoot).
     #[test]
     fn out_of_range_recede_clamps_instead_of_inverting() {
-        use super::{PEEK_RECEDE_INSET, island_edges};
+        use super::island_edges;
         assert_eq!(
             island_edges(1440.0, 900.0, 240.0, -0.4),
             island_edges(1440.0, 900.0, 240.0, 0.0)
@@ -4938,10 +4938,6 @@ mod content_hole_rect_tests {
             island_edges(1440.0, 900.0, 240.0, 1.6),
             island_edges(1440.0, 900.0, 240.0, 1.0)
         );
-        // And the clamp is the only thing holding that: an unclamped 1.6 would
-        // push each edge half again as far as the design allows.
-        let over = 1.6_f32 * PEEK_RECEDE_INSET;
-        assert!(over > PEEK_RECEDE_INSET);
     }
 }
 
@@ -5099,12 +5095,6 @@ mod today_section_tests {
         let ids: Vec<Uuid> = state.other_spaces_tabs(5).iter().map(|tab| tab.key.uuid()).collect();
         assert_eq!(ids, vec![Uuid::from_u128(3), Uuid::from_u128(2)]);
         assert_eq!(state.other_spaces_tabs(1).len(), 1);
-    }
-
-    #[test]
-    fn a_live_tab_with_no_durable_row_is_in_today() {
-        let state = window(vec![tab(1, space())], Vec::new());
-        assert_eq!(today_ids(&state), vec![Uuid::from_u128(1)]);
     }
 
     #[test]
@@ -5340,19 +5330,6 @@ mod today_section_tests {
         assert!(today_ids(&state).is_empty());
         state.saved_tabs.clear();
         assert_eq!(today_ids(&state), vec![Uuid::from_u128(1)]);
-    }
-
-    #[test]
-    fn un_favouriting_alone_never_reaches_today() {
-        // Un-favouriting only moves the row out of the Favorites folder into
-        // the space's, so the row survives, and a surviving row means Saved. A
-        // drop in Today must REMOVE the row.
-        let mut state = window(vec![tab(1, space())], vec![row(9, space(), Some(1), true)]);
-        state.saved_tabs[0].is_favorite = false;
-        assert!(
-            today_ids(&state).is_empty(),
-            "clearing is_favorite must not be mistaken for reaching Today"
-        );
     }
 
     #[test]

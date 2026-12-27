@@ -137,7 +137,8 @@ run_full_pyramid() {
     # from turning source regressions or newly-added tests into false greens.
     build_chromium_snapshot \
         chrome \
-        unit_tests \
+        tangent_unittests \
+        tangent_update_unittests \
         tangent_sync_unittests \
         tangent_browser_tests \
         tangent_workspace_state_fuzzer \
@@ -162,13 +163,11 @@ run_full_pyramid() {
     run_test_binary tangent_sync_unittests || return $?
     run_semantic_checks || return $?
 
-    local unit_filter parallel_filter serial_filter
-    unit_filter="$(test_filter unit_tests)" || return $?
+    local parallel_filter serial_filter
     parallel_filter="$(test_filter tangent_browser_tests)" || return $?
     serial_filter="$(test_filter serial)" || return $?
-    run_test_binary unit_tests \
-        --gtest_filter="$unit_filter" \
-        || return $?
+    run_test_binary tangent_unittests || return $?
+    run_test_binary tangent_update_unittests || return $?
 
     # Six parallel jobs take about half the time of one. Each launcher job has
     # its own temp --user-data-dir.
@@ -273,13 +272,14 @@ run_self_test() {
         "rust-tests"
         "cdp-protocol-check"
         "agent-fuzz-smoke"
-        "build-snapshot:chrome unit_tests tangent_sync_unittests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer"
+        "build-snapshot:chrome tangent_unittests tangent_update_unittests tangent_sync_unittests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer"
         "profile-upgrade"
         "signin-surfaces-gate"
         "webkit-link-gate"
         "run:tangent_sync_unittests"
         "semantic-checks"
-        "run:unit_tests"
+        "run:tangent_unittests"
+        "run:tangent_update_unittests"
         "run:tangent_browser_tests"
         "run:tangent_browser_tests:serial"
         "run:tangent_workspace_state_fuzzer"
@@ -304,7 +304,7 @@ run_self_test() {
         "profile-upgrade" \
         "signin-surfaces-gate" \
         "webkit-link-gate" \
-        "build-snapshot:chrome unit_tests tangent_sync_unittests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer" \
+        "build-snapshot:chrome tangent_unittests tangent_update_unittests tangent_sync_unittests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer" \
         "semantic-checks" \
         "run:tangent_browser_tests:serial" \
         "run:tangent_gpui_event_router_fuzzer"; do

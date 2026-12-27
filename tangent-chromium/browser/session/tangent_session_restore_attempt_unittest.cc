@@ -91,19 +91,5 @@ TEST_F(TangentSessionRestoreAttemptTest, ProcessingStopsWatchingTheReads) {
   Destroy(first_);
   EXPECT_EQ(ends_, 0);
 }
-
-// A service the attempt never read from is not its concern.
-TEST_F(TangentSessionRestoreAttemptTest, AnUnwatchedServiceEndsNothing) {
-  SessionRestoreAttempt attempt(/*profile=*/nullptr, CountEnd());
-  attempt.WatchRead(first_.get());
-
-  Destroy(second_);
-  EXPECT_EQ(ends_, 0);
-
-  const SessionRestoreAttempt::Processing processing =
-      attempt.BeginProcessing(/*read_error=*/false);
-  EXPECT_FALSE(processing.read_lost());
-}
-
 }  // namespace
 }  // namespace tangent

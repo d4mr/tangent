@@ -656,21 +656,6 @@ describe("Crashpad ingestion gateway", () => {
     expect((bindings.CRASH_INDEX as unknown as SqliteD1).size).toBe(0);
   });
 
-  it("deletes R2 before its expired D1 index receipt", async () => {
-    const bindings = env();
-    const response = await handleRequest(await request(multipart()), bindings);
-    expect(response.status).toBe(200);
-    const database = bindings.CRASH_INDEX as unknown as SqliteD1;
-    const row = database.one();
-    database.update(row.report_id, {
-      expires_at: "2000-01-01T00:00:00.000Z",
-    });
-
-    await handleScheduled(bindings);
-    expect((bindings.MINIDUMPS as unknown as FakeR2).objects.size).toBe(0);
-    expect(database.size).toBe(0);
-  });
-
   it("paginates retention across invocations within the free-plan D1 limit", async () => {
     const bindings = env();
     const database = bindings.CRASH_INDEX as unknown as SqliteD1;

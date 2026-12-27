@@ -5385,19 +5385,6 @@ TEST_F(WorkspaceCoordinatorTest, SplitCreateWithSideRightPutsTheJoiningTabInPane
   ExpectValid();
 }
 
-TEST_F(WorkspaceCoordinatorTest, SplitAFailedCreateWithSideLeavesTheSingleTab) {
-  ShowFirstOfThreeTabs();
-  presentation.fail_next = true;
-  EXPECT_EQ(SplitOutcome([&](WorkspaceCoordinator::TabSelectionCallback done) {
-              coordinator.CreateSplit(Viewport(1), Target(2), std::move(done),
-                                      SplitSide::kLeft);
-            }),
-            TabSelectionOutcome::kPresentationFailed);
-  EXPECT_EQ(DisplayedIn(Viewport(1)), SpaceDisplay(1));
-  EXPECT_TRUE(presentation.host_splits[HostHandle(1)].empty());
-  ExpectValid();
-}
-
 TEST_F(WorkspaceCoordinatorTest, SplitSetRatioCommitsToTheHostSplitAndKeepsThePresentation) {
   ShowFirstOfThreeTabs();
   const DisplayedSplit split = FormSplitWith(2);

@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 from chromium_tree import shared_chromium_dir
 
-UNIT = "unit_tests"
+UNIT = "tangent_unittests"
+UPDATE = "tangent_update_unittests"
 SYNC = "tangent_sync_unittests"
 BROWSER = "tangent_browser_tests"
 MACROS = {"TEST", "TEST_F", "TEST_P", "IN_PROC_BROWSER_TEST_F", "IN_PROC_BROWSER_TEST_P"}
@@ -20,12 +21,11 @@ MACROS = {"TEST", "TEST_F", "TEST_P", "IN_PROC_BROWSER_TEST_F", "IN_PROC_BROWSER
 
 def filters():
     spec = json.loads((ROOT / "scripts/test-filters.json").read_text())
-    for key in (UNIT, BROWSER, "serial"):
+    for key in (BROWSER, "serial"):
         if not spec.get(key) or not all(isinstance(s, str) and s for s in spec[key]):
             raise ValueError(f"missing test filters for {key}")
     serial = ":".join(spec["serial"])
-    return {UNIT: [":".join(spec[UNIT])],
-            BROWSER: [":".join(spec[BROWSER]) + "-" + serial, serial]}
+    return {BROWSER: [":".join(spec[BROWSER]) + "-" + serial, serial]}
 
 
 def cases(path):
@@ -75,7 +75,7 @@ def verify(root, out, plan):
     problems = []
     total = 0
     source = root / "tangent-chromium"
-    suites = {UNIT: set(), SYNC: set(), BROWSER: set()}
+    suites = {UNIT: set(), UPDATE: set(), SYNC: set(), BROWSER: set()}
     for label in ("unittest", "browsertest"):
         for path in sorted(source.rglob(f"*{label}*")):
             if path.suffix not in (".cc", ".mm"):
@@ -83,6 +83,8 @@ def verify(root, out, plan):
             binary = BROWSER if label == "browsertest" else UNIT
             if binary == UNIT and source / "browser/sync" in path.parents:
                 binary = SYNC
+            elif path.name.startswith("tangent_updater_"):
+                binary = UPDATE
             suites[binary].update(cases(path))
     for binary, expected in suites.items():
         linked = set(registered(out / binary))
@@ -91,8 +93,8 @@ def verify(root, out, plan):
         for name in sorted(expected):
             if name not in linked:
                 problems.append(f"{binary}: {name} not registered")
-            # The dedicated sync binary runs unfiltered.
-            if binary != SYNC and sum(selected(name, expr) for expr in plan[binary]) != 1:
+            # The unit test binaries hold only Tangent's tests and run unfiltered.
+            if binary == BROWSER and sum(selected(name, expr) for expr in plan[binary]) != 1:
                 problems.append(f"{binary}: {name} must be selected once")
         total += len(expected)
     for name in plan[BROWSER][1].split(":"):
@@ -105,13 +107,13 @@ def verify(root, out, plan):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--filter", choices=[UNIT, BROWSER, "serial"])
+    parser.add_argument("--filter", choices=[BROWSER, "serial"])
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     try:
         plan = filters()
         if args.filter:
-            print(plan[BROWSER][1] if args.filter == "serial" else plan[args.filter][0])
+            print(plan[BROWSER][args.filter == "serial"])
         else:
             verify(ROOT, args.out or shared_chromium_dir(ROOT) / "src/out/Tangent", plan)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

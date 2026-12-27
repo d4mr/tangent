@@ -26,6 +26,8 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 POINT = SCRIPTS / "point-chromium-tree.py"
+# Fixture commits must not need the signing key or hooks of whoever runs this.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
 
 # Tree path -> what it is built into. The stock files are edited by wiring.
 INPUTS = ("tangent/same.cc", "tangent/diff.cc", "tangent/packaging/lib.dylib",

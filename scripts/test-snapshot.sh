@@ -3,7 +3,7 @@
 #
 # Usage: ./scripts/test-snapshot.sh SNAPSHOT BINARY [ARGS...]
 #   SNAPSHOT  a path or name printed by ./scripts/build-chromium.sh --snapshot
-#   BINARY    a binary in it, e.g. unit_tests or tangent_browser_tests
+#   BINARY    a binary in it, e.g. tangent_unittests or tangent_browser_tests
 # Browser windows use normal placement by default. Set TANGENT_TEST_DISPLAY
 # to desktop or offscreen for one run, or set tangent.testDisplay in local Git
 # config for this clone. Only offscreen mode requires Secant's display helper.

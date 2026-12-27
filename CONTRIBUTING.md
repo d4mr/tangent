@@ -79,8 +79,8 @@ Choose the smallest check that exercises the change.
 Tests of the app run from a copy of the build, so the next build can start while they run:
 
 ```sh
-./scripts/build-chromium.sh --snapshot chrome unit_tests tangent_browser_tests
-./scripts/test-snapshot.sh "$SNAPSHOT" unit_tests --gtest_filter='Tangent*'
+./scripts/build-chromium.sh --snapshot chrome tangent_unittests tangent_browser_tests
+./scripts/test-snapshot.sh "$SNAPSHOT" tangent_unittests
 ./scripts/run-tangent.sh --snapshot "$SNAPSHOT"
 ```
 

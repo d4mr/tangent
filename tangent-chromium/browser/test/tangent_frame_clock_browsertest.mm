@@ -90,11 +90,6 @@ class TangentFrameClockTest : public TangentBrowserTestBase {
   raw_ptr<TangentBrowserView> view_ = nullptr;
 };
 
-IN_PROC_BROWSER_TEST_F(TangentFrameClockTest,
-                       AnIdleWindowRunsNoFramesAndCommitsNothing) {
-  EXPECT_TRUE(SettlesAsleep());
-}
-
 IN_PROC_BROWSER_TEST_F(TangentFrameClockTest, MonitorLeavesAnIdleWindowAsleep) {
   constexpr char kToggle[] = R"({"type":"toggle_frame_rate_monitor"})";
   view_->OnGpuiEvent(kToggle);

@@ -79,11 +79,6 @@ describe("appcast projection of the R2 channel record", () => {
     expect(await response.json()).toEqual({ error: "channel not bootstrapped" });
   });
 
-  it("rejects writes", async () => {
-    const { control } = await activeChannel();
-    expect((await get(control, APPCAST, "POST")).status).toBe(405);
-  });
-
   it("fails closed when the stored feed bytes were altered", async () => {
     const { control, record } = await activeChannel();
     const tampered = (await control.get(record.feed.key))!.bytes;

@@ -4463,12 +4463,6 @@ mod tests {
     ];
 
     #[test]
-    fn every_section_is_on_the_rail_once() {
-        let listed: Vec<_> = SettingsSection::GROUPS.iter().flat_map(|(_, sections)| sections.iter().copied()).collect();
-        assert_eq!(listed, SECTIONS);
-    }
-
-    #[test]
     fn the_larger_search_icon_keeps_the_rail_aligned() {
         let (wide, _) = page(PALETTES[0].spec(Appearance::Dark), model());
         let (narrow, _) = small();

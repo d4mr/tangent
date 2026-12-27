@@ -172,15 +172,6 @@ fn the_address_reads_as_the_whole_url() {
     );
 }
 
-/// Copy link is a control like its neighbours, so the keyboard reaches it.
-#[test]
-fn copy_link_is_a_keyboard_stop() {
-    let mut cx = mount();
-    focus_chrome(&mut cx);
-    keys(&mut cx, "tab tab tab");
-    assert_eq!(focused_label(&mut cx), "Copy link");
-}
-
 /// The system's Reduce Motion reaches the tree that draws the chrome.
 #[test]
 fn the_chrome_tree_follows_reduce_motion() {

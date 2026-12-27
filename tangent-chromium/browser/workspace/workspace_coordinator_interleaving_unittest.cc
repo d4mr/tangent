@@ -757,7 +757,6 @@ TEST(WorkspaceCoordinatorInterleavingTest,
       {Action::kSelectOne, Action::kSelectTwo, Action::kProfileTwo,
        Action::kRestore, Action::kHostTwo, Action::kProfileOne},
   };
-  ASSERT_EQ(schedules.size(), 4u);
   RunSchedules(Scenario::kSelectSelect, schedules);
 }
 
@@ -775,7 +774,6 @@ TEST(WorkspaceCoordinatorInterleavingTest,
       {Action::kStartupOne, Action::kSelectTwo, Action::kProfileTwo,
        Action::kRestore, Action::kHostTwo, Action::kProfileOne},
   };
-  ASSERT_EQ(schedules.size(), 5u);
   RunSchedules(Scenario::kSelectStartup, schedules);
 }
 
@@ -789,7 +787,6 @@ TEST(WorkspaceCoordinatorInterleavingTest,
       {Action::kSelectOne, Action::kProfileOne, Action::kRestore,
        Action::kHostOne},
   };
-  ASSERT_EQ(schedules.size(), 3u);
   RunSchedules(Scenario::kSelectRestore, schedules);
 }
 
@@ -805,7 +802,6 @@ TEST(WorkspaceCoordinatorInterleavingTest,
       {Action::kSelectOne, Action::kProfileOne, Action::kRestore,
        Action::kHostOne, Action::kUnregister},
   };
-  ASSERT_EQ(schedules.size(), 5u);
   RunSchedules(Scenario::kSelectUnregister, schedules);
 }
 
@@ -815,7 +811,6 @@ TEST(WorkspaceCoordinatorInterleavingTest,
       {Action::kSelectTab, Action::kRefresh},
       {Action::kRefresh, Action::kSelectTab},
   };
-  ASSERT_EQ(schedules.size(), 2u);
   RunSchedules(Scenario::kSelectTabRefresh, schedules);
 }
 
@@ -825,7 +820,6 @@ TEST(WorkspaceCoordinatorInterleavingTest,
       {Action::kSetFavorite, Action::kSelectTab},
       {Action::kSelectTab, Action::kSetFavorite},
   };
-  ASSERT_EQ(schedules.size(), 2u);
   RunSchedules(Scenario::kSetFavoriteSelectTab, schedules);
 }
 

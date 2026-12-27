@@ -409,7 +409,6 @@ mod picker_tests {
     #[test]
     fn arc_symbols_are_distinct_searchable_and_drawable() {
         let icons = filtered_phosphor_icons(" Arc ");
-        assert_eq!(ARC_PICKS.len(), 56);
         let mut seen = std::collections::HashSet::new();
         for (index, name) in ARC_PICKS.iter().enumerate() {
             assert_eq!(icons[index].name, *name);

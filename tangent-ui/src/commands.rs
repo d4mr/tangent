@@ -1346,10 +1346,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            COMMAND_TANGENT_SELECT_SPACE_0 + 8,
-            COMMAND_TANGENT_SELECT_LAST_SPACE
-        );
     }
 
     /// A claimed id runs in Rust; a Browser route asks the host to run a

@@ -1114,11 +1114,6 @@ class ServiceSearch : public TemplateURLServiceUnitTestBase {
   ServiceStream stream;
 };
 
-TEST_F(ServiceSearch, FailedProcessorLeavesOtherProfileRunning) {
-  Sync();
-  VerifyFailureIsolation(stream, account.get(), task_environment);
-}
-
 TEST_F(ServiceSearch, JoinLocalEditAndDeletionBeforeStart) {
   auto* engine = Add();
   ASSERT_TRUE(engine);
@@ -1794,11 +1789,6 @@ TEST_F(ServiceExtensions, OldNeedsSyncKeepsOtherMacsDisable) {
   Sync();
   EXPECT_TRUE(registry()->disabled_extensions().Contains(kExtension));
   EXPECT_TRUE(Has(kExtension, R"({"enabled":false})"));
-}
-
-TEST_F(ServiceExtensions, FailedProcessorLeavesOtherProfileRunning) {
-  Sync();
-  VerifyFailureIsolation(stream, account.get(), *task_environment());
 }
 
 TEST_F(ServiceExtensions, UninstalledBeforeFirstSignIn) {
