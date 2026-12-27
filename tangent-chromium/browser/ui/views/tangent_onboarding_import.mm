@@ -823,6 +823,14 @@ class TangentOnboardingImport {
     return space && space->lifetime == workspace::SpaceLifetime::kDurable &&
            space->profile_key.value() == profile_key_;
   }
+  bool HasSpace() const {
+    return std::ranges::any_of(
+        TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces,
+        [&](const auto& space) {
+          return space.lifetime == workspace::SpaceLifetime::kDurable &&
+                 space.profile_key.value() == profile_key_;
+        });
+  }
   void LoadTarget() {
     auto* manager = g_browser_process->profile_manager();
     auto ready = base::BindOnce(&TangentOnboardingImport::TargetReady,
@@ -1031,18 +1039,37 @@ class TangentOnboardingImport {
       return;
     }
     auto& group = parts_.collections.front();
+    const auto no_links = [&] {
+      return std::ranges::all_of(
+          group.entries, [](const auto& entry) { return entry.is_folder; });
+    };
+    // A space can be empty in its browser. That isn't the same as one whose
+    // links are all here already, so look before those are left out.
+    const bool empty_space =
+        group.style && no_links() && (space_id_ == "split" || !HasSpace());
     if (!known_.empty() && !group.favorite_tiles) {
       dropped_ += static_cast<int>(
           std::erase_if(group.entries, [&](const auto& entry) {
             return !entry.is_folder && known_.contains(entry.url);
           }));
     }
-    if (std::ranges::all_of(group.entries,
-                            [](const auto& entry) { return entry.is_folder; })) {
+    if (no_links() && !empty_space) {
       Advance();
       return;
     }
     if (group.favorite_tiles) {
+      // Favorites belong to the profile, but only a space shows them.
+      if (!HasSpace()) {
+        const auto& source = sources_[source_];
+        parts_.collections.insert(
+            parts_.collections.begin(),
+            onboarding::Collection{
+                source.name == "Default" ? source.browser : source.name,
+                {},
+                ArcSpaceStyle{}});
+        Next();
+        return;
+      }
       WriteFavoriteTiles(group);
       return;
     }

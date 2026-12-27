@@ -462,6 +462,15 @@ class TangentImportFlowTest : public TangentWorkspacePresentationTest {
     list("Favorites", bridge->FavoriteRows());
     return out;
   }
+  // With the empty ones, which Saved() leaves out.
+  std::vector<std::string> Spaces(Profile* profile) {
+    std::vector<std::string> out;
+    for (const auto& space : service_->CatalogSnapshot().spaces) {
+      if (space.profile_key.value() == profile->GetBaseName().AsUTF8Unsafe())
+        out.push_back(space.name);
+    }
+    return out;
+  }
   std::string Passwords(Profile* profile) {
     password_manager::SavedPasswordsPresenter presenter(
         AffiliationServiceFactory::GetForProfile(profile),
@@ -1131,6 +1140,54 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, AgainIntoAUsedProfile) {
   EXPECT_EQ(done.FindInt("links"), 1);
   EXPECT_NE(Saved(here).find("https://paper.test/"), std::string::npos);
   EXPECT_NE(Saved(here).find("https://mine.test/"), std::string::npos);
+}
+
+// Favorites belong to the profile, but only a space shows them. The first
+// profile has a space without tabs, the second has no space at all.
+IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, OnlyFavorites) {
+  for (const char* folder : {"Default", "Profile 1"}) {
+    ASSERT_TRUE(
+        base::DeleteFile(MakeProfile("Arc", folder).Append("Bookmarks")));
+  }
+  NameProfiles("Arc", R"({"Default":{"name":"Home"},
+                          "Profile 1":{"name":"Work"}})");
+  Write(support_.Append("Arc/StorableSidebar.json"),
+        R"({"sidebar":{"containers":[{
+        "spaces":[{"id":"one","title":"Reading","profile":{"default":true},
+                   "containerIDs":["pinned","p"]}],
+        "topAppsContainerIDs":[
+          {"default":true},"a",
+          {"custom":{"_0":{"directoryBasename":"Profile 1"}}},"b"],
+        "items":[
+          {"id":"m","parentID":"a","data":{"tab":{
+            "savedURL":"https://mail.test/","savedTitle":"Mail"}}},
+          {"id":"c","parentID":"b","data":{"tab":{
+            "savedURL":"https://calendar.test/",
+            "savedTitle":"Calendar"}}}]}]}})");
+
+  // The second time, the empty spaces are here already.
+  for (int spaces : {1, 0}) {
+    SCOPED_TRACE(spaces);
+    ASSERT_NO_FATAL_FAILURE(Open());
+    const auto sources = SourcesOf("Arc");
+    ASSERT_EQ(sources.size(), 2u);
+    for (int source : sources) {
+      const auto done = Ask(Everything(source));
+      EXPECT_EQ(Kind(done), "finished");
+      EXPECT_EQ(LeftOut(done), "");
+      EXPECT_EQ(done.FindInt("links"), 0);
+      EXPECT_EQ(done.FindInt("favorites"), spaces);
+      EXPECT_EQ(done.FindInt("spaces"), spaces);
+    }
+    const auto profiles = NewProfiles();
+    ASSERT_EQ(profiles.size(), 2u);
+    EXPECT_EQ(Spaces(profiles[0]), std::vector<std::string>{"Reading"});
+    EXPECT_EQ(Saved(profiles[0]), "Favorites\n  Mail https://mail.test/\n");
+    EXPECT_EQ(Spaces(profiles[1]), std::vector<std::string>{"Work"});
+    EXPECT_EQ(Saved(profiles[1]),
+              "Favorites\n  Calendar https://calendar.test/\n");
+    Close();
+  }
 }
 
 // An import that was stopped goes on in the profile it made.
