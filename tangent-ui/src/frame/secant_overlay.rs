@@ -2821,7 +2821,7 @@ mod tests {
                 true
             });
             assert_eq!(tick, Tick::Presented);
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            crate::clock::sleep(std::time::Duration::from_millis(2));
         }
         assert!(seen.iter().all(|(host, secant)| host == secant), "the Secant clock is the host's: {seen:?}");
         assert!(seen.windows(2).all(|pair| pair[1].1 > pair[0].1), "the Secant clock moves every frame: {seen:?}");

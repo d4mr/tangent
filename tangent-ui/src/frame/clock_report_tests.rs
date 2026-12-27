@@ -5,7 +5,8 @@
 use super::test_frame::mount;
 use super::top_bar::{COPIED_HOLD_S, TRANSIENT_OUT_S};
 use super::*;
-use std::time::{Duration, Instant};
+use crate::clock::{Instant, sleep};
+use std::time::Duration;
 
 /// Tick as the host does until the frame stops asking for vsyncs.
 fn settle(frame: &mut BrowserFrame) -> SurfaceReport {
@@ -16,7 +17,7 @@ fn settle(frame: &mut BrowserFrame) -> SurfaceReport {
             return report;
         }
         assert!(Instant::now() < deadline, "the frame never settled");
-        std::thread::sleep(Duration::from_millis(8));
+        sleep(Duration::from_millis(8));
     }
 }
 
@@ -71,10 +72,10 @@ fn a_timed_confirmation_wakes_the_host_instead_of_spinning() {
     assert!(held.wake_in_ms > 0 && held.wake_in_ms <= hold_ms, "wakes for the pill turning back: {held:?}");
 
     // Past the hold it fades on vsyncs, then asks for nothing again.
-    std::thread::sleep(Duration::from_millis(u64::from(held.wake_in_ms) + 2));
+    sleep(Duration::from_millis(u64::from(held.wake_in_ms) + 2));
     let fading = frame.advance_unseen();
     assert!(fading.next_vsync, "the fade needs frames: {fading:?}");
-    std::thread::sleep(Duration::from_secs_f32(TRANSIENT_OUT_S + 0.01));
+    sleep(Duration::from_secs_f32(TRANSIENT_OUT_S + 0.01));
     assert_eq!(frame.advance_unseen(), SurfaceReport::default());
     assert_eq!(frame.top_bar.copied_ago(), None);
 }

@@ -101,7 +101,7 @@ pub(crate) struct MediaChipModel {
     pub duration_ms: u64,
     pub position_ms: u64,
     pub playback_rate: f64,
-    pub position_updated_at: Option<std::time::Instant>,
+    pub position_updated_at: Option<crate::clock::Instant>,
     pub dark: bool,
     pub fill: Hsla,
     pub hover: Hsla,
@@ -766,7 +766,7 @@ mod tests {
             let (host, _events) = test_host();
             let mut model = sample_model(duration_ms);
             model.playback_rate = 1.0;
-            model.position_updated_at = Some(std::time::Instant::now());
+            model.position_updated_at = Some(crate::clock::Instant::now());
             let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
                 column().width(220.0).height(300.0).child(el().grow()).child(element(cx, &model, 220.0, &host))
             });

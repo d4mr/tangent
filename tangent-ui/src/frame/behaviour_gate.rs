@@ -603,7 +603,7 @@ impl SecantDriver {
 
     /// Time passes for the root's animation clocks.
     fn clock(&mut self, ms: u64) {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
+        crate::clock::sleep(std::time::Duration::from_millis(ms));
         anim::hold_frames(false);
         self.settle();
         anim::hold_frames(true);
@@ -1037,7 +1037,7 @@ pub(super) fn run(driver: &mut SecantDriver, script: &Script) -> Vec<String> {
                 _ => log.push("  moved: not shown".into()),
             },
             Step::Wait(ms) => {
-                std::thread::sleep(std::time::Duration::from_millis(*ms));
+                crate::clock::sleep(std::time::Duration::from_millis(*ms));
                 // A frame after the wait, as the host's next tick runs one.
                 driver.host(|_| {});
             }
@@ -3668,7 +3668,7 @@ fn secant_overlay_pngs() {
                 let mut root = driver.root.borrow_mut();
                 // Let the opens' motion run out on the host clock (1.5 s), a frame per refresh.
                 for _ in 0..90 {
-                    std::thread::sleep(std::time::Duration::from_secs_f64(1.0 / 60.0));
+                    crate::clock::sleep(std::time::Duration::from_secs_f64(1.0 / 60.0));
                     root.ui().frame_at(width, height, super::host_now());
                 }
                 headless.render_over(root.ui().scene(), width, height, 2.0, under).unwrap()
@@ -3685,7 +3685,7 @@ fn secant_overlay_pngs() {
         let image = {
             let mut root = driver.root.borrow_mut();
             for _ in 0..30 {
-                std::thread::sleep(std::time::Duration::from_secs_f64(1.0 / 60.0));
+                crate::clock::sleep(std::time::Duration::from_secs_f64(1.0 / 60.0));
                 root.ui().frame_at(width, height, super::host_now());
             }
             headless.render_over(root.ui().scene(), width, height, 2.0, under).unwrap()
@@ -3750,7 +3750,7 @@ fn secant_landing_pngs() {
             let image = {
                 let mut root = driver.root.borrow_mut();
                 for _ in 0..60 {
-                    std::thread::sleep(std::time::Duration::from_secs_f64(1.0 / 60.0));
+                    crate::clock::sleep(std::time::Duration::from_secs_f64(1.0 / 60.0));
                     root.ui().frame_at(width, height, super::host_now());
                 }
                 headless.render_over(root.ui().scene(), width, height, 2.0, under).unwrap()

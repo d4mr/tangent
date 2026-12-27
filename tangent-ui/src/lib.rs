@@ -20,6 +20,7 @@ use std::ptr::{self, NonNull};
 
 pub mod agent;
 pub mod alerts;
+mod clock;
 pub mod commands;
 pub mod components;
 pub mod devtools_dock;
@@ -3404,7 +3405,7 @@ ffi_window_setter! {
         media.duration_ms = duration_ms;
         media.position_ms = clamped_pos;
         media.playback_rate = rate;
-        media.position_updated_at = Some(std::time::Instant::now());
+        media.position_updated_at = Some(crate::clock::Instant::now());
         true
     }
 }

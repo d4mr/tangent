@@ -239,7 +239,7 @@ pub enum SpaceSlideSurface {
 #[derive(Clone, Copy, Debug)]
 pub struct SpaceSlide {
     pub direction: f32,
-    pub started: std::time::Instant,
+    pub started: crate::clock::Instant,
     pub from: SpaceSlideSurface,
     pub to: SpaceSlideSurface,
 }
@@ -248,7 +248,7 @@ impl SpaceSlide {
     pub fn new(direction: f32, from: SpaceSlideSurface, to: SpaceSlideSurface) -> Self {
         Self {
             direction,
-            started: std::time::Instant::now(),
+            started: crate::clock::Instant::now(),
             from,
             to,
         }
@@ -1633,7 +1633,7 @@ pub struct MediaStatus {
     /// Playback rate (typically `1.0` while playing, `0.0` while paused).
     pub playback_rate: f64,
     /// Monotonic instant when `position_ms` was captured for live interpolation.
-    pub position_updated_at: Option<std::time::Instant>,
+    pub position_updated_at: Option<crate::clock::Instant>,
 }
 
 /// Projection for a RemoteActive presentation. The tab's live contents is
@@ -2068,7 +2068,7 @@ pub struct WindowState {
     /// native WebView clip container in lockstep.
     pub extension_side_panel_progress: f32,
     /// In-flight slide animation `(from_progress, to_progress, started_at)`.
-    pub extension_side_panel_anim: Option<(f32, f32, std::time::Instant)>,
+    pub extension_side_panel_anim: Option<(f32, f32, crate::clock::Instant)>,
     /// True while a user-initiated close animation is running; when progress
     /// hits `0.0`, the frame emits `HostEvent::ExtensionSidePanelClosed` so
     /// Chromium tears down the side-panel WebView cleanly.
@@ -3219,7 +3219,7 @@ impl WindowState {
                     self.extension_side_panel_anim = None;
                 } else if !was_open || self.extension_side_panel_progress < 1.0 {
                     let from = self.extension_side_panel_progress.clamp(0.0, 1.0);
-                    self.extension_side_panel_anim = Some((from, 1.0, std::time::Instant::now()));
+                    self.extension_side_panel_anim = Some((from, 1.0, crate::clock::Instant::now()));
                 }
                 true
             }
@@ -3237,7 +3237,7 @@ impl WindowState {
                 } else {
                     let from = self.extension_side_panel_progress.clamp(0.0, 1.0);
                     self.extension_side_panel_closing = Some(prev);
-                    self.extension_side_panel_anim = Some((from, 0.0, std::time::Instant::now()));
+                    self.extension_side_panel_anim = Some((from, 0.0, crate::clock::Instant::now()));
                     self.extension_side_panel_pending_close = true;
                 }
                 true

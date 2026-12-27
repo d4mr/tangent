@@ -8,7 +8,7 @@ use crate::host_event::{HapticPattern, HostEvent};
 use crate::oklch::{self};
 use crate::state::SpaceThemePreview;
 use crate::theme::{PRESETS, ThemePreset, preset_snap_hues};
-use std::time::Instant;
+use crate::clock::Instant;
 
 // --- Geometry / motion constants --------------------------------------------
 

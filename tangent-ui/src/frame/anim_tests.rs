@@ -11,7 +11,7 @@ fn a_closed_panel_stays_mounted_for_its_exit_but_takes_no_input() {
     presence.set(true);
     assert!(presence.is_open() && presence.is_moving());
     assert!(presence.visibility() < 1.0);
-    std::thread::sleep(std::time::Duration::from_millis(40));
+    crate::clock::sleep(std::time::Duration::from_millis(40));
     let shown = presence.visibility();
     assert!(shown > 0.0 && shown < 1.0, "{shown}");
     // Interrupted mid-entry: the exit starts from what is on screen.
@@ -20,7 +20,7 @@ fn a_closed_panel_stays_mounted_for_its_exit_but_takes_no_input() {
     assert!(presence.is_mounted());
     let from = presence.visibility();
     assert!((from - shown).abs() < 0.1, "jumped from {shown} to {from}");
-    std::thread::sleep(std::time::Duration::from_millis(anim::PANEL_EXIT_MS as u64 + 20));
+    crate::clock::sleep(std::time::Duration::from_millis(anim::PANEL_EXIT_MS as u64 + 20));
     assert!(!presence.is_mounted() && !presence.is_moving());
 }
 
