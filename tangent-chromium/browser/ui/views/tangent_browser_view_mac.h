@@ -429,6 +429,12 @@ void WindowSetRemoteActiveSnapshotGpuiMac(
     const std::string& profile_key,
     const std::string& tab_uuid,
     const std::vector<uint8_t>& snapshot_png);
+// One tab's page preview for a Ctrl+Tab switcher card. `tab_uuid` is the
+// lowercase tab id; an empty PNG clears the card's preview.
+void WindowSetTabPreviewGpuiMac(uintptr_t handle,
+                                const std::string& profile_key,
+                                const std::string& tab_uuid,
+                                const std::vector<uint8_t>& preview_png);
 // Encodes an IOSurface (e.g. from WKWebView snapshot capture) into PNG bytes,
 // downscaling so the longest edge is at most `max_edge` pixels.
 std::vector<uint8_t> EncodeIOSurfaceToPngMac(IOSurfaceRef io_surface,

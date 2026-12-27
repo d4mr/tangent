@@ -953,6 +953,156 @@ void TangentBrowserView::SyncRemoteActiveOverlay() {
   UpdateGpuiMouseIntercept();
 }
 
+void TangentBrowserView::CaptureSwitcherTabPreviews() {
+  if (!gpui_handle_ || viewport_id().empty()) {
+    return;
+  }
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const workspace::ViewportRecord* viewport =
+      service->state().FindViewport(workspace::ViewportId(viewport_id()));
+  if (!viewport || !viewport->committed_space_id) {
+    return;
+  }
+  const std::optional<workspace::SpaceRecord> space =
+      service->FindSpace(viewport->committed_space_id->value());
+  Browser* owner = service->CommittedSpaceBrowser(viewport_id());
+  if (!space || !owner) {
+    return;
+  }
+  const std::string profile_key = space->profile_key.value();
+  const uint64_t serial = ++switcher_preview_serial_;
+  TabStripModel* model = owner->tab_strip_model();
+  for (int i = 0; i < model->count(); ++i) {
+    content::WebContents* contents = model->GetWebContentsAt(i);
+    const base::Uuid* tab_id = contents ? TangentTabId::Get(contents) : nullptr;
+    if (!tab_id) {
+      continue;
+    }
+    CaptureSwitcherTabPreview(profile_key, tab_id->AsLowercaseString(), serial,
+                              /*attempt=*/0);
+  }
+}
+
+void TangentBrowserView::CaptureSwitcherTabPreview(
+    const std::string& profile_key,
+    const std::string& tab_id,
+    uint64_t serial,
+    int attempt) {
+  if (!gpui_handle_ || serial != switcher_preview_serial_ ||
+      viewport_id().empty()) {
+    return;
+  }
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  Browser* owner = service->CommittedSpaceBrowser(viewport_id());
+  content::WebContents* contents =
+      owner ? TangentTabId::FindInModel(owner->tab_strip_model(),
+                                        base::Uuid::ParseLowercase(tab_id))
+            : nullptr;
+  if (!contents || contents->IsBeingDestroyed()) {
+    return;
+  }
+  auto retry = [this, profile_key, tab_id, serial, attempt]() {
+    if (attempt >= 2) {
+      return;
+    }
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&TangentBrowserView::CaptureSwitcherTabPreview,
+                       weak_factory_.GetWeakPtr(), profile_key, tab_id, serial,
+                       attempt + 1),
+        base::Milliseconds(160));
+  };
+  if (TangentContentEngine::IsCarrier(contents)) {
+    TangentContentEngine* engine = TangentContentEngine::ForCarrier(contents);
+    if (!engine || !engine->surface()) {
+      retry();
+      return;
+    }
+    engine->surface()->CaptureSnapshot(base::BindOnce(
+        [](base::WeakPtr<TangentBrowserView> self, std::string profile_key,
+           std::string tab_id, uint64_t serial, int attempt,
+           base::apple::ScopedCFTypeRef<IOSurfaceRef> io_surface,
+           const gfx::Rect&) {
+          if (!self || !self->gpui_handle_ ||
+              serial != self->switcher_preview_serial_) {
+            return;
+          }
+          std::vector<uint8_t> png =
+              EncodeIOSurfaceToPngMac(io_surface.get(), /*max_edge=*/960);
+          if (png.empty()) {
+            if (attempt < 2) {
+              base::SingleThreadTaskRunner::GetCurrentDefault()
+                  ->PostDelayedTask(
+                      FROM_HERE,
+                      base::BindOnce(
+                          &TangentBrowserView::CaptureSwitcherTabPreview, self,
+                          std::move(profile_key), std::move(tab_id), serial,
+                          attempt + 1),
+                      base::Milliseconds(160));
+            }
+            return;
+          }
+          WindowSetTabPreviewGpuiMac(self->gpui_handle_, profile_key, tab_id,
+                                     png);
+        },
+        weak_factory_.GetWeakPtr(), profile_key, tab_id, serial, attempt));
+    return;
+  }
+  content::RenderWidgetHostView* rwhv = contents->GetRenderWidgetHostView();
+  if (!rwhv || !rwhv->IsSurfaceAvailableForCopy()) {
+    retry();
+    return;
+  }
+  const gfx::Size view_size = rwhv->GetViewBounds().size();
+  gfx::Size output_size;
+  if (!view_size.IsEmpty()) {
+    const int longest = std::max(view_size.width(), view_size.height());
+    constexpr int kMaxEdge = 960;
+    if (longest > kMaxEdge) {
+      const double scale = static_cast<double>(kMaxEdge) / longest;
+      output_size = gfx::Size(
+          std::max(1, static_cast<int>(std::lround(view_size.width() * scale))),
+          std::max(1,
+                   static_cast<int>(std::lround(view_size.height() * scale))));
+    } else {
+      output_size = view_size;
+    }
+  }
+  rwhv->CopyFromSurface(
+      gfx::Rect(), output_size, base::Milliseconds(250),
+      base::BindOnce(
+          [](base::WeakPtr<TangentBrowserView> self, std::string profile_key,
+             std::string tab_id, uint64_t serial, int attempt,
+             const content::CopyFromSurfaceResult& result) {
+            if (!self || !self->gpui_handle_ ||
+                serial != self->switcher_preview_serial_) {
+              return;
+            }
+            if (!result.has_value() || result->bitmap.drawsNothing()) {
+              if (attempt < 2) {
+                base::SingleThreadTaskRunner::GetCurrentDefault()
+                    ->PostDelayedTask(
+                        FROM_HERE,
+                        base::BindOnce(
+                            &TangentBrowserView::CaptureSwitcherTabPreview,
+                            self, std::move(profile_key), std::move(tab_id),
+                            serial, attempt + 1),
+                        base::Milliseconds(160));
+              }
+              return;
+            }
+            std::optional<std::vector<uint8_t>> png =
+                gfx::PNGCodec::FastEncodeBGRASkBitmap(
+                    result->bitmap, /*discard_transparency=*/true);
+            if (!png || png->empty()) {
+              return;
+            }
+            WindowSetTabPreviewGpuiMac(self->gpui_handle_, profile_key, tab_id,
+                                       *png);
+          },
+          weak_factory_.GetWeakPtr(), profile_key, tab_id, serial, attempt));
+}
+
 void TangentBrowserView::RequestRemoteActiveSnapshot(
     const std::string& profile_key,
     const std::string& tab_id,

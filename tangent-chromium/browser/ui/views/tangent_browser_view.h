@@ -337,6 +337,14 @@ class TangentBrowserView : public BrowserView,
                                    bool is_favorite,
                                    uint64_t serial,
                                    int attempt);
+  // Capture each open tab's page as a PNG for the Ctrl+Tab switcher's cards.
+  // The switcher stays up while the captures land; late results from an
+  // earlier open are dropped once the switcher reopened.
+  void CaptureSwitcherTabPreviews();
+  void CaptureSwitcherTabPreview(const std::string& profile_key,
+                                 const std::string& tab_id,
+                                 uint64_t serial,
+                                 int attempt);
 
   // Push the displayed space profile's reading list (Chromium's per-profile
   // synced ReadingListModel) to GPUI, newest-first. Driven by the per-window
@@ -924,6 +932,7 @@ class TangentBrowserView : public BrowserView,
       const base::DictValue& event);
   void OnEventZoomReset(const base::DictValue& event);
   void OnEventHaptic(const base::DictValue& event);
+  void OnEventTabSwitcher(const base::DictValue& event);
   void OnEventMediaControl(const base::DictValue& event);
   void OnEventMediaSeek(const base::DictValue& event);
   void OnEventMediaTabSelected(const base::DictValue& event);
@@ -1111,6 +1120,7 @@ class TangentBrowserView : public BrowserView,
   bool ghost_active_ = false;
   std::string remote_snapshot_key_;
   uint64_t remote_snapshot_serial_ = 0;
+  uint64_t switcher_preview_serial_ = 0;
   // BrowserView registers every TangentBrowserView with its own Browser's
   // TabStripModel in the base constructor. Internal kSpace/kFavoritesHost
   // Browsers have headless TangentBrowserViews (AddedToWidget calls the base

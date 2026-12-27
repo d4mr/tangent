@@ -41,12 +41,21 @@ mount
   names Button "New Space"
   focus Window
 step 0: command NextTab
-  event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"}}
-step 1: command PreviousTab
-  event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000001"}}
-step 2: command SelectTab(Nth(1))
+  event {"type":"tab_switcher","open":true}
+  event {"type":"keyboard_claim_changed","claimed":true}
+  claims 1
+step 1: key ctrl-shift-tab
+  took key true
+step 2: key ctrl-tab
+  took key true
+step 3: key escape
+  took key true
+  event {"type":"tab_switcher","open":false}
+  event {"type":"keyboard_claim_changed","claimed":false}
+  claims 0
+step 4: command SelectTab(Nth(1))
   event {"type":"saved_tab_activated","target":{"profile_key":"Default","space_id":"00000000-0000-0000-0000-000000005ace","saved_id":"00000000-0000-0000-0000-000000001002"}}
-step 3: command ToggleSidebar
+step 5: command ToggleSidebar
   model - sidebar width 200
   model + sidebar width 200 collapsed
   names - Navigation "Sidebar"

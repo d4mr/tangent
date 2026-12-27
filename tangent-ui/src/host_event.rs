@@ -288,6 +288,12 @@ pub enum HostEvent {
     Haptic {
         pattern: HapticPattern,
     },
+    /// The Ctrl+Tab switcher opened (`open`) or closed: while it is open the
+    /// host captures each live tab's page preview and pushes it with
+    /// `tangent_gpui_window_set_tab_preview`.
+    TabSwitcher {
+        open: bool,
+    },
     MediaControl {
         target: TabTarget,
         control: &'static str,
@@ -1157,6 +1163,10 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"haptic","pattern":"level_change"}"#
+        );
+        assert_eq!(
+            HostEvent::TabSwitcher { open: true }.to_json().unwrap(),
+            r#"{"type":"tab_switcher","open":true}"#
         );
         assert_eq!(
             HostEvent::PaletteClosed.to_json().unwrap(),

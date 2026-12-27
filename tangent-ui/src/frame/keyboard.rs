@@ -142,6 +142,7 @@ pub(super) struct KeySurfaces {
     history: bool,
     downloads: bool,
     palette: bool,
+    tab_switcher: bool,
     peek: bool,
     landing_focused: bool,
 }
@@ -183,6 +184,7 @@ impl KeySurfaces {
             history: frame.history_panel.is_open(),
             downloads: frame.sidebar.downloads_panel_open(),
             palette: frame.palette.is_open(),
+            tab_switcher: frame.tab_switcher.is_open(),
             peek,
             landing_focused: frame.landing_input.is_focused(),
         }
@@ -233,6 +235,7 @@ impl KeySurfaces {
     /// that takes typing.
     pub(super) fn claims_keyboard(&self) -> bool {
         self.palette
+            || self.tab_switcher
             || self.landing_focused
             || self.history
             || self.downloads

@@ -177,6 +177,16 @@ pub(crate) enum RootRequest {
     PaletteActivate(usize),
     /// Escape, or a press outside the command bar.
     ClosePalette,
+    /// Ctrl+Tab (`forward`) or Ctrl+Shift+Tab while the switcher is open.
+    TabSwitcherCycle { forward: bool },
+    /// The pointer moved horizontally across the open switcher.
+    TabSwitcherPointer(f32),
+    /// A press on card `index` of the switcher.
+    TabSwitcherClick(usize),
+    /// Control was released: the switcher commits to its selected card.
+    TabSwitcherCommit,
+    /// Escape: the switcher closes without switching.
+    TabSwitcherCancel,
     /// A pinned extension action was pressed: its popup's right edge goes at
     /// `right` (window points).
     RunExtensionAction { id: String, right: f32 },

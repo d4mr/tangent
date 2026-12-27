@@ -8,6 +8,7 @@
 // tangent_browser_view_mac.mm, which loads the bridge and owns g_host_views.
 
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/webkit/tangent_content_engine.h"
 #include "tangent/browser/webkit/tangent_webkit_surface.h"
 
@@ -25,6 +26,7 @@
 #include "base/files/file_path.h"
 #include "base/logging.h"
 #include "base/strings/stringprintf.h"
+#include "base/uuid.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
@@ -171,6 +173,21 @@ void WindowSetRemoteActiveSnapshotGpuiMac(
              profile_key.c_str(), tab_uuid.c_str(),
              snapshot_png.empty() ? nullptr : snapshot_png.data(),
              snapshot_png.size());
+}
+
+void WindowSetTabPreviewGpuiMac(uintptr_t handle,
+                                const std::string& profile_key,
+                                const std::string& tab_uuid,
+                                const std::vector<uint8_t>& preview_png) {
+  const base::Uuid uuid = base::Uuid::ParseLowercase(tab_uuid);
+  if (!uuid.is_valid()) {
+    return;
+  }
+  const std::array<uint8_t, 16> bytes = TangentTabId::ToBytes(uuid);
+  CallWindow(handle, &TangentGpuiApi::window_set_tab_preview, bytes.data(),
+             profile_key.c_str(),
+             preview_png.empty() ? nullptr : preview_png.data(),
+             preview_png.size());
 }
 
 std::vector<uint8_t> EncodeIOSurfaceToPngMac(IOSurfaceRef io_surface,

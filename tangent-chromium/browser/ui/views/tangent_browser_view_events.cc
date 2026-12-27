@@ -1377,6 +1377,12 @@ void TangentBrowserView::OnEventHaptic(const base::DictValue& event) {
   }
 }
 
+void TangentBrowserView::OnEventTabSwitcher(const base::DictValue& event) {
+  if (event.FindBool("open").value_or(false)) {
+    CaptureSwitcherTabPreviews();
+  }
+}
+
 void TangentBrowserView::OnEventTabReordered(const base::DictValue& event) {
   std::optional<workspace::TabTarget> target = ParseTabTarget(event);
   const std::optional<InsertAnchor> anchor =

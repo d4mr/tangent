@@ -144,6 +144,7 @@ inline constexpr std::string_view kTabRenamed = "tab_renamed";
 inline constexpr std::string_view kTabReordered = "tab_reordered";
 inline constexpr std::string_view kTabSaveRequested = "tab_save_requested";
 inline constexpr std::string_view kTabSelected = "tab_selected";
+inline constexpr std::string_view kTabSwitcher = "tab_switcher";
 inline constexpr std::string_view kThemeBackdrop = "theme_backdrop";
 inline constexpr std::string_view kToggleFrameRateMonitor = "toggle_frame_rate_monitor";
 inline constexpr std::string_view kTransientUiClosed = "transient_ui_closed";
@@ -154,7 +155,7 @@ inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remem
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 137> kAll = {
+inline constexpr std::array<std::string_view, 138> kAll = {
     kBrowserCommand,
     kBrowserSettingAction,
     kChromeFocusReleased,
@@ -283,6 +284,7 @@ inline constexpr std::array<std::string_view, 137> kAll = {
     kTabReordered,
     kTabSaveRequested,
     kTabSelected,
+    kTabSwitcher,
     kThemeBackdrop,
     kToggleFrameRateMonitor,
     kTransientUiClosed,

@@ -680,6 +680,23 @@ impl From<FavoriteTile> for VisibleTab {
     }
 }
 
+/// One card of the Ctrl+Tab switcher: an open ring entry
+/// ([`WindowState::tab_cycle`]) with what its card draws and whether the
+/// window shows it now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabSwitcherCard {
+    pub title: String,
+    pub url: String,
+    pub favicon_png: Option<Png>,
+    /// The live page thumbnail the host captured while the switcher was open,
+    /// when one has arrived.
+    pub preview_png: Option<Png>,
+    /// The page's own tint, when the host reported one.
+    pub accent: Option<Hsla>,
+    /// True for the tab the window shows now.
+    pub active: bool,
+}
+
 /// An extension toolbar action to surface in the URL strip.
 /// `icon_png` is the rasterized action icon (None -> puzzle-piece glyph);
 /// `badge` reflects the active tab.
@@ -2110,6 +2127,9 @@ pub struct WindowState {
     /// overlay needs live page pixels to blur. `None` whenever capture is
     /// idle.
     pub content_frame: Option<ContentFrame>,
+    /// Page-preview thumbnails the host captured for the Ctrl+Tab switcher,
+    /// keyed by the live tab's identity.
+    pub tab_previews: std::collections::HashMap<TabKey, Png>,
     pub user_data: *mut c_void,
     pub event_callback: Option<EventCallback>,
     pub page_layout_callback: Option<PageLayoutCallback>,
@@ -2303,6 +2323,7 @@ impl WindowState {
             width,
             height,
             content_frame: None,
+            tab_previews: std::collections::HashMap::new(),
             user_data,
             event_callback,
             page_layout_callback,
@@ -3047,6 +3068,74 @@ impl WindowState {
             .collect()
     }
 
+    /// The ring position of the tab space `id` shows now, if it is in
+    /// [`Self::tab_cycle`]. `None` for Landing or a row outside the ring.
+    pub fn tab_cycle_position(&self, id: Uuid) -> Option<usize> {
+        let ring = self.tab_cycle(id);
+        ring.iter().position(|entry| match entry {
+            VisibleTab::Live(key) => self.active_tab_id.as_ref() == Some(key),
+            VisibleTab::Saved(key) => self
+                .saved_tabs
+                .iter()
+                .find(|row| row.space_id() == id && &row.key() == key)
+                .is_some_and(|row| self.saved_is_active(row)),
+        })
+    }
+
+    /// The event that selects ring position `index` of space `id`: what a
+    /// click on that entry sends. The saved row's own captured target is
+    /// used, never rebuilt from a key.
+    pub fn tab_cycle_selection_at(&self, id: Uuid, index: usize) -> Option<crate::host_event::HostEvent> {
+        let ring = self.tab_cycle(id);
+        Some(match ring.get(index)? {
+            VisibleTab::Live(target) => crate::host_event::HostEvent::TabSelected {
+                target: target.clone(),
+            },
+            VisibleTab::Saved(key) => crate::host_event::HostEvent::SavedTabActivated {
+                target: self
+                    .saved_tabs
+                    .iter()
+                    .find(|row| row.space_id() == id && &row.key() == key)?
+                    .target(),
+            },
+        })
+    }
+
+    /// The Ctrl+Tab switcher's cards for space `id`, in [`Self::tab_cycle`]
+    /// order: each entry's title, page address, favicon and tint.
+    pub fn tab_cycle_cards(&self, id: Uuid) -> Vec<TabSwitcherCard> {
+        self.tab_cycle(id)
+            .into_iter()
+            .filter_map(|entry| match entry {
+                VisibleTab::Live(key) => {
+                    let tab = self.tabs.iter().find(|tab| tab.key == key)?;
+                    Some(TabSwitcherCard {
+                        title: if tab.title.is_empty() { tab.url.clone() } else { tab.title.clone() },
+                        url: tab.url.clone(),
+                        favicon_png: tab.favicon_png.clone(),
+                        preview_png: self.tab_previews.get(&key).cloned(),
+                        accent: tab.url_bar_color,
+                        active: self.active_tab_id.as_ref() == Some(&key),
+                    })
+                }
+                VisibleTab::Saved(key) => {
+                    let row = self
+                        .saved_tabs
+                        .iter()
+                        .find(|row| row.space_id() == id && row.key() == key)?;
+                    Some(TabSwitcherCard {
+                        title: if row.title.is_empty() { row.url.clone() } else { row.title.clone() },
+                        url: row.url.clone(),
+                        favicon_png: self.saved_favicon(row),
+                        preview_png: row.tab_key.as_ref().and_then(|key| self.tab_previews.get(key)).cloned(),
+                        accent: None,
+                        active: self.saved_is_active(row),
+                    })
+                }
+            })
+            .collect()
+    }
+
     /// The event Ctrl+Tab (`forward`) or Ctrl+Shift+Tab sends: the same one a
     /// click on the neighbouring ring entry sends, wrapping at the ends. From
     /// a tab outside the ring (Landing, a row in a collapsed folder) it
@@ -3054,15 +3143,7 @@ impl WindowState {
     pub fn tab_cycle_selection(&self, forward: bool) -> Option<crate::host_event::HostEvent> {
         let space_id = self.active_space_id?;
         let ring = self.tab_cycle(space_id);
-        let row_of = |key: &SavedKey| {
-            self.saved_tabs
-                .iter()
-                .find(|row| row.space_id() == space_id && &row.key() == key)
-        };
-        let shown = ring.iter().position(|entry| match entry {
-            VisibleTab::Live(key) => self.active_tab_id.as_ref() == Some(key),
-            VisibleTab::Saved(key) => row_of(key).is_some_and(|row| self.saved_is_active(row)),
-        });
+        let shown = self.tab_cycle_position(space_id);
         let next = match shown {
             Some(_) if ring.len() < 2 => return None,
             Some(at) if forward => (at + 1) % ring.len(),
@@ -3072,15 +3153,7 @@ impl WindowState {
             None if forward => 0,
             None => ring.len() - 1,
         };
-        Some(match &ring[next] {
-            VisibleTab::Live(target) => crate::host_event::HostEvent::TabSelected {
-                target: target.clone(),
-            },
-            // The row's own captured target, never rebuilt from a key.
-            VisibleTab::Saved(key) => crate::host_event::HostEvent::SavedTabActivated {
-                target: row_of(key)?.target(),
-            },
-        })
+        self.tab_cycle_selection_at(space_id, next)
     }
 
     /// Width the CONTENT reserves for the sidebar. Cmd+S collapse = the 8px

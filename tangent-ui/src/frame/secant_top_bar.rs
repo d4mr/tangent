@@ -48,6 +48,8 @@ pub(crate) struct RootFacts {
     pub prompts: super::surfaces::PromptFacts,
     /// The command bar, while it is open.
     pub palette: Option<super::palette::PaletteProjection>,
+    /// The Ctrl+Tab switcher, while it is open or leaving.
+    pub tab_switcher: Option<super::tab_switcher::TabSwitcherProjection>,
     /// Landing, while it shows.
     pub landing: Option<super::landing::LandingProjection>,
     /// A new space's draft, while it is presented.

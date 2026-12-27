@@ -1322,6 +1322,15 @@ void tangent_gpui_window_set_remote_active_snapshot(void* window,
                                                     const uint8_t* snapshot_png,
                                                     size_t snapshot_png_len);
 
+/* Attach a live page-preview PNG for the tab `(profile_key, tab_id[16])` for
+ * the Ctrl+Tab switcher's card. Bytes are copied during the call; a null or
+ * empty PNG clears the preview. */
+void tangent_gpui_window_set_tab_preview(void* window,
+                                         const uint8_t* tab_id,
+                                         const char* profile_key,
+                                         const uint8_t* preview_png,
+                                         size_t preview_png_len);
+
 /* Hide the ghost viewport (a tab is active in this window again). */
 void tangent_gpui_window_clear_ghost(void* window);
 
@@ -1733,6 +1742,7 @@ bool tangent_gpui_window_points_at_control(void* window, double x, double y);
   X(window_set_extension_side_panel) \
   X(window_set_remote_active) \
   X(window_set_remote_active_snapshot) \
+  X(window_set_tab_preview) \
   X(window_clear_ghost) \
   X(window_set_empty) \
   X(window_set_content_frame) \

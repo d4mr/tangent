@@ -1574,8 +1574,12 @@ pub(super) fn sidebar_scripts() -> Vec<Script> {
             steps
         }),
         s("commands", vec![
+            // Ctrl+Tab opens the switcher on the next ring entry; while it is
+            // open Ctrl+Tab / Ctrl+Shift+Tab step it and Escape cancels.
             Command(crate::commands::Command::NextTab),
-            Command(crate::commands::Command::PreviousTab),
+            Key("ctrl-shift-tab"),
+            Key("ctrl-tab"),
+            Key("escape"),
             Command(crate::commands::Command::SelectTab(crate::commands::Ordinal::Nth(1))),
             Command(crate::commands::Command::ToggleSidebar),
         ]),

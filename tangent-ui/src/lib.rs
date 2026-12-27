@@ -4274,6 +4274,43 @@ ffi_window_setter! {
 }
 
 ffi_window_setter! {
+    /// Attach a live page-preview PNG for the tab `(profile_key, tab_id)` so
+    /// the Ctrl+Tab switcher's card shows the page. Bytes are copied during
+    /// the call; a null or empty PNG clears the preview.
+    fn tangent_gpui_window_set_tab_preview(
+        tab_id: *const u8,
+        profile_key: *const c_char,
+        preview_png: *const u8,
+        preview_png_len: usize
+    ) => |state| {
+        if tab_id.is_null() {
+            return false;
+        }
+        let id_bytes = std::slice::from_raw_parts(tab_id, 16);
+        let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
+        let Some(key) = parse_tab_key(profile_key, bytes_to_uuid(id)) else {
+            return false;
+        };
+        let next = copy_png(preview_png, preview_png_len);
+        if state.tab_previews.get(&key).cloned() == next {
+            return false;
+        }
+        match next {
+            Some(png) => {
+                state.tab_previews.insert(key, png);
+            }
+            None => {
+                state.tab_previews.remove(&key);
+            }
+        }
+        // A preview belongs to a live tab; closed tabs' pixels do not linger.
+        let live: Vec<crate::state::TabKey> = state.tabs.iter().map(|tab| tab.key.clone()).collect();
+        state.tab_previews.retain(|key, _| live.contains(key));
+        true
+    }
+}
+
+ffi_window_setter! {
     /// Attach a captured page-contents PNG to the active RemoteActive overlay
     /// when it still names the same `(profile_key, tab_uuid)` target.
     fn tangent_gpui_window_set_remote_active_snapshot(
@@ -4394,8 +4431,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0x750e_9fda_33db_3c6e,
     0x2d3e_f324_ffba_a933,
-    0xfb14_c15d_97d8_3cff,
-    0xa974_4c92_23a4_0f24,
+    0xfe39_5f55_b2ff_cc44,
+    0x3f95_00d8_1632_882a,
 ];
 
 #[cfg(test)]

@@ -54,6 +54,8 @@ pub(crate) struct OverlayPaint {
     pub prompts: Option<super::secant_surfaces::PromptsModel>,
     /// The command bar, while it is open.
     pub command_bar: Option<PaletteProjection>,
+    /// The Ctrl+Tab tab switcher, while it is open or leaving.
+    pub tab_switcher: Option<super::secant_tab_switcher::TabSwitcherModel>,
     /// The site menu, while it is open.
     pub back_history: Option<super::secant_back_history::Menu>,
     pub site_menu: Option<super::secant_site_menu::SiteMenuModel>,
@@ -327,6 +329,11 @@ impl OverlayPaint {
         let top_bar = (!state.fullscreen && !hide_top_bar_for_native && has_top_bar).then(|| TopBarModel::capture(state, facts));
         let sidebar_bar = (!state.fullscreen && !has_top_bar).then(|| TopBarModel::capture(state, facts));
         let command_bar = if state.fullscreen { None } else { facts.palette.clone() };
+        let tab_switcher = if state.fullscreen {
+            None
+        } else {
+            facts.tab_switcher.as_ref().map(|projection| super::secant_tab_switcher::TabSwitcherModel::capture(projection, theme))
+        };
         let history = if state.fullscreen {
             None
         } else {
@@ -419,7 +426,7 @@ impl OverlayPaint {
         let site_menu_from_lock = state.site_menu_from_lock;
         let download_notice = state.download_arrival.filter(|a| a.after_hold)
             .map(|_| super::surfaces::card_column(crate::surfaces::Pane::Leading, &state.page_layout()));
-        Self { checking_mail: facts.checking_mail && !state.fullscreen, download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, drawn_page, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { checking_mail: facts.checking_mail && !state.fullscreen, download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, drawn_page, top_bar, prompts, command_bar, tab_switcher, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -871,6 +878,10 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
             root = root.shortcut(chord, move |_| host.request(secant_sidebar::RootRequest::IconPicker(super::spaces::IconPress::SwitchTab)));
         }
     }
+    // The tab switcher is the window's frontmost surface while it is up.
+    if let Some(switcher) = &overlay.tab_switcher {
+        root = root.child(super::secant_tab_switcher::element(cx, switcher, overlay.width, overlay.height));
+    }
     root
 }
 
@@ -1244,6 +1255,7 @@ impl OverlayRoot {
                 super::secant_saved_data::PANEL,
                 super::secant_about::BACKDROP,
                 super::secant_about::PANEL,
+                super::secant_tab_switcher::STAGE,
                 super::secant_settings::BACKDROP,
                 super::secant_settings::PANEL,
                 super::secant_extensions::PANEL,
@@ -1890,6 +1902,30 @@ impl OverlayRoot {
     /// surface is the page's.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn handle_mouse(&mut self, kind: u32, x: f64, y: f64, button: u32, bits: u32, clicks: u32, dx: f64, dy: f64) -> bool {
+        let switcher = self.ui.read::<OverlayPaint>().tab_switcher.clone();
+        if let Some(switcher) = switcher.filter(|model| model.opening) {
+            let (px, py) = (x as f32, y as f32);
+            let request = match kind {
+                2 if bits & 1 != 0 => Some(secant_sidebar::RootRequest::TabSwitcherPointer(px)),
+                2 => Some(secant_sidebar::RootRequest::TabSwitcherCommit),
+                0 if button == 0 => {
+                    let hit = (0..switcher.cards.len()).find(|index| {
+                        self.ui
+                            .rect_of_key(&super::secant_tab_switcher::card_key(*index))
+                            .is_some_and(|[rx, ry, w, h]| px >= rx && px < rx + w && py >= ry && py < ry + h)
+                    });
+                    Some(match hit {
+                        Some(index) => secant_sidebar::RootRequest::TabSwitcherClick(index),
+                        None => secant_sidebar::RootRequest::TabSwitcherCommit,
+                    })
+                }
+                _ => None,
+            };
+            if let (Some(request), Some(host)) = (request, &self.sidebar) {
+                host.request(request);
+            }
+            return true;
+        }
         let Some(input) = mouse_input(kind, x, y, button, bits, clicks, dx, dy) else { return false };
         if let Some((request, tracking)) = self.sidebar.as_ref().and_then(|host| host.back_request()) {
             // Offer the release to the row first. A release in the gap, outside
@@ -2093,6 +2129,34 @@ impl OverlayRoot {
     /// One host key event; whether a surface took it. An unclaimed printable
     /// key-down is offered as typed text.
     pub(crate) fn handle_key(&mut self, is_down: bool, name: &str, key_char: Option<&str>, bits: u32) -> bool {
+        let switcher_open = self.ui.read::<OverlayPaint>().tab_switcher.as_ref().is_some_and(|model| model.opening);
+        if switcher_open {
+            let ctrl = bits & 1 != 0;
+            let shift = bits & 4 != 0;
+            let request = if is_down && matches!(name, "escape" | "tab-selection-escape") {
+                Some(secant_sidebar::RootRequest::TabSwitcherCancel)
+            } else if matches!(name, "tab" | "shift-tab") {
+                if is_down {
+                    if ctrl || name == "shift-tab" {
+                        Some(secant_sidebar::RootRequest::TabSwitcherCycle {
+                            forward: !shift && name != "shift-tab",
+                        })
+                    } else {
+                        Some(secant_sidebar::RootRequest::TabSwitcherCommit)
+                    }
+                } else {
+                    None
+                }
+            } else if !is_down && matches!(name, "control" | "ctrl") {
+                Some(secant_sidebar::RootRequest::TabSwitcherCommit)
+            } else {
+                None
+            };
+            if let (Some(request), Some(host)) = (request, &self.sidebar) {
+                host.request(request);
+            }
+            return true;
+        }
         if is_down && matches!(name, "escape" | "tab-selection-escape")
             && let Some(host) = &self.sidebar && let Some((request, _)) = host.back_request()
         {
@@ -2606,6 +2670,7 @@ mod tests {
             top_bar: None,
             prompts: None,
             command_bar: None,
+            tab_switcher: None,
             back_history: None,
             site_menu: None,
             translation: None,
@@ -2715,6 +2780,86 @@ mod tests {
             assert!(!root.handle_key(true, name, text, 0), "{name} is the page's");
             assert!(!root.handle_key(false, name, None, 0), "{name} up is the page's");
         }
+    }
+
+    /// The switcher's paint over a real root, with a sidebar host to receive
+    /// what its input asks for.
+    fn switcher_root(opening: bool, selected: usize) -> (OverlayRoot, OverlayPaint) {
+        use super::super::secant_tab_switcher::TabSwitcherModel;
+        use super::super::test_frame;
+        use super::super::tab_switcher::TabSwitcherProjection;
+        use crate::state::TabSwitcherCard;
+        let (_frame, state) = test_frame::mount(|_| {});
+        let theme = Theme::default_dark();
+        let projection = TabSwitcherProjection {
+            cards: (0..4)
+                .map(|index| TabSwitcherCard {
+                    title: format!("Tab {}", index + 1),
+                    url: format!("https://site-{}.example/page", index + 1),
+                    favicon_png: None,
+                    preview_png: None,
+                    accent: None,
+                    active: index == 0,
+                })
+                .collect(),
+            selected,
+            visibility: 1.0,
+            opening,
+        };
+        let paint = OverlayPaint {
+            tab_switcher: Some(TabSwitcherModel::capture(&projection, &theme)),
+            width: 1200.0,
+            height: 800.0,
+            ..Default::default()
+        };
+        let mut root = OverlayRoot::new(1.0);
+        root.attach_sidebar(state.clone(), HostBridge::for_window(state));
+        root.layout(paint.clone(), 1200.0, 800.0, host_now());
+        (root, paint)
+    }
+
+    /// While the switcher is up every key and pointer event is the chrome's:
+    /// Tab with Control steps (Shift steps back), Escape cancels, a release
+    /// of Control commits, a horizontal move goes to the pointer steering and
+    /// a press on a card commits that card.
+    #[test]
+    fn the_tab_switcher_takes_keys_pointer_and_clicks() {
+        let (mut root, paint) = switcher_root(true, 1);
+        let request = |root: &mut OverlayRoot| root.take_requests().pop();
+        let ctrl = 1u32;
+        assert!(root.handle_key(true, "tab", None, ctrl));
+        assert_eq!(request(&mut root), Some(secant_sidebar::RootRequest::TabSwitcherCycle { forward: true }));
+        assert!(root.handle_key(true, "tab", None, ctrl | 4));
+        assert_eq!(request(&mut root), Some(secant_sidebar::RootRequest::TabSwitcherCycle { forward: false }));
+        assert!(root.handle_key(false, "tab", None, ctrl));
+        assert_eq!(request(&mut root), None, "a Tab release changes nothing");
+        assert!(root.handle_key(true, "escape", None, ctrl));
+        assert_eq!(request(&mut root), Some(secant_sidebar::RootRequest::TabSwitcherCancel));
+        assert!(root.handle_key(false, "control", None, 0));
+        assert_eq!(request(&mut root), Some(secant_sidebar::RootRequest::TabSwitcherCommit));
+        assert!(root.handle_mouse(2, 640.0, 400.0, u32::MAX, ctrl, 0, 0.0, 0.0));
+        assert_eq!(request(&mut root), Some(secant_sidebar::RootRequest::TabSwitcherPointer(640.0)));
+        assert!(root.handle_mouse(2, 640.0, 400.0, u32::MAX, 0, 0, 0.0, 0.0));
+        assert_eq!(request(&mut root), Some(secant_sidebar::RootRequest::TabSwitcherCommit), "Control gone commits");
+        // A press inside the second card commits that card; its layout is
+        // the one the root just built.
+        root.layout(paint.clone(), 1200.0, 800.0, host_now());
+        let [x, y, w, h] = root.ui().rect_of_key(&super::super::secant_tab_switcher::card_key(1)).expect("the selected card");
+        assert!(root.handle_mouse(0, f64::from(x + w / 2.0), f64::from(y + h / 2.0), 0, ctrl, 1, 0.0, 0.0));
+        assert_eq!(request(&mut root), Some(secant_sidebar::RootRequest::TabSwitcherClick(1)));
+        // The selected card is centred in the window.
+        assert!((x + w / 2.0 - 600.0).abs() < 1.0, "selected card centred: {}", x + w / 2.0);
+    }
+
+    /// Once the switcher is leaving it takes no input: the motion document's
+    /// rule that a panel on its way out is not hit.
+    #[test]
+    fn a_leaving_tab_switcher_takes_no_input() {
+        let (mut root, _paint) = switcher_root(false, 1);
+        assert!(root.ui().rect_of_key(super::super::secant_tab_switcher::STAGE).is_some());
+        assert!(!root.handle_key(true, "a", Some("a"), 0));
+        let _ = root.handle_mouse(2, 20.0, 20.0, u32::MAX, 0, 0, 0.0, 0.0);
+        assert!(root.take_requests().is_empty());
     }
 
     /// The gate on the test above: a surface that does claim input is seen

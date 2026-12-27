@@ -109,6 +109,7 @@ pub(crate) mod secant_back_history;
 pub(crate) mod secant_site_menu;
 pub(crate) mod secant_space_draft;
 pub(crate) mod secant_surfaces;
+pub(crate) mod secant_tab_switcher;
 pub(crate) mod secant_text_input;
 pub(crate) mod secant_theme_picker;
 pub(crate) mod secant_top_bar;
@@ -124,6 +125,7 @@ mod spaces;
 mod spring_tests;
 mod surfaces;
 mod swipe;
+mod tab_switcher;
 #[cfg(test)]
 mod test_frame;
 mod theme_picker;
@@ -160,6 +162,7 @@ impl BrowserFrame {
             theme_picker::ThemePickerState::new(state.clone(), bridge.clone(), space_draft.clone());
         let history_panel = history::HistoryPanelState::new(state.clone(), bridge.clone());
         let palette = palette::PaletteState::new(state.clone(), bridge.clone());
+        let tab_switcher = tab_switcher::TabSwitcher::new(state.clone(), bridge.clone());
         // Landing is a real page, so its new-tab field is separate from the
         // modal palette. It shares only the host event contract.
         let landing_input = landing::LandingState::new(state.clone(), bridge.clone());
@@ -199,6 +202,7 @@ impl BrowserFrame {
             theme_picker,
             history_panel,
             palette,
+            tab_switcher,
             landing_input,
             top_bar,
             peek_bar,
@@ -377,6 +381,8 @@ pub struct BrowserFrame {
     spaces_overview: library_overview::SpacesOverviewState,
     /// The command palette: its mode, query, selection and presence.
     palette: palette::PaletteState,
+    /// The Ctrl+Tab carousel: its ring selection and presence.
+    tab_switcher: tab_switcher::TabSwitcher,
     /// Landing's inline new-tab field. It is page content, not a palette
     /// mode, so focusing it never participates in `zones_enabled`.
     landing_input: landing::LandingState,
@@ -546,6 +552,15 @@ impl BrowserFrame {
                 self.palette.activate_from_chrome(arm)
             }
             secant_sidebar::RootRequest::ClosePalette => self.close_palette(),
+            secant_sidebar::RootRequest::TabSwitcherCycle { forward } => {
+                self.tab_switcher.cycle(forward)
+            }
+            secant_sidebar::RootRequest::TabSwitcherPointer(x) => {
+                self.tab_switcher.pointer_moved(x)
+            }
+            secant_sidebar::RootRequest::TabSwitcherClick(index) => self.tab_switcher.click(index),
+            secant_sidebar::RootRequest::TabSwitcherCommit => self.tab_switcher.commit(),
+            secant_sidebar::RootRequest::TabSwitcherCancel => self.tab_switcher.cancel(),
             secant_sidebar::RootRequest::RunExtensionAction { id, right } => {
                 self.run_extension_action(id, Some(crate::ui_types::px(right)))
             }
@@ -888,6 +903,7 @@ impl BrowserFrame {
     /// the clock must do next: the next vsync while anything moves, a timed
     /// wake while only a hold is running, nothing once all of it has settled.
     pub(crate) fn advance_unseen(&mut self) -> SurfaceReport {
+        self.tab_switcher.advance();
         self.step_motion();
         self.sync_back_history();
         self.sync_site_menu();
@@ -1017,6 +1033,7 @@ impl BrowserFrame {
             || self.spaces_overview.is_moving()
             || self.site_menu.is_moving()
             || self.palette.is_moving()
+            || self.tab_switcher.is_moving()
             || self.history_panel.is_moving()
             || self.icon_picker.presence.is_moving()
             || self.theme_picker.is_moving()
@@ -1032,6 +1049,7 @@ impl BrowserFrame {
             notice: self.top_bar.notice_ago(),
             prompts: self.surfaces_ui.borrow().prompt_facts(),
             palette: self.palette.projection(),
+            tab_switcher: self.tab_switcher.projection(),
             landing: self.landing_projection(),
             draft: self.space_draft_projection(),
             library: self.sidebar.library_projection(),
@@ -1372,12 +1390,7 @@ impl BrowserFrame {
                     self.emit(event);
                 }
             }
-            WindowCommand::CycleTab { forward } => {
-                let event = self.state.borrow().tab_cycle_selection(forward);
-                if let Some(event) = event {
-                    self.emit(event);
-                }
-            }
+            WindowCommand::CycleTab { forward } => self.tab_switcher.cycle(forward),
             WindowCommand::SelectSpace(ordinal) => {
                 let target = self.state.borrow().space_at(ordinal);
                 if let Some(target) = target {
