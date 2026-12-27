@@ -72,8 +72,10 @@ tests=(
 filter="$(IFS=:; echo "${tests[*]}")"
 results="$(mktemp)"
 trap 'rm -f "$results"' EXIT
+# Each job has its own browser, profile and window, as in rare_states.py. Tests
+# that need the machine to themselves are the serial ones in test-filters.json.
 scripts/test-browser.sh "$snapshot" \
-    --gtest_filter="$filter" --test-launcher-jobs=1 --test-launcher-retry-limit=0 \
+    --gtest_filter="$filter" --test-launcher-jobs=4 --test-launcher-retry-limit=0 \
     --test-launcher-timeout=120000 \
     --test-launcher-summary-output="$results"
 # gtest silently accepts filters for tests removed or absent in an old build.
