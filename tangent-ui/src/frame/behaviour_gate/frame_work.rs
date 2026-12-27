@@ -9,6 +9,8 @@ use secant::gpu::{Drawn, Headless};
 use super::*;
 use crate::frame::secant_host::{Demand, Schedule};
 
+mod saved_passwords;
+
 const FRAME: f64 = 1.0 / 120.0;
 
 /// What one frame did.
