@@ -3,14 +3,20 @@
 
 #include "tangent/browser/surfaces/tangent_permission_prompt.h"
 
+#include <algorithm>
 #include <utility>
+#include <vector>
 
 #include "base/check.h"
+#include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
+#include "chrome/browser/permissions/system/system_permission_settings.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/url_identity.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/permissions/embedded_permission_prompt_flow_model.h"
 #include "components/permissions/permission_request.h"
 #include "components/permissions/permission_util.h"
 #include "components/permissions/request_type.h"
@@ -21,6 +27,8 @@
 namespace tangent::surfaces {
 
 namespace {
+
+using EmbeddedVariant = permissions::EmbeddedPermissionPromptFlowModel::Variant;
 
 // The same identity rules the stock prompt uses
 // (chrome/browser/ui/views/permissions/permission_prompt_base_view.cc), so the
@@ -42,6 +50,41 @@ std::string FormatOrigin(content::WebContents* contents, const GURL& url) {
           .name);
 }
 
+std::string DescribeRequestedPermissions(
+    permissions::PermissionPrompt::Delegate& delegate) {
+  bool camera = false;
+  bool mic = false;
+  bool location = false;
+  for (const auto& request : delegate.Requests()) {
+    switch (request->request_type()) {
+      case permissions::RequestType::kCameraStream:
+      case permissions::RequestType::kCameraPanTiltZoom:
+        camera = true;
+        break;
+      case permissions::RequestType::kMicStream:
+        mic = true;
+        break;
+      case permissions::RequestType::kGeolocation:
+        location = true;
+        break;
+      default:
+        break;
+    }
+  }
+  if (camera && mic) {
+    return "Camera & Microphone";
+  }
+  if (camera) {
+    return "Camera";
+  }
+  if (mic) {
+    return "Microphone";
+  }
+  if (location) {
+    return "Location";
+  }
+  return "this permission";
+}
 
 // Mirrors PermissionPromptBubbleBaseView::IsOneTimePermission: "Allow this
 // time" is offered only when every request supports a temporary grant.
@@ -76,10 +119,108 @@ TangentPermissionPrompt::TangentPermissionPrompt(
     content::WebContents* web_contents,
     Delegate* delegate)
     : web_contents_(web_contents), delegate_(delegate) {
-  surface_ = TangentTabSurfaces::Register(web_contents_, this, BuildFacts());
+  auto* flow_model = delegate_->GetEmbeddedPromptFlowModel();
+  if (!flow_model) {
+    surface_ = TangentTabSurfaces::Register(web_contents_, this, BuildFacts());
+    return;
+  }
+
+  const EmbeddedVariant variant = flow_model->prompt_variant();
+  flow_model->RecordElementAnchoredBubbleVariantUMA(variant);
+  switch (variant) {
+    case EmbeddedVariant::kAsk:
+    case EmbeddedVariant::kPreviouslyDenied:
+      surface_ =
+          TangentTabSurfaces::Register(web_contents_, this, BuildFacts());
+      break;
+    case EmbeddedVariant::kOsPrompt:
+      // The site decision is already recorded (often already finalized on the
+      // requests); never show a second Allow/Deny card. Request macOS system
+      // permission asynchronously so `view_` is installed on the manager first.
+      flow_model->StartFirstDisplayTime();
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&TangentPermissionPrompt::PromptForOsPermission,
+                         weak_factory_.GetWeakPtr()));
+      break;
+    case EmbeddedVariant::kOsSystemSettings:
+      flow_model->StartFirstDisplayTime();
+      surface_ = TangentTabSurfaces::Register(web_contents_, this,
+                                              BuildEmbeddedNoticeFacts());
+      break;
+    case EmbeddedVariant::kPreviouslyGranted:
+    case EmbeddedVariant::kAdministratorGranted:
+    case EmbeddedVariant::kAdministratorDenied:
+      surface_ = TangentTabSurfaces::Register(web_contents_, this,
+                                              BuildEmbeddedNoticeFacts());
+      break;
+    case EmbeddedVariant::kUninitialized:
+      break;
+  }
 }
 
 TangentPermissionPrompt::~TangentPermissionPrompt() = default;
+
+bool TangentPermissionPrompt::AnyRequestDecisionFinalized() const {
+  return std::ranges::any_of(
+      delegate_->Requests(),
+      &permissions::PermissionRequest::IsDecisionFinalized);
+}
+
+void TangentPermissionPrompt::PromptForOsPermission() {
+  const auto& requests = delegate_->Requests();
+  if (requests.empty()) {
+    return;
+  }
+
+  std::vector<ContentSettingsType> types;
+  types.reserve(requests.size());
+  for (const auto& request : requests) {
+    const ContentSettingsType type = request->GetContentSettingsType();
+    if (std::ranges::find(types, type) == types.end()) {
+      types.push_back(type);
+    }
+  }
+
+  // If the OS no longer needs a prompt for any of the types (for instance,
+  // granted in parallel), advance the embedded flow directly.
+  if (std::ranges::none_of(types, &system_permission_settings::CanPrompt)) {
+    delegate_->AdvanceOrFinalizeEmbeddedPromptFlow();
+    return;
+  }
+
+  for (ContentSettingsType type : types) {
+    system_permission_settings::Request(
+        type,
+        base::BindOnce(
+            &TangentPermissionPrompt::OnRequestSystemPermissionResponse,
+            weak_factory_.GetWeakPtr()));
+  }
+}
+
+void TangentPermissionPrompt::OnRequestSystemPermissionResponse() {
+  for (const auto& request : delegate_->Requests()) {
+    if (system_permission_settings::CanPrompt(
+            request->GetContentSettingsType())) {
+      return;
+    }
+  }
+  delegate_->AdvanceOrFinalizeEmbeddedPromptFlow();
+}
+
+void TangentPermissionPrompt::OpenSystemSettingsOrAdvance() {
+  for (const auto& request : delegate_->Requests()) {
+    const ContentSettingsType type = request->GetContentSettingsType();
+    if (system_permission_settings::IsDenied(type)) {
+      system_permission_settings::OpenSystemSettings(web_contents_, type);
+      return;
+    }
+  }
+  if (auto* flow_model = delegate_->GetEmbeddedPromptFlowModel()) {
+    flow_model->PrecalculateVariantsForMetrics();
+  }
+  delegate_->AdvanceOrFinalizeEmbeddedPromptFlow();
+}
 
 PermissionPromptFacts TangentPermissionPrompt::BuildFacts() const {
   PermissionPromptFacts facts;
@@ -100,21 +241,134 @@ PermissionPromptFacts TangentPermissionPrompt::BuildFacts() const {
   return facts;
 }
 
+InfoBarFacts TangentPermissionPrompt::BuildEmbeddedNoticeFacts() const {
+  InfoBarFacts facts;
+  const std::string origin =
+      FormatOrigin(web_contents_, delegate_->GetRequestingOrigin());
+  const std::string what = DescribeRequestedPermissions(*delegate_);
+  auto* flow_model = delegate_->GetEmbeddedPromptFlowModel();
+  const EmbeddedVariant variant =
+      flow_model ? flow_model->prompt_variant() : EmbeddedVariant::kUninitialized;
+
+  switch (variant) {
+    case EmbeddedVariant::kOsSystemSettings:
+      facts.title = "Turn on " + what + " in System Settings";
+      facts.message = origin +
+                      " needs macOS access in Privacy & Security settings.";
+      facts.ok_label = "Open System Settings";
+      facts.cancel_label = "Not now";
+      break;
+    case EmbeddedVariant::kPreviouslyGranted:
+      facts.title = origin + " already has access";
+      facts.message = what + " is allowed for this site.";
+      facts.ok_label = "Continue allowing";
+      facts.cancel_label = "Stop allowing";
+      break;
+    case EmbeddedVariant::kAdministratorGranted:
+      facts.title = what + " is allowed by your administrator";
+      facts.message = origin + " has access managed by policy.";
+      facts.ok_label = "OK";
+      break;
+    case EmbeddedVariant::kAdministratorDenied:
+      facts.title = what + " is blocked by your administrator";
+      facts.message = origin + " cannot use " + what + " under current policy.";
+      facts.ok_label = "OK";
+      break;
+    case EmbeddedVariant::kAsk:
+    case EmbeddedVariant::kPreviouslyDenied:
+    case EmbeddedVariant::kOsPrompt:
+    case EmbeddedVariant::kUninitialized:
+      break;
+  }
+  facts.closeable = true;
+  return facts;
+}
+
 bool TangentPermissionPrompt::OnSurfaceAction(const SurfaceAnswer& answer) {
   // Approximate geolocation has no desktop UI upstream either
   // (crbug.com/465377568); the options are always monostate.
   const PromptOptions options = std::monostate();
+
+  if (auto* flow_model = delegate_->GetEmbeddedPromptFlowModel()) {
+    switch (flow_model->prompt_variant()) {
+      case EmbeddedVariant::kOsSystemSettings:
+        if (answer.action == SurfaceAction::kAllow ||
+            answer.action == SurfaceAction::kOpenSettings) {
+          OpenSystemSettingsOrAdvance();
+          return true;
+        }
+        if (answer.action == SurfaceAction::kDeny ||
+            answer.action == SurfaceAction::kDismiss) {
+          delegate_->Dismiss(options);
+          return true;
+        }
+        return false;
+      case EmbeddedVariant::kPreviouslyGranted:
+        if (answer.action == SurfaceAction::kDeny) {
+          if (AnyRequestDecisionFinalized()) {
+            delegate_->Dismiss(options);
+          } else {
+            flow_model->PrecalculateVariantsForMetrics();
+            delegate_->Deny(options);
+          }
+          return true;
+        }
+        if (answer.action == SurfaceAction::kAllow ||
+            answer.action == SurfaceAction::kDismiss) {
+          delegate_->Dismiss(options);
+          return true;
+        }
+        return false;
+      case EmbeddedVariant::kAdministratorGranted:
+      case EmbeddedVariant::kAdministratorDenied:
+      case EmbeddedVariant::kOsPrompt:
+        if (answer.action == SurfaceAction::kAllow ||
+            answer.action == SurfaceAction::kDeny ||
+            answer.action == SurfaceAction::kDismiss) {
+          delegate_->Dismiss(options);
+          return true;
+        }
+        return false;
+      case EmbeddedVariant::kAsk:
+      case EmbeddedVariant::kPreviouslyDenied:
+        break;
+      case EmbeddedVariant::kUninitialized:
+        return false;
+    }
+  }
+
   switch (answer.action) {
     case SurfaceAction::kAllow:
+      if (AnyRequestDecisionFinalized()) {
+        delegate_->Dismiss(options);
+        return true;
+      }
+      if (auto* flow_model = delegate_->GetEmbeddedPromptFlowModel()) {
+        flow_model->PrecalculateVariantsForMetrics();
+      }
       delegate_->Accept(options);
       return true;
     case SurfaceAction::kAllowOnce:
       if (!EveryRequestSupportsTemporaryGrant(*delegate_)) {
         return false;
       }
+      if (AnyRequestDecisionFinalized()) {
+        delegate_->Dismiss(options);
+        return true;
+      }
+      if (auto* flow_model = delegate_->GetEmbeddedPromptFlowModel()) {
+        flow_model->PrecalculateVariantsForMetrics();
+      }
       delegate_->AcceptThisTime(options);
       return true;
     case SurfaceAction::kDeny:
+      if (AnyRequestDecisionFinalized()) {
+        delegate_->Dismiss(options);
+        return true;
+      }
+      if (auto* flow_model = delegate_->GetEmbeddedPromptFlowModel()) {
+        flow_model->PrecalculateVariantsForMetrics();
+      }
       delegate_->Deny(options);
       return true;
     case SurfaceAction::kDismiss:
@@ -144,6 +398,9 @@ bool TangentPermissionPrompt::UpdateAnchor() {
 
 permissions::PermissionPrompt::TabSwitchingBehavior
 TangentPermissionPrompt::GetTabSwitchingBehavior() {
+  if (delegate_->GetEmbeddedPromptFlowModel()) {
+    return TabSwitchingBehavior::kDestroyPromptAndIgnoreRequest;
+  }
   // The surface is a fact of the tab and renders only while some window
   // displays the tab, so the prompt can simply stay alive across switches
   // (and across Tangent's host/viewport transplants).
@@ -152,6 +409,9 @@ TangentPermissionPrompt::GetTabSwitchingBehavior() {
 
 permissions::PermissionPromptDisposition
 TangentPermissionPrompt::GetPromptDisposition() const {
+  if (delegate_->GetEmbeddedPromptFlowModel()) {
+    return permissions::PermissionPromptDisposition::ELEMENT_ANCHORED_BUBBLE;
+  }
   return delegate_->ShouldCurrentRequestUseQuietUI()
              ? permissions::PermissionPromptDisposition::
                    LOCATION_BAR_LEFT_QUIET_CHIP
@@ -159,6 +419,9 @@ TangentPermissionPrompt::GetPromptDisposition() const {
 }
 
 bool TangentPermissionPrompt::IsAskPrompt() const {
+  if (auto* flow_model = delegate_->GetEmbeddedPromptFlowModel()) {
+    return flow_model->prompt_variant() == EmbeddedVariant::kAsk;
+  }
   return true;
 }
 
@@ -169,6 +432,9 @@ std::optional<gfx::Rect> TangentPermissionPrompt::GetViewBoundsInScreen()
 
 std::vector<permissions::ElementAnchoredBubbleVariant>
 TangentPermissionPrompt::GetPromptVariants() const {
+  if (auto* flow_model = delegate_->GetEmbeddedPromptFlowModel()) {
+    return flow_model->GetPromptVariants();
+  }
   return {};
 }
 

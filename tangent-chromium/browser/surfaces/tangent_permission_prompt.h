@@ -7,6 +7,8 @@
 #include <memory>
 
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "components/content_settings/core/common/content_settings_types.h"
 #include "components/permissions/permission_prompt.h"
 #include "tangent/browser/surfaces/tangent_surface.h"
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
@@ -62,10 +64,17 @@ class TangentPermissionPrompt : public permissions::PermissionPrompt,
 
   // Derives the surface facts from the delegate's current batch.
   PermissionPromptFacts BuildFacts() const;
+  InfoBarFacts BuildEmbeddedNoticeFacts() const;
+
+  bool AnyRequestDecisionFinalized() const;
+  void PromptForOsPermission();
+  void OnRequestSystemPermissionResponse();
+  void OpenSystemSettingsOrAdvance();
 
   raw_ptr<content::WebContents> web_contents_;
   raw_ptr<Delegate> delegate_;
   ScopedSurface surface_;
+  base::WeakPtrFactory<TangentPermissionPrompt> weak_factory_{this};
 };
 
 }  // namespace tangent::surfaces

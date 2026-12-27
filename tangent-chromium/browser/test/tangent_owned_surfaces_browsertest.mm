@@ -51,6 +51,7 @@
 #include "base/command_line.h"
 #include "chrome/browser/ui/webid/identity_dialog_controller.h"
 #include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
+#include "third_party/blink/public/common/features.h"
 #include "base/functional/callback_helpers.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
@@ -63,6 +64,8 @@
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/external_protocol/external_protocol_handler.h"
+#include "chrome/browser/permissions/system/platform_handle.h"
+#include "chrome/browser/permissions/system/system_permission_settings.h"
 #include "chrome/browser/infobars/simple_alert_infobar_creator.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -375,6 +378,158 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   base::RunLoop().RunUntilIdle();
   EXPECT_TRUE(state->granted);
   EXPECT_TRUE(state->finished);
+}
+
+namespace {
+
+class FakeSystemPermissionPlatformHandle
+    : public system_permission_settings::PlatformHandle {
+ public:
+  bool can_prompt = false;
+  bool denied = false;
+  bool allowed = false;
+  std::vector<ContentSettingsType> requested_types;
+  std::vector<ContentSettingsType> opened_settings_types;
+  std::vector<system_permission_settings::SystemPermissionResponseCallback>
+      pending_callbacks;
+
+  bool CanPrompt(ContentSettingsType) override { return can_prompt; }
+  bool IsDenied(ContentSettingsType) override { return denied; }
+  bool IsAllowed(ContentSettingsType) override { return allowed; }
+  bool HasInitializedPermissionState(ContentSettingsType) const override {
+    return true;
+  }
+  void IsDeniedFresh(
+      ContentSettingsType type,
+      system_permission_settings::SystemPermissionDeniedCallback cb) override {
+    std::move(cb).Run(denied);
+  }
+  void OpenSystemSettings(content::WebContents*,
+                          ContentSettingsType type) override {
+    opened_settings_types.push_back(type);
+  }
+  void Request(
+      ContentSettingsType type,
+      system_permission_settings::SystemPermissionResponseCallback cb)
+      override {
+    requested_types.push_back(type);
+    pending_callbacks.push_back(std::move(cb));
+  }
+  std::unique_ptr<system_permission_settings::ScopedObservation> Observe(
+      system_permission_settings::SystemPermissionChangedCallback) override {
+    return nullptr;
+  }
+};
+
+}  // namespace
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       EmbeddedPermissionOsPromptFlowAdvancesWithoutCrash) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(blink::features::kUserMediaElement);
+
+  FakeSystemPermissionPlatformHandle fake_os;
+  fake_os.can_prompt = true;
+  system_permission_settings::SetInstanceForTesting(&fake_os);
+  base::ScopedClosureRunner reset_os(base::BindOnce(
+      [] { system_permission_settings::SetInstanceForTesting(nullptr); }));
+
+  const GURL origin = embedded_test_server()->GetURL("/");
+  auto cam_state =
+      std::make_unique<MockPermissionRequest::MockPermissionRequestState>();
+  auto mic_state =
+      std::make_unique<MockPermissionRequest::MockPermissionRequestState>();
+  auto* manager =
+      permissions::PermissionRequestManager::FromWebContents(contents());
+  manager->AddRequest(
+      contents()->GetPrimaryMainFrame(),
+      std::make_unique<MockPermissionRequest>(
+          origin, RequestType::kCameraStream,
+          /*embedded_permission_element_initiated=*/true,
+          cam_state->GetWeakPtr()));
+  manager->AddRequest(
+      contents()->GetPrimaryMainFrame(),
+      std::make_unique<MockPermissionRequest>(
+          origin, RequestType::kMicStream,
+          /*embedded_permission_element_initiated=*/true,
+          mic_state->GetWeakPtr()));
+
+  const std::vector<Surface> live = SurfaceWaiter(contents()).Wait();
+  ASSERT_EQ(live.size(), 1u);
+  const auto* facts = std::get_if<PermissionPromptFacts>(&live[0].facts);
+  ASSERT_NE(facts, nullptr);
+  ASSERT_EQ(facts->requests.size(), 2u);
+
+  // Accepting transitions the embedded flow from kAsk -> kOsPrompt with the
+  // requests already finalized. Previously TangentPermissionPrompt ignored the
+  // flow variant and showed a second Allow card that crashed on re-Accept.
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), live[0].id,
+                                           SurfaceAction::kAllow));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return fake_os.requested_types.size() == 2u; }));
+
+  // No second Allow/Deny card is published while macOS prompts for access.
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  EXPECT_TRUE(cam_state->granted);
+  EXPECT_TRUE(mic_state->granted);
+
+  // Resolve the OS prompts as granted and confirm the flow finishes cleanly.
+  fake_os.can_prompt = false;
+  fake_os.allowed = true;
+  auto callbacks = std::move(fake_os.pending_callbacks);
+  for (auto& cb : callbacks) {
+    std::move(cb).Run();
+  }
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(cam_state->finished);
+  EXPECT_TRUE(mic_state->finished);
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentOwnedSurfacesTest,
+    EmbeddedPermissionOsDeniedShowsSystemSettingsCardWithoutCrash) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(blink::features::kUserMediaElement);
+
+  FakeSystemPermissionPlatformHandle fake_os;
+  fake_os.denied = true;
+  system_permission_settings::SetInstanceForTesting(&fake_os);
+  base::ScopedClosureRunner reset_os(base::BindOnce(
+      [] { system_permission_settings::SetInstanceForTesting(nullptr); }));
+
+  const GURL origin = embedded_test_server()->GetURL("/");
+  auto cam_state =
+      std::make_unique<MockPermissionRequest::MockPermissionRequestState>();
+  auto* manager =
+      permissions::PermissionRequestManager::FromWebContents(contents());
+  manager->AddRequest(
+      contents()->GetPrimaryMainFrame(),
+      std::make_unique<MockPermissionRequest>(
+          origin, RequestType::kCameraStream,
+          /*embedded_permission_element_initiated=*/true,
+          cam_state->GetWeakPtr()));
+
+  const std::vector<Surface> live = SurfaceWaiter(contents()).Wait();
+  ASSERT_EQ(live.size(), 1u);
+  const auto* notice = std::get_if<InfoBarFacts>(&live[0].facts);
+  ASSERT_NE(notice, nullptr);
+  EXPECT_EQ(notice->ok_label, "Open System Settings");
+
+  // Pressing the primary action opens macOS System Settings instead of calling
+  // delegate_->Accept() on an OS-denied embedded flow.
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), live[0].id,
+                                           SurfaceAction::kAllow));
+  ASSERT_EQ(fake_os.opened_settings_types.size(), 1u);
+  EXPECT_EQ(fake_os.opened_settings_types[0],
+            ContentSettingsType::MEDIASTREAM_CAMERA);
+
+  // Dismissing cleanly finishes the request.
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), live[0].id,
+                                           SurfaceAction::kDismiss));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(cam_state->finished);
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
 }
 
 IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
