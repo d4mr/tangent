@@ -234,7 +234,7 @@ impl PaletteState {
     }
 
     fn submit(&mut self) {
-        let (mode, input, selection) = (self.mode, self.input.clone(), self.armed());
+        let (mode, input, selection) = (self.mode, self.input.clone(), self.armed(&self.found()));
         if input.is_empty() && selection == 0 {
             self.close();
             return;
@@ -321,10 +321,10 @@ impl PaletteState {
     /// an empty list, while ⌘L still holds the page's own address (Enter
     /// goes to that address), or while the query is only on its way to a
     /// command: Enter then takes the words as typed.
-    fn armed(&self) -> usize {
+    fn armed(&self, found: &crate::commands::Arranged<Found>) -> usize {
         match self.selection {
             0 if self.mode == PaletteMode::Navigate && !self.input.is_empty() && self.input == self.state.borrow().url_text => 0,
-            0 => usize::from(self.found().leads),
+            0 => usize::from(found.leads),
             picked => picked,
         }
     }
@@ -566,7 +566,9 @@ impl PaletteState {
             (state.presented_spaces(), state.active_space_id)
         };
         let webkit_active = self.state.borrow().page_engine == crate::state::PageEngine::WebKit;
-        let rows = self.found().rows.into_iter().map(|found| match found {
+        let found = self.found();
+        let armed = self.armed(&found);
+        let rows = found.rows.into_iter().map(|found| match found {
             Found::Suggestion(sug) => suggestion_row(&sug),
             Found::Command(command) => command_row(command, webkit_active),
             Found::Tab(TabSuggestion::Open(tab)) => tab_row(tab, &spaces, active_space),
@@ -579,7 +581,7 @@ impl PaletteState {
                 glyph: None,
             },
         }).collect();
-        Some(PaletteProjection { opened: self.opened, mode: self.mode, input, rows, armed: self.armed(), arrival: self.presence.progress() })
+        Some(PaletteProjection { opened: self.opened, mode: self.mode, input, rows, armed, arrival: self.presence.progress() })
     }
 
     /// The chrome's query is now `value`.
@@ -643,5 +645,23 @@ mod tests {
             assert!(state.borrow().tab_cycle_selection(forward).is_none(), "Control-Tab without a tab");
         }
         check(&always, true);
+    }
+
+    /// The bar asks for its rows on every frame while it is open: one search
+    /// answers both what they are and which one is armed.
+    #[test]
+    fn the_open_bar_searches_once_a_frame() {
+        use crate::frame::{behaviour_gate::sidebar_seed, test_frame};
+        use crate::state::SAVED_KEYS_READ;
+        let (mut frame, state) = test_frame::mount(sidebar_seed);
+        state.borrow_mut().empty_state = false;
+        frame.open_palette(PaletteMode::NewTab);
+        SAVED_KEYS_READ.set(0);
+        let found = frame.palette.found();
+        let search = SAVED_KEYS_READ.replace(0);
+        let shown = frame.palette.projection().expect("the bar is open");
+        assert!(search > 0, "the seed has saved rows");
+        assert_eq!(SAVED_KEYS_READ.get(), search);
+        assert_eq!((shown.rows.len(), shown.armed), (found.rows.len(), usize::from(found.leads)));
     }
 }
