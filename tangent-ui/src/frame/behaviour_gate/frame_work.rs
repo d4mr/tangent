@@ -722,4 +722,5 @@ fn every_motion_keeps_to_its_work_per_frame() {
     assert!(report.broken.is_empty(), "{}", report.broken.join("\n"));
 }
 
+mod downloads;
 mod sidebar_drag;
