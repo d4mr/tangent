@@ -353,7 +353,8 @@ def collect(rows, changed, *, require_menu=False):
                 record("hooks")
             if kind in ("call", "reference") and name.startswith("tangent::") and (
                     path.startswith(EXT) or name.startswith("tangent::ExternalLinkTarget::") or symbol in {
-                        "FullscreenAccessForPage", "IsFullscreenForPage", "FullscreenPageForWindow", "LandOn",
+                        "FullscreenAccessForPage", "IsFullscreenForPage", "FullscreenPageForWindow",
+                        "LetTwoFingersMoveDocumentPip", "BeginPinch", "IsInViewportWindow",
                         "PresentationWindowForTab", "PresentUnownedSurface",
                         "IsWindowlessTabOpen", "OpenUrlInLastUsedProfile", "OpenWindowlessTab",
                         "IsPagePopup", "OpenPagePopup",
