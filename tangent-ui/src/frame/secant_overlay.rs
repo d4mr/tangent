@@ -353,7 +353,7 @@ impl OverlayPaint {
         let landing = facts
             .landing
             .clone()
-            .map(|landing| super::secant_landing::LandingModel::capture(landing, theme, state.effective_sidebar_width().into(), has_top_bar));
+            .map(|landing| super::secant_landing::LandingModel::capture(landing, theme, state.width as f32, state.effective_sidebar_width().into(), has_top_bar));
         let remote_active = (!state.fullscreen && !facts.draft_open)
             .then_some(state.ghost.as_ref())
             .flatten()

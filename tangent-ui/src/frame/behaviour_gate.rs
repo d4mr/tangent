@@ -3712,9 +3712,10 @@ fn landing_png_suggestions(state: &mut WindowState) {
     ];
 }
 
-/// Landing, headless, per theme preset, to PNG (2x): at rest, with its
-/// field holding the keyboard, with "ga" typed and the host's completions
-/// under it, and with ↓ pressed twice. `TANGENT_SECANT_PNG_DIR` names the
+/// Landing, headless, per theme preset, to PNG (2x): at rest, with a
+/// place under the pointer, in a narrow window, with its field holding the
+/// keyboard, with "ga" typed and the host's completions under it, and with ↓
+/// pressed twice. `TANGENT_SECANT_PNG_DIR` names the
 /// directory; `TANGENT_SECANT_PNG_THEMES` a comma list of presets (default:
 /// all); `TANGENT_SECANT_PNG_TRANSLUCENCY` the space's translucency (0..1).
 #[test]
@@ -3760,6 +3761,14 @@ fn secant_landing_pngs() {
             println!("{}", path.display());
         };
         shoot(&mut driver, "rest");
+        let place = aim(&mut driver, &At::Named(Role::Button, "History")).expect("History under the field");
+        driver.mouse(2, place.0, place.1, u32::MAX, 0, 0);
+        shoot(&mut driver, "hover");
+        driver.mouse(2, 1.0, 1.0, u32::MAX, 0, 0);
+        let size = driver.size;
+        driver.resize(760.0, size.1);
+        shoot(&mut driver, "narrow");
+        driver.resize(size.0, size.1);
         driver.command(crate::commands::Command::NewTab);
         shoot(&mut driver, "focused");
         for key in ["g", "a"] {
@@ -3954,10 +3963,45 @@ fn tab_stays_on_about() {
 fn landing_line_runs_its_commands() {
     let mut driver = SecantDriver::mount_product(page_seed);
     driver.host(|state| state.empty_state = true);
-    let history = aim(&mut driver, &At::Named(Role::Button, "Show History")).expect("History on the line");
+    let history = aim(&mut driver, &At::Named(Role::Button, "History")).expect("History on the line");
     driver.mouse(0, history.0, history.1, 0, 0, 1);
     driver.mouse(1, history.0, history.1, 0, 0, 1);
     assert!(driver.frame.history_panel.is_open());
+}
+
+/// The places under Landing's field share its edges, and hold what they show
+/// at every width a window can have: the keys, which end where the field's
+/// own do, go first, then the glyphs.
+#[test]
+fn landing_places_fit_under_the_field() {
+    let mut driver = SecantDriver::mount_product(page_seed);
+    driver.host(|state| state.empty_state = true);
+    // The sidebar here is 200 points wide. Each window's width, and what a
+    // place shows beside its name in it.
+    for (width, keys, glyph) in [(1400.0, true, true), (817.0, true, true), (815.0, false, true), (617.0, false, true), (615.0, false, false)] {
+        driver.resize(width, 600.0);
+        let [x, _, w, _] = driver.rect_of_key(secant_landing::GLASS).expect("Landing's field");
+        let tree = driver.root.borrow_mut().ui().tree_json();
+        let inside = |name: &str| -> Vec<(String, f32, f32)> {
+            let key = format!("landing-place-{name}");
+            tree["nodes"].as_array().unwrap().iter().filter_map(|node| {
+                let (_, below) = node["path"].as_str()?.split_once(&key)?;
+                let [left, wide] = [0, 2].map(|i| node["rect"][i].as_f64().unwrap() as f32);
+                Some((below.to_owned(), left, left + wide))
+            }).collect()
+        };
+        let places = ["History", "Downloads", "Settings"].map(inside);
+        let [from, to] = [places[0][0].1, places[2][0].2];
+        assert!((from - x - 3.0).abs() < 1.0 && (to - x - w).abs() < 1.0, "at {width}: {from} to {to} under {x} and {w} wide");
+        for parts in &places {
+            let (_, left, right) = parts[0];
+            assert!(parts.iter().skip(1).all(|&(_, a, b)| a >= left + 15.5 && b <= right - 15.5), "at {width}: wider than its place: {parts:?}");
+            // The glyph, the name and the row of keys.
+            assert_eq!(parts.iter().filter(|(below, ..)| below.matches('/').count() == 1).count(), 1 + usize::from(keys) + usize::from(glyph), "at {width}: {parts:?}");
+        }
+        let apart = [0, 1].map(|i| places[i + 1][0].1 - places[i][0].2);
+        assert!(apart[0] >= 0.0 && (apart[0] - apart[1]).abs() < 1.5, "at {width}: the places are {apart:?} apart");
+    }
 }
 
 // ---- facts checked directly, without a log --------------------------------------------

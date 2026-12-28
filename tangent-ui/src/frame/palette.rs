@@ -500,7 +500,7 @@ pub(super) fn command_glyph(command: Command) -> secant_kit::chrome::Glyph {
         Command::ToggleSidebar | Command::ToggleUrlBarPlacement => Glyph::Sidebar,
         Command::CopyCurrentUrl => Glyph::Link,
         Command::History | Command::ArchivedHistory => Glyph::History,
-        Command::Downloads => Glyph::Library,
+        Command::Downloads => Glyph::Download,
         Command::NextTab => Glyph::TabNext,
         Command::PreviousTab => Glyph::TabPrevious,
         Command::ReopenClosedTab => Glyph::Undo,

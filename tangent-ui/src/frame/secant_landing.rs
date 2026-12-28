@@ -18,7 +18,8 @@ use std::rc::Rc;
 
 use crate::ui_types::Hsla;
 use secant::prelude::*;
-use secant_kit::chrome::{CommandBar, command_bar, glaze, glyph};
+use secant_kit::chrome::{CommandBar, command_bar, glyph};
+use secant_kit::shortcut;
 
 use super::landing::LandingProjection;
 use super::secant_host::paint;
@@ -36,9 +37,20 @@ pub(crate) const GLASS_RADIUS: f32 = CommandBar::RADIUS;
 
 /// The field's measure: the command bar's widest.
 const FIELD_W: f32 = 640.0;
-/// The line of places under the field: its height and how far below.
-const ACTIONS_H: f32 = 30.0;
-const ACTIONS_GAP: f32 = 18.0;
+/// Between the field and the plate's sides, at the least.
+const SIDE: f32 = 24.0;
+/// The places under the field: how tall, how far below it, and the room each
+/// has at its sides, which the pointer finds too.
+const PLACES_H: f32 = 34.0;
+const PLACES_GAP: f32 = 18.0;
+const PLACE_SIDE: f32 = 16.0;
+/// The narrowest field whose places have room for their keys, and for their
+/// glyphs.
+const KEYS_FROM: f32 = 560.0;
+const GLYPHS_FROM: f32 = 360.0;
+
+/// The hover group a place's keys light up with.
+const PLACE: &str = "landing-place";
 
 /// Landing for one window: the projection and where its plate sits.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +60,8 @@ pub(crate) struct LandingModel {
     pub left: f32,
     pub top: f32,
     pub inset: f32,
+    /// How wide the field is.
+    pub field: f32,
     pub radius: f32,
     pub has_top_bar: bool,
     pub plate: Hsla,
@@ -59,7 +73,7 @@ pub(crate) struct LandingModel {
 }
 
 impl LandingModel {
-    pub(crate) fn capture(landing: LandingProjection, theme: &Theme, sidebar_width: f32, has_top_bar: bool) -> Self {
+    pub(crate) fn capture(landing: LandingProjection, theme: &Theme, window_width: f32, sidebar_width: f32, has_top_bar: bool) -> Self {
         let edge: f32 = theme.metrics.edge_padding.into();
         let bar: f32 = if has_top_bar { theme.metrics.top_bar_height.into() } else { 0.0 };
         let greeting: f32 = theme.text.greeting.into();
@@ -68,6 +82,7 @@ impl LandingModel {
             left: sidebar_width,
             top: edge + bar,
             inset: edge,
+            field: (window_width - sidebar_width - edge - 2.0 * SIDE).min(FIELD_W),
             radius: theme.metrics.island_radius.into(),
             has_top_bar,
             plate: theme.landing_plate(),
@@ -89,34 +104,41 @@ fn keys(command: Command) -> Option<String> {
     })
 }
 
-/// One place under the field: its glyph, its name and its keys, quiet
-/// until the pointer finds it. A press runs the command, as its keys do.
-fn action(cx: &mut Cx, command: Command, host: &Rc<Host>) -> El {
-    let entry = crate::commands::row(command);
-    let g = glaze(cx);
+/// One place under the field: its glyph, its name and its keys, straight on
+/// the plate, which light up under the pointer. A press runs the command, as
+/// its keys do.
+fn place(cx: &mut Cx, command: Command, field: f32, host: &Rc<Host>) -> El {
+    // A place is a noun; the menu's title for this one is not.
+    let name = if command == Command::History { "History" } else { crate::commands::row(command).label_str() };
     let run = host.clone();
-    let mut chip = row()
-        .key(format!("landing-action-{}", entry.label_str()))
-        .height(ACTIONS_H)
-        .padding_xy(10.0, 0.0)
-        .gap(7.0)
+    let lit = |el: El| el.group_hover(PLACE, |el| el.ink(Ink::Primary)).animate_look(motion::SNAPPY);
+    let mut place = row()
+        .key(format!("landing-place-{name}"))
+        .group(PLACE)
+        .height(PLACES_H)
+        .padding_xy(PLACE_SIDE, 0.0)
+        .gap(13.0)
         .align(Align::Center)
-        .radius(9.0)
+        .radius(10.0)
         .squircle()
-        .fill(Paint::Clear)
         .animate_look(motion::SNAPPY)
-        .hover(move |el| el.fill(g.row_hover))
-        .pressed(move |el| el.fill(g.row_press))
+        .pressed(|el| el.opacity(0.6))
         .role(Role::Button)
-        .label(entry.label_str())
+        .label(name)
         .cursor(Cursor::Pointer)
-        .on_press(move |_| run.request(RootRequest::Command(command)))
-        .child(icon(&glyph(super::palette::command_glyph(command))).size(14.0, 14.0).ink(Ink::Faint).decorative())
-        .child(text(entry.label_str()).font_size(12.5).weight(450.0).ink(Ink::Quiet));
-    if let Some(keys) = keys(command) {
-        chip = chip.description(keys.clone()).child(text(keys).font_size(11.5).weight(450.0).ink(Ink::Faint));
+        .on_press(move |_| run.request(RootRequest::Command(command)));
+    if field >= GLYPHS_FROM {
+        place = place.child(lit(icon(&glyph(super::palette::command_glyph(command))).size(16.0, 16.0).ink(Ink::Quiet)).decorative());
     }
-    chip
+    place = place.child(lit(text(name).font_size(13.0).weight(500.0).ink(Ink::Quiet)));
+    if let Some(keys) = keys(command) {
+        place = place.description(keys.clone());
+        if field >= KEYS_FROM {
+            let caps = shortcut(cx, &keys, 18.0).opacity(0.7).group_hover(PLACE, |caps| caps.opacity(1.0)).animate_look(motion::SNAPPY);
+            place = place.child(caps.decorative());
+        }
+    }
+    place
 }
 
 /// Landing's plate over the empty island: the greeting, the field and the line
@@ -177,12 +199,15 @@ pub(crate) fn element(cx: &mut Cx, model: &LandingModel, host: &Rc<Host>) -> El 
     // keeps.
     let mut actions = row()
         .key("landing-actions")
-        .height(ACTIONS_H)
-        .gap(6.0)
-        .align(Align::Center)
-        .justify(Justify::Center)
+        .fill_width()
+        .max_width(FIELD_W)
+        .height(PLACES_H)
+        // The first glyph and name are under the field's own, and the last
+        // key under its keys.
+        .padding_sides([3.0, 0.0, 0.0, 0.0])
+        .justify(Justify::Between)
         .animate_look(motion::SMOOTH)
-        .children(landing.actions.iter().map(|&command| action(cx, command, host)));
+        .children(landing.actions.iter().map(|&command| place(cx, command, model.field, host)));
     if typed && landing.focused {
         actions = actions.opacity(0.0).pass_through();
     }
@@ -198,13 +223,13 @@ pub(crate) fn element(cx: &mut Cx, model: &LandingModel, host: &Rc<Host>) -> El 
     let pair = column()
         .fill_width()
         .fill_height()
-        .padding_xy(24.0, 0.0)
+        .padding_xy(SIDE, 0.0)
         .align(Align::Center)
         .child(el().grow_by(2.0))
         .child(arriving(greeting, greeting_t))
         .child(el().height(model.gap))
         .child(arriving(slot, field_t))
-        .child(el().height(ACTIONS_GAP))
+        .child(el().height(PLACES_GAP))
         .child(arriving(actions, field_t))
         .child(el().grow_by(3.0));
     // A press on the plate outside the field lets the keyboard go; the press is
