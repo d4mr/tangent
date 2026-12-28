@@ -106,6 +106,9 @@ class DisplayContextRegistry {
   Browser* ViewportBrowserById(const std::string& viewport_id);
   // Whether `browser` is a registered viewport window. Pure lookup.
   bool IsViewport(const BrowserWindowInterface* browser) const;
+  // Whether `contents` is in a viewport's native window, as a pane, a Peek or
+  // docked tools, committed or not.
+  bool IsInViewportWindow(content::WebContents* contents) const;
 
   DisplayContext ForViewport(Browser* viewport_browser);
   // Returns the viewport context only when logical space, presenter metadata,

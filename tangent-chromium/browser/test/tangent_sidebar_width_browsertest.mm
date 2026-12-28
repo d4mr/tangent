@@ -8,6 +8,7 @@
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_run_loop_timeout.h"
+#include "base/test/test_future.h"
 #include "base/uuid.h"
 #include "content/public/test/browser_test_utils.h"
 #include "tangent/browser/test/chrome_control_test.h"
@@ -172,6 +173,65 @@ IN_PROC_BROWSER_TEST_F(TangentSidebarWidthTest, ThePageFollowsTheWholeDrag) {
   Mouse(view_, NSEventTypeLeftMouseUp, kDefault + 70);
   Frames(200);
   EXPECT_TRUE(follows());
+  ExpectSystemInvariants();
+}
+
+// Scripts are told of a window that the page fills. Discord takes a window
+// 160 points wider than its page for open developer tools and hides the login
+// token, and a sidebar is wider than that.
+IN_PROC_BROWSER_TEST_F(TangentSidebarWidthTest, PagesDontSeeTheSidebar) {
+  const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  auto* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
+  const GURL url("data:text/html,<p>Page</p>");
+  const auto left = AddTab(host, true, url);
+  const auto right = AddTab(host, false, url);
+  SelectSpace(space);
+  SelectTab(left);
+  const auto fills = [&](size_t pane) {
+    auto* page = view_->transplant_controller()->pane_contents(pane);
+    ASSERT_TRUE(page);
+    ASSERT_TRUE(content::WaitForLoadStop(page));
+    std::string told, shown;
+    const base::test::ScopedRunLoopTimeout soon(FROM_HERE, base::Seconds(5));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      const gfx::Rect at = page->GetContainerBounds();
+      shown = base::StringPrintf("%d,%d %dx%d of %dx%d", at.x(), at.y(),
+                                 at.width(), at.height(), at.width(),
+                                 at.height());
+      told = content::EvalJs(page,
+                             "`${screenX},${screenY} ${outerWidth}x"
+                             "${outerHeight} of ${innerWidth}x${innerHeight}`")
+                 .ExtractString();
+      return told == shown;
+    })) << "told " << told << ", shown " << shown;
+  };
+  {
+    SCOPED_TRACE("one page");
+    ASSERT_NO_FATAL_FAILURE(fills(0));
+  }
+  {
+    SCOPED_TRACE("wider sidebar");
+    ASSERT_NO_FATAL_FAILURE(DragEdge(view_, kDefault, kDragged));
+    ASSERT_NO_FATAL_FAILURE(fills(0));
+  }
+  {
+    SCOPED_TRACE("split");
+    base::test::TestFuture<TabSelectionOutcome> paired;
+    service_->CreateSplit(view_->viewport_id(), TabTarget(right),
+                          paired.GetCallback(), workspace::SplitSide::kRight);
+    ASSERT_EQ(paired.Get(), TabSelectionOutcome::kSelected);
+    ASSERT_NO_FATAL_FAILURE(fills(0));
+    ASSERT_NO_FATAL_FAILURE(fills(1));
+  }
+  {
+    SCOPED_TRACE("moved window");
+    gfx::Rect moved = view_->GetWidget()->GetWindowBoundsInScreen();
+    moved.Inset(20);
+    view_->GetWidget()->SetBounds(moved);
+    ASSERT_NO_FATAL_FAILURE(fills(0));
+    ASSERT_NO_FATAL_FAILURE(fills(1));
+  }
   ExpectSystemInvariants();
 }
 

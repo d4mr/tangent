@@ -108,6 +108,17 @@ the page that opened it, never a window of its own.
 A page in a WebKit tab gets an ordinary tab with no link to its opener. After a
 restart, a pop-up is an ordinary tab.
 
+### The window a page sees
+
+Scripts are told that a page fills its window: `outerWidth`, `outerHeight`,
+`screenX` and `screenY` are those of the page itself, on every site. The sidebar
+and the other panes are not part of them. Some sites take a window much wider than
+its page for open developer tools. Discord then hides the login token.
+
+`ContentBrowserClient::IsPageItsOwnWindow()` says so for every page inside a
+Tangent window. A picture in picture window keeps its real size, which its page may
+change.
+
 ## Saved splits
 
 A saved split is a bookmark folder that holds two to four pages with distinct

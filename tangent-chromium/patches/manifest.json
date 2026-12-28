@@ -12,7 +12,7 @@
   "safe-storage.patch": "Fail closed on unreadable macOS Safe Storage keys and preserve tracked prefs across hardware ID migrations.",
   "prompts.patch": "Attach native prompts and bubbles to their page.",
   "appearance.patch": "Apply the desktop product name, menus and platform appearance.",
-  "navigation.patch": "Carry navigation and window creation facts across content embedders.",
+  "navigation.patch": "Carry navigation and window creation facts across content embedders, and tell scripts that the page fills its window.",
   "build.patch": "Register the browser, bridge and test targets.",
   "tabs.patch": "Adapt physical tab operations and browser commands to the workspace.",
   "desktop.patch": "Integrate desktop startup, browser views and native chrome services.",

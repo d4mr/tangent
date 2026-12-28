@@ -275,6 +275,14 @@ bool DisplayContextRegistry::IsViewport(
          });
 }
 
+bool DisplayContextRegistry::IsInViewportWindow(
+    content::WebContents* contents) const {
+  const gfx::NativeWindow window = contents->GetTopLevelNativeWindow();
+  BrowserView* view =
+      window ? BrowserView::GetBrowserViewForNativeWindow(window) : nullptr;
+  return view && IsViewport(view->browser());
+}
+
 DisplayContext DisplayContextRegistry::ForViewport(Browser* viewport_browser) {
   PruneStaleEntries();
   auto it = std::ranges::find_if(entries_, [&](const Entry& entry) {
