@@ -27,6 +27,8 @@ source_set("browser_tests") {
     "chrome_control_test.mm",
     "offscreen_display.h",
     "offscreen_display.mm",
+    "pip_fingers_test.h",
+    "pip_fingers_test.mm",
     "protected_media_test.h",
     "sheet_test_util.h",
     "sheet_test_util.mm",

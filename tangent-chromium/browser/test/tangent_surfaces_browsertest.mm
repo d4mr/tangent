@@ -3,9 +3,6 @@
 
 #include "tangent/browser/test/workspace_presentation_test.h"
 
-#include "base/apple/scoped_objc_class_swizzler.h"
-#include "base/auto_reset.h"
-#include "base/no_destructor.h"
 #include "base/test/run_until.h"
 #include "chrome/browser/ui/views/overlay/back_to_tab_button.h"
 #include "chrome/browser/ui/views/overlay/close_image_button.h"
@@ -17,36 +14,10 @@
 #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
 #include "services/media_session/public/cpp/media_position.h"
 #include "tangent/browser/test/chrome_control_test.h"
+#include "tangent/browser/test/pip_fingers_test.h"
 #include "ui/gfx/image/image_skia_rep.h"
 
-// Stands for the pointer, which belongs to whoever uses this Mac.
-@interface TangentTestPointer : NSObject
-@property(class) NSPoint mouseLocation;
-@end
-@implementation TangentTestPointer
-static NSPoint gTestPointer;
-+ (NSPoint)mouseLocation {
-  return gTestPointer;
-}
-+ (void)setMouseLocation:(NSPoint)point {
-  gTestPointer = point;
-}
-@end
-
 namespace tangent::presentation_test {
-namespace {
-
-// What the drags of a test did to the pointer.
-struct PointerCalls {
-  bool hidden = false;
-  std::vector<gfx::PointF> landings;
-};
-PointerCalls& Pointer() {
-  static base::NoDestructor<PointerCalls> calls;
-  return *calls;
-}
-
-}  // namespace
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        FrameRateMonitorFollowsOnlyThisWindowsPage) {
@@ -230,36 +201,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   control_test::Frames(300);
 
   NSWindow* native = window->GetNativeWindow().GetNativeNSWindow();
-  TangentTestPointer.mouseLocation =
-      NSMakePoint(NSMidX(native.frame), NSMidY(native.frame));
-  base::apple::ScopedObjCClassSwizzler pointer(
-      NSEvent.class, [TangentTestPointer class], @selector(mouseLocation));
-  Pointer() = {};
-  base::AutoReset<PipDragPointer::Screen> screen(
-      &PipDragPointer::TheScreen(),
-      PipDragPointer::Screen{
-          [](bool hidden) {
-            EXPECT_NE(Pointer().hidden, hidden);
-            Pointer().hidden = hidden;
-          },
-          [](CGPoint point) {
-            // Moved while hidden, so nobody sees it jump.
-            EXPECT_TRUE(Pointer().hidden);
-            Pointer().landings.emplace_back(point.x, point.y);
-          }});
-
-  const auto step = [&](int phase, int right, int down, double seconds) {
-    CGEventRef wheel = CGEventCreateScrollWheelEvent(
-        nullptr, kCGScrollEventUnitPixel, 2, down, right);
-    CGEventSetIntegerValueField(wheel, kCGScrollWheelEventScrollPhase, phase);
-    CGEventSetTimestamp(wheel, static_cast<uint64_t>(seconds * 1e9));
-    NSEvent* event = [NSEvent eventWithCGEvent:wheel];
-    CFRelease(wheel);
-    EXPECT_TRUE(event.hasPreciseScrollingDeltas);
-    [NSApp postEvent:event atStart:NO];
-    control_test::Frames(20);
-    return event;
-  };
+  control_test::PipFingers fingers(native);
   PipDragSpeed speed = PipDragSpeed::OfThisMac();
   const gfx::Point from = window->GetBounds().origin();
   gfx::PointF expected(from);
@@ -269,15 +211,16 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   inside.Inset(120);
   for (; steps < 12 && inside.Contains(window->GetBounds()); ++steps) {
     const int i = steps;
-    NSEvent* event = step(i ? kCGScrollPhaseChanged : kCGScrollPhaseBegan, 16,
-                          12, 1000 + i / 120.0);
+    NSEvent* event =
+        fingers.Step(i ? kCGScrollPhaseChanged : kCGScrollPhaseBegan, 16, 12,
+                     1000 + i / 120.0);
     const double way = event.directionInvertedFromDevice ? 1 : -1;
     const double x = event.scrollingDeltaX * way;
     const double y = event.scrollingDeltaY * way;
     const double gain = speed.GainFor(std::hypot(x, y), event.timestamp);
     expected.Offset(x * gain, y * gain);
     plain += std::hypot(x, y);
-    EXPECT_TRUE(Pointer().hidden);
+    EXPECT_TRUE(fingers.hidden());
   }
   EXPECT_GE(steps, 4);
   const gfx::Point to = window->GetBounds().origin();
@@ -286,44 +229,41 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_NEAR(to.y(), expected.y(), 1);
   LOG(INFO) << "PipDrag points=" << plain << " moved="
             << std::hypot(to.x() - from.x(), to.y() - from.y());
-  EXPECT_TRUE(Pointer().landings.empty());
+  EXPECT_TRUE(fingers.landings().empty());
   // The fingers lift: the pointer is in the middle of the video.
   const auto rest_in_middle = [&] {
     const gfx::PointF middle = gfx::RectF(window->GetBounds()).CenterPoint();
-    EXPECT_FALSE(Pointer().hidden);
-    ASSERT_EQ(Pointer().landings.size(), 1u);
-    EXPECT_NEAR(Pointer().landings[0].x(), middle.x(), 1);
-    EXPECT_NEAR(Pointer().landings[0].y(), middle.y(), 1);
-    Pointer().landings.clear();
-    TangentTestPointer.mouseLocation =
-        NSMakePoint(NSMidX(native.frame), NSMidY(native.frame));
+    EXPECT_FALSE(fingers.hidden());
+    ASSERT_EQ(fingers.landings().size(), 1u);
+    EXPECT_NEAR(fingers.landings()[0].x(), middle.x(), 1);
+    EXPECT_NEAR(fingers.landings()[0].y(), middle.y(), 1);
+    fingers.landings().clear();
+    fingers.Point();
   };
-  step(kCGScrollPhaseEnded, 0, 0, 1001);
+  fingers.Step(kCGScrollPhaseEnded, 0, 0, 1001);
   rest_in_middle();
   // As it is when macOS ends the gesture itself.
-  step(kCGScrollPhaseBegan, -16, -12, 1002);
-  EXPECT_TRUE(Pointer().hidden);
-  step(kCGScrollPhaseCancelled, 0, 0, 1003);
+  fingers.Step(kCGScrollPhaseBegan, -16, -12, 1002);
+  EXPECT_TRUE(fingers.hidden());
+  fingers.Step(kCGScrollPhaseCancelled, 0, 0, 1003);
   rest_in_middle();
   // A mouse moved in between has the pointer, and keeps it where it is.
-  step(kCGScrollPhaseBegan, -16, -12, 1004);
-  EXPECT_TRUE(Pointer().hidden);
-  TangentTestPointer.mouseLocation =
-      NSMakePoint(NSMidX(native.frame) + 5, NSMidY(native.frame));
+  fingers.Step(kCGScrollPhaseBegan, -16, -12, 1004);
+  EXPECT_TRUE(fingers.hidden());
+  fingers.Point(5);
   control_test::Frames(150);
-  EXPECT_FALSE(Pointer().hidden);
-  step(kCGScrollPhaseChanged, -16, -12, 1004.1);
-  step(kCGScrollPhaseEnded, 0, 0, 1005);
-  EXPECT_FALSE(Pointer().hidden);
-  EXPECT_TRUE(Pointer().landings.empty());
+  EXPECT_FALSE(fingers.hidden());
+  fingers.Step(kCGScrollPhaseChanged, -16, -12, 1004.1);
+  fingers.Step(kCGScrollPhaseEnded, 0, 0, 1005);
+  EXPECT_FALSE(fingers.hidden());
+  EXPECT_TRUE(fingers.landings().empty());
   // The video closes under the fingers.
-  TangentTestPointer.mouseLocation =
-      NSMakePoint(NSMidX(native.frame), NSMidY(native.frame));
-  step(kCGScrollPhaseBegan, -16, -12, 1006);
-  EXPECT_TRUE(Pointer().hidden);
+  fingers.Point();
+  fingers.Step(kCGScrollPhaseBegan, -16, -12, 1006);
+  EXPECT_TRUE(fingers.hidden());
   ASSERT_TRUE(content::ExecJs(page, "document.exitPictureInPicture()"));
-  EXPECT_TRUE(base::test::RunUntil([] { return !Pointer().hidden; }));
-  EXPECT_TRUE(Pointer().landings.empty());
+  EXPECT_TRUE(base::test::RunUntil([&] { return !fingers.hidden(); }));
+  EXPECT_TRUE(fingers.landings().empty());
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
