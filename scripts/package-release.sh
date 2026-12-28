@@ -33,6 +33,8 @@ Usage:
 Required signing environment (checked at the signing transition, not before):
   TANGENT_SIGNING_IDENTITY          Developer ID Application identity
   TANGENT_NOTARY_KEYCHAIN_PROFILE  notarytool keychain profile
+  TANGENT_NOTARY_KEYCHAIN          optional: the keychain file that holds the
+                                   profile, if not the default keychain
 
 Optional Sparkle 2 updater (docs/releases.md). All four or none; checked
 before the build:
@@ -709,6 +711,10 @@ require_signing_authority() {
         fail "no notary profile: signing identity was supplied, but TANGENT_NOTARY_KEYCHAIN_PROFILE is unset. Notarisation is mandatory and cannot be skipped."
         return 1
     fi
+    if [ -n "${TANGENT_NOTARY_KEYCHAIN:-}" ] && [ ! -f "$TANGENT_NOTARY_KEYCHAIN" ]; then
+        fail "no notary keychain: TANGENT_NOTARY_KEYCHAIN names $TANGENT_NOTARY_KEYCHAIN, which is not a file."
+        return 1
+    fi
     python3 "$source_root/scripts/check-branding.py" --require-team-id || {
         fail "no team ID: BRANDING.MAC_TEAM_ID must come from the Apple Developer account before signing."
         return 1
@@ -1353,6 +1359,16 @@ SH
     fi
     grep -F "no signing identity" "$test_root/signing.err" >/dev/null \
         || fail "self-test: signing failure did not name the missing identity"
+    if (
+        TANGENT_SIGNING_IDENTITY=x TANGENT_NOTARY_KEYCHAIN_PROFILE=x
+        TANGENT_NOTARY_KEYCHAIN="$test_root/no.keychain-db"
+        require_signing_authority "$fake_source"
+    ) 2>"$test_root/signing.err"; then
+        fail "self-test: a missing notary keychain did not stop at signing"
+        return 1
+    fi
+    grep -F "no notary keychain" "$test_root/signing.err" >/dev/null \
+        || fail "self-test: signing failure did not name the notary keychain"
 
     if select_architecture universal 2>"$test_root/arch.err"; then
         fail "self-test: unsupported universal architecture did not stop"
@@ -2270,13 +2286,17 @@ if [ "$SPARKLE_ENABLED" -eq 1 ]; then
     python3 "$STAGE_SPARKLE" sign --app "$INPUT_DIR/$APP_NAME" \
         --identity "$TANGENT_SIGNING_IDENTITY"
 fi
+# Over SSH the default keychain is locked, whatever else is unlocked.
+NOTARY_ARGS=(--notary-arg=--keychain-profile --notary-arg="$TANGENT_NOTARY_KEYCHAIN_PROFILE")
+if [ -n "${TANGENT_NOTARY_KEYCHAIN:-}" ]; then
+    NOTARY_ARGS+=(--notary-arg=--keychain --notary-arg="$TANGENT_NOTARY_KEYCHAIN")
+fi
 "$INPUT_DIR/$PACKAGING_NAME/sign_chrome.py" \
     --input "$INPUT_DIR" \
     --output "$SIGNED_DIR" \
     --identity "$TANGENT_SIGNING_IDENTITY" \
     --notarize staple \
-    --notary-arg=--keychain-profile \
-    --notary-arg="$TANGENT_NOTARY_KEYCHAIN_PROFILE"
+    "${NOTARY_ARGS[@]}"
 
 DMGS=()
 while IFS= read -r -d '' dmg; do

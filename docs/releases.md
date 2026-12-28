@@ -41,8 +41,9 @@ publishes nothing. Run it with `--help` for its arguments, or `--self-test` for 
 own tests.
 
 Signing needs a Developer ID identity and a notarization profile in the Keychain,
-named by `TANGENT_SIGNING_IDENTITY` and `TANGENT_NOTARY_KEYCHAIN_PROFILE`. The
-identity of the published app is in `tangent-chromium/branding/theme/tangent/BRANDING`. A fork
+named by `TANGENT_SIGNING_IDENTITY` and `TANGENT_NOTARY_KEYCHAIN_PROFILE`. If the
+profile is not in the default keychain, or that one is locked, as it is over SSH,
+`TANGENT_NOTARY_KEYCHAIN` names the keychain file that holds it. The identity of the published app is in `tangent-chromium/branding/theme/tangent/BRANDING`. A fork
 should use a name, an icon and identifiers of its own.
 
 The interface library is staged inside the versioned framework before signing, so
