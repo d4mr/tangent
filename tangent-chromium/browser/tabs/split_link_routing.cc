@@ -34,6 +34,7 @@ class SplitLinkFacts : public content::WebContentsUserData<SplitLinkFacts> {
   ~SplitLinkFacts() override = default;
 
   std::optional<base::TimeTicks> option_shift_down;
+  std::optional<base::TimeTicks> shift_down;
   bool links_in_other_pane = false;
 
  private:
@@ -45,17 +46,21 @@ class SplitLinkFacts : public content::WebContentsUserData<SplitLinkFacts> {
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(SplitLinkFacts);
 
-// Takes the recorded Option+Shift click: true at most once per click.
+// Takes a recorded modified click: true at most once per click, and only
+// while the open it began can still be on its way.
+bool TakeRecordedClick(std::optional<base::TimeTicks>* recorded) {
+  if (!recorded || !*recorded) {
+    return false;
+  }
+  const bool fresh = base::TimeTicks::Now() - **recorded <= kClickWindow;
+  recorded->reset();
+  return fresh;
+}
+
 bool TakeOptionShiftClick(content::WebContents* contents) {
   SplitLinkFacts* facts =
       contents ? SplitLinkFacts::FromWebContents(contents) : nullptr;
-  if (!facts || !facts->option_shift_down) {
-    return false;
-  }
-  const bool fresh =
-      base::TimeTicks::Now() - *facts->option_shift_down <= kClickWindow;
-  facts->option_shift_down.reset();
-  return fresh;
+  return facts && TakeRecordedClick(&facts->option_shift_down);
 }
 
 bool IsSplitPane(content::WebContents* contents) {
@@ -98,21 +103,34 @@ void RecordSplitLinkClick(content::WebContents* contents,
     return;
   }
   const int modifiers = event.GetModifiers();
-  const bool option_shift =
-      (modifiers & blink::WebInputEvent::kAltKey) &&
-      (modifiers & blink::WebInputEvent::kShiftKey) &&
+  const bool shift = modifiers & blink::WebInputEvent::kShiftKey;
+  const bool plain_modifiers =
       !(modifiers & blink::WebInputEvent::kMetaKey) &&
       !(modifiers & blink::WebInputEvent::kControlKey);
+  const bool option_shift =
+      shift && plain_modifiers && (modifiers & blink::WebInputEvent::kAltKey);
+  const bool shift_only =
+      shift && plain_modifiers && !(modifiers & blink::WebInputEvent::kAltKey);
   SplitLinkFacts* facts = SplitLinkFacts::FromWebContents(contents);
-  if (!option_shift) {
+  if (!option_shift && !shift_only) {
     if (facts) {
       facts->option_shift_down.reset();
+      facts->shift_down.reset();
     }
     return;
   }
   SplitLinkFacts::CreateForWebContents(contents);
-  SplitLinkFacts::FromWebContents(contents)->option_shift_down =
-      base::TimeTicks::Now();
+  SplitLinkFacts* recorded = SplitLinkFacts::FromWebContents(contents);
+  const base::TimeTicks now = base::TimeTicks::Now();
+  recorded->option_shift_down =
+      option_shift ? std::make_optional(now) : std::nullopt;
+  recorded->shift_down = shift_only ? std::make_optional(now) : std::nullopt;
+}
+
+bool TakeShiftClick(content::WebContents* contents) {
+  SplitLinkFacts* facts =
+      contents ? SplitLinkFacts::FromWebContents(contents) : nullptr;
+  return facts && TakeRecordedClick(&facts->shift_down);
 }
 
 bool MaybeOpenLinkInSplit(content::WebContents* source,

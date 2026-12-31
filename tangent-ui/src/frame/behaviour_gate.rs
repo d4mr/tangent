@@ -2871,9 +2871,9 @@ pub(super) fn peek_scripts() -> Vec<Script> {
         s("peek_promote_control", vec![Click(PROMOTE), Host("the host adopts the Peek", gone), Facts]),
         // The peeked page becomes the trailing pane beside its page.
         s("peek_split_control", vec![Click(SPLIT), Host("the host shows the Peek beside its page", gone), Facts]),
-        o("peek_close_melts", vec![Facts, Click(CLOSE), Click(At::Point("outside the card again", 280.0, 400.0)), Clock(220), Facts, Host("the host detaches the Peek", gone), Clock(220), Facts]),
+        o("peek_close_melts", vec![Facts, Click(CLOSE), Click(At::Point("outside the card again", 1320.0, 400.0)), Clock(220), Facts, Host("the host detaches the Peek", gone), Clock(220), Facts]),
         o("peek_promote_skips_the_melt", vec![Click(PROMOTE), Facts]),
-        s("peek_outside_press", vec![Click(At::Point("the island beside the card", 280.0, 400.0)), Host("the host detaches the Peek", gone)]),
+        s("peek_outside_press", vec![Click(At::Point("the window beside the card", 1320.0, 400.0)), Host("the host detaches the Peek", gone)]),
         s("peek_inside_press", vec![Click(At::Point("the card's page", 700.0, 400.0)), Facts, ChromeKeyboard(true), Key("escape")]),
         s("peek_sidebar_press", vec![Click(At::Named(Role::Tab, "Alpha")), Facts]),
         s("peek_keys_need_the_keyboard", vec![Key("escape"), Key("cmd-w"), Key("cmd-o"), ChromeKeyboard(true), Key("cmd-w")]),

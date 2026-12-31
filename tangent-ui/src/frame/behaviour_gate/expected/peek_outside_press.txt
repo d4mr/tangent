@@ -19,8 +19,11 @@ mount
   names Button "Reload"
   names Button "Copy link"
   names TextInput "Address"
+  names Button "Open Peek as Tab"
+  names Button "Open Peek in Split"
+  names Button "Close Peek"
   focus Window
-step 0: click the island beside the card (280, 400)
+step 0: click the window beside the card (1320, 400)
   took down false, up false
   event {"type":"peek_dismissed","generation":7,"profile_key":"Default","anchor_tab_id":"00000000-0000-0000-0000-0000000000a2","peek_tab_id":"00000000-0000-0000-0000-00000000beef"}
 step 1: host: the host detaches the Peek
@@ -31,3 +34,6 @@ step 1: host: the host detaches the Peek
   names - Button "Reload"
   names - Button "Copy link"
   names - TextInput "Address"
+  names - Button "Open Peek as Tab"
+  names - Button "Open Peek in Split"
+  names - Button "Close Peek"

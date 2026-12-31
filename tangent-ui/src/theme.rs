@@ -1405,20 +1405,6 @@ impl Theme {
         .to_hsla()
     }
 
-    /// The Peek's margin controls: (pill, hovered button plate, ink). Solid and
-    /// dark, so they read on any scrim.
-    pub fn peek_control(&self) -> (Hsla, Hsla, Hsla) {
-        let hue = Oklch::from_hsla(self.frame_base).h_deg;
-        let disc = |l: f32| {
-            Oklch {
-                l,
-                c: 0.012,
-                h_deg: hue,
-            }
-            .to_hsla()
-        };
-        (disc(0.17), disc(0.26), hsla(0.0, 0.0, 0.96, 1.0))
-    }
 }
 
 // --- The gradient contract ---------------------------------------------------

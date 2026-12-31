@@ -50,7 +50,12 @@ impl EdgeModel {
         Self {
             width: state.effective_sidebar_width().into(),
             real_width: state.sidebar_width.into(),
-            handle: !state.sidebar_collapsed && !(state.sidebar_autohide && !state.sidebar_peek) && state.sidebar_transition_width.is_none(),
+            // A Peek's card lies over the window and its bar over the handle's
+            // path: nothing behind the card is dragged while it shows.
+            handle: state.peek.is_none()
+                && !state.sidebar_collapsed
+                && !(state.sidebar_autohide && !state.sidebar_peek)
+                && state.sidebar_transition_width.is_none(),
             autohide: state.sidebar_autohide,
             peek: state.sidebar_peek,
         }

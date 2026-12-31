@@ -17,6 +17,7 @@ class WebInputEvent;
 
 namespace content {
 class NavigationThrottleRegistry;
+struct OpenURLParams;
 class RenderFrameHost;
 class WebContents;
 } // namespace content
@@ -38,6 +39,14 @@ bool MaybeOpenPeekForNewWindow(content::RenderFrameHost *opener,
                                bool has_transient_user_activation,
                                bool is_form_submission,
                                bool was_initiated_by_link_click);
+
+// The stock BrowserWebContentsDelegate::OpenURLFromTab hook. A Shift+click on
+// a link asks Blink for a new window, and Chromium hands that request to the
+// browser as a NEW_WINDOW open on this path, never through CanCreateWindow.
+// True when the click was a Shift-click on a displayed favourite that became
+// the Peek (or landed in its space); the caller then opens nothing.
+bool MaybeOpenPeekForShiftClick(content::WebContents *source,
+                                const content::OpenURLParams &params);
 
 // Records where a click landed inside `contents`, so a Peek opened by that
 // click can grow out of it. Non-mouse-down events are ignored. Called from

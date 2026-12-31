@@ -19,6 +19,9 @@ mount
   names Button "Reload"
   names Button "Copy link"
   names TextInput "Address"
+  names Button "Open Peek as Tab"
+  names Button "Open Peek in Split"
+  names Button "Close Peek"
   focus Window
 step 0: click Button "Close Peek"
   took down true, up false
@@ -31,6 +34,9 @@ step 1: host: the host detaches the Peek
   names - Button "Reload"
   names - Button "Copy link"
   names - TextInput "Address"
+  names - Button "Open Peek as Tab"
+  names - Button "Open Peek in Split"
+  names - Button "Close Peek"
 step 2: read the frame facts
   fact theme 0.659 0.391 0.094 1.000
   fact drag zones enabled

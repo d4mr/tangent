@@ -43,6 +43,31 @@ TEST(PeekTriggerTest, CrossSiteOpensAndSameSiteInstallsRedirectGuard) {
   EXPECT_EQ(ClassifyPeekTrigger(target_blank), PeekTriggerDecision::kOpenPeek);
 }
 
+// A Shift+click on a link arrives as a new-window disposition. Like
+// target=_blank it asks for a separate context, so it opens a Peek whatever
+// the link's site.
+TEST(PeekTriggerTest, ShiftClickOpensThePeekLikeAPlainClick) {
+  PeekTriggerEvidence shift_click = Eligible("https://other.example.net/path");
+  shift_click.disposition = ui::mojom::WindowOpenDisposition::kNewWindow;
+  EXPECT_EQ(ClassifyPeekTrigger(shift_click), PeekTriggerDecision::kOpenPeek);
+
+  shift_click.destination_url = GURL("https://cdn.example.com/path");
+  EXPECT_EQ(ClassifyPeekTrigger(shift_click), PeekTriggerDecision::kOpenPeek);
+
+  // Every other eligibility rule still applies to a Shift+click.
+  PeekTriggerEvidence from_a_tab = Eligible("https://other.example.net/path");
+  from_a_tab.disposition = ui::mojom::WindowOpenDisposition::kNewWindow;
+  from_a_tab.source_is_exact_displayed_favorite = false;
+  EXPECT_EQ(ClassifyPeekTrigger(from_a_tab),
+            PeekTriggerDecision::kPreserveNormalNavigation);
+
+  PeekTriggerEvidence context_menu = Eligible("https://other.example.net/path");
+  context_menu.disposition = ui::mojom::WindowOpenDisposition::kNewWindow;
+  context_menu.from_context_menu = true;
+  EXPECT_EQ(ClassifyPeekTrigger(context_menu),
+            PeekTriggerDecision::kPreserveNormalNavigation);
+}
+
 TEST(PeekTriggerTest, ForegroundBlankLinksPreviewAcrossAndWithinSites) {
   for (const char *destination : {"https://mail.google.com/another",
                                   "https://accounts.google.com/AccountChooser",

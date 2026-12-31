@@ -3805,45 +3805,27 @@ impl WindowState {
     /// same reason. A single rect serving both would put the native web view
     /// under the Peek's own chrome bar, hiding the top of every previewed page.
     ///
-    /// A Peek spans the UNSHRUNK (flush) island, the frame's top gutter to its
-    /// bottom gutter, at [`PEEK_WIDTH_FRACTION`] of the island's width, centred
-    /// ([`island_edges`] at recede 0.0). That is the whole point of the recede:
-    /// the ORIGINAL window shrinks so the Peek can stand at the original
-    /// height, visibly a different thing from the window behind it. The
-    /// window's receded strip passes under the card's bar and page; nothing of
+    /// A Peek is the window's own floating card: centred over the WHOLE window
+    /// at [`PEEK_WIDTH_FRACTION`] of its width, from [`PEEK_CARD_MARGIN`] off
+    /// its top to the same margin off its bottom, in fullscreen as well as
+    /// windowed. It belongs to the window, not to the island: the sidebar is
+    /// part of the window behind the card and dims under the scrim with the
+    /// rest of it, never showing through the preview. That is the whole
+    /// point of the recede: the ORIGINAL window shrinks so the card floats
+    /// above it, visibly a different thing from the window behind it. The
+    /// window's receded page passes under the card's bar and page; nothing of
     /// it shows because the Peek page is a native layer ABOVE the overlay and
-    /// the card's bar is opaque overlay paint above the strip.
+    /// the card's bar is opaque overlay paint above it.
     ///
     /// This is always the SETTLED rect, never the in-flight one: reporting the
     /// growing rect would resize a live `WebContents` view on every frame of
     /// the open animation. The growth is the chrome's paint of the card plus
     /// the host's layer transform of the page (the presentation report).
     pub fn peek_card_rect(&self) -> ViewportRect {
-        if self.fullscreen_hides_chrome() {
-            let width = (self.width as f32 * PEEK_WIDTH_FRACTION).round() as i32;
-            return (
-                ((self.width as i32 - width) / 2).max(0),
-                0,
-                width,
-                self.height as i32,
-                ISLAND_RADIUS as i32,
-            );
-        }
-        let (left, top, right, bottom) = island_edges(
-            self.width as f32,
-            self.height as f32,
-            self.effective_sidebar_width().into(),
-            0.0,
-        );
-        let island_width = (right - left).max(0.0);
-        let width = (island_width * PEEK_WIDTH_FRACTION).round();
-        (
-            (left + (island_width - width) / 2.0).round() as i32,
-            top.round() as i32,
-            width as i32,
-            (bottom - top).max(0.0).round() as i32,
-            ISLAND_RADIUS as i32,
-        )
+        let width = (self.width as f32 * PEEK_WIDTH_FRACTION).round();
+        let x = ((self.width as f32 - width) / 2.0).round().max(0.0) as i32;
+        let height = (self.height as f32 - PEEK_CARD_MARGIN * 2.0).max(0.0).round() as i32;
+        (x, PEEK_CARD_MARGIN.round() as i32, width as i32, height, ISLAND_RADIUS as i32)
     }
 
     /// One geometry source for both the chrome's paint and the native
@@ -4768,8 +4750,13 @@ pub(crate) const ISLAND_RADIUS: f32 = 10.0;
 /// coincide at every tick.
 pub(crate) const PEEK_RECEDE_INSET: f32 = 9.0;
 
-/// The share of the island's width a Peek occupies.
-const PEEK_WIDTH_FRACTION: f32 = 0.813;
+/// The share of the WINDOW's width a Peek occupies, centred over the whole
+/// window (its sidebar included, so the preview never shows one).
+const PEEK_WIDTH_FRACTION: f32 = 0.80;
+
+/// How far inside the window's top and bottom edges the Peek card floats, in
+/// logical px: it nearly fills the window while staying its own rounded card.
+pub(crate) const PEEK_CARD_MARGIN: f32 = 5.0;
 
 /// The island's own float rect as `(left, top, right, bottom)` at a given
 /// recede (0.0 flush, 1.0 fully receded).
@@ -5832,14 +5819,13 @@ pub(crate) mod peek_geometry_tests {
 
         WindowState::report_peek_bounds(&state);
 
-        // The FLUSH island of a 900x700 window with the default sidebar is
-        // (200, 8)-(892, 692); 81.3% of its 692px width is 563, centred at
-        // 265. The card spans that island top-to-bottom, and what is REPORTED
-        //      is the page rect below the card's own bar ([`PEEK_BAR_HEIGHT`] =
-        //      the bare 36px strip, no gutter): top 8 + 36 = 44, height 684 -
-        //      36 = 648.
+        // A 900x700 window: the card is 80% of the WINDOW's width (720),
+        // centred over the whole window at x 90, from 5 points off its top to
+        // 5 off its bottom (690). What is REPORTED is the page rect below the
+        // card's own bar ([`PEEK_BAR_HEIGHT`] = 36): top 5 + 36 = 41, height
+        // 690 - 36 = 654. The sidebar is behind the card, never inside it.
         REPORTS.with(|reports| {
-            assert_eq!(*reports.borrow(), vec![(265, 44, 563, 648, 10)]);
+            assert_eq!(*reports.borrow(), vec![(90, 41, 720, 654, 10)]);
         });
     }
 
@@ -5898,31 +5884,28 @@ pub(crate) mod peek_geometry_tests {
         assert!(state.point_is_inside_peek_overlay(card_x as f32 + 1.0, card_y as f32 + 1.0));
     }
 
-    /// The card spans the FLUSH (unshrunk) island, its top on the frame's top
-    /// gutter and its bottom on the bottom gutter: the ORIGINAL window shrinks
-    /// so the Peek can stand at the original height. The receded strip and the
-    /// receded gutter both pass under the card; the Peek page is a native layer
-    /// above the overlay, so nothing of them shows inside the card. The frame's
-    /// own gutter (0..flush top) stays clear of the card: the loading pill
-    /// lives there, fixed.
+    /// The card is the WINDOW's floating card: centred over the whole window
+    /// (the sidebar behind it included, never beside it), 80% of its width,
+    /// from one [`PEEK_CARD_MARGIN`] off the top to the same margin off the
+    /// bottom. Its page starts below the card's own bar. The receded page
+    /// behind passes under the card and dims.
     #[test]
-    fn the_card_spans_the_flush_island() {
+    fn the_card_spans_the_window() {
         let state = WindowState::new(900.0, 700.0, std::ptr::null_mut(), None, None);
-        let (_, flush_top, _, flush_bottom) =
-            island_edges(900.0, 700.0, state.effective_sidebar_width().into(), 0.0);
-        let (_, receded_top, _, _) =
-            island_edges(900.0, 700.0, state.effective_sidebar_width().into(), 1.0);
-        let (_, card_y, _, card_h, _) = state.peek_card_rect();
-        let (_, page_y, _, _, _) = state.peek_overlay_rect();
+        let (card_x, card_y, card_w, card_h, _) = state.peek_card_rect();
+        let (page_x, page_y, page_w, _, _) = state.peek_overlay_rect();
 
-        assert_eq!(card_y as f32, flush_top);
-        assert_eq!((card_y + card_h) as f32, flush_bottom);
-        assert_eq!(page_y as f32, flush_top + TOP_BAR_HEIGHT);
-        // The card stands ABOVE the receded strip's top: the window visibly
-        // shrank under it (and the card's top never enters the frame gutter,
-        // where the loading pill is).
-        assert!((card_y as f32) < receded_top);
-        assert!((card_y as f32) >= EDGE_PADDING);
+        assert_eq!(card_w, 720, "80% of the window's width");
+        assert_eq!(card_x, 90, "centred over the whole window");
+        assert_eq!(card_x * 2 + card_w, 900, "equal margins either side");
+        assert_eq!(card_y as f32, PEEK_CARD_MARGIN);
+        assert_eq!((card_y + card_h) as f32, 700.0 - PEEK_CARD_MARGIN);
+        assert_eq!(page_y - card_y, TOP_BAR_HEIGHT as i32);
+        assert_eq!((page_x, page_w), (card_x, card_w));
+        // The card's left edge cuts across the sidebar (the default one is
+        // 200 wide): the sidebar is part of the window behind the card.
+        let sidebar_w: f32 = state.effective_sidebar_width().round().into();
+        assert!(card_x < sidebar_w as i32);
     }
 
     /// Neither reported rect follows the recede, animated or snapped. The

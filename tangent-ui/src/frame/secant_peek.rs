@@ -1,4 +1,4 @@
-//! The Peek card: the card, its bar, its find row and its margin controls.
+//! The Peek card: the card, its bar, its find row and its own action controls.
 //! The card's motion is the root's ([`PeekFrame`]): it is computed once a
 //! frame beside the presentation report, so the card and the host's page
 //! layer stay the same frame's value.
@@ -12,24 +12,51 @@ use std::rc::Rc;
 
 use crate::ui_types::Hsla;
 use secant::prelude::*;
-use secant_kit::chrome::{Glyph, SiteMarker as KitMarker, glyph, toolbar_button, url_pill};
+use secant_kit::chrome::{Glyph, SiteMarker as KitMarker, toolbar_button, url_pill};
 
 use super::page_identity::project_page_identity;
 use super::secant_host::paint;
 use super::secant_sidebar::{Host, RootRequest};
 use super::secant_top_bar::kit_marker;
 use super::top_bar::{NavVerb, TopBarSource, nav_event, project_top_bar, url_run_padding};
-use super::{PEEK_CONTROL_SIZE, PEEK_PILL_INSET, PEEK_SNAPSHOT_DIM, PageCardSurface};
+use super::{PEEK_BAR_SIDE, PEEK_SNAPSHOT_DIM, PageCardSurface};
 use crate::host_event::HostEvent;
 use crate::state::{PEEK_BAR_HEIGHT, PEEK_FIND_ROW_HEIGHT, PEEK_NOTICE_HEIGHT, PeekSnapshot, Png, WindowState};
 use crate::surfaces::{Find, InfoBar, SurfaceId};
 use crate::theme::Theme as WindowTheme;
 
+/// The Peek bar's address: the site's short label, then " / " and the
+/// page's title when it has one ("404khai.vercel.app / 404KHAI.DEV"), or the
+/// address's path when the title is empty. Bounded like the label it extends,
+/// so text shaping never scales with a long title.
+fn address_label(label: &str, title: &str, address: &str) -> String {
+    const MAX_CHARS: usize = 96;
+    let title = title.trim();
+    let words = if !title.is_empty() && !title.eq_ignore_ascii_case(label) {
+        format!("{label} / {title}")
+    } else {
+        let Ok(url) = url::Url::parse(address) else {
+            return label.to_string();
+        };
+        let path = if matches!(url.scheme(), "http" | "https") { url.path().trim_matches('/') } else { "" };
+        if path.is_empty() {
+            return label.to_string();
+        }
+        format!("{label} / {path}")
+    };
+    if words.chars().count() <= MAX_CHARS {
+        return words;
+    }
+    let mut cut: String = words.chars().take(MAX_CHARS - 1).collect();
+    cut.push('…');
+    cut
+}
+
 /// The card's key.
 pub(crate) const CARD: &str = "peek-card";
 /// The find row's key: an input claim, it lies over the page.
 pub(crate) const FIND_ROW: &str = "peek-find-row";
-/// The margin controls' accessible names.
+/// The card's own action buttons' accessible names.
 pub(crate) const CLOSE_LABEL: &str = super::PEEK_CLOSE_LABEL;
 pub(crate) const PROMOTE_LABEL: &str = super::PEEK_PROMOTE_LABEL;
 pub(crate) const SPLIT_LABEL: &str = super::PEEK_SPLIT_LABEL;
@@ -137,15 +164,14 @@ pub(crate) struct PeekModel {
     favicon_radius: f32,
     snapshot: Option<LinkSnapshot>,
     shadows: Vec<CardShadow>,
-    /// The margin controls' pill, until a close begins.
-    pill: Option<(Hsla, Hsla, Hsla)>,
-    pill_shadows: Vec<CardShadow>,
 }
 
 impl PeekModel {
     pub(crate) fn capture(state: &WindowState, theme: &WindowTheme, frame: &PeekFrame) -> Option<Self> {
         let peek = state.peek.as_ref()?;
-        if state.fullscreen_hides_chrome() || !frame.card_visible {
+        // A Peek is the same rounded card with its own bar in fullscreen as
+        // windowed: fullscreen hides the window's chrome, never the card.
+        if !frame.card_visible {
             return None;
         }
         let settled = state.peek_card_rect();
@@ -159,13 +185,13 @@ impl PeekModel {
         let light_ink = crate::oklch::Oklch::from_hsla(ink.text).l > 0.5;
         let mut bar_theme = super::secant_overlay::theme_spec(theme);
         bar_theme.appearance = if light_ink { Appearance::Dark } else { Appearance::Light };
-        let bar = card_settled.then(|| {
+        let bar = (card_settled && !frame.closing).then(|| {
             let bar = project_top_bar(state, false, TopBarSource::Peek);
             BarFacts {
                 back: bar.can_go_back,
                 forward: bar.can_go_forward,
                 loading: bar.active_is_loading,
-                shown: bar.page.label,
+                shown: address_label(&bar.page.label, &peek.title, &bar.address),
                 address: bar.address,
                 marker: bar.page.marker.map(kit_marker),
                 zoom: bar.zoom,
@@ -215,8 +241,6 @@ impl PeekModel {
             favicon_radius: theme.radius.xs.into(),
             snapshot,
             shadows: shadows(theme.peek_card_shadow()),
-            pill: (!frame.closing).then(|| theme.peek_control()),
-            pill_shadows: shadows(theme.panel_shadow()),
             peek: peek.clone(),
         })
     }
@@ -278,7 +302,25 @@ fn acts_on_down(el: El, key: &str, action: impl Fn(&mut Act) + 'static) -> El {
         })
 }
 
-/// The settled bar: Back, Forward, Reload or Stop, the address, the zoom.
+/// A card action: it acts as the press goes down and leaves the focus where
+/// it was, because the action closes the card the button belongs to.
+fn acts_keeping_focus(el: El, action: impl Fn(&mut Act) + 'static) -> El {
+    let action = Rc::new(action);
+    let keys = action.clone();
+    el.focusable()
+        .press_keeps_focus()
+        .on_press(move |act| {
+            if !act.by_pointer() {
+                keys(act);
+            }
+        })
+        .on_press_down(move |act| {
+            action(act);
+        })
+}
+
+/// The settled bar: Back, Forward, Reload or Stop, the address, then the
+/// card's own actions (open as tab, open in split, close) at the trailing end.
 fn live_bar(cx: &mut Cx, model: &PeekModel, facts: &BarFacts, host: &Rc<Host>) -> El {
     let button = |cx: &mut Cx, which: Glyph, label: &str, key: &str, enabled: bool, verb: NavVerb| {
         let base = El::from(toolbar_button(cx, which, label).enabled(enabled).key(key.to_string()));
@@ -315,22 +357,43 @@ fn live_bar(cx: &mut Cx, model: &PeekModel, facts: &BarFacts, host: &Rc<Host>) -
             "peek-zoom",
             move |_| reset.emit(HostEvent::ZoomReset))
     });
-    // With no right cluster, a mirror of the nav cluster keeps the address
-    // centred; the zoom chip sits at its trailing edge, inside its width.
     let translation = facts.translation.as_ref().map(|id| super::secant_top_bar::translation_button(cx, host, id, false));
-    let mirror = row().key("peek-mirror").width(92.0).height(28.0).align(Align::Center).justify(Justify::End).children(translation).children(zoom);
+    let promote = {
+        let (host, peek) = (host.clone(), model.peek.clone());
+        let button = El::from(toolbar_button(cx, Glyph::Expand, PROMOTE_LABEL).key("peek-promote".to_string()));
+        acts_keeping_focus(button, move |_| host.request(RootRequest::ClosePeek { peek: Box::new(peek.clone()), promote: true }))
+    };
+    let split = {
+        let (host, peek) = (host.clone(), model.peek.clone());
+        let button = El::from(toolbar_button(cx, Glyph::Split, SPLIT_LABEL).key("peek-split".to_string()));
+        acts_keeping_focus(button, move |_| host.request(RootRequest::SplitPeek { peek: Box::new(peek.clone()) }))
+    };
+    let close = {
+        let (host, peek) = (host.clone(), model.peek.clone());
+        let button = El::from(toolbar_button(cx, Glyph::Close, CLOSE_LABEL).key("peek-close".to_string()));
+        acts_keeping_focus(button, move |_| host.request(RootRequest::ClosePeek { peek: Box::new(peek.clone()), promote: false }))
+    };
     row()
         .key("peek-toolbar")
         .fill_width()
         .height(PEEK_BAR_HEIGHT)
-        .padding_xy(12.0, 0.0)
-        .gap(8.0)
+        .padding_sides([PEEK_BAR_SIDE, 0.0, PEEK_BAR_SIDE, 0.0])
+        .gap(4.0)
         .align(Align::Center)
         .role(Role::Toolbar)
         .label("Peek navigation")
-        .child(row().key("peek-nav").width(92.0).gap(4.0).align(Align::Center).child(back).child(forward).child(reload))
-        .child(row().key("peek-middle").grow().shrink(1.0).justify(Justify::Center).child(El::from(pill)))
-        .child(mirror)
+        .child(row().key("peek-nav").gap(2.0).align(Align::Center).child(back).child(forward).child(reload))
+        .child(
+            row()
+                .key("peek-middle")
+                .grow()
+                .shrink(1.0)
+                .padding_sides([6.0, 0.0, 0.0, 0.0])
+                .align(Align::Center)
+                .justify(Justify::Start)
+                .child(El::from(pill)),
+        )
+        .child(row().key("peek-actions").gap(2.0).align(Align::Center).children(translation).children(zoom).child(promote).child(split).child(close))
 }
 
 /// The bar while the card moves: the strip and the address, scaled.
@@ -348,25 +411,6 @@ fn motion_bar(motion: &MotionBar) -> El {
         .child(el().width(motion.trail).height(1.0))
 }
 
-fn control(name: &'static str, which: Glyph, hover: Hsla, ink: Hsla, press: impl Fn(&mut Act) + 'static) -> El {
-    let hover = paint(hover);
-    row()
-        .key(name)
-        .size(PEEK_CONTROL_SIZE, PEEK_CONTROL_SIZE)
-        .radius(PEEK_CONTROL_SIZE / 2.0)
-        .align(Align::Center)
-        .justify(Justify::Center)
-        .role(Role::Button)
-        .label(name)
-        .press_keeps_focus()
-        .cursor(Cursor::Pointer)
-        .hover(move |s| s.fill(hover.clone()))
-        .pressed(|s| s.fill(Tok::Press))
-        .press_scale(0.94)
-        .child(icon(&glyph(which)).size(14.0, 14.0).ink(paint(ink)).decorative())
-        .on_press_down(press)
-}
-
 /// A surface's bare area: a press on it is the card's and moves no focus. A
 /// sibling under the controls, never their parent: a parent that keeps focus
 /// would keep it from them too.
@@ -374,7 +418,7 @@ fn press_catcher(key: &'static str) -> El {
     el().key(key).fill_width().fill_height().press_keeps_focus().on_press_down(|_| {})
 }
 
-/// The card and its margin controls.
+/// The card, its bar and its find row.
 pub(crate) fn element(cx: &mut Cx, model: &PeekModel, host: &Rc<Host>) -> El {
     let [x, y, width, height] = model.rect;
     let r = model.radius;
@@ -453,30 +497,6 @@ pub(crate) fn element(cx: &mut Cx, model: &PeekModel, host: &Rc<Host>) -> El {
                 .child(row().fill_width().fill_height().align(Align::Center).child(card)),
         );
     }
-    if let Some((pill, hover, ink)) = model.pill {
-        let press = |promote: bool| {
-            let (host, peek) = (host.clone(), model.peek.clone());
-            move |_: &mut Act| host.request(RootRequest::ClosePeek { peek: Box::new(peek.clone()), promote })
-        };
-        let split = {
-            let (host, peek) = (host.clone(), model.peek.clone());
-            move |_: &mut Act| host.request(RootRequest::SplitPeek { peek: Box::new(peek.clone()) })
-        };
-        layer = layer.child(
-            column()
-                .key("peek-margin")
-                .left(x + width + 13.0)
-                .top(y + 8.0)
-                .padding(PEEK_PILL_INSET)
-                .radius((PEEK_CONTROL_SIZE + PEEK_PILL_INSET * 2.0) / 2.0)
-                .fill(paint(pill))
-                .border(1.0, Paint::hsla(0.0, 0.0, 1.0, 0.08))
-                .shadows(painted(&model.pill_shadows))
-                .child(control(CLOSE_LABEL, Glyph::Close, hover, ink, press(false)))
-                .child(control(PROMOTE_LABEL, Glyph::Expand, hover, ink, press(true)))
-                .child(control(SPLIT_LABEL, Glyph::Split, hover, ink, split)),
-        );
-    }
     layer
 }
 
@@ -514,6 +534,39 @@ mod tests {
 
         let landed = PeekModel::capture(&state, &theme, &frame(1.0)).expect("a card");
         assert!(landed.bar.is_some(), "the live bar once it has landed");
+    }
+
+    #[test]
+    fn the_address_names_the_site_then_the_page_title() {
+        assert_eq!(
+            address_label("404khai.vercel.app", "404KHAI.DEV", "https://404khai.vercel.app/"),
+            "404khai.vercel.app / 404KHAI.DEV"
+        );
+        assert_eq!(
+            address_label("404khai.vercel.app", "Open Source — 404KHAI.DEV", "https://404khai.vercel.app/opensource"),
+            "404khai.vercel.app / Open Source — 404KHAI.DEV"
+        );
+        assert_eq!(
+            address_label("example.com", "", "https://example.com/a/b"),
+            "example.com / a/b",
+            "no title: the address's path"
+        );
+        assert_eq!(address_label("404khai.vercel.app", "404khai.vercel.app", "https://404khai.vercel.app/"), "404khai.vercel.app");
+        assert_eq!(address_label("notes.txt", "", "file:///Users/me/notes.txt"), "notes.txt", "only http(s) addresses add a path");
+        assert_eq!(address_label("plain", "", "not a url"), "plain");
+        let long = address_label("example.com", &"a".repeat(400), "https://example.com/");
+        assert!(long.chars().count() <= 96 && long.ends_with('…'), "{}", long.chars().count());
+    }
+
+    #[test]
+    fn the_card_shows_in_fullscreen_with_its_bar() {
+        let mut state = state();
+        let theme = WindowTheme::default_dark();
+        let windowed = PeekModel::capture(&state, &theme, &frame(1.0)).expect("a card").rect;
+        state.fullscreen = true;
+        let card = PeekModel::capture(&state, &theme, &frame(1.0)).expect("the card in fullscreen");
+        assert_eq!(card.rect, windowed);
+        assert!(card.bar.is_some(), "the card keeps its own bar in fullscreen");
     }
 
     #[test]

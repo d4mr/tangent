@@ -24,13 +24,19 @@ namespace tangent {
 // opens in a new tab as the trailing pane; from a pane of a split it opens in a
 // new tab in the OTHER pane's place, and the replaced tab stays open in Today.
 
-// Records whether the mouse-down `event` in `contents` held Option+Shift
-// (and neither Command nor Control): Blink classifies that click as a new
-// window, which is indistinguishable from a Shift-click once it reaches the
-// browser, so the modifier is taken here, from the one browser callback that
-// carries it. Any other mouse-down clears it.
+// Records whether the mouse-down `event` in `contents` held Shift with no
+// Command or Control, and whether Option was held too: Blink classifies such
+// a click as a new window, and the open that reaches the browser carries no
+// modifiers at all, so they are taken here, from the one browser callback
+// that carries the event. Any other mouse-down clears the record.
 void RecordSplitLinkClick(content::WebContents* contents,
                           const blink::WebInputEvent& event);
+
+// Takes the click that began a new-window open when it was a Shift-click with
+// no Option (and neither Command nor Control): the open carries no modifiers,
+// so this record is the browser's only word on them. True at most once per
+// click.
+bool TakeShiftClick(content::WebContents* contents);
 
 // The stock BrowserWebContentsDelegate::OpenURLFromTab hook. True when the
 // open was a link-to-split (stock's NEW_SPLIT_VIEW disposition, from

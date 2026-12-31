@@ -32,7 +32,7 @@ use super::palette::PaletteProjection;
 use super::secant_command_bar;
 use super::secant_top_bar::{self, RootFacts, TopBarModel};
 use super::sidebar_model::SidebarModel;
-use super::{DispatchGuard, HostBridge, StripScrim};
+use super::{DispatchGuard, HostBridge, PeekScrim};
 use crate::state::WindowState;
 use crate::theme::Theme;
 
@@ -105,7 +105,7 @@ pub(crate) struct OverlayPaint {
     pub sidebar_resizing: bool,
     /// Live split divider drag: the panes' boxes track it, no spring.
     pub split_dragging: bool,
-    pub scrim: Option<StripScrim>,
+    pub scrim: Option<PeekScrim>,
     /// The Peek card, while it shows.
     pub peek: Option<super::secant_peek::PeekModel>,
     /// A Peek is attached: its keys are live, card shown or not.
@@ -288,11 +288,14 @@ impl OverlayPaint {
 
     /// The capture for one tick. HTML5 fullscreen paints no chrome.
     pub(crate) fn capture(state: &WindowState, theme: &Theme, facts: &RootFacts) -> Self {
-        let scrim = if state.fullscreen {
-            None
-        } else {
-            super::peek_strip_scrim(theme, state.effective_sidebar_width().into(), state.width as f32, state.peek_recede)
-        };
+        let (ix, iy, iw, ih) = state.full_island_rect();
+        let scrim = super::peek_scrim(
+            theme,
+            (ix as f32, iy as f32, iw as f32, ih as f32),
+            state.width as f32,
+            state.height as f32,
+            state.peek_recede,
+        );
         // Put away, the sidebar is not drawn; a space draft or the Library
         // overrides that.
         let draft = facts.draft.clone().map(|draft| super::secant_space_draft::DraftModel::capture(draft, theme));
@@ -423,18 +426,24 @@ impl OverlayPaint {
     }
 }
 
-/// The Peek URL-strip scrim: the island's top bar dimmed, top corners
-/// rounded with the exact same squircle as `secant_top_bar`'s cap.
-pub(crate) fn scrim_element(scrim: &StripScrim) -> El {
-    let r = scrim.radius;
-    el().left(scrim.left)
-        .top(scrim.top)
-        .size(scrim.width, scrim.height)
-        .radii([r, r, 0.0, 0.0])
-        .squircle()
-        .fill(paint(scrim.color))
-        // Paint only: a click on the dimmed strip is the root's dismiss.
+/// The Peek scrim: the window around the page island dimmed, so the sidebar
+/// and the window's own bar dim with the page behind a Peek card.
+pub(crate) fn scrim_element(scrim: &PeekScrim) -> El {
+    stack()
+        .key("peek-scrim")
+        .fill_width()
+        .fill_height()
+        // Paint only: a click on the dimmed area is the root's dismiss.
+        .decorative()
         .pass_through()
+        .children(scrim.rects.iter().map(|rect| {
+            el().left(rect.left)
+                .top(rect.top)
+                .size(rect.width, rect.height)
+                .fill(paint(scrim.color))
+                .decorative()
+                .pass_through()
+        }))
 }
 
 /// One agent mark: a tinted box with its outline.
@@ -2632,7 +2641,10 @@ mod tests {
             height: s.height as f32,
             sidebar_resizing: false,
             split_dragging: false,
-            scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width().into(), s.width as f32, s.peek_recede),
+            scrim: {
+                let (ix, iy, iw, ih) = s.full_island_rect();
+                super::super::peek_scrim(&theme, (ix as f32, iy as f32, iw as f32, ih as f32), s.width as f32, s.height as f32, s.peek_recede)
+            },
             peek: None,
             peek_attached: false,
             agent: AgentOverlayPaint::new(&s, &theme, Some(&driven())),
@@ -2695,13 +2707,19 @@ mod tests {
         let mut root = OverlayRoot::new(2.0);
         root.layout(paint_spec.clone(), 1280.0, 800.0, host_now());
         let page = paint_spec.agent.page.expect("a page");
+        let scrim_point = paint_spec
+            .scrim
+            .as_ref()
+            .and_then(|s| s.rects.first())
+            .map(|r| (r.left + 40.0, r.top + 10.0))
+            .unwrap_or((0.0, 0.0));
         let points = [
             // The cursor mark, the target outline, the selection, the scrim,
             // and bare page.
             (page.0 + 300.0, page.1 + 200.0),
             (page.0 + 101.0, page.1 + 81.0),
             (page.0 + 150.0, page.1 + 305.0),
-            (paint_spec.scrim.map(|s| s.left + 40.0).unwrap(), paint_spec.scrim.map(|s| s.top + 10.0).unwrap()),
+            scrim_point,
             (900.0, 600.0),
         ];
         for (x, y) in points {
@@ -3114,7 +3132,11 @@ mod tests {
         assert!(collapsed.top_bar.is_some_and(|bar| bar.sidebar_collapsed), "the bar offers to show it");
         s.fullscreen = true;
         let fullscreen = OverlayPaint::capture(&s, &theme, &facts);
-        assert_eq!((fullscreen.scrim, fullscreen.sidebar, fullscreen.top_bar), (None, None, None), "fullscreen paints no chrome");
+        assert_eq!((fullscreen.sidebar, fullscreen.top_bar), (None, None), "fullscreen paints no window chrome");
+        assert!(
+            fullscreen.scrim.is_some_and(|scrim| scrim.color.a > 0.0),
+            "a Peek's scrim still dims the window around its card in fullscreen"
+        );
     }
 
     thread_local! {

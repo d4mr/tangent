@@ -62,17 +62,19 @@ A navigation opens a Peek when all of this is true:
 
 - it starts in the main frame of a favorite that a regular window displays,
 - it is a link click with user activation, not a form or a context menu,
-- it targets the current tab or, with `target=_blank`, a new foreground tab,
-- it leaves the favorite's site, or asks for a new tab.
+- it targets the current tab, a Shift+click (which Chromium delivers as a
+  new-window open through `OpenURLFromTab`, never through CanCreateWindow), or,
+  with `target=_blank`, a new foreground tab,
+- it leaves the favorite's site, or asks for a new tab or window.
 
 A redirect that leaves the site during such a navigation counts too. The
 navigation is stopped before it commits, so the favorite keeps its page.
 
 These do not open a Peek and keep their usual behaviour: links within the site;
 subframes; script, history and `window.location` navigations; `window.open`;
-forms; modified clicks; drags; commands; extensions; downloads; empty
-responses; and any scheme that is not `http` or `https`. A new tab that a
-favorite opens without qualifying goes to the space the window shows.
+forms; ⌘, Ctrl and Alt modified clicks; drags; commands; extensions; downloads;
+empty responses; and any scheme that is not `http` or `https`. A new tab that
+a favorite opens without qualifying goes to the space the window shows.
 
 ## Opening
 
@@ -143,11 +145,20 @@ The peeked page has a native layer above the interface, so nothing the interface
 draws can cover it (`PeekNativeLayer`). The page view sits in it directly.
 [Architecture](architecture.md#layers) describes the other layers.
 
+- **The card is the window's own floating card.** Centred over the whole window
+  at four fifths of its width, from a small margin off the top to the same
+  margin off the bottom, in fullscreen as well as windowed. It belongs to the
+  window, not to the island: the sidebar lies behind it and dims with the rest
+  of the window, so no sidebar is ever part of the preview.
+- **The card has its own compact top bar**: back, forward and reload on the
+  left, then the address (the site's label and the page's title). Its three own
+  actions sit at the trailing end: open as tab, open in split, and close.
 - **The card is one object in every frame.** Bar, page, plate and link picture
   share one rectangle and one corner radius while it opens, rests and closes.
 - **Behind it, the original page recedes and dims.** The recede is one transform
   on the native layer of the window's pages. It never lays a page out again. The
-  scrim covers everything outside the card, the window's own bar included.
+  scrim covers everything outside the card: the sidebar, the window's own bar
+  and the frame around them.
 - **It opens from the link.** The card starts at the link's rectangle with a
   picture of the link and grows into place. The picture fades into the page, or
   into the page's colour while there is no page yet.

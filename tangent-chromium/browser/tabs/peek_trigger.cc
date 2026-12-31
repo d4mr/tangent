@@ -21,8 +21,12 @@ std::optional<std::string> PeekSiteKey(const GURL &url) {
 }
 
 PeekTriggerDecision ClassifyPeekTrigger(const PeekTriggerEvidence &evidence) {
+  // A Shift+click on a link arrives as a new-window disposition; it asks
+  // for the same Peek a plain click does. Only a link asking for a separate
+  // context (`target=_blank`) previews links that stay on the same site.
   const bool supported_disposition =
       evidence.disposition == ui::mojom::WindowOpenDisposition::kCurrentTab ||
+      evidence.disposition == ui::mojom::WindowOpenDisposition::kNewWindow ||
       (evidence.disposition == ui::mojom::WindowOpenDisposition::kNewForegroundTab &&
        evidence.declarative_target_blank && !evidence.script_created_popup);
   if (!evidence.source_is_primary_main_frame ||
@@ -44,10 +48,12 @@ PeekTriggerDecision ClassifyPeekTrigger(const PeekTriggerEvidence &evidence) {
   if (!row_site || !source_site || !destination_site) {
     return PeekTriggerDecision::kPreserveNormalNavigation;
   }
-  // A foreground hyperlink asking for a separate context already expresses
+  // A hyperlink asking for a separate context -- target=_blank, or a
+  // Shift+click, which Chromium delivers as a new window -- already expresses
   // the boundary. Keep even same-host links and redirect wrappers in Peek.
   // Only in-place navigation depends on the favorite's original site.
-  if (evidence.disposition == ui::mojom::WindowOpenDisposition::kNewForegroundTab) {
+  if (evidence.disposition == ui::mojom::WindowOpenDisposition::kNewForegroundTab ||
+      evidence.disposition == ui::mojom::WindowOpenDisposition::kNewWindow) {
     return PeekTriggerDecision::kOpenPeek;
   }
   if (*row_site != *source_site) {

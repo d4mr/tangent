@@ -137,11 +137,10 @@ pub(crate) const PEEK_START_PAGE_FACTOR: f32 = 2.25;
 /// lerp, not a target).
 pub(crate) const PEEK_GROWTH_OVERSHOOT_CAP: f32 = 1.02;
 
-/// The Peek's margin controls: 32pt buttons in one pill, 2pt inside its
-/// edge, so the pill is 36pt wide.
-pub(super) const PEEK_CONTROL_SIZE: f32 = 32.0;
-pub(super) const PEEK_PILL_INSET: f32 = 2.0;
-/// The margin controls' accessible names.
+/// The Peek bar's padding at either end: its buttons sit this far inside the
+/// card's edge, the same inset as the window's own bar.
+pub(super) const PEEK_BAR_SIDE: f32 = 6.0;
+/// The card's own action buttons' accessible names.
 pub(super) const PEEK_CLOSE_LABEL: &str = "Close Peek";
 pub(super) const PEEK_PROMOTE_LABEL: &str = "Open Peek as Tab";
 pub(super) const PEEK_SPLIT_LABEL: &str = "Open Peek in Split";
@@ -321,42 +320,66 @@ pub(crate) fn peek_scrim_color(theme: &Theme, recede: f32) -> crate::ui_types::H
     theme.scrim_base().alpha(0.72 * recede.clamp(0.0, 1.0))
 }
 
-/// The Peek URL-strip scrim (see the overlay root's render): ONE piece across
-/// the receded island's top bar, from the island's left edge to its right,
-/// rounded at the top like the island.
+/// One rectangle of the overlay's Peek scrim, in window logical px.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct StripScrim {
+pub(crate) struct ScrimRect {
     pub left: f32,
     pub top: f32,
     pub width: f32,
     pub height: f32,
-    pub radius: f32,
+}
+
+/// The Peek scrim the OVERLAY paints (see the overlay root's render): the
+/// whole window AROUND the page island the native scrim covers, so the
+/// sidebar, the window's own bar and the frame around them dim with the
+/// page. One colour for both painters ([`peek_scrim_color`]) so the window
+/// behind the card reads as one surface.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PeekScrim {
+    pub rects: Vec<ScrimRect>,
     pub color: crate::ui_types::Hsla,
 }
 
-/// The strip scrim at `peek_recede`, `None` when nothing recedes or the
-/// strip has no width.
-pub(crate) fn peek_strip_scrim(
+/// The overlay scrim at `peek_recede`, `None` when nothing recedes or the
+/// window has no area. `page` is the flush page island in window points (the
+/// whole window in fullscreen); the native scrim covers it at the LIVE recede
+/// (the host scales it with the island), so its receded rect is cut out of the
+/// window and the four bands around it are painted here.
+pub(crate) fn peek_scrim(
     theme: &Theme,
-    sidebar_width: Pixels,
+    page: (f32, f32, f32, f32),
     viewport_width: f32,
+    viewport_height: f32,
     peek_recede: f32,
-) -> Option<StripScrim> {
-    if peek_recede <= 0.0 {
+) -> Option<PeekScrim> {
+    if peek_recede <= 0.0 || viewport_width <= 0.0 || viewport_height <= 0.0 {
         return None;
     }
-    let edge = theme.metrics.edge_padding;
-    let recede = px(crate::state::PEEK_RECEDE_INSET * peek_recede);
-    let strip_left = f32::from(sidebar_width + recede);
-    let strip_right = viewport_width - f32::from(edge + recede);
-    (strip_right > strip_left).then(|| StripScrim {
-        left: strip_left,
-        top: f32::from(recede + edge),
-        width: strip_right - strip_left,
-        height: f32::from(theme.metrics.top_bar_height),
-        radius: f32::from(theme.metrics.island_radius),
-        color: peek_scrim_color(theme, peek_recede),
-    })
+    let color = peek_scrim_color(theme, peek_recede);
+    if color.a <= 0.0 {
+        return None;
+    }
+    let (x, y, width, height) = page;
+    let inset = crate::state::PEEK_RECEDE_INSET * peek_recede.clamp(0.0, 1.0);
+    let page_left = (x + inset).max(0.0);
+    let page_top = (y + inset).max(0.0);
+    let page_right = (x + width - inset).min(viewport_width);
+    let page_bottom = (y + height - inset).min(viewport_height);
+    let mut rects = Vec::new();
+    let mut band = |left: f32, top: f32, right: f32, bottom: f32| {
+        let (left, top) = (left.max(0.0), top.max(0.0));
+        let (right, bottom) = (right.min(viewport_width), bottom.min(viewport_height));
+        if right > left && bottom > top {
+            rects.push(ScrimRect { left, top, width: right - left, height: bottom - top });
+        }
+    };
+    // Above the page island (the window's bar and its gutter), below it (the
+    // frame's bottom edge), and the two sides (the sidebar on the left).
+    band(0.0, 0.0, viewport_width, page_top);
+    band(0.0, page_bottom, viewport_width, viewport_height);
+    band(0.0, page_top, page_left, page_bottom);
+    band(page_right, page_top, viewport_width, page_bottom);
+    Some(PeekScrim { rects, color })
 }
 
 /// Pack an Hsla as `0xAARRGGBB` (the `scrim_argb` field of
@@ -608,6 +631,55 @@ mod peek_presentation_tests {
             hsla_to_argb(crate::ui_types::hsla(0.0, 0.0, 0.5, 0.5)),
             0x8080_8080
         );
+    }
+
+    /// The overlay scrim dims the whole window AROUND the page island the
+    /// native scrim covers (the sidebar included, so no sidebar shows undimmed
+    /// beside a Peek), leaving the island's receded rect to the native scrim.
+    #[test]
+    fn the_overlay_scrim_covers_the_window_around_the_page_island() {
+        let theme = Theme::default_dark();
+        let (w, h) = (900.0_f32, 700.0_f32);
+        let sidebar = 200.0_f32;
+        let (ix, iy, iw, ih) =
+            crate::state::content_hole_rect_with_bar(w, h, sidebar, crate::state::TOP_BAR_HEIGHT);
+        let page = (ix as f32, iy as f32, iw as f32, ih as f32);
+        let scrim = super::peek_scrim(&theme, page, w, h, 1.0).expect("a scrim");
+        assert_eq!(scrim.color, super::peek_scrim_color(&theme, 1.0));
+        let inset = crate::state::PEEK_RECEDE_INSET;
+        let (left, top, right, bottom) = (
+            ix as f32 + inset,
+            iy as f32 + inset,
+            (ix + iw) as f32 - inset,
+            (iy + ih) as f32 - inset,
+        );
+        let covers = |x: f32, y: f32| {
+            scrim
+                .rects
+                .iter()
+                .any(|r| x >= r.left && x < r.left + r.width && y >= r.top && y < r.top + r.height)
+        };
+        for (x, y) in [
+            (1.0, 1.0),
+            (50.0, 300.0),
+            (w - 1.0, 300.0),
+            (450.0, h - 1.0),
+            (450.0, 10.0),
+        ] {
+            assert!(covers(x, y), "({x}, {y}) should be dimmed");
+        }
+        for (x, y) in [
+            (left + 1.0, top + 1.0),
+            (right - 1.0, bottom - 1.0),
+            ((left + right) / 2.0, (top + bottom) / 2.0),
+        ] {
+            assert!(!covers(x, y), "({x}, {y}) is the native scrim's");
+        }
+        for r in &scrim.rects {
+            let overlap = r.left < right && r.left + r.width > left && r.top < bottom && r.top + r.height > top;
+            assert!(!overlap, "{r:?}");
+        }
+        assert!(super::peek_scrim(&theme, page, w, h, 0.0).is_none());
     }
 
     /// The native scrim and the overlay's strip scrim are ONE colour: the

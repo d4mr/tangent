@@ -1,5 +1,5 @@
 diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
-index 5b0f5bb..84ebeb9 100644
+index 5b0f5bb..86343c6 100644
 --- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 +++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
 @@ -39,6 +39,7 @@
@@ -10,17 +10,18 @@ index 5b0f5bb..84ebeb9 100644
  #include "chrome/browser/ui/exclusive_access/fullscreen_controller.h"
  #include "chrome/browser/ui/exclusive_access/fullscreen_tab_params.h"
  #include "chrome/browser/ui/exclusive_access/keyboard_lock_controller.h"
-@@ -48,6 +49,9 @@
+@@ -48,6 +49,10 @@
  #include "chrome/browser/ui/navigator/browser_navigator_params.h"
  #include "chrome/browser/ui/tab_dialogs.h"
  #include "chrome/browser/ui/tab_modal_confirm_dialog.h"
 +#include "tangent/browser/surfaces/tangent_repost_form.h"
++#include "tangent/browser/tabs/peek_navigation.h"
 +#include "tangent/browser/tabs/split_link_routing.h"
 +#include "tangent/browser/workspace/windowless_open.h"
  #include "chrome/browser/ui/tabs/tab_enums.h"
  #include "chrome/browser/ui/tabs/tab_strip_model.h"
  #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
-@@ -389,7 +393,11 @@ BrowserWebContentsDelegate::PreHandleKeyboardEvent(
+@@ -389,7 +394,11 @@ BrowserWebContentsDelegate::PreHandleKeyboardEvent(
    // Forward keyboard events to the manager for fullscreen / mouse lock. This
    // may consume the event (e.g., Esc exits fullscreen mode).
    // TODO(koz): Write a test for this http://crbug.com/40647724.
@@ -33,7 +34,7 @@ index 5b0f5bb..84ebeb9 100644
      return content::KeyboardEventProcessingResult::HANDLED;
    }
  
-@@ -628,6 +636,10 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+@@ -628,6 +637,14 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
      return nullptr;
    }
  
@@ -41,10 +42,14 @@ index 5b0f5bb..84ebeb9 100644
 +    return source;
 +  }
 +
++  if (tangent::MaybeOpenPeekForShiftClick(source, params)) {
++    return source;
++  }
++
    const bool is_popup =
        source && blocked_content::ConsiderForPopupBlocking(
                      popup_delegate->nav_params()->disposition);
-@@ -740,8 +752,12 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+@@ -740,8 +757,12 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
      }
    }
  
@@ -58,7 +63,7 @@ index 5b0f5bb..84ebeb9 100644
  #if BUILDFLAG(IS_MAC)
    // On the Mac, the convention is to turn popups into new tabs when in browser
    // fullscreen mode. Only worry about user-initiated fullscreen as showing a
-@@ -754,7 +770,7 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+@@ -754,7 +775,7 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
        screen && source && source->GetContentNativeView() &&
        screen->GetDisplayNearestView(source->GetContentNativeView()) !=
            screen->GetDisplayMatching(window_features.bounds);
@@ -67,7 +72,7 @@ index 5b0f5bb..84ebeb9 100644
        disposition == ui::mojom::WindowOpenDisposition::kNewPopup &&
        fullscreen_controller->IsFullscreenForBrowser() &&
        !targeting_different_display) {
-@@ -781,7 +797,8 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+@@ -781,7 +802,8 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
    // Allow fullscreen-within-tab openers to open popups normally.
    NavigateParams::WindowAction window_action =
        NavigateParams::WindowAction::kShowWindow;
@@ -77,7 +82,7 @@ index 5b0f5bb..84ebeb9 100644
        fullscreen_controller->GetFullscreenState(source).target_mode ==
            content::FullscreenMode::kContent) {
      window_action = NavigateParams::WindowAction::kShowWindowInactive;
-@@ -992,6 +1009,9 @@ bool BrowserWebContentsDelegate::ShouldFocusPageAfterCrash(
+@@ -992,6 +1014,9 @@ bool BrowserWebContentsDelegate::ShouldFocusPageAfterCrash(
  
  bool BrowserWebContentsDelegate::ShowRepostFormWarningDialog(
      content::WebContents* source) {
@@ -87,7 +92,7 @@ index 5b0f5bb..84ebeb9 100644
    TabModalConfirmDialog::Create(
        std::make_unique<RepostFormWarningController>(source), source);
    return true;
-@@ -1265,21 +1285,30 @@ bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
+@@ -1265,21 +1290,30 @@ bool BrowserWebContentsDelegate::CanEnterFullscreenModeForTab(
      return false;
    }
  
@@ -123,7 +128,7 @@ index 5b0f5bb..84ebeb9 100644
  }
  
  bool BrowserWebContentsDelegate::IsFullscreenForTabOrPending(
-@@ -1291,13 +1320,15 @@ bool BrowserWebContentsDelegate::IsFullscreenForTabOrPending(
+@@ -1291,13 +1325,15 @@ bool BrowserWebContentsDelegate::IsFullscreenForTabOrPending(
  
  content::FullscreenState BrowserWebContentsDelegate::GetFullscreenState(
      const content::WebContents* web_contents) const {
@@ -142,6 +147,7 @@ index 5b0f5bb..84ebeb9 100644
      return blink::mojom::DisplayMode::kFullscreen;
    }
  
+
 diff --git a/chrome/browser/ui/exclusive_access/browser_view_exclusive_access_context.cc b/chrome/browser/ui/exclusive_access/browser_view_exclusive_access_context.cc
 index e61cc60..289c863 100644
 --- a/chrome/browser/ui/exclusive_access/browser_view_exclusive_access_context.cc

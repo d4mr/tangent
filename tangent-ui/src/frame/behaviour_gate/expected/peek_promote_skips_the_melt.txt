@@ -19,6 +19,9 @@ mount
   names Button "Reload"
   names Button "Copy link"
   names TextInput "Address"
+  names Button "Open Peek as Tab"
+  names Button "Open Peek in Split"
+  names Button "Close Peek"
   focus Window
 step 0: click Button "Open Peek as Tab"
   took down true, up false
@@ -26,4 +29,4 @@ step 0: click Button "Open Peek as Tab"
 step 1: read the frame facts
   fact theme 0.659 0.391 0.094 1.000
   fact drag zones gated
-  fact peek report recede 0.00 presented Some((312, 44, 969, 848)) snapshot 0.00 plate ff000000 scrim 000f101c
+  fact peek report recede 0.00 presented Some((140, 41, 1120, 854)) snapshot 0.00 plate ff000000 scrim 000f101c

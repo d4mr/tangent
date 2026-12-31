@@ -19,6 +19,9 @@ mount
   names Button "Reload"
   names Button "Copy link"
   names TextInput "Address"
+  names Button "Open Peek as Tab"
+  names Button "Open Peek in Split"
+  names Button "Close Peek"
   focus Window
 step 0: key escape
   took key false
