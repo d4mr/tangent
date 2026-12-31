@@ -18,9 +18,9 @@ mount
   names Group "Page prompts"
   names Dialog "beta.example wants to be your default mail app"
   names Link "Learn more"
-  names Button "Allow"
-  names Button "Block"
   names Button "Dismiss"
+  names Button "Block"
+  names Button "Allow"
   focus Window
 step 0: wait 600 ms
 step 1: click Link "Learn more"

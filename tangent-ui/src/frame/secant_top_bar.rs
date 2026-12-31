@@ -315,7 +315,12 @@ impl PartialEq for Pinned {
 impl TopBarModel {
     pub(crate) fn capture(state: &WindowState, facts: &RootFacts) -> Self {
         let bar = project_top_bar(state, facts.draft_open, TopBarSource::Window);
-        let sidebar_width: f32 = state.effective_sidebar_width().into();
+        let peeking = state.sidebar_peeking();
+        let sidebar_width: f32 = if peeking {
+            state.sidebar_visual_width().into()
+        } else {
+            state.effective_sidebar_width().into()
+        };
         let (left, top, mut right, _) = crate::state::island_edges(state.width as f32, state.height as f32, sidebar_width, state.peek_recede);
         if state.peek_recede == 0.0
             && let Some((shown_w, gap, _)) = state.extension_side_panel_metrics()
@@ -340,7 +345,7 @@ impl TopBarModel {
             reload_enabled: bar.reload_enabled,
             url_interactive: bar.url_interactive,
             page_actions_visible: bar.page_actions_visible,
-            sidebar_collapsed: bar.sidebar_collapsed,
+            sidebar_collapsed: bar.sidebar_collapsed && !peeking,
             marker: bar.page.marker.map(kit_marker),
             marker_interactive: bar.marker_interactive,
             zoom: bar.zoom,

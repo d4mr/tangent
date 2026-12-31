@@ -982,6 +982,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventDownloadsShowMore(const base::DictValue& event);
   void OnEventDownloadsCommand(const base::DictValue& event);
   void OnEventSplitPreview(const base::DictValue& event);
+  void OnEventSidebarPeek(const base::DictValue& event);
   void OnEventTranslatePage(const base::DictValue& event);
   void OnEventToggleFrameRateMonitor(const base::DictValue& event);
   void OnEventPipToggle(const base::DictValue& event);

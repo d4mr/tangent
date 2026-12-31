@@ -54,10 +54,10 @@ step 5: key enter
   names - Button "Select"
   names - Button "Done"
   names - TextInput "Search history…"
+  names - Button "Clear search"
   names - RadioGroup "Show"
   names - RadioButton "All"
   names - RadioButton "Archived"
-  names - Button "Clear search"
   names - Button "Secant Guide"
   names - Button "Delete Secant Guide"
   focus Window

@@ -711,9 +711,6 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::OpenSettings => {
                 self.open_settings_tab();
             }
-            secant_sidebar::RootRequest::ToggleSidebarAutoHide => {
-                self.toggle_sidebar_autohide_animated();
-            }
             secant_sidebar::RootRequest::OpenThemePicker => {
                 let active_space = {
                     let mut s = self.state.borrow_mut();
@@ -797,26 +794,33 @@ impl BrowserFrame {
         }
     }
 
-    /// The auto-hidden sidebar's peek: the one write, from the edge's reveal
-    /// and retract in either chrome.
+    /// The collapsed sidebar's peek: the one write, from the edge's reveal
+    /// and retract in either chrome. The slide is visual only: the page keeps
+    /// its full width under the overlay.
     fn set_sidebar_peek(&mut self, peek: bool) {
         let transition = {
             let mut state = self.state.borrow_mut();
-            if state.sidebar_peek == peek {
+            if state.sidebar_peek == peek
+                || !state.sidebar_collapsed
+                || (peek && state.tangent_settings_pane().is_some())
+            {
                 None
             } else {
-                let from = f32::from(state.effective_sidebar_width());
+                let from = f32::from(state.sidebar_visual_width());
                 state.sidebar_peek = peek;
-                let to =
-                    if state.sidebar_collapsed || (state.sidebar_autohide && !state.sidebar_peek) {
-                        crate::state::COLLAPSED_SIDEBAR_EDGE
-                    } else {
-                        f32::from(state.sidebar_width)
-                    };
+                state.sidebar_peek_transition = true;
+                let to = if peek {
+                    f32::from(state.sidebar_width)
+                } else {
+                    crate::state::COLLAPSED_SIDEBAR_EDGE
+                };
                 Some((from, to))
             }
         };
         if let Some((from, to)) = transition {
+            self.emit(crate::host_event::HostEvent::Haptic {
+                pattern: crate::host_event::HapticPattern::Alignment,
+            });
             self.animate_sidebar_width(from, to);
         }
     }
@@ -919,6 +923,13 @@ impl BrowserFrame {
         #[cfg(test)]
         if anim::frames_held() {
             return;
+        }
+        let peek_in_settings = {
+            let state = self.state.borrow();
+            state.sidebar_peek && state.tangent_settings_pane().is_some()
+        };
+        if peek_in_settings {
+            self.set_sidebar_peek(false);
         }
         self.advance_sidebar_width();
         self.advance_extension_side_panel();
@@ -1545,18 +1556,14 @@ impl BrowserFrame {
                 crate::state::set_favorites_hint_dismissed(false);
                 {
                     let mut s = self.state.borrow_mut();
-                    s.sidebar_autohide = false;
                     s.sidebar_peek = false;
+                    s.sidebar_peek_transition = false;
                     s.sidebar_url_bar = false;
                     s.sidebar_collapsed = false;
                     s.saved_section_collapsed = false;
                 }
-                crate::state::persist_sidebar_autohide(false);
                 crate::state::persist_sidebar_url_bar(false);
                 WindowState::report_viewport_geometry(&self.state);
-            }
-            A::ToggleSidebarAutoHide => {
-                self.toggle_sidebar_autohide_animated();
             }
             A::ToggleSidebarUrlBar => {
                 self.run_command(crate::commands::Command::ToggleUrlBarPlacement)
@@ -1911,9 +1918,8 @@ pub(super) const SPACE_SLIDE_MS: f32 = 200.0;
 /// The sidebar facts one frame works out, for the drag-zone gate.
 #[derive(Clone, Copy)]
 struct SidebarLayout {
-    /// The width the content reserves (`effective_sidebar_width`).
+    /// The sidebar's on-screen width (`sidebar_visual_width`).
     width: Pixels,
-    autohide: bool,
     peek: bool,
     /// The Cmd+S flag, not a zero width: a collapsed sidebar still
     /// reserves the 8px frame edge (`WindowState::effective_sidebar_width`).
@@ -1961,7 +1967,7 @@ impl BrowserFrame {
         let (sidebar_width, peeks, peek_recede, empty_state, fullscreen) = {
             let state = self.state.borrow();
             (
-                state.effective_sidebar_width(),
+                state.sidebar_visual_width(),
                 state.peek.clone(),
                 state.peek_recede,
                 state.empty_state,
@@ -1995,13 +2001,10 @@ impl BrowserFrame {
         // The draft is root-owned ephemeral state, never a host/workspace fact.
         let draft_presentation = self.space_draft.borrow().presentation();
         let draft_open = draft_presentation.is_some();
-        // Auto-hide: the sidebar is a floating overlay, shown only while the
-        // left edge is peeked. Real flags read directly (effective width is 0
-        // in autohide, which would otherwise look "collapsed").
-        let (sidebar_autohide, sidebar_peek, collapsed_flag, sidebar_animating) = {
+        // A collapsed sidebar peeks as a floating overlay over the page.
+        let (sidebar_peek, collapsed_flag, sidebar_animating) = {
             let s = self.state.borrow();
             (
-                s.sidebar_autohide && !draft_open,
                 s.sidebar_peek && !draft_open,
                 s.sidebar_collapsed && !draft_open,
                 s.sidebar_transition_width.is_some() && !draft_open,
@@ -2047,22 +2050,16 @@ impl BrowserFrame {
         // calling, and `settled` below is a scoped read.
         self.report_peek_presentation_frame(peeks.as_ref(), peek_recede, &peek_motion, closing);
 
-        // The sidebar is hidden when Cmd+S-collapsed, fullscreen, or
-        // auto-hidden and not currently peeked. An OPEN LIBRARY overrides
-        // collapse/auto-hide: the panel column it renders inside must exist
-        // at the eased library width even though the sidebar is put away.
+        // The sidebar is hidden when Cmd+S-collapsed and not peeked, or in
+        // fullscreen. An OPEN LIBRARY overrides collapse: the panel column it
+        // renders inside must exist at the eased library width even though the
+        // sidebar is put away.
         let sidebar_hidden = fullscreen
             || (!library_open
-                && sidebar_put_away(
-                    collapsed_flag,
-                    sidebar_animating,
-                    sidebar_autohide,
-                    sidebar_peek,
-                ));
+                && sidebar_put_away(collapsed_flag, sidebar_animating, sidebar_peek));
 
         let layout = SidebarLayout {
             width: sidebar_width.into(),
-            autohide: sidebar_autohide,
             peek: sidebar_peek,
             collapsed: collapsed_flag,
             animating: sidebar_animating,
@@ -2507,10 +2504,8 @@ impl BrowserFrame {
         dz.enabled = zones_enabled;
         dz.window = viewport;
         dz.sidebar_width = f32::from(layout.width);
-        dz.sidebar_expanded = !layout.hidden && !layout.collapsed && !layout.animating;
-        dz.edge_strip = !layout.library_open
-            && ((layout.collapsed && !layout.animating)
-                || (layout.autohide && !layout.peek && !layout.collapsed));
+        dz.sidebar_expanded = !layout.hidden && (!layout.collapsed || layout.peek) && !layout.animating;
+        dz.edge_strip = !layout.library_open && layout.collapsed && !layout.peek && !layout.animating;
         if layout.collapsed {
             // The toggle button is not built while collapsed; a paint
             // probe cannot clear itself.
@@ -2588,15 +2583,10 @@ pub(super) fn page_card_surface(theme: &Theme, surface: PageCardSurface) -> crat
     }
 }
 
-/// Whether the sidebar is put away: collapsed once its width ease is done, or
-/// auto-hidden and not peeked.
-pub(crate) fn sidebar_put_away(
-    collapsed: bool,
-    animating: bool,
-    autohide: bool,
-    peek: bool,
-) -> bool {
-    !animating && (collapsed || (autohide && !peek))
+/// Whether the sidebar is put away: collapsed once its width ease is done and
+/// not hover-peeked.
+pub(crate) fn sidebar_put_away(collapsed: bool, animating: bool, peek: bool) -> bool {
+    !animating && collapsed && !peek
 }
 
 fn format_url(url: &str) -> String {

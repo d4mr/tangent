@@ -65,8 +65,8 @@ step 4: read how far Tab "Docs" moved
   moved 0, 0
 step 5: click Tab "Gamma"
   took down false, up false
-  event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"}}
   zones cleared
+  event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"}}
   zones present
   focus Tab "Gamma"
 step 6: host: the host selects Home

@@ -25,7 +25,6 @@ fn switching_url_bar_placement_reveals_a_collapsed_sidebar_and_moves_the_page() 
     let (mut frame, state) = mount(|state| {
         state.sidebar_collapsed = true;
         state.sidebar_url_bar = false;
-        state.sidebar_autohide = false;
     });
     let top = state.borrow().page_rect().1;
     frame.run_command(crate::commands::Command::ToggleUrlBarPlacement);

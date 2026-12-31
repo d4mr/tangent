@@ -96,9 +96,7 @@ pub(crate) struct Presence {
     /// Points, as the user sized it.
     pub width: f32,
     pub collapsed: bool,
-    /// Hidden until the pointer reaches the window's edge.
-    pub autohide: bool,
-    /// Auto-hidden and shown over the page for now.
+    /// Collapsed and shown over the page for now.
     pub peek: bool,
 }
 
@@ -133,7 +131,6 @@ impl SidebarModel {
         let presence = Presence {
             width: f32::from(state.sidebar_width),
             collapsed: state.sidebar_collapsed,
-            autohide: state.sidebar_autohide,
             peek: state.sidebar_peek,
         };
         let spaces = state
@@ -295,10 +292,9 @@ impl SidebarModel {
         };
         let presence = &self.presence;
         let mut out = vec![format!(
-            "sidebar width {}{}{}{}",
+            "sidebar width {}{}{}",
             presence.width,
             if presence.collapsed { " collapsed" } else { "" },
-            if presence.autohide { " autohide" } else { "" },
             if presence.peek { " peek" } else { "" },
         )];
         for space in &self.spaces {

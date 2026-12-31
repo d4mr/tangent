@@ -45,9 +45,9 @@ mount
   focus Window
 step 0: click Button "Play"
   took down true, up false
+  event {"type":"media_control","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"},"control":"play"}
   names + Button "Picture in Picture"
   names + Button "Stop playback"
-  event {"type":"media_control","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"},"control":"play"}
 step 1: right-click Button "Go to Song"
   took down false, up false
   focus Navigation "Sidebar"

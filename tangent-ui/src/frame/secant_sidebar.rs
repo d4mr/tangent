@@ -150,6 +150,7 @@ pub(crate) struct Host {
     /// A theme picker drag this chrome began and has not yet released.
     theme_drag: std::cell::Cell<bool>,
     pub(super) split_preview: std::cell::Cell<i32>,
+    pub(super) sidebar_peek: std::cell::Cell<i32>,
 }
 
 /// What the chrome asks of the frame's root, which owns the window's machinery.
@@ -231,7 +232,7 @@ pub(crate) enum RootRequest {
     ReadingList(super::sections::ReadingListPress),
     /// A step of the sidebar's resize drag.
     SidebarResize(super::secant_sidebar_edge::SidebarResize),
-    /// The auto-hidden sidebar reveals or retracts.
+    /// The collapsed sidebar reveals or retracts.
     SidebarPeek(bool),
     /// A press on the profile rebind notice.
     DismissRebindNotice,
@@ -274,8 +275,6 @@ pub(crate) enum RootRequest {
     CloseAbout,
     /// Open the real `tangent://settings` tab.
     OpenSettings,
-    /// Toggle sidebar auto-hide mode from Settings.
-    ToggleSidebarAutoHide,
     /// Open the active space's theme picker from Settings.
     OpenThemePicker,
     /// Close Settings/About and open a Chromium engine URL (e.g. `chrome://settings/privacy`).
@@ -296,7 +295,7 @@ pub(crate) enum RootRequest {
 
 impl Host {
     pub(crate) fn new(state: Rc<RefCell<WindowState>>, bridge: HostBridge) -> Rc<Self> {
-        Rc::new(Self { state, bridge, requests: RefCell::new(Vec::new()), theme_drag: std::cell::Cell::new(false), split_preview: Default::default() })
+        Rc::new(Self { state, bridge, requests: RefCell::new(Vec::new()), theme_drag: std::cell::Cell::new(false), split_preview: Default::default(), sidebar_peek: Default::default() })
     }
 
     pub(super) fn publish_split_preview(&self) {
@@ -306,6 +305,16 @@ impl Host {
             state.split_preview = offset;
             drop(state);
             self.emit(HostEvent::SplitPreview { offset });
+        }
+    }
+
+    pub(super) fn publish_sidebar_peek(&self) {
+        let width = self.sidebar_peek.get();
+        let Ok(mut state) = self.state.try_borrow_mut() else { return };
+        if state.sidebar_peek_width != width {
+            state.sidebar_peek_width = width;
+            drop(state);
+            self.emit(HostEvent::SidebarPeek { width });
         }
     }
 
@@ -754,7 +763,7 @@ impl Host {
 
     /// The window-level tracking of the sidebar's edge: a resize follows the
     /// pointer wherever it goes
-    /// and ends on the left button's release; the auto-hidden sidebar
+    /// and ends on the left button's release; the collapsed sidebar
     /// reveals and retracts by where the pointer moves, and retracts on a
     /// release outside the window. `edge` is what the paint shows.
     pub(super) fn track_sidebar_edge(&self, edge: Option<EdgeModel>, kind: u32, x: f32, y: f32, button: u32, window: (f32, f32)) {
@@ -768,6 +777,7 @@ impl Host {
                 1 if left => self.request(RootRequest::SidebarResize(SidebarResize::End)),
                 _ => {}
             }
+            return;
         }
         let Some(edge) = edge else { return };
         match kind {
@@ -776,7 +786,7 @@ impl Host {
                     self.request(RootRequest::SidebarPeek(peek));
                 }
             }
-            1 if left && edge.autohide && edge.peek && (x < 0.0 || y < 0.0 || x >= window.0 || y >= window.1) => {
+            1 if left && edge.peek && (x < 0.0 || y < 0.0 || x >= window.0 || y >= window.1) => {
                 self.request(RootRequest::SidebarPeek(false));
             }
             _ => {}
@@ -1289,6 +1299,8 @@ pub(crate) struct SidebarExtras {
     pub window_fullscreen: bool,
     /// True once the "Drag to add Favorites" empty-state card has been dismissed.
     pub favorites_hint_dismissed: bool,
+    /// True while the collapsed sidebar is being peeked over the fixed page.
+    pub peek: bool,
 }
 
 /// How the sheet of space columns stands: the facts the sheet places its
@@ -2953,14 +2965,17 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
     let toggle = {
         let host = host.clone();
         El::from(toolbar_button(cx, Glyph::Sidebar, "Hide sidebar").shortcut(&["⌘", "S"]).focus_stop(false).on_press(move |act| {
-            // Its press focuses the sidebar.
-            act.focus_key(secant_kit::chrome::SIDEBAR_NAV);
+            // A press focuses the sidebar, except when it is pinning an open
+            // peek: the focused nav's ring would outline the whole sidebar.
+            if !host.state.borrow().sidebar_peeking() {
+                act.focus_key(secant_kit::chrome::SIDEBAR_NAV);
+            }
             host.request(RootRequest::Command(Command::ToggleSidebar));
         }))
             .key(probe_keys::TOGGLE_BUTTON)
     };
 
-    let quiet = SidebarExtras { media: None, update: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, assistive_navigation: extras.assistive_navigation, hairline: extras.hairline, effective_width: None, saved_collapsed: extras.saved_collapsed, sealed: extras.sealed, page_takes: Vec::new(), collapsed_today_splits: extras.collapsed_today_splits.clone(), today_split_names: extras.today_split_names.clone(), sidebar_bar: None, window_fullscreen: extras.window_fullscreen, favorites_hint_dismissed: extras.favorites_hint_dismissed };
+    let quiet = SidebarExtras { media: None, update: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, assistive_navigation: extras.assistive_navigation, hairline: extras.hairline, effective_width: None, saved_collapsed: extras.saved_collapsed, sealed: extras.sealed, page_takes: Vec::new(), collapsed_today_splits: extras.collapsed_today_splits.clone(), today_split_names: extras.today_split_names.clone(), sidebar_bar: None, window_fullscreen: extras.window_fullscreen, favorites_hint_dismissed: extras.favorites_hint_dismissed, peek: false };
     let catchers = std::cell::RefCell::new(Vec::new());
     let build = |cx: &mut Cx, column: &SheetColumn, live: bool| -> Option<El> {
         match column {
@@ -3155,7 +3170,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .child(sheet)
         .child(footer);
     let strip = column().key(probe_keys::SIDEBAR).group(SIDEBAR_HOVER).instant_hover_exit().fill_height();
-    match reveal {
+    let strip = match reveal {
         // The lights row holds still, so the toggle never crosses the
         // traffic lights; the rest leaves past the left edge. A transform,
         // so the tiles' springs do not trail it.
@@ -3163,7 +3178,8 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             strip.width(shown).clip().child(lights.opacity(fade)).child(nav.translate(-shift, 0.0).opacity(fade)).children(catchers)
         }
         None => strip.width(width).child(lights).child(nav).children(catchers),
-    }
+    };
+    strip
 }
 
 /// Where the first control after the traffic lights starts: the host's

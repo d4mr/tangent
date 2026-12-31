@@ -17,8 +17,8 @@ mount
   names Button "Back"
   names Button "Forward" disabled
   names Button "Reload"
-  names Button "Copy link"
   names TextInput "Address"
+  names Button "Copy link"
   focus Window
 step 0: read the frame facts
   fact theme 0.659 0.391 0.094 1.000
@@ -30,8 +30,8 @@ step 1: click Button "Close Peek"
   names - Button "Back"
   names - Button "Forward" disabled
   names - Button "Reload"
-  names - Button "Copy link"
   names - TextInput "Address"
+  names - Button "Copy link"
 step 2: click outside the card again (280, 400)
   took down false, up false
 step 3: clocks run 220 ms

@@ -17,9 +17,9 @@ mount
   focus Window
 step 0: command NewSpace
   event {"type":"palette_closed"}
-  zones cleared
   event {"type":"space_draft_opened","generation":1}
   event {"type":"keyboard_claim_changed","claimed":true}
+  zones cleared
   focus TextInput "Space name…"
 step 1: click Button "Choose Icon"
   took down false, up false
@@ -35,8 +35,8 @@ step 2: key escape
   took key false
   event {"type":"space_draft_closed"}
   event {"type":"keyboard_claim_changed","claimed":false}
-  zones present
   glass hidden
+  zones present
   names - Dialog "Choose an Icon"
   names - Button "Icon" selected
   names - Button "Emoji"

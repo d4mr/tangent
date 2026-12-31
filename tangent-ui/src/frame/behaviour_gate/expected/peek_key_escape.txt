@@ -17,8 +17,8 @@ mount
   names Button "Back"
   names Button "Forward" disabled
   names Button "Reload"
-  names Button "Copy link"
   names TextInput "Address"
+  names Button "Copy link"
   focus Window
 step 0: chrome keyboard held
   focus Button "Back"
@@ -32,8 +32,8 @@ step 2: host: the host detaches the Peek
   names - Button "Back"
   names - Button "Forward" disabled
   names - Button "Reload"
-  names - Button "Copy link"
   names - TextInput "Address"
+  names - Button "Copy link"
 step 3: key escape
   took key true
   event {"type":"chrome_focus_released"}

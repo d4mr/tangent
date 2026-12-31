@@ -533,7 +533,37 @@ void TangentBrowserViewLayout::ApplyPageClip() {
     clip.set_x(clip.x() + std::max(0, offset));
     clip.set_width(clip.width() - std::abs(offset));
   }
+  if (sidebar_peek_ > clip.x() && !clip.IsEmpty()) {
+    // Cut the page out under the peeked sidebar without moving or reflowing it:
+    // the outer box's own frame shows where the page was.
+    const int cut = std::min(sidebar_peek_ - clip.x(), clip.width());
+    clip.set_x(clip.x() + cut);
+    clip.set_width(clip.width() - cut);
+    anchor.reset();
+  }
   SetIslandClipGpuiMac(browser_view_->gpui_handle(), clip, page_radius_, anchor);
+}
+
+void TangentBrowserViewLayout::SetSidebarPeek(int width) {
+  width = std::max(0, width);
+  if (sidebar_peek_ == width) {
+    return;
+  }
+  sidebar_peek_ = width;
+  ApplyPageClip();
+  const gfx::Rect island = page_layout_.island;
+  gfx::Rect resize_zone;
+  if (sidebar_peek_ > 0) {
+    SetTrafficLightsClipGpuiMac(browser_view_->gpui_handle(), 10000.0);
+    resize_zone = gfx::Rect(sidebar_peek_ - 6, island.y(), 12, island.height());
+  } else {
+    SetTrafficLightsClipGpuiMac(browser_view_->gpui_handle(), island.x());
+    if (island.x() > 8) {
+      resize_zone = gfx::Rect(island.x() - 6, island.y(), 12, island.height());
+    }
+  }
+  SetSidebarResizeZoneGpuiMac(browser_view_->gpui_handle(), resize_zone);
+  browser_view_->NoteCoreAnimationMutated();
 }
 
 std::optional<GpuiDevToolsDivider> TangentBrowserViewLayout::DividerAt(

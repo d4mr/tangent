@@ -105,6 +105,7 @@ inline constexpr std::string_view kSavedTabRemoved = "saved_tab_removed";
 inline constexpr std::string_view kSavedTabRenamed = "saved_tab_renamed";
 inline constexpr std::string_view kSavedTabUnloaded = "saved_tab_unloaded";
 inline constexpr std::string_view kSearchClipboardImage = "search_clipboard_image";
+inline constexpr std::string_view kSidebarPeek = "sidebar_peek";
 inline constexpr std::string_view kSidebarResizeEnded = "sidebar_resize_ended";
 inline constexpr std::string_view kSidebarResizeStarted = "sidebar_resize_started";
 inline constexpr std::string_view kSidebarSplitRequested = "sidebar_split_requested";
@@ -154,7 +155,7 @@ inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remem
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 137> kAll = {
+inline constexpr std::array<std::string_view, 139> kAll = {
     kBrowserCommand,
     kBrowserSettingAction,
     kChromeFocusReleased,
@@ -244,6 +245,7 @@ inline constexpr std::array<std::string_view, 137> kAll = {
     kSavedTabRenamed,
     kSavedTabUnloaded,
     kSearchClipboardImage,
+    kSidebarPeek,
     kSidebarResizeEnded,
     kSidebarResizeStarted,
     kSidebarSplitRequested,

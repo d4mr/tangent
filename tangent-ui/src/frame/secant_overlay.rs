@@ -302,7 +302,6 @@ impl OverlayPaint {
         let put_away = draft.is_none() && library.is_none() && super::sidebar_put_away(
             state.sidebar_collapsed,
             state.sidebar_transition_width.is_some(),
-            state.sidebar_autohide,
             state.sidebar_peek,
         );
         let sidebar = (!state.fullscreen && !put_away).then(|| SidebarModel::capture(state));
@@ -379,7 +378,8 @@ impl OverlayPaint {
             scroll_visit: facts.scroll_visit,
             assistive_navigation: super::ASSISTIVE_NAVIGATION.get(),
             hairline: theme.border,
-            effective_width: Some(state.effective_sidebar_width().into()),
+            effective_width: Some(state.sidebar_visual_width().into()),
+            peek: state.sidebar_peeking(),
             saved_collapsed: state.saved_section_collapsed,
             sealed: state.seal.refuses_durable(),
             page_takes: page_drop.as_ref().map(|model| model.takes.clone()).unwrap_or_default(),
@@ -567,19 +567,20 @@ impl PageSlot {
 /// while it scrolls. With no page this is an empty box, so every other
 /// surface keeps its place in the tree (and its focus) as a panel comes and
 /// goes.
-fn page_element(page: Option<PageBackdrop>) -> El {
+fn page_element(page: Option<PageBackdrop>, cover_left: f32) -> El {
     let Some(PageBackdrop { texture: frame, page: [x, y, width, height], buffer: [bx, by, bw, bh] }) = page else {
         return el().pass_through().decorative();
     };
+    let shift = (cover_left - x).clamp(0.0, width);
     stack()
         .key("captured-page")
-        .left(x)
+        .left(x + shift)
         .top(y)
-        .size(width, height)
+        .size(width - shift, height)
         .clip()
         .pass_through()
         .decorative()
-        .child(texture(&frame).left(bx - x).top(by - y).size(bw, bh).fit(Fit::Stretch).decorative())
+        .child(texture(&frame).left(bx - x - shift).top(by - y).size(bw, bh).fit(Fit::Stretch).decorative())
 }
 
 /// The host a remembered surface was built to act through. Its handlers
@@ -615,11 +616,17 @@ const DEV_VIEW: &str = "chrome-dev";
 /// Otherwise its nodes are last build's, kept as they are.
 pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     let page = cx.read::<PageUnderGlass>().0;
-    let mut root = stack().fill_width().fill_height().child(page_element(page));
+    let cover_left = if overlay.sidebar_extras.peek { overlay.sidebar_extras.effective_width.unwrap_or(0.0) } else { 0.0 };
+    let mut root = stack().fill_width().fill_height().child(page_element(page, cover_left));
     let host = cx.read::<SidebarHost>().0.clone();
     let preview = super::secant_page_drop::preview(cx, overlay);
     if let Some(host) = &host {
         host.split_preview.set(preview);
+        host.sidebar_peek.set(if overlay.sidebar_extras.peek {
+            overlay.sidebar_extras.effective_width.unwrap_or(0.0).round() as i32
+        } else {
+            0
+        });
     }
     if let (Some(onboarding), Some(host)) = (&overlay.onboarding, &host) {
         let host = host.clone();
@@ -1083,6 +1090,8 @@ pub(crate) struct OverlayRoot {
     theme_picker_open: bool,
     /// A Peek is attached: Escape, Cmd-W and Cmd-O may be its.
     peek_attached: bool,
+    /// A peeked sidebar is on screen and claims its rect for input.
+    sidebar_claim: bool,
     /// A swipe holds the sheet.
     swiping: bool,
     /// The space whose column takes input (`Some(None)`: the draft's).
@@ -1167,7 +1176,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, half_pressed: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, half_pressed: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, sidebar_claim: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -1256,7 +1265,12 @@ impl OverlayRoot {
             .into_iter()
             .filter_map(|key| self.ui.rect_of_key(key))
             .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
-            let rects = self.divider_keys.iter().chain(&self.prompt_cards).filter_map(|key| self.ui.rect_of_key(key)).chain(stage).chain(menus).chain(panels).collect();
+            let peek_sidebar = self
+                .sidebar_claim
+                .then(|| self.ui.rect_of_key(probe_keys::SIDEBAR))
+                .flatten()
+                .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
+            let rects = self.divider_keys.iter().chain(&self.prompt_cards).filter_map(|key| self.ui.rect_of_key(key)).chain(stage).chain(menus).chain(peek_sidebar).chain(panels).collect();
             super::surfaces::publish_claims(cell, bridge, rects);
         }
     }
@@ -1466,6 +1480,7 @@ impl OverlayRoot {
     fn follow_layout(&mut self) {
         if let Some(host) = &self.sidebar {
             host.publish_split_preview();
+            host.publish_sidebar_peek();
         }
         if let Some(zones) = &mut self.zones {
             zones.geometry = keyed_geometry(&self.ui);
@@ -1728,6 +1743,7 @@ impl OverlayRoot {
         }
         self.overview_shown = paint_spec.overview.is_some();
         self.peek_attached = paint_spec.peek_attached;
+        self.sidebar_claim = paint_spec.sidebar_extras.peek;
         self.swiping = paint_spec.sidebar_extras.sheet.as_ref().is_some_and(|sheet| sheet.swiping);
         self.overview_keys = paint_spec.overview.as_ref().is_some_and(|overview| overview.takes_keys) && paint_spec.command_bar.is_none();
         self.prompt_cards = paint_spec.prompts.as_ref().map(|prompts| prompts.keys()).unwrap_or_default();
@@ -3046,7 +3062,7 @@ mod tests {
         let open = panel.clone();
         let mut root = OverlayRoot::with_ui(Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
             let page = cx.read::<PageUnderGlass>().0;
-            let mut tree = stack().fill_width().fill_height().child(page_element(page));
+            let mut tree = stack().fill_width().fill_height().child(page_element(page, 0.0));
             if open.get() {
                 tree = tree.child(el().key(PALETTE_PANEL).left(50.0).top(50.0).size(100.0, 100.0));
             }
@@ -3088,7 +3104,7 @@ mod tests {
             let facts = PageFacts::of(&super::super::content_frame_tests::frame(rect));
             let page = PageBackdrop { texture: ExternalTexture::new(800, 600).opaque(), page: facts.page, buffer: facts.buffer };
             let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |_| {
-                stack().fill_width().fill_height().child(page_element(Some(page)))
+                stack().fill_width().fill_height().child(page_element(Some(page), 0.0))
             });
             host_frame(&mut ui, 1400.0, 900.0, 1.0);
             let expected = [rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32];
@@ -3112,9 +3128,211 @@ mod tests {
         let collapsed = OverlayPaint::capture(&s, &theme, &facts);
         assert_eq!(collapsed.sidebar, None, "a collapsed sidebar is not drawn");
         assert!(collapsed.top_bar.is_some_and(|bar| bar.sidebar_collapsed), "the bar offers to show it");
+        let closed_page = s.page_rect();
+        assert_eq!(s.effective_sidebar_width(), crate::ui_types::px(crate::state::COLLAPSED_SIDEBAR_EDGE));
+        s.sidebar_peek = true;
+        let peeked = OverlayPaint::capture(&s, &theme, &facts);
+        assert_eq!(peeked.sidebar, Some(SidebarModel::capture(&s)), "a peeked sidebar paints the open sidebar's surface");
+        assert!(peeked.sidebar_extras.peek, "the peek reveals the sidebar over the fixed page");
+        assert!(peeked.sidebar_extras.sidebar_bar.is_none(), "a top-bar window does not also paint a sidebar URL bar");
+        assert_eq!(peeked.sidebar_extras.effective_width, Some(s.sidebar_width.into()), "the peek shows the whole sidebar");
+        assert_eq!(s.page_rect(), closed_page, "peek never resizes the closed page");
+        s.sidebar_peek = false;
+        s.sidebar_collapsed = false;
         s.fullscreen = true;
         let fullscreen = OverlayPaint::capture(&s, &theme, &facts);
         assert_eq!((fullscreen.scrim, fullscreen.sidebar, fullscreen.top_bar), (None, None, None), "fullscreen paints no chrome");
+    }
+
+    #[test]
+    fn reduce_motion_lands_the_peek_without_an_animation_or_a_page_move() {
+        use crate::ui_types::px;
+        let (mut frame, state) = super::super::test_frame::mount(|state| {
+            state.sidebar_width = px(263.0);
+            state.sidebar_collapsed = true;
+        });
+        let closed = state.borrow().page_rect();
+        frame.set_sidebar_peek(true);
+        {
+            let state = state.borrow();
+            assert!(state.sidebar_transition_width.is_some(), "the ordinary peek slides");
+            assert_eq!(state.effective_sidebar_width(), px(crate::state::COLLAPSED_SIDEBAR_EDGE));
+            assert_eq!(state.page_rect(), closed, "the slide never moves the page");
+        }
+        super::super::anim::set_reduce_motion(true);
+        frame.set_sidebar_peek(false);
+        {
+            let state = state.borrow();
+            assert!(!state.sidebar_peek, "the reduced-motion retract lands at once");
+            assert!(state.sidebar_transition_width.is_none(), "no slide runs");
+            assert_eq!(state.sidebar_visual_width(), px(crate::state::COLLAPSED_SIDEBAR_EDGE));
+            assert_eq!(state.page_rect(), closed);
+        }
+        super::super::anim::set_reduce_motion(false);
+    }
+
+    thread_local! {
+        static PEEK_CLAIMS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    extern "C" fn peek_claims_host(_: *mut c_void, json: *const std::ffi::c_char) {
+        let json = unsafe { std::ffi::CStr::from_ptr(json) }.to_string_lossy().into_owned();
+        PEEK_CLAIMS.with(|seen| seen.borrow_mut().push(json));
+    }
+
+    #[test]
+    fn the_peek_claim_covers_the_panel_and_blocks_the_page_under_it() {
+        let state = Rc::new(RefCell::new(WindowState::new(400.0, 300.0, std::ptr::null_mut(), Some(peek_claims_host), None)));
+        let bridge = super::super::HostBridge::for_window(state.clone());
+        let mut root = OverlayRoot::with_tree(|| {
+            stack().fill_width().fill_height().child(el().key(probe_keys::SIDEBAR).left(0.0).top(0.0).size(240.0, 300.0))
+        });
+        let cell = Rc::new(RefCell::new(super::super::surfaces::SurfacesUi::default()));
+        root.take_over_claims(cell, bridge);
+        let mut paint = OverlayPaint::default();
+        paint.sidebar_extras.peek = true;
+        PEEK_CLAIMS.with(|seen| seen.borrow_mut().clear());
+        root.layout(paint, 400.0, 300.0, host_now());
+        let events = PEEK_CLAIMS.with(|seen| seen.borrow().clone());
+        let event = events.iter().find(|event| event.contains("input_claims")).unwrap_or_else(|| panic!("no input claims event: {events:?}"));
+        let parsed: serde_json::Value = serde_json::from_str(event).unwrap();
+        let zones: Vec<[f32; 4]> = parsed["zones"].as_array().unwrap().iter()
+            .map(|zone| ["x", "y", "w", "h"].map(|key| zone[key].as_f64().unwrap() as f32))
+            .collect();
+        assert_eq!(zones, vec![[0.0, 0.0, 240.0, 300.0]], "the peek panel is an input claim: {event}");
+        let inside = |x: f32, y: f32| zones.iter().any(|[zx, zy, zw, zh]| x >= *zx && x < zx + zw && y >= *zy && y < zy + zh);
+        assert!(inside(120.0, 150.0), "a press on a row inside the panel is claimed by the overlay, not the page");
+        assert!(!inside(300.0, 150.0), "the page right of the panel is not obstructed");
+    }
+
+    #[test]
+    fn a_resize_drag_while_peeking_changes_width_without_moving_the_page() {
+        use crate::frame::test_frame::mount;
+        use crate::ui_types::px;
+        let (mut frame, state) = mount(|state| {
+            state.sidebar_width = px(263.0);
+            state.sidebar_collapsed = true;
+            state.sidebar_peek = true;
+        });
+        let page = state.borrow().page_rect();
+        let edge = crate::frame::secant_sidebar_edge::EdgeModel::capture(&state.borrow());
+        assert!(edge.handle, "the peek exposes the resize handle");
+        assert_eq!(edge.peek_wanted(260.0), None, "reaching the handle does not retract the peek");
+        frame.begin_sidebar_resize(263.0);
+        frame.update_sidebar_resize(px(310.0));
+        frame.end_sidebar_resize();
+        assert_eq!(state.borrow().sidebar_width, px(310.0));
+        assert_eq!(state.borrow().sidebar_visual_width(), px(310.0));
+        assert_eq!(state.borrow().page_rect(), page, "a peek resize never moves the page");
+        assert!(state.borrow().sidebar_peeking(), "the peek stays open");
+    }
+
+    #[test]
+    fn dragging_an_open_sidebar_below_minimum_closes_it_with_a_haptic() {
+        use crate::frame::test_frame::{mount, take_events};
+        use crate::ui_types::px;
+        let (mut frame, state) = mount(|state| {
+            state.sidebar_width = px(200.0);
+            state.sidebar_collapsed = false;
+        });
+        take_events();
+        frame.begin_sidebar_resize(200.0);
+        frame.update_sidebar_resize(px(120.0));
+        {
+            let state = state.borrow();
+            assert!(state.sidebar_collapsed, "past the minimum the sidebar closes");
+            assert!(!state.sidebar_resizing, "the drag ends with the close");
+            assert_eq!(state.sidebar_width, px(160.0), "it reopens at the minimum width");
+            assert_eq!(state.sidebar_visual_width(), px(crate::state::COLLAPSED_SIDEBAR_EDGE));
+        }
+        let events = take_events().join(" ");
+        assert!(events.contains("\"haptic\""), "closing past the minimum ticks: {events}");
+        assert!(events.contains("sidebar_resize_ended"), "the host is told the resize ended: {events}");
+    }
+
+    #[test]
+    fn settings_surface_never_peeks_the_sidebar() {
+        use crate::frame::test_frame::{mount, tab};
+        use crate::ui_types::px;
+        let (mut frame, state) = mount(|state| {
+            let mut settings = tab(1);
+            settings.url = "tangent://settings".into();
+            state.active_tab_id = Some(settings.key.clone());
+            state.tabs = vec![settings];
+            state.sidebar_collapsed = true;
+            state.sidebar_width = px(263.0);
+        });
+        let edge = crate::frame::secant_sidebar_edge::EdgeModel::capture(&state.borrow());
+        assert!(!edge.collapsed, "settings withholds the edge trigger");
+        assert_eq!(edge.peek_wanted(2.0), None, "hovering the edge in settings asks for no peek");
+        frame.set_sidebar_peek(true);
+        let state = state.borrow();
+        assert!(!state.sidebar_peek && !state.sidebar_peeking(), "settings refuses to peek the sidebar");
+    }
+
+    #[test]
+    fn a_peek_then_retract_leaves_the_page_layout_and_rect_unchanged() {
+        let (mut frame, state) = super::super::test_frame::mount(|state| {
+            state.sidebar_width = crate::ui_types::px(263.0);
+            state.sidebar_collapsed = true;
+        });
+        let (closed_rect, closed_layout) = {
+            let state = state.borrow();
+            (state.page_rect(), state.page_layout())
+        };
+        frame.set_sidebar_peek(true);
+        {
+            let state = state.borrow();
+            assert_eq!(state.page_rect(), closed_rect, "peek never moves the page");
+            assert_eq!(state.page_layout(), closed_layout, "peek never reflows the page");
+        }
+        super::super::anim::set_reduce_motion(true);
+        frame.set_sidebar_peek(false);
+        {
+            let state = state.borrow();
+            assert!(!state.sidebar_peek && !state.sidebar_peeking(), "the peek is closed");
+            assert_eq!(state.page_rect(), closed_rect, "retracting never moves the page");
+            assert_eq!(state.page_layout(), closed_layout, "retracting never reflows the page");
+            assert_eq!(state.effective_sidebar_width(), crate::ui_types::px(crate::state::COLLAPSED_SIDEBAR_EDGE));
+        }
+        super::super::anim::set_reduce_motion(false);
+    }
+
+    #[test]
+    fn a_split_view_peek_keeps_both_panes_and_its_bar_fixed() {
+        use crate::frame::test_frame::{mount, tab};
+        let (mut frame, state) = mount(|state| {
+            let mut first = tab(1);
+            let mut second = tab(2);
+            first.split_group = 1;
+            second.split_group = 1;
+            state.active_tab_id = Some(first.key.clone());
+            state.tabs = vec![first, second];
+            state.page_panes = crate::devtools_dock::PaneFacts { split_ratio: Some(0.5), pane_count: 2, ..Default::default() };
+            state.sidebar_width = crate::ui_types::px(263.0);
+            state.sidebar_collapsed = true;
+            state.sidebar_url_bar = true;
+        });
+        let (rect, layout) = {
+            let state = state.borrow();
+            assert!(state.split_panes().is_some(), "the seed is a split");
+            assert!(state.has_top_bar(), "a split keeps a top bar even in sidebar-URL-bar mode");
+            (state.page_rect(), state.page_layout())
+        };
+        frame.set_sidebar_peek(true);
+        {
+            let state = state.borrow();
+            assert_eq!(state.page_rect(), rect, "a split peek never moves the panes");
+            assert_eq!(state.page_layout(), layout, "a split peek never changes the pane split");
+        }
+        super::super::anim::set_reduce_motion(true);
+        frame.set_sidebar_peek(false);
+        {
+            let state = state.borrow();
+            assert_eq!(state.page_rect(), rect);
+            assert_eq!(state.page_layout(), layout);
+        }
+        super::super::anim::set_reduce_motion(false);
     }
 
     thread_local! {

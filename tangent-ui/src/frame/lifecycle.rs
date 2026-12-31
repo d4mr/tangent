@@ -582,17 +582,7 @@ pub(crate) fn pointer_left_chrome(state: &RefCell<WindowState>) -> bool {
 /// `TangentBrowserView`'s synthesized `kMouseExited` at `x >= 8` kills the
 /// peek before the sidebar reaches the cursor).
 pub(crate) fn pointer_left_chrome_at(entry: &WindowEntry, x: f64) {
-    let should_retract = {
-        let state = entry.state.borrow();
-        if !state.sidebar_peek {
-            false
-        } else {
-            let opening_under_pointer = state.sidebar_transition_width.is_some()
-                && x >= 0.0
-                && (x as f32) < f32::from(state.sidebar_width) - 6.0;
-            !opening_under_pointer
-        }
-    };
+    let should_retract = entry.state.borrow().sidebar_peek_retracts_on_exit(x);
     if should_retract {
         update_frame_later(entry, |frame| frame.set_sidebar_peek(false));
     }

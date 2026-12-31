@@ -17,8 +17,8 @@ mount
   names Button "Back"
   names Button "Forward" disabled
   names Button "Reload"
-  names Button "Copy link"
   names TextInput "Address"
+  names Button "Copy link"
   focus Window
 step 0: click the card's page (700, 400)
   took down false, up false

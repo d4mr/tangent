@@ -17,8 +17,8 @@ mount
   names Button "Back"
   names Button "Forward" disabled
   names Button "Reload"
-  names Button "Copy link"
   names TextInput "Address"
+  names Button "Copy link"
   focus Window
 step 0: key escape
   took key false

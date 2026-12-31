@@ -17,8 +17,8 @@ mount
   model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
   names Group "Page prompts"
   names Dialog "Something went wrong while displaying this webpage."
-  names Button "Reload this page"
   names Button "Learn more"
+  names Button "Reload this page"
   focus Window
 step 0: wait 600 ms
 step 1: click Button "Learn more"

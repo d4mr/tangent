@@ -521,7 +521,16 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
       subtract_occluder(panel_in_self);
     }
     for (NSValue* claim in self.inputClaimsTopDown) {
-      subtract_occluder([self tangentUnflippedRect:claim.rectValue]);
+      const NSRect claim_rect = [self tangentUnflippedRect:claim.rectValue];
+      // The peeked sidebar's input claim is the chrome side of this strip,
+      // not an overlay: it must not erase the resize cursor over its handle.
+      const bool sidebar_claim = NSMinX(claim_rect) <= 0.5 &&
+                                 NSMinY(claim_rect) <= 0.5 &&
+                                 NSMaxY(claim_rect) >=
+                                     NSHeight(self.bounds) - 0.5;
+      if (!sidebar_claim) {
+        subtract_occluder(claim_rect);
+      }
     }
     for (const auto& [lo, hi] : segments) {
       if (hi - lo > 0.5) {

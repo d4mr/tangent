@@ -274,7 +274,6 @@ pub(crate) struct SettingsModel {
     pub active_space_name: String,
     pub active_profile_name: String,
     pub sidebar_collapsed: bool,
-    pub sidebar_autohide: bool,
     pub sidebar_url_bar: bool,
     pub front: FrontTab,
     /// The engine drawing the tab in front.
@@ -386,7 +385,6 @@ impl SettingsModel {
             active_space_name,
             active_profile_name,
             sidebar_collapsed: state.sidebar_collapsed,
-            sidebar_autohide: state.sidebar_autohide,
             sidebar_url_bar: state.sidebar_url_bar,
             front: front_tab(state),
             page_engine: state.page_engine,
@@ -802,11 +800,9 @@ const MINI: (f32, f32) = (420.0, 132.0);
 const MINI_SIDEBAR: f32 = 106.0;
 
 /// A miniature of the window in the active space's own frame colour,
-/// `width` across: the sidebar pinned beside the page, or (`floating`) the
-/// page at full width with the sidebar away, sliding in over it while the
-/// pointer is on the card named `hover`. When `url_in_sidebar` is true, the
-/// address capsule sits inside the sidebar and the page fills the full card.
-fn layout_preview(cx: &Cx, craft: &Craft, floating: bool, url_in_sidebar: bool, hover: &str, width: f32) -> El {
+/// `width` across. When `url_in_sidebar` is true, the address capsule sits
+/// inside the sidebar and the page fills the full card.
+fn layout_preview(cx: &Cx, craft: &Craft, url_in_sidebar: bool, width: f32) -> El {
     let g = craft.glaze;
     let dark = craft.dark;
     // Everything in it is set at one scale and lands on the half point.
@@ -907,25 +903,7 @@ fn layout_preview(cx: &Cx, craft: &Craft, floating: bool, url_in_sidebar: bool, 
         .border_place(BorderPlace::Inside)
         .decorative();
     let edge = s(6.0);
-    if floating {
-        let drawer = tabs
-            .left(edge)
-            .top(edge)
-            .bottom(edge)
-            .radius(s(7.0))
-            .squircle()
-            .fill(frame_gradient(cx, 1.0))
-            .hairline(raised_rim(dark))
-            .border_place(BorderPlace::Inside)
-            .shadow(Shadow::drop(2.0, 10.0).paint(Paint::black(if dark { 0.5 } else { 0.22 })))
-            // Away at rest, as the real one is; under the pointer it comes in.
-            .translate(-(s(MINI_SIDEBAR) + 20.0), 0.0)
-            .group_hover(hover, |s| s.translate(0.0, 0.0))
-            .animate_look(Spring::new(0.34, 0.10));
-        window.child(page.left(edge).top(edge).right(edge).bottom(edge)).child(drawer)
-    } else {
-        window.child(row().inset(0.0).child(tabs).child(page.grow().margin_sides([0.0, edge, edge, edge])))
-    }
+    window.child(row().inset(0.0).child(tabs).child(page.grow().margin_sides([0.0, edge, edge, edge])))
 }
 
 fn send_setting(host: &Rc<Host>, key: &'static str, value: impl Into<String>) {
@@ -1021,45 +999,6 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
     let beside = plan.measure >= CARDS_BESIDE_FROM;
     let preview_width = if beside { (plan.measure - GRID_GAP) / 2.0 } else { plan.measure } - 18.0;
     let pair_of_cards = || if beside { row() } else { column() }.fill_width().gap(GRID_GAP);
-    let layout = |title: &str, caption: &str, floating: bool| {
-        let chosen = model.sidebar_autohide == floating;
-        let (collapsed, change_mode) = (model.sidebar_collapsed, !chosen);
-        let pick = host.clone();
-        let name = if floating { "settings-layout-autohide" } else { "settings-layout-pinned" };
-        let caption = row()
-            .fill_width()
-            .padding_sides([5.0, 0.0, 4.0, 3.0])
-            .gap(8.0)
-            .align(Align::Center)
-            .child(
-                column()
-                    .grow()
-                    .min_width(0.0)
-                    .gap(2.0)
-                    .child(text(title).font_size(13.5).weight(600.0).ink(Ink::Primary))
-                    .child(text(caption).font_size(12.0).ink(Ink::Faint).truncate()),
-            )
-            .child(choice_mark(chosen));
-        let body = column().fill_width().gap(10.0).child(layout_preview(cx, &craft, floating, model.sidebar_url_bar, name, preview_width)).child(caption);
-        // Choosing a layout shows it: the mode changes if it must, and a
-        // sidebar that was put away comes back wearing it.
-        choice_card(&craft, &format!("{title} sidebar"), chosen, true, body, move |_| {
-            if change_mode {
-                pick.request(RootRequest::ToggleSidebarAutoHide);
-            }
-            if collapsed {
-                pick.request(RootRequest::Command(Command::ToggleSidebar));
-            }
-        })
-        .key(name)
-        .group(name)
-    };
-    let layouts = pair_of_cards()
-        .role(Role::RadioGroup)
-        .label("Sidebar layout")
-        .child(layout("Pinned", "Tabs stay beside the page", false))
-        .child(layout("Auto-Hide", "Slides in from the left edge", true));
-
     let url_bar_card = |title: &str, caption: &str, in_sidebar: bool| {
         let chosen = model.sidebar_url_bar == in_sidebar;
         let (collapsed, change_mode) = (model.sidebar_collapsed, !chosen);
@@ -1079,7 +1018,7 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
                     .child(text(caption).font_size(12.0).ink(Ink::Faint).truncate()),
             )
             .child(choice_mark(chosen));
-        let body = column().fill_width().gap(10.0).child(layout_preview(cx, &craft, false, in_sidebar, name, preview_width)).child(caption);
+        let body = column().fill_width().gap(10.0).child(layout_preview(cx, &craft, in_sidebar, preview_width)).child(caption);
         choice_card(&craft, &format!("{title} URL bar"), chosen, true, body, move |_| {
             if change_mode {
                 pick.request(RootRequest::Command(Command::ToggleUrlBarPlacement));
@@ -1242,7 +1181,6 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
     column()
         .fill_width()
         .gap(GROUP_GAP)
-        .child(group(Some("Sidebar"), layouts, None))
         .child(group(Some("URL Bar"), url_bar_modes, None))
         .child(pair(plan, controls, jumps))
         .child(tabs_group)
@@ -4343,7 +4281,6 @@ mod tests {
             active_space_name: "Work".into(),
             active_profile_name: "Studio".into(),
             sidebar_collapsed: false,
-            sidebar_autohide: false,
             sidebar_url_bar: false,
             front: FrontTab::Settings { beside: None },
             page_engine: PageEngine::Chromium,
@@ -4558,7 +4495,7 @@ mod tests {
         assert!(ui.window_drag_at(hx + hw - 10.0, hy + hh / 2.0), "so does the rail's bare head");
         let [nx, ny, nw, nh] = rect(&ui, "settings-nav-spaces");
         assert!(!ui.window_drag_at(nx + nw / 2.0, ny + nh / 2.0), "a rail item is pressed, not dragged");
-        for key in ["settings-nav-general", "settings-layout-pinned"] {
+        for key in ["settings-nav-general", "settings-urlbar-top"] {
             assert!(rect(&ui, key)[1] >= y + DRAG_STRIP, "{key} is clear of the strip");
         }
 
@@ -4594,8 +4531,8 @@ mod tests {
         assert!(jumps[0] >= controls[0] + controls[2], "side by side");
         assert!((controls[2] - jumps[2]).abs() <= 0.5, "in equal columns");
         assert!(controls[1] + controls[3] < fold && jumps[1] + jumps[3] < fold, "General ends above the fold: {controls:?} {jumps:?}");
-        let (pinned, autohide) = (rect(&ui, "settings-layout-pinned"), rect(&ui, "settings-layout-autohide"));
-        assert!(pinned[2] > 400.0 && (pinned[2] - autohide[2]).abs() <= 0.5, "the layout cards take the width: {pinned:?}");
+        let (top, sidebar) = (rect(&ui, "settings-urlbar-top"), rect(&ui, "settings-urlbar-sidebar"));
+        assert!(top[2] > 400.0 && (top[2] - sidebar[2]).abs() <= 0.5, "the URL bar cards take the width: {top:?}");
 
         open(&mut ui, SettingsSection::Shortcuts);
         let key = |ui: &Ui, group: &str| rect(ui, &format!("settings-keys-{group}"));
@@ -4636,22 +4573,12 @@ mod tests {
         assert!(host.take_requests().is_empty());
     }
 
-    /// The layout cards choose the sidebar's mode and show the sidebar; the
-    /// switch puts it away and brings it back.
+    /// The show-sidebar switch asks for the real toggle.
     #[test]
     fn the_sidebar_controls_ask_for_the_real_toggles() {
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
-        press(&mut ui, "Pinned sidebar");
-        assert!(host.take_requests().is_empty(), "the layout already chosen asks for nothing");
-        press(&mut ui, "Auto-Hide sidebar");
-        assert!(matches!(host.take_requests()[..], [RootRequest::ToggleSidebarAutoHide]));
         press_key(&mut ui, "settings-switch-show-sidebar");
         assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::ToggleSidebar)]));
-
-        let hidden = SettingsModel { sidebar_collapsed: true, sidebar_autohide: true, ..model() };
-        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), hidden);
-        press(&mut ui, "Pinned sidebar");
-        assert!(matches!(host.take_requests()[..], [RootRequest::ToggleSidebarAutoHide, RootRequest::Command(Command::ToggleSidebar)]));
     }
 
     #[test]

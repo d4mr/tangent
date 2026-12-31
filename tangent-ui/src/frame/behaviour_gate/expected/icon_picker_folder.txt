@@ -17,8 +17,8 @@ mount
   focus Window
 step 0: host: the host opens the picker for a folder
   event {"type":"keyboard_claim_changed","claimed":true}
-  zones cleared
   glass shown
+  zones cleared
   names + Dialog "Choose an Icon"
   names + Button "Icon" selected
   names + Button "Emoji"
@@ -40,8 +40,8 @@ step 6: key enter
   took key true
   event {"type":"saved_folder_icon_changed","target":{"profile_key":"Default","space_id":"00000000-0000-0000-0000-000000005ace","saved_id":"00000000-0000-0000-0000-000000001004"},"value":"phosphor:heart"}
   event {"type":"keyboard_claim_changed","claimed":false}
-  zones present
   glass hidden
+  zones present
   names - Dialog "Choose an Icon"
   names - Button "Icon" selected
   names - Button "Emoji"

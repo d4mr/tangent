@@ -110,7 +110,10 @@ pub(super) struct Ahead {
 impl BrowserFrame {
     pub(super) fn animate_sidebar_width(&mut self, from: f32, to: f32) {
         if (from - to).abs() < 0.5 || super::anim::reduce_motion() {
-            self.state.borrow_mut().sidebar_transition_width = None;
+            let mut state = self.state.borrow_mut();
+            state.sidebar_transition_width = None;
+            state.sidebar_peek_transition = false;
+            drop(state);
             self.sidebar_width_ease = None;
             self.sidebar_clock.finish();
             WindowState::report_viewport_geometry(&self.state);
@@ -123,56 +126,21 @@ impl BrowserFrame {
     }
 
     pub(super) fn toggle_sidebar_animated(&mut self) {
-        let (persist_autohide, from, to) = {
+        let (from, to) = {
             let mut state = self.state.borrow_mut();
-            let from = f32::from(state.effective_sidebar_width());
+            let from = f32::from(state.sidebar_visual_width());
+            state.sidebar_peek = false;
+            state.sidebar_peek_transition = false;
             if state.sidebar_collapsed {
                 state.sidebar_collapsed = false;
-                let to = if state.sidebar_autohide && !state.sidebar_peek {
-                    crate::state::COLLAPSED_SIDEBAR_EDGE
-                } else {
-                    f32::from(state.sidebar_width)
-                };
-                (None, from, to)
-            } else if state.sidebar_autohide {
-                if state.sidebar_peek {
-                    // Currently peeked open in Auto-Hide: retract back into Auto-Hide.
-                    state.sidebar_peek = false;
-                    (None, from, crate::state::COLLAPSED_SIDEBAR_EDGE)
-                } else {
-                    // Hidden in Auto-Hide: ⌘S / Show Sidebar pins the sidebar back open.
-                    state.sidebar_autohide = false;
-                    (Some(false), from, f32::from(state.sidebar_width))
-                }
+                (from, f32::from(state.sidebar_width))
             } else {
                 state.sidebar_collapsed = true;
                 // Collapsed reserves the 8px frame edge (symmetric island
                 // insets) — the collapsed value of effective_sidebar_width.
-                (None, from, crate::state::COLLAPSED_SIDEBAR_EDGE)
+                (from, crate::state::COLLAPSED_SIDEBAR_EDGE)
             }
         };
-        if let Some(enabled) = persist_autohide {
-            crate::state::persist_sidebar_autohide(enabled);
-        }
-        self.animate_sidebar_width(from, to);
-    }
-
-    pub(super) fn toggle_sidebar_autohide_animated(&mut self) {
-        let (enabled, from, to) = {
-            let mut state = self.state.borrow_mut();
-            let from = f32::from(state.effective_sidebar_width());
-            state.sidebar_autohide = !state.sidebar_autohide;
-            if state.sidebar_autohide {
-                state.sidebar_peek = false;
-            }
-            let to = if state.sidebar_collapsed || (state.sidebar_autohide && !state.sidebar_peek) {
-                crate::state::COLLAPSED_SIDEBAR_EDGE
-            } else {
-                f32::from(state.sidebar_width)
-            };
-            (state.sidebar_autohide, from, to)
-        };
-        crate::state::persist_sidebar_autohide(enabled);
         self.animate_sidebar_width(from, to);
     }
 
@@ -186,6 +154,7 @@ impl BrowserFrame {
         let width = from + (to - from) * eased_out_cubic(t);
         self.state.borrow_mut().sidebar_transition_width = (t < 1.0).then_some(px(width.max(0.0)).into());
         if t >= 1.0 {
+            self.state.borrow_mut().sidebar_peek_transition = false;
             self.sidebar_width_ease = None;
             self.sidebar_clock.finish();
         }
@@ -201,7 +170,7 @@ impl BrowserFrame {
             if state.sidebar_resizing {
                 return;
             }
-            state.sidebar_grab = x - f32::from(state.effective_sidebar_width());
+            state.sidebar_grab = x - f32::from(state.sidebar_visual_width());
             state.sidebar_resizing = true;
         }
         // Tell the host: it lifts the content-bounds filter so drag moves that
@@ -210,6 +179,8 @@ impl BrowserFrame {
     }
 
     pub(super) fn update_sidebar_resize(&mut self, x: crate::ui_types::Pixels) {
+        const MIN_WIDTH: f32 = 160.0;
+        const MAX_WIDTH: f32 = 420.0;
         let x: f32 = x.into();
         // Whole logical pixels, by rule: the island's left edge is
         // `sidebar_width + EDGE_PADDING` for the overlay's strip (painted at
@@ -217,16 +188,35 @@ impl BrowserFrame {
         // floors it). A fractional width from a sub-pixel mouse position would
         // put the strip up to a pixel RIGHT of the page's edge at rest; an
         // integer width makes the two one edge.
+        let mut closed = false;
         let changed = {
             let mut state = self.state.borrow_mut();
-            let width = px((x - state.sidebar_grab).round().clamp(160.0, 420.0));
-            if !state.sidebar_resizing || state.sidebar_width == width.into() {
+            if !state.sidebar_resizing {
                 false
             } else {
-                state.sidebar_width = width.into();
-                true
+                let desired = (x - state.sidebar_grab).round();
+                if !state.sidebar_collapsed && desired < MIN_WIDTH {
+                    state.sidebar_width = px(MIN_WIDTH);
+                    state.sidebar_collapsed = true;
+                    state.sidebar_resizing = false;
+                    closed = true;
+                    true
+                } else {
+                    let width = px(desired.clamp(MIN_WIDTH, MAX_WIDTH));
+                    if state.sidebar_width == width.into() {
+                        false
+                    } else {
+                        state.sidebar_width = width.into();
+                        true
+                    }
+                }
             }
         };
+        if closed {
+            let width = f32::from(self.state.borrow().sidebar_width);
+            self.emit(crate::host_event::HostEvent::Haptic { pattern: crate::host_event::HapticPattern::Alignment });
+            self.emit(crate::host_event::HostEvent::SidebarResizeEnded { width });
+        }
         if changed {
             // borrow_mut dropped above; the bounds callback re-enters the
             // host (relayout), which must not observe a live mutable borrow.

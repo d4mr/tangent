@@ -22,10 +22,10 @@ step 0: click Button "meet.example asked to use your camera"
   took down true, up false
   names - Button "meet.example asked to use your camera" collapsed
   names + Dialog "meet.example wants to"
-  names + Button "Allow"
-  names + Button "Don't allow"
-  names + Button "Allow this time"
   names + Button "Dismiss"
+  names + Button "Don't allow"
+  names + Button "Allow"
+  names + Button "Allow this time"
 step 1: click Button "Don't allow"
   took down true, up false
 step 2: wait 600 ms

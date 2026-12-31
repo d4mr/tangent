@@ -17,9 +17,9 @@ mount
   focus Window
 step 0: command NewSpace
   event {"type":"palette_closed"}
-  zones cleared
   event {"type":"space_draft_opened","generation":1}
   event {"type":"keyboard_claim_changed","claimed":true}
+  zones cleared
   focus TextInput "Space name…"
 step 1: click Button "Profile"
   took down false, up false

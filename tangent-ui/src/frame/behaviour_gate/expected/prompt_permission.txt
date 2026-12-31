@@ -17,10 +17,10 @@ mount
   model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
   names Group "Page prompts"
   names Dialog "meet.example wants to"
-  names Button "Allow"
-  names Button "Don't allow"
-  names Button "Allow this time"
   names Button "Dismiss"
+  names Button "Don't allow"
+  names Button "Allow"
+  names Button "Allow this time"
   focus Window
 step 0: click Button "Allow"
   took down true, up false
@@ -32,7 +32,7 @@ step 3: host: the host answers
   claims 0
   names - Group "Page prompts"
   names - Dialog "meet.example wants to"
-  names - Button "Allow"
-  names - Button "Don't allow"
-  names - Button "Allow this time"
   names - Button "Dismiss"
+  names - Button "Don't allow"
+  names - Button "Allow"
+  names - Button "Allow this time"

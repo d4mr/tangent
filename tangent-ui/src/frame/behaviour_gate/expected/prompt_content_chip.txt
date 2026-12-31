@@ -29,8 +29,8 @@ step 2: host: Chromium opens the bubble
   names + Link "https://ads.example/offer"
   names + RadioButton "Always allow pop-ups from beta.example"
   names + RadioButton "Continue blocking pop-ups"
-  names + Button "Done"
   names + Button "Manage"
+  names + Button "Done"
 step 3: click Link "https://ads.example/offer"
   took down true, up false
   event {"type":"surface_action","id":"7","action":"choose","choices":["3"]}

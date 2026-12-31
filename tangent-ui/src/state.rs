@@ -2019,13 +2019,11 @@ pub struct WindowState {
     pub sidebar_transition_width: Option<Pixels>,
     /// Cmd+S collapses the sidebar; content reflows to full width.
     pub sidebar_collapsed: bool,
-    /// Auto-hide mode: the sidebar is out of the content flow (content
-    /// full width) and slides in as a floating OVERLAY only while the left
-    /// edge is hovered (`sidebar_peek`). Distinct from `sidebar_collapsed`
-    /// (fully gone). Toggled by the sidebar pin control.
-    pub sidebar_autohide: bool,
-    /// True while an auto-hidden sidebar is hover-revealed (floating overlay).
+    /// True while the collapsed sidebar is hover-revealed as an overlay.
     pub sidebar_peek: bool,
+    /// True while the peek slide is running: the content width stays at the
+    /// collapsed edge so the peek overlaps the page instead of pushing it.
+    pub sidebar_peek_transition: bool,
     /// Sidebar URL bar mode: hides the main frame's top URL bar on single-tab
     /// pages and places navigation controls + the address capsule inside the
     /// sidebar header instead.
@@ -2132,6 +2130,9 @@ pub struct WindowState {
     pub split_drag: Option<crate::devtools_dock::SplitDrag>,
     /// Presentation only. Never changes page_rect(), hit testing or split membership.
     pub split_preview: i32,
+    /// The peek width last sent to the host's page cutout, 0 when not peeking.
+    /// Presentation only: the page rect and Blink viewport never change.
+    pub sidebar_peek_width: i32,
     /// A [`crate::frame::HostCall::ViewportGeometry`] for this window is
     /// queued; another report before it is delivered coalesces into it.
     pub viewport_geometry_queued: bool,
@@ -2279,8 +2280,8 @@ impl WindowState {
             sidebar_width: px(200.0),
             sidebar_transition_width: None,
             sidebar_collapsed: false,
-            sidebar_autohide: ui_prefs::read_bool(PREF_SIDEBAR_AUTOHIDE),
             sidebar_peek: false,
+            sidebar_peek_transition: false,
             sidebar_url_bar: ui_prefs::read_bool(PREF_SIDEBAR_URL_BAR),
             site_menu_from_lock: false,
             sidebar_resizing: false,
@@ -2314,6 +2315,7 @@ impl WindowState {
             divider_drag: None,
             split_drag: None,
             split_preview: 0,
+            sidebar_peek_width: 0,
             viewport_geometry_queued: false,
             delivered_layout: None,
             system_dark: true,
@@ -3096,7 +3098,9 @@ impl WindowState {
             return self.sidebar_width;
         }
         if let Some(width) = self.sidebar_transition_width {
-            return px(f32::from(width).max(0.0).floor());
+            if !self.sidebar_peek_transition {
+                return px(f32::from(width).max(0.0).floor());
+            }
         }
         // The Library panel is at least [`LIBRARY_MIN_WIDTH`] wide but never
         // narrower than the sidebar it replaces. The native page uses whole
@@ -3114,22 +3118,43 @@ impl WindowState {
         self.base_sidebar_width()
     }
 
-    /// The sidebar width IGNORING the library: the collapse / auto-hide /
-    /// expanded resolution alone. Split out so the library's closing ease
-    /// knows the width it must land on before the drain removes it.
+    /// The sidebar width IGNORING the library: the collapse / expanded
+    /// resolution alone. Split out so the library's closing ease knows the
+    /// width it must land on before the drain removes it.
     fn base_sidebar_width(&self) -> Pixels {
         if self.sidebar_collapsed {
             // Matches the frame gutter ([`EDGE_PADDING`]).
             px(COLLAPSED_SIDEBAR_EDGE)
-        } else if self.sidebar_autohide {
-            if self.sidebar_peek {
-                self.sidebar_width
-            } else {
-                px(COLLAPSED_SIDEBAR_EDGE)
-            }
         } else {
             self.sidebar_width
         }
+    }
+
+    /// The sidebar's on-screen width: its full column while peeked or
+    /// mid-slide, otherwise the width the content reserves.
+    pub fn sidebar_visual_width(&self) -> Pixels {
+        if let Some(width) = self.sidebar_transition_width {
+            return px(f32::from(width).max(0.0).floor());
+        }
+        if self.sidebar_collapsed && self.sidebar_peek {
+            self.sidebar_width
+        } else {
+            self.effective_sidebar_width()
+        }
+    }
+
+    /// True while the sidebar is a transient overlay over the page.
+    pub fn sidebar_peeking(&self) -> bool {
+        self.sidebar_collapsed && (self.sidebar_peek || self.sidebar_peek_transition)
+    }
+
+    /// A pointer exit retracts the peek unless it is still inside the peeked
+    /// sidebar's lane; the edge trigger then owns the retraction.
+    pub fn sidebar_peek_retracts_on_exit(&self, x: f64) -> bool {
+        if !self.sidebar_peek {
+            return false;
+        }
+        !(x >= 0.0 && (x as f32) < f32::from(self.sidebar_width))
     }
 
     /// Whether the host's behind-window backdrop is its dark one. The host
@@ -4514,22 +4539,73 @@ mod space_draft_layout_tests {
     use super::*;
 
     #[test]
-    fn visible_lease_preserves_collapsed_autohide_peek_and_fullscreen_exactly() {
-        for (collapsed, autohide, peek, fullscreen) in [
-            (true, false, false, false),
-            (false, true, false, false),
-            (false, true, true, false),
-            (true, true, true, true),
+    fn a_collapsed_peek_overlaps_the_page_without_moving_it() {
+        let mut state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
+        state.sidebar_width = px(263.0);
+        state.sidebar_collapsed = true;
+        let before = state.page_rect();
+        assert_eq!(state.effective_sidebar_width(), px(COLLAPSED_SIDEBAR_EDGE));
+        state.sidebar_peek = true;
+        assert_eq!(state.page_rect(), before);
+        assert_eq!(state.effective_sidebar_width(), px(COLLAPSED_SIDEBAR_EDGE));
+        assert_eq!(state.sidebar_visual_width(), px(263.0));
+        assert!(state.sidebar_peeking());
+        state.sidebar_peek = false;
+        state.sidebar_collapsed = false;
+        assert_eq!(state.effective_sidebar_width(), px(263.0));
+    }
+
+    #[test]
+    fn a_peek_slide_and_resize_keep_the_page_and_both_bar_layouts_fixed() {
+        for sidebar_url_bar in [false, true] {
+            let mut state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
+            state.sidebar_width = px(263.0);
+            state.sidebar_url_bar = sidebar_url_bar;
+            state.sidebar_collapsed = true;
+            let closed = state.page_rect();
+            assert_eq!(closed.1, if sidebar_url_bar { EDGE_PADDING as i32 } else { (EDGE_PADDING + TOP_BAR_HEIGHT) as i32 });
+            state.sidebar_peek = true;
+            state.sidebar_peek_transition = true;
+            state.sidebar_transition_width = Some(px(130.0));
+            assert_eq!(state.effective_sidebar_width(), px(COLLAPSED_SIDEBAR_EDGE));
+            assert_eq!(state.sidebar_visual_width(), px(130.0));
+            assert_eq!(state.page_rect(), closed);
+            state.sidebar_width = px(320.0);
+            assert_eq!(state.page_rect(), closed, "a width change while peeked never moves the page");
+            state.sidebar_transition_width = Some(px(320.0));
+            assert_eq!(state.sidebar_visual_width(), px(320.0));
+            assert_eq!(state.page_rect(), closed);
+        }
+    }
+
+    #[test]
+    fn a_pointer_exit_inside_the_peeked_sidebar_keeps_it_open() {
+        let mut state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
+        state.sidebar_width = px(263.0);
+        state.sidebar_collapsed = true;
+        state.sidebar_peek = true;
+        assert!(!state.sidebar_peek_retracts_on_exit(2.0), "the edge that opened it is inside");
+        assert!(!state.sidebar_peek_retracts_on_exit(120.0), "crossing the panel keeps it open");
+        assert!(!state.sidebar_peek_retracts_on_exit(262.0), "the panel's right edge keeps it open for the resize handle");
+        assert!(state.sidebar_peek_retracts_on_exit(263.0), "leaving the panel retracts");
+        assert!(state.sidebar_peek_retracts_on_exit(-1.0), "leaving the window retracts");
+    }
+
+    #[test]
+    fn visible_lease_preserves_collapsed_peek_and_fullscreen_exactly() {
+        for (collapsed, peek, fullscreen) in [
+            (true, false, false),
+            (false, false, false),
+            (true, true, false),
+            (true, true, true),
         ] {
             let mut state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
             state.sidebar_width = px(263.0);
             state.sidebar_collapsed = collapsed;
-            state.sidebar_autohide = autohide;
             state.sidebar_peek = peek;
             state.fullscreen = fullscreen;
             let exact_before = (
                 state.sidebar_collapsed,
-                state.sidebar_autohide,
                 state.sidebar_peek,
                 state.fullscreen,
             );
@@ -4543,7 +4619,6 @@ mod space_draft_layout_tests {
             assert_eq!(
                 (
                     state.sidebar_collapsed,
-                    state.sidebar_autohide,
                     state.sidebar_peek,
                     state.fullscreen,
                 ),
@@ -4605,7 +4680,6 @@ pub(crate) fn content_hole_rect_with_bar(
     )
 }
 
-const PREF_SIDEBAR_AUTOHIDE: &str = "TangentSidebarAutoHide";
 const PREF_SIDEBAR_URL_BAR: &str = "TangentSidebarUrlBar";
 const PREF_FAVORITES_HINT_DISMISSED: &str = "TangentFavoritesHintDismissed";
 
@@ -4645,10 +4719,6 @@ mod ui_prefs {
         false
     }
     pub(crate) fn write_bool(_key: &str, _value: bool) {}
-}
-
-pub(crate) fn persist_sidebar_autohide(enabled: bool) {
-    ui_prefs::write_bool(PREF_SIDEBAR_AUTOHIDE, enabled);
 }
 
 pub(crate) fn persist_sidebar_url_bar(enabled: bool) {

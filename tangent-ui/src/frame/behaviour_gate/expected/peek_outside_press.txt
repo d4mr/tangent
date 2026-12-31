@@ -17,8 +17,8 @@ mount
   names Button "Back"
   names Button "Forward" disabled
   names Button "Reload"
-  names Button "Copy link"
   names TextInput "Address"
+  names Button "Copy link"
   focus Window
 step 0: click the island beside the card (280, 400)
   took down false, up false
@@ -29,5 +29,5 @@ step 1: host: the host detaches the Peek
   names - Button "Back"
   names - Button "Forward" disabled
   names - Button "Reload"
-  names - Button "Copy link"
   names - TextInput "Address"
+  names - Button "Copy link"

@@ -43,13 +43,13 @@ mount
 step 0: click Button "New Tab"
   took down false, up false
   event {"type":"keyboard_claim_changed","claimed":true}
-  zones cleared
   glass shown
+  zones cleared
   focus TextInput "Search or enter address"
 step 1: key escape
   took key false
   event {"type":"palette_closed"}
   event {"type":"keyboard_claim_changed","claimed":false}
-  zones present
   glass hidden
+  zones present
   focus Window

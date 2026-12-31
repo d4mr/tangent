@@ -1,5 +1,5 @@
-//! The sidebar's window edge: the resize handle, and the auto-hide reveal and
-//! retract.
+//! The sidebar's window edge: the resize handle, and the collapsed sidebar's
+//! hover peek reveal and retract.
 //!
 //! The width and the peek are [`WindowState`]'s, written through the frame's
 //! gateways ([`SidebarResize`], `set_sidebar_peek`). The handle takes the
@@ -35,33 +35,42 @@ pub(crate) enum SidebarResize {
 /// The edge as the window's state has it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct EdgeModel {
-    /// The width the content reserves.
+    /// The sidebar's on-screen width.
     pub width: f32,
     /// The persisted width a peeked sidebar lays out at.
     pub real_width: f32,
-    /// The handle shows: not collapsed, not mid-animation.
+    /// The handle shows: expanded and not mid-animation.
     pub handle: bool,
-    pub autohide: bool,
+    /// Collapsed and settled: hovering the left edge peeks the sidebar.
+    pub collapsed: bool,
     pub peek: bool,
 }
 
 impl EdgeModel {
     pub(crate) fn capture(state: &WindowState) -> Self {
         Self {
-            width: state.effective_sidebar_width().into(),
+            width: state.sidebar_visual_width().into(),
             real_width: state.sidebar_width.into(),
-            handle: !state.sidebar_collapsed && !(state.sidebar_autohide && !state.sidebar_peek) && state.sidebar_transition_width.is_none(),
-            autohide: state.sidebar_autohide,
+            handle: (!state.sidebar_collapsed || state.sidebar_peeking())
+                && state.sidebar_transition_width.is_none(),
+            collapsed: state.sidebar_collapsed
+                && state.library.is_none()
+                && state.sidebar_transition_width.is_none()
+                && state.tangent_settings_pane().is_none(),
             peek: state.sidebar_peek,
         }
     }
 
     /// What a pointer move to `x` asks of the peek, if anything.
     pub(super) fn peek_wanted(&self, x: f32) -> Option<bool> {
-        if !self.autohide {
+        if !self.collapsed {
             None
         } else if !self.peek {
             (x < PEEK_ZONE).then_some(true)
+        } else if self.handle {
+            // The visible resize handle lives on the right edge: let the
+            // pointer reach it instead of retracting before it can press.
+            (x >= self.real_width).then_some(false)
         } else {
             (x >= self.real_width - RETRACT_INSET).then_some(false)
         }

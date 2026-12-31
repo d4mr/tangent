@@ -19,8 +19,8 @@ mount
   names Dialog "Send feedback about Tab Saver"
   names MultilineTextInput "What were you trying to do?"
   names MultilineTextInput "What did you expect to happen?"
-  names Button "Save Report"
   names Button "Cancel"
+  names Button "Save Report"
   focus Window
 step 0: click Button "Cancel"
   took down true, up false
@@ -46,6 +46,6 @@ step 7: click Button "Cancel"
   names - Dialog "Send feedback about Tab Saver"
   names - MultilineTextInput "What were you trying to do?"
   names - MultilineTextInput "What did you expect to happen?"
-  names - Button "Save Report"
   names - Button "Cancel"
+  names - Button "Save Report"
   focus Window

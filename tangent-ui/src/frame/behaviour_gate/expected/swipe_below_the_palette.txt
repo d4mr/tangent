@@ -17,8 +17,8 @@ mount
   focus Window
 step 0: command NewTab
   event {"type":"keyboard_claim_changed","claimed":true}
-  zones cleared
   glass shown
+  zones cleared
   focus TextInput "Search or enter address"
 step 1: hover the sidebar (100, 700)
 step 2: scroll kind 5 by (0, 0)

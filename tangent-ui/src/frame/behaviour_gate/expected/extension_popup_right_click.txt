@@ -20,14 +20,14 @@ step 0: click Button "Translate"
   event {"type":"extension_action_clicked","id":"translate-extension"}
 step 1: host: the popup's page shows
   event {"type":"transient_ui_opened"}
-  zones cleared
   glass shown
+  zones cleared
   popup page 240x120 at y 56, radius 5, panel's right edge on the Translate button
   names + Dialog "Extension popup"
 step 2: right-click the page beside the popup (500, 500)
   took down false, up false
   event {"type":"extension_popup_dismissed"}
   event {"type":"transient_ui_closed"}
-  zones present
   glass hidden
+  zones present
   names - Dialog "Extension popup"

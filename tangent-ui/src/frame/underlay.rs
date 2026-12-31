@@ -142,7 +142,11 @@ impl UnderlayFacts {
             width: state.width as f32,
             height: state.height as f32,
             chrome_hidden: state.fullscreen_hides_chrome(),
-            sidebar_width: state.effective_sidebar_width().into(),
+            sidebar_width: if state.sidebar_peeking() {
+                state.sidebar_visual_width().into()
+            } else {
+                state.effective_sidebar_width().into()
+            },
             split_preview: state.split_preview,
             recede: state.peek_recede,
             page_expected: !state.empty_state && !state.space_draft_layout_active(),

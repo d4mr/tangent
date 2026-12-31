@@ -42,8 +42,8 @@ mount
   focus Window
 step 0: click Tab "Gamma"
   took down false, up false
-  event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"}}
   zones cleared
+  event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000003"}}
   zones present
   focus Tab "Gamma"
 step 1: host: Gamma is displayed

@@ -6,7 +6,7 @@
 //! - Every UI test action is a typed [`DevAction`] routed cleanly through
 //!   [`RootRequest::DevAction`].
 //! - Persisted hints and chrome flags (such as `favorites_hint_dismissed`,
-//!   `sidebar_autohide`, `sidebar_url_bar`) read live state and toggle/reset
+//!   `sidebar_url_bar`) read live state and toggle/reset
 //!   without restarts.
 //! - Surface launchers open any Tangent UI surface on demand without needing to
 //!   reproduce preconditions.
@@ -39,8 +39,6 @@ pub(crate) enum DevAction {
     SetFavoritesHintDismissed(bool),
     /// Reset persisted UI hints and chrome layout toggles back to defaults.
     ResetAllHintsAndPrefs,
-    /// Toggle sidebar auto-hide mode (persisted).
-    ToggleSidebarAutoHide,
     /// Toggle Sidebar URL Bar mode (persisted).
     ToggleSidebarUrlBar,
     /// Collapse or expand the sidebar.
@@ -134,7 +132,6 @@ pub(crate) struct DevModel {
     pub island: [f32; 4],
     pub has_top_bar: bool,
     pub favorites_hint_dismissed: bool,
-    pub sidebar_autohide: bool,
     pub sidebar_url_bar: bool,
     pub sidebar_collapsed: bool,
     pub saved_section_collapsed: bool,
@@ -220,7 +217,6 @@ impl DevModel {
             island,
             has_top_bar,
             favorites_hint_dismissed: crate::state::favorites_hint_dismissed(),
-            sidebar_autohide: state.sidebar_autohide,
             sidebar_url_bar: state.sidebar_url_bar,
             sidebar_collapsed: state.sidebar_collapsed,
             saved_section_collapsed: state.saved_section_collapsed,
@@ -636,7 +632,7 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
                         p,
                         "reset-all-hints",
                         "Reset all UI hints & layout prefs",
-                        "Restores the Favorites empty-state card and resets sidebar auto-hide, sidebar URL bar, and collapsed sections.",
+                        "Restores the Favorites empty-state card and resets the sidebar URL bar and collapsed sections.",
                         "Reset All",
                         host,
                         DevAction::ResetAllHintsAndPrefs,
@@ -659,16 +655,6 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
                 p,
                 "CHROME MODES",
                 vec![
-                    toggle_row(
-                        cx,
-                        p,
-                        "sidebar-autohide",
-                        "Auto-hide sidebar",
-                        "Retracts the sidebar until the pointer touches the left edge (persisted).",
-                        model.sidebar_autohide,
-                        host,
-                        DevAction::ToggleSidebarAutoHide,
-                    ),
                     toggle_row(
                         cx,
                         p,
@@ -873,7 +859,6 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
                 "PERSISTED UI FLAGS",
                 vec![
                     metric_row("favorites_hint_dismissed", if model.favorites_hint_dismissed { "true" } else { "false" }),
-                    metric_row("sidebar_autohide", if model.sidebar_autohide { "true" } else { "false" }),
                     metric_row("sidebar_url_bar", if model.sidebar_url_bar { "true" } else { "false" }),
                 ],
             );

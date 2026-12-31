@@ -16,9 +16,9 @@ mount
   model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
   focus Window
 step 0: host: a space's rebind opens the sheet
-  zones cleared
   event {"type":"profile_creation_sheet_opened"}
   event {"type":"keyboard_claim_changed","claimed":true}
+  zones cleared
   names + Dialog "Create a Profile"
   names + TextInput "Profile name…"
   names + Button "Cancel"

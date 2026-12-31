@@ -17,12 +17,12 @@ mount
   model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
   names Group "Page prompts"
   names Dialog "Sign in to intranet.example"
+  names Button "Dismiss"
   names Button "Sign in as ada"
   names TextInput "Username"
   names PasswordInput "Password"
-  names Button "Sign in"
   names Button "Cancel"
-  names Button "Dismiss"
+  names Button "Sign in"
   focus Window
 step 0: wait 600 ms
 step 1: click TextInput "Username"

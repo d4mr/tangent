@@ -64,6 +64,9 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   // divider drag step never runs a full layout.
   void PlacePanes();
   void SetSplitPreview(int offset);
+  // The peeked sidebar's right edge in window points: the page is cut out
+  // under it (zero = show the page everywhere). Never reflows the page.
+  void SetSidebarPeek(int width);
   // Whether the island can hold `count` panes at the least size a pane may
   // have.
   bool HasRoomForPanes(int count, bool stacked) const;
@@ -149,6 +152,7 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   gfx::Rect page_clip_;
   int page_radius_ = 0;
   int preview_offset_ = 0;
+  int sidebar_peek_ = 0;
   bool single_page_ = false;
 
   raw_ptr<TangentBrowserView> browser_view_;

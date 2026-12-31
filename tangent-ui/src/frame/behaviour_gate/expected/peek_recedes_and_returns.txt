@@ -17,8 +17,8 @@ mount
   names Button "Back"
   names Button "Forward" disabled
   names Button "Reload"
-  names Button "Copy link"
   names TextInput "Address"
+  names Button "Copy link"
   focus Window
 step 0: clocks run 220 ms
 step 1: read the frame facts
@@ -30,8 +30,8 @@ step 2: host: the host detaches the Peek
   names - Button "Back"
   names - Button "Forward" disabled
   names - Button "Reload"
-  names - Button "Copy link"
   names - TextInput "Address"
+  names - Button "Copy link"
 step 3: clocks run 220 ms
   zones present
 step 4: read the frame facts

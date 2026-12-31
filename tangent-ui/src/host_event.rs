@@ -308,6 +308,9 @@ pub enum HostEvent {
     },
     /// Signed inset in points. Positive opens the left side, negative the right.
     SplitPreview { offset: i32 },
+    /// Width in points of the peeked sidebar; the host cuts the page out under
+    /// it without reflowing the page.
+    SidebarPeek { width: i32 },
     ZoomReset,
 
     // --- History ---

@@ -1648,6 +1648,12 @@ void TangentBrowserView::OnEventSplitPreview(const base::DictValue& event) {
   }
 }
 
+void TangentBrowserView::OnEventSidebarPeek(const base::DictValue& event) {
+  if (tangent_layout_) {
+    tangent_layout_->SetSidebarPeek(event.FindInt("width").value_or(0));
+  }
+}
+
 void TangentBrowserView::OnEventSplitSetLayout(const base::DictValue& event) {
   std::optional<workspace::TabTarget> target = ParseTabTarget(event);
   const std::string* layout = event.FindString("layout");
