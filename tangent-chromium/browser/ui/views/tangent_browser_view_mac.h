@@ -125,11 +125,17 @@ bool CarrySettingsSectionGpuiMac(uintptr_t original, uintptr_t replacement);
 // Occlude/hide the native traffic lights behind the sliding page island's left
 // edge (`clip_right_x`, in window points). Each button stays uncovered to the
 // left of `clip_right_x`, clips cleanly at the island's left edge as the
-// sidebar collapses/expands, and hides once completely covered (`<= 8pt`).
+// sidebar collapses/expands, and hides once completely covered (`<= 8pt`) in a
+// window. Native full screen keeps the cluster visible whenever the report is
+// not zero (HTML5 fullscreen), including a collapsed sidebar.
 void SetTrafficLightsClipGpuiMac(uintptr_t handle, double clip_right_x);
 
 // Hide/show the native traffic lights when the sidebar is fully collapsed.
 void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden);
+
+// Re-apply the stored clip after native fullscreen transitions reshape the
+// titlebar.
+void RefreshTrafficLightsClipGpuiMac(uintptr_t handle);
 
 // Drive one GPUI frame (call at display cadence).
 /* `alive` is false once the GPUI window is dead (a draw panicked); the caller

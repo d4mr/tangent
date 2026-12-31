@@ -61,6 +61,7 @@ API_AVAILABLE(macos(26.0))
 // overlay, so the view captures mouse events itself and forwards them raw.
 @interface TangentGpuiHostView : NSView
 @property(nonatomic, strong) NSPanel* welcomePanel;
+@property(nonatomic, strong) NSView* fullscreenTrafficLights;
 @property(nonatomic, assign) void* tangentHandle;
 @property(nonatomic, assign) BOOL interceptEvents;
 // The native menu owns pointer tracking, including synthetic capture loss.
@@ -72,6 +73,10 @@ API_AVAILABLE(macos(26.0))
 // the web-content NSView and a resize drag could never start there. Empty
 // while the sidebar is collapsed. Set via SetSidebarResizeZoneGpuiMac.
 @property(nonatomic, assign) NSRect resizeZoneTopDown;
+// Fullscreen traffic-light cluster in TOP-DOWN view coordinates. Claimed by
+// hitTest so the in-content buttons receive their clicks while the window is
+// in native full screen. Empty outside that mode.
+@property(nonatomic, assign) NSRect trafficLightsRectTopDown;
 // Peek input claim in TOP-DOWN view coordinates. While a Peek page is attached,
 // hitTest claims every press inside `peekClaimOuterTopDown` (the content
 // island): the scrim, the Peek bar, and the margin promote/dismiss controls are

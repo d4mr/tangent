@@ -301,10 +301,12 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
 
 @implementation TangentGpuiHostView
 @synthesize welcomePanel = _welcomePanel;
+@synthesize fullscreenTrafficLights = _fullscreenTrafficLights;
 @synthesize tangentHandle = _tangentHandle;
 @synthesize interceptEvents = _interceptEvents;
 @synthesize trackingContextMenu = _trackingContextMenu;
 @synthesize resizeZoneTopDown = _resizeZoneTopDown;
+@synthesize trafficLightsRectTopDown = _trafficLightsRectTopDown;
 @synthesize peekClaimOuterTopDown = _peekClaimOuterTopDown;
 @synthesize inputClaimsTopDown = _inputClaimsTopDown;
 @synthesize columnDividersTopDown = _columnDividersTopDown;
@@ -458,6 +460,13 @@ bool ApplyBackdropLuminanceClamp(CALayer* root, float light_weight) {
   // island edge with no dependence on views-tree forwarding.
   if ([self tangentHitsResizeZone:local]) {
     return [super hitTest:point];
+  }
+  if (!NSIsEmptyRect(self.trafficLightsRectTopDown)) {
+    const NSPoint top_down =
+        NSMakePoint(local.x, NSHeight(self.bounds) - local.y);
+    if (NSPointInRect(top_down, self.trafficLightsRectTopDown)) {
+      return [super hitTest:point];
+    }
   }
   // While a Peek is attached, GPUI owns every island press outside the
   // Peek's page rect (scrim dismiss, Peek bar, margin controls) — same

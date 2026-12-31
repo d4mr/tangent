@@ -1733,6 +1733,7 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
                     if (handle && g_api.window_set_window_fullscreen) {
                       g_api.window_set_window_fullscreen(handle, true);
                     }
+                    RefreshTrafficLightsClipGpuiMac(reinterpret_cast<uintptr_t>(handle));
                     PositionTrafficLights(window);
                   } else if ([notification.name
                                  isEqualToString:
@@ -1743,6 +1744,7 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
                     if (handle && g_api.window_set_window_fullscreen) {
                       g_api.window_set_window_fullscreen(handle, false);
                     }
+                    RefreshTrafficLightsClipGpuiMac(reinterpret_cast<uintptr_t>(handle));
                     PositionTrafficLights(window);
                   } else {
                     PositionTrafficLights(window);
@@ -1760,9 +1762,17 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
   // drawn.
   NSButton* close_button = [ns_window standardWindowButton:NSWindowCloseButton];
   __block bool scheduled = false;
-  for (NSView* watched in close_button && close_button.superview
-                              ? @[ close_button, close_button.superview ]
-                              : (close_button ? @[ close_button ] : @[])) {
+  NSMutableArray<NSView*>* watched_views = [NSMutableArray array];
+  if (close_button) {
+    [watched_views addObject:close_button];
+    if (close_button.superview) {
+      [watched_views addObject:close_button.superview];
+      if (close_button.superview.superview) {
+        [watched_views addObject:close_button.superview.superview];
+      }
+    }
+  }
+  for (NSView* watched in watched_views) {
     watched.postsFrameChangedNotifications = YES;
     __weak NSWindow* weak_window = ns_window;
     id token = [NSNotificationCenter.defaultCenter

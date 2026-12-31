@@ -56,6 +56,200 @@
 
 @end
 
+// Resets AppKit's auto-revealing full-screen titlebar the instant it changes
+// alpha, so the system strip never flashes over Tangent's own chrome.
+@interface TangentFullscreenTitlebarHider : NSObject
+@property(nonatomic, assign) BOOL adjusting;
+@end
+
+@implementation TangentFullscreenTitlebarHider
+
+- (void)observeValueForKeyPath:(NSString*)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary*)change
+                       context:(void*)context {
+  (void)keyPath;
+  (void)change;
+  (void)context;
+  if (self.adjusting || ![object isKindOfClass:[NSWindow class]]) {
+    return;
+  }
+  NSWindow* window = (NSWindow*)object;
+  self.adjusting = YES;
+  if (window.alphaValue != 0.0) {
+    [window setAlphaValue:0.0];
+  }
+  if (!window.ignoresMouseEvents) {
+    [window setIgnoresMouseEvents:YES];
+  }
+  self.adjusting = NO;
+}
+
+@end
+
+namespace {
+
+TangentFullscreenTitlebarHider* FullscreenTitlebarHider() {
+  static TangentFullscreenTitlebarHider* hider =
+      [[TangentFullscreenTitlebarHider alloc] init];
+  return hider;
+}
+
+constexpr CGFloat kFullscreenTrafficLightsLeft = 16.0;
+constexpr CGFloat kFullscreenTrafficLightsGap = 23.0;
+constexpr CGFloat kFullscreenTrafficLightsDiameter = 14.0;
+constexpr CGFloat kFullscreenTrafficLightsCenterY = 26.0;
+constexpr CGFloat kFullscreenTrafficLightsHeight = 40.0;
+constexpr CGFloat kFullscreenTrafficLightsWidth = 86.0;
+
+NSRect FullscreenTrafficLightCircle(NSInteger index) {
+  const CGFloat left = kFullscreenTrafficLightsLeft +
+                       index * kFullscreenTrafficLightsGap;
+  const CGFloat top = kFullscreenTrafficLightsCenterY -
+                      kFullscreenTrafficLightsDiameter / 2.0;
+  return NSMakeRect(left, top, kFullscreenTrafficLightsDiameter,
+                    kFullscreenTrafficLightsDiameter);
+}
+
+NSInteger FullscreenTrafficLightIndex(NSPoint local) {
+  for (NSInteger index = 0; index < 3; ++index) {
+    const NSRect circle = FullscreenTrafficLightCircle(index);
+    if (NSPointInRect(local, NSInsetRect(circle, -2.0, -2.0))) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+}  // namespace
+
+// The full-screen window controls used in place of AppKit's auto-hiding
+// titlebar strip. They live in the GPUI host so they paint above the page at
+// the same sidebar inset as the standard window buttons.
+@interface TangentFullscreenTrafficLightsView : NSView
+@property(nonatomic, weak) NSWindow* targetWindow;
+@property(nonatomic, assign) NSInteger hoveredIndex;
+@end
+
+@implementation TangentFullscreenTrafficLightsView
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (BOOL)isOpaque {
+  return NO;
+}
+
+- (BOOL)acceptsFirstResponder {
+  return NO;
+}
+
+- (BOOL)acceptsFirstMouse:(NSEvent*)event {
+  return YES;
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  const NSPoint local = [self convertPoint:point fromView:self.superview];
+  return FullscreenTrafficLightIndex(local) >= 0 ? self : nil;
+}
+
+- (void)updateTrackingAreas {
+  [super updateTrackingAreas];
+  for (NSTrackingArea* area in self.trackingAreas) {
+    [self removeTrackingArea:area];
+  }
+  [self addTrackingArea:[[NSTrackingArea alloc]
+                           initWithRect:NSZeroRect
+                                options:NSTrackingMouseMoved |
+                                        NSTrackingMouseEnteredAndExited |
+                                        NSTrackingActiveInKeyWindow |
+                                        NSTrackingInVisibleRect
+                                  owner:self
+                               userInfo:nil]];
+}
+
+- (void)setHoveredIndex:(NSInteger)index {
+  if (_hoveredIndex == index) {
+    return;
+  }
+  _hoveredIndex = index;
+  [self setNeedsDisplay:YES];
+}
+
+- (void)mouseMoved:(NSEvent*)event {
+  const NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
+  [self setHoveredIndex:FullscreenTrafficLightIndex(local)];
+}
+
+- (void)mouseExited:(NSEvent*)event {
+  (void)event;
+  [self setHoveredIndex:-1];
+}
+
+- (void)mouseDown:(NSEvent*)event {
+  const NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
+  const NSInteger index = FullscreenTrafficLightIndex(local);
+  if (index < 0 || !self.targetWindow) {
+    return;
+  }
+  if (index == 0) {
+    [self.targetWindow performClose:nil];
+  } else if (index == 1) {
+    [self.targetWindow miniaturize:nil];
+  } else {
+    [self.targetWindow toggleFullScreen:nil];
+  }
+}
+
+- (void)drawRect:(NSRect)dirty {
+  (void)dirty;
+  NSColor* colors[3] = {
+      [NSColor colorWithSRGBRed:1.0 green:0.373 blue:0.341 alpha:1.0],
+      [NSColor colorWithSRGBRed:0.996 green:0.737 blue:0.180 alpha:1.0],
+      [NSColor colorWithSRGBRed:0.157 green:0.784 blue:0.251 alpha:1.0],
+  };
+  const BOOL active = self.window.isKeyWindow;
+  for (NSInteger index = 0; index < 3; ++index) {
+    const NSRect circle = FullscreenTrafficLightCircle(index);
+    NSColor* fill = active
+        ? colors[index]
+        : [NSColor colorWithSRGBRed:0.68 green:0.68 blue:0.69 alpha:1.0];
+    [fill setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:circle] fill];
+    if (self.hoveredIndex == index && active) {
+      [[NSColor colorWithWhite:0.0 alpha:0.55] set];
+      const CGFloat cx = NSMidX(circle);
+      const CGFloat cy = NSMidY(circle);
+      if (index == 0) {
+        NSBezierPath* glyph = [NSBezierPath bezierPath];
+        glyph.lineWidth = 1.3;
+        [glyph moveToPoint:NSMakePoint(cx - 2.6, cy - 2.6)];
+        [glyph lineToPoint:NSMakePoint(cx + 2.6, cy + 2.6)];
+        [glyph moveToPoint:NSMakePoint(cx + 2.6, cy - 2.6)];
+        [glyph lineToPoint:NSMakePoint(cx - 2.6, cy + 2.6)];
+        [glyph stroke];
+      } else if (index == 1) {
+        NSBezierPath* glyph = [NSBezierPath bezierPath];
+        glyph.lineWidth = 1.3;
+        [glyph moveToPoint:NSMakePoint(cx - 3.0, cy)];
+        [glyph lineToPoint:NSMakePoint(cx + 3.0, cy)];
+        [glyph stroke];
+      } else {
+        NSBezierPath* glyph = [NSBezierPath bezierPath];
+        glyph.lineWidth = 1.3;
+        [glyph moveToPoint:NSMakePoint(cx, cy - 3.0)];
+        [glyph lineToPoint:NSMakePoint(cx, cy + 3.0)];
+        [glyph moveToPoint:NSMakePoint(cx - 3.0, cy)];
+        [glyph lineToPoint:NSMakePoint(cx + 3.0, cy)];
+        [glyph stroke];
+      }
+    }
+  }
+}
+
+@end
+
 namespace tangent {
 
 using gpui_bridge_internal::CallWindow;
@@ -460,9 +654,112 @@ void WindowSetIslandFrameGpuiMac(
                                island, gfx::Rect(0, 0, width, height));
 }
 
-void SetTrafficLightsClipGpuiMac(uintptr_t handle, double clip_right_x) {
-  TangentGpuiHostView* host_view = HostViewFor(handle);
-  NSWindow* window = host_view.window;
+namespace {
+
+NSMutableDictionary<NSValue*, NSNumber*>* g_traffic_light_clips = nil;
+
+NSHashTable<NSWindow*>* FullscreenTitlebarWindows() {
+  static NSHashTable<NSWindow*>* windows =
+      [NSHashTable weakObjectsHashTable];
+  return windows;
+}
+
+NSTimer* g_fullscreen_titlebar_timer = nil;
+
+// AppKit's auto-revealing full-screen toolbar window is the system bar we do
+// not want: keep it transparent and click-through while the native content
+// cluster is ours.
+void SuppressFullscreenTitlebar(NSWindow* titlebar_window) {
+  if (!titlebar_window) {
+    return;
+  }
+  [titlebar_window setAlphaValue:0.0];
+  [titlebar_window setIgnoresMouseEvents:YES];
+  NSHashTable<NSWindow*>* windows = FullscreenTitlebarWindows();
+  [windows addObject:titlebar_window];
+  [titlebar_window addObserver:FullscreenTitlebarHider()
+                    forKeyPath:@"alphaValue"
+                       options:NSKeyValueObservingOptionNew
+                       context:nil];
+  if (!g_fullscreen_titlebar_timer) {
+    g_fullscreen_titlebar_timer = [NSTimer
+        timerWithTimeInterval:0.05
+                       repeats:YES
+                         block:^(NSTimer* timer) {
+                           (void)timer;
+                           for (NSWindow* window in
+                                [FullscreenTitlebarWindows() allObjects]) {
+                             if (window.alphaValue != 0.0) {
+                               [window setAlphaValue:0.0];
+                             }
+                             if (!window.ignoresMouseEvents) {
+                               [window setIgnoresMouseEvents:YES];
+                             }
+                           }
+                         }];
+    [[NSRunLoop mainRunLoop] addTimer:g_fullscreen_titlebar_timer
+                              forMode:NSRunLoopCommonModes];
+  }
+}
+
+void ReleaseFullscreenTitlebar(NSWindow* titlebar_window) {
+  if (!titlebar_window) {
+    return;
+  }
+  NSHashTable<NSWindow*>* windows = FullscreenTitlebarWindows();
+  [windows removeObject:titlebar_window];
+  [titlebar_window removeObserver:FullscreenTitlebarHider()
+                       forKeyPath:@"alphaValue"];
+  [titlebar_window setIgnoresMouseEvents:NO];
+  if (!windows.count && g_fullscreen_titlebar_timer) {
+    [g_fullscreen_titlebar_timer invalidate];
+    g_fullscreen_titlebar_timer = nil;
+  }
+}
+
+void ShowFullscreenTrafficLights(TangentGpuiHostView* host_view,
+                                 NSWindow* window) {
+  if (!host_view || !window) {
+    return;
+  }
+  TangentFullscreenTrafficLightsView* lights =
+      (TangentFullscreenTrafficLightsView*)host_view.fullscreenTrafficLights;
+  if (!lights) {
+    lights = [[TangentFullscreenTrafficLightsView alloc]
+        initWithFrame:NSZeroRect];
+    host_view.fullscreenTrafficLights = lights;
+    [host_view addSubview:lights];
+  }
+  lights.targetWindow = window;
+  lights.hidden = NO;
+  const NSRect host_bounds = host_view.bounds;
+  [lights
+      setFrame:NSMakeRect(0.0,
+                          NSHeight(host_bounds) - kFullscreenTrafficLightsHeight,
+                          kFullscreenTrafficLightsWidth,
+                          kFullscreenTrafficLightsHeight)];
+  [lights setAutoresizingMask:NSViewMaxXMargin | NSViewMinYMargin];
+  host_view.trafficLightsRectTopDown =
+      NSMakeRect(0.0, 0.0, kFullscreenTrafficLightsWidth,
+                 kFullscreenTrafficLightsHeight);
+  [lights setNeedsDisplay:YES];
+}
+
+void HideFullscreenTrafficLights(TangentGpuiHostView* host_view) {
+  if (!host_view) {
+    return;
+  }
+  NSView* lights = host_view.fullscreenTrafficLights;
+  if (lights) {
+    [lights removeFromSuperview];
+    host_view.fullscreenTrafficLights = nil;
+  }
+  host_view.trafficLightsRectTopDown = NSZeroRect;
+}
+
+void ApplyTrafficLightsClip(uintptr_t handle,
+                            NSWindow* window,
+                            double clip_right_x) {
   if (!window) {
     return;
   }
@@ -475,6 +772,36 @@ void SetTrafficLightsClipGpuiMac(uintptr_t handle, double clip_right_x) {
   }
   NSArray<NSButton*>* buttons =
       @[ close_button, miniaturize_button, zoom_button ];
+  TangentGpuiHostView* host_view = HostViewFor(handle);
+
+  const bool fullscreen =
+      (window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+  if (fullscreen) {
+    // Never let AppKit's bar appear; the sidebar owns the controls instead.
+    for (NSButton* button in buttons) {
+      if (button.layer.mask) {
+        button.layer.mask = nil;
+      }
+      [button setHidden:YES];
+    }
+    if (clip_right_x > 0.0) {
+      ShowFullscreenTrafficLights(host_view, window);
+      NSView* container = close_button.superview.superview;
+      NSWindow* titlebar_window = container ? container.window : nil;
+      if (titlebar_window && titlebar_window != window) {
+        SuppressFullscreenTitlebar(titlebar_window);
+      }
+    } else {
+      HideFullscreenTrafficLights(host_view);
+    }
+    return;
+  }
+
+  HideFullscreenTrafficLights(host_view);
+  NSView* container = close_button.superview.superview;
+  if (container && container.window && container.window != window) {
+    ReleaseFullscreenTitlebar(container.window);
+  }
 
   const bool fully_collapsed = clip_right_x <= 8.0;
   if (fully_collapsed) {
@@ -531,6 +858,26 @@ void SetTrafficLightsClipGpuiMac(uintptr_t handle, double clip_right_x) {
     }
   }
   [CATransaction commit];
+}
+
+}  // namespace
+
+void SetTrafficLightsClipGpuiMac(uintptr_t handle, double clip_right_x) {
+  if (!g_traffic_light_clips) {
+    g_traffic_light_clips = [NSMutableDictionary dictionary];
+  }
+  g_traffic_light_clips[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]] = @(clip_right_x);
+  TangentGpuiHostView* host_view = HostViewFor(handle);
+  ApplyTrafficLightsClip(handle, host_view.window, clip_right_x);
+}
+
+void RefreshTrafficLightsClipGpuiMac(uintptr_t handle) {
+  NSNumber* stored = g_traffic_light_clips[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  if (!stored) {
+    return;
+  }
+  TangentGpuiHostView* host_view = HostViewFor(handle);
+  ApplyTrafficLightsClip(handle, host_view.window, stored.doubleValue);
 }
 
 void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden) {

@@ -140,6 +140,9 @@ pub(crate) struct TopBarModel {
     /// A split's cards: this bar is the shown pane's, over its own
     /// card; the other pane wears a quieter bar of its own.
     pub panes: Option<PaneBars>,
+    /// Native macOS fullscreen keeps the window buttons visible over the
+    /// page bar when the sidebar is collapsed.
+    pub window_fullscreen: bool,
 }
 
 /// A split's bars: each card's edges, the shown one, and what the
@@ -389,6 +392,7 @@ impl TopBarModel {
             active_tab: state.active_tab_id.clone(),
             split: (bar.page_shown && bar.page_actions_visible && !facts.draft_open).then(|| SplitButton::of(state)),
             panes,
+            window_fullscreen: state.window_fullscreen,
         }
     }
 
@@ -763,6 +767,11 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         }
     };
     if model.sidebar_collapsed {
+        if model.window_fullscreen {
+            bar = bar.leading(
+                el().key("traffic-light-room").width(super::secant_sidebar::LIGHTS_ROOM - 10.0).height(1.0).pass_through(),
+            );
+        }
         let toggle = with_strip_theme(cx, &|cx| {
             El::from(toolbar_button(cx, Glyph::Sidebar, "Show sidebar").shortcut(&["⌘", "S"]).on_press(ask(host, RootRequest::Command(Command::ToggleSidebar))))
                 .key(probe_keys::NAV_CLUSTER)
@@ -1415,6 +1424,31 @@ mod tests {
         assert!(
             events.iter().any(|e| e.contains(r#""type":"tab_mute_toggled""#) && e.contains(&key(1).uuid().to_string())),
             "clicking top bar Unmute must emit tab_mute_toggled: {events:#?}"
+        );
+    }
+
+    #[test]
+    fn collapsed_fullscreen_top_bar_reserves_traffic_light_room() {
+        let mut windowed = SecantDriver::mount_product(|state: &mut WindowState| {
+            state.tabs = vec![tab(1)];
+            state.active_tab_id = Some(key(1));
+            state.sidebar_collapsed = true;
+            state.window_fullscreen = false;
+        });
+        let mut fullscreen = SecantDriver::mount_product(|state: &mut WindowState| {
+            state.tabs = vec![tab(1)];
+            state.active_tab_id = Some(key(1));
+            state.sidebar_collapsed = true;
+            state.window_fullscreen = true;
+        });
+        let windowed_toggle = windowed.rect_of_key(super::probe_keys::NAV_CLUSTER).expect("windowed sidebar toggle");
+        let fullscreen_toggle = fullscreen.rect_of_key(super::probe_keys::NAV_CLUSTER).expect("fullscreen sidebar toggle");
+        let expected_shift = super::super::secant_sidebar::LIGHTS_ROOM - 10.0 + 2.0;
+        assert!(
+            (fullscreen_toggle[0] - windowed_toggle[0] - expected_shift).abs() < 2.0,
+            "fullscreen toggle starts at {} vs windowed {}; expected a {expected_shift}pt traffic-light gutter",
+            fullscreen_toggle[0],
+            windowed_toggle[0]
         );
     }
 

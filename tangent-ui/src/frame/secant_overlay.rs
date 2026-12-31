@@ -386,7 +386,6 @@ impl OverlayPaint {
             collapsed_today_splits: state.collapsed_today_splits.clone(),
             today_split_names: state.today_split_names.clone(),
             sidebar_bar,
-            window_fullscreen: state.window_fullscreen,
             favorites_hint_dismissed: crate::state::favorites_hint_dismissed(),
         };
         let rebind = if state.fullscreen {
