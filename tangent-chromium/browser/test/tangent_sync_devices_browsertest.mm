@@ -3518,6 +3518,8 @@ IN_PROC_BROWSER_TEST_F(TangentSyncDevicesTest, DISABLED_Archived) {
   }
   Meet("changed offline");
   EXPECT_EQ(!!Archived("crossing"), !a());
+  // The deletion must not arrive before the other one has looked.
+  Meet("compared offline");
   ASSERT_EQ(a() ? Ask("online") : "done", "done");
   EXPECT_TRUE(Until([&] {
     return Archived("from-a") && Archived("from-b") && !Archived("crossing");
