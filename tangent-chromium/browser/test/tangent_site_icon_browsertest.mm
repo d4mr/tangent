@@ -189,9 +189,11 @@ class TangentSiteIconTest : public TangentWorkspacePresentationTest {
       base::FunctionRef<bool(const Drawn&)> right) {
     Drawn drawn;
     for (int i = 0; i < 100; ++i) {
-      drawn = See(title);
-      if (right(drawn))
-        return testing::AssertionSuccess();
+      if (Find(window_.contentView, title)) {
+        drawn = See(title);
+        if (right(drawn))
+          return testing::AssertionSuccess();
+      }
       Frames(50);
     }
     return testing::AssertionFailure()

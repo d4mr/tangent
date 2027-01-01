@@ -32,6 +32,7 @@
 #include "base/threading/thread_restrictions.h"
 #include "base/timer/timer.h"
 #include "components/variations/variations_switches.h"
+#include "content/public/common/content_switches.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_favicon_controller.h"
@@ -192,6 +193,14 @@ class TangentFrameRateTest : public TangentWorkspacePresentationTest {
     TangentWorkspacePresentationTest::SetUpCommandLine(command_line);
     command_line->AppendSwitch(
         variations::switches::kDisableFieldTrialTestingConfig);
+    // Only the runs that measure need a process for every page. macOS starts
+    // them one by one, which beside other tests took over a minute and a half.
+    if (!std::string_view(testing::UnitTest::GetInstance()
+                              ->current_test_info()
+                              ->name())
+             .starts_with("MANUAL_")) {
+      command_line->AppendSwitchASCII(::switches::kRendererProcessLimit, "4");
+    }
   }
 
   void SetUpOnMainThread() override {

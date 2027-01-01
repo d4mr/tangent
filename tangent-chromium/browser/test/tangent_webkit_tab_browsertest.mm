@@ -259,18 +259,30 @@ class TangentProtectedMediaBrowserTest : public TangentWebKitTabTest,
     started_ = info;
   }
 
-  void StartSibling(bool video) {
-    started_.reset();
+  void LoadSibling(bool video) {
     ASSERT_EQ(true, content::EvalJs(web_contents(), content::JsReplace(R"JS(
       window.sibling = document.body.appendChild(
           document.createElement($1 ? 'video' : 'audio'));
-      sibling.src = $1 ? '/media/bigbuck.webm' : '/media/pink_noise_140ms.wav';
       sibling.loop = true;
       sibling.muted = $1;
       sibling.volume = 0.00001;
-      sibling.play().then(() => true)
+      sibling.preload = 'auto';
+      new Promise(done => {
+        sibling.oncanplaythrough = () => done(true);
+        sibling.src =
+            $1 ? '/media/bigbuck.webm' : '/media/pink_noise_140ms.wav';
+      })
     )JS",
                                                                        video)));
+  }
+
+  void StartSibling(bool video) {
+    if (!content::EvalJs(web_contents(), "!!window.sibling").ExtractBool()) {
+      ASSERT_NO_FATAL_FAILURE(LoadSibling(video));
+    }
+    started_.reset();
+    ASSERT_EQ(true, content::EvalJs(web_contents(),
+                                    "sibling.play().then(() => true)"));
     ASSERT_TRUE(base::test::RunUntil([&] { return started_.has_value(); }));
     EXPECT_EQ(started_->has_video, video);
     if (!video)
@@ -314,6 +326,8 @@ IN_PROC_BROWSER_TEST_F(TangentProtectedMediaBrowserTest, AudioAfterCard) {
 }
 
 IN_PROC_BROWSER_TEST_F(TangentProtectedMediaBrowserTest, PreviewDuringDelay) {
+  // Loaded first: on a busy Mac that alone can outlast the delay.
+  ASSERT_NO_FATAL_FAILURE(LoadSibling(true));
   Refuse();
   ASSERT_NO_FATAL_FAILURE(StartSibling(true));
   EXPECT_FALSE(media_test::Notice(web_contents()));

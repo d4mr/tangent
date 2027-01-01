@@ -25,10 +25,14 @@
 #include "extensions/browser/background_script_executor.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registrar.h"
+#include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_util.h"
+#include "extensions/browser/process_manager.h"
+#include "extensions/browser/process_manager_observer.h"
 #include "extensions/common/error_utils.h"
 #include "extensions/common/extension.h"
+#include "extensions/common/manifest_handlers/background_info.h"
 #include "extensions/common/mojom/manifest.mojom.h"
 #include "extensions/test/test_extension_dir.h"
 #include "net/dns/mock_host_resolver.h"
@@ -451,6 +455,56 @@ IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest,
   ASSERT_TRUE(base::test::RunUntil([&]() {
     return bridge->snapshot().enabled && bridge->snapshot().ready;
   }));
+}
+
+// Keeps uBlock's next background page from loading until it is let go.
+class HeldBackgroundPage : public extensions::ProcessManagerObserver {
+ public:
+  explicit HeldBackgroundPage(Profile* profile) {
+    observation_.Observe(extensions::ProcessManager::Get(profile));
+  }
+
+  void OnBackgroundHostCreated(extensions::ExtensionHost* host) override {
+    if (host->extension_id() == kUBlockOriginExtensionId) {
+      load_ = std::make_unique<content::TestNavigationManager>(
+          host->host_contents(),
+          extensions::BackgroundInfo::GetBackgroundURL(host->extension()));
+    }
+  }
+
+  content::TestNavigationManager* load() { return load_.get(); }
+
+ private:
+  std::unique_ptr<content::TestNavigationManager> load_;
+  base::ScopedObservation<extensions::ProcessManager,
+                          extensions::ProcessManagerObserver>
+      observation_{this};
+};
+
+// On a busy Mac uBlock can take many seconds to start. Settings has to find it
+// then as well, without another reason to look.
+IN_PROC_BROWSER_TEST_F(TangentUBlockBrowserTest, FoundHoweverLateItStarts) {
+  Profile* profile = browser()->GetProfile();
+  UBlockBridge* bridge = UBlockBridge::GetForProfile(profile);
+  ASSERT_TRUE(bridge);
+  ASSERT_TRUE(base::test::RunUntil([&] { return bridge->snapshot().ready; }));
+  ASSERT_TRUE(bridge->HandleSettingAction("adblock_enabled", "false"));
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return !bridge->snapshot().enabled; }));
+  {
+    HeldBackgroundPage page(profile);
+    ASSERT_TRUE(bridge->HandleSettingAction("adblock_enabled", "true"));
+    ASSERT_TRUE(base::test::RunUntil([&] { return page.load() != nullptr; }));
+    ASSERT_TRUE(page.load()->WaitForRequestStart());
+    // Longer than the bridge would ever ask for a page that is there.
+    base::RunLoop wait;
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, wait.QuitClosure(), base::Seconds(6));
+    wait.Run();
+    EXPECT_FALSE(bridge->snapshot().ready);
+    ASSERT_TRUE(page.load()->WaitForNavigationFinished());
+  }
+  EXPECT_TRUE(base::test::RunUntil([&] { return bridge->snapshot().ready; }));
 }
 
 // Verifies that the native Blink selector-token fast paths and isolated-world
