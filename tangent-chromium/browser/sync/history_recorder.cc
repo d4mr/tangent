@@ -30,6 +30,8 @@ namespace history {
 namespace {
 
 constexpr std::string_view kPrefix = "visits-deleted\n";
+// How sync/chromium's bridge.rs names this device on a visit it gives back.
+constexpr std::string_view kRestore = "tangent-restore:";
 constexpr char kMembership[] = "tangent_history_membership";
 constexpr char kState[] = "tangent_history_deletions_state";
 
@@ -92,6 +94,29 @@ std::optional<HistoryRecorder::Scope> HistoryRecorder::Parse(
   return scope;
 }
 
+bool HistoryRecorder::Skips(const sync_pb::HistorySpecifics& visit) const {
+  return WasDeleted(visit) || IsStillHere(visit);
+}
+
+bool HistoryRecorder::IsStillHere(
+    const sync_pb::HistorySpecifics& visit) const {
+  if (!visit.originator_cache_guid().starts_with(kRestore)) {
+    return false;
+  }
+  // List() leaves out a visit that isn't the end of its chain any more, and
+  // the account then gives it back as if it were lost. Ask for the visit
+  // itself, whatever its chain says now.
+  sql::Statement row(db().GetUniqueStatement(
+      "SELECT 1 FROM visits JOIN urls ON visits.url=urls.id "
+      "WHERE visit_time=? AND urls.url=? "
+      "AND IFNULL(originator_cache_guid,'')='' LIMIT 1"));
+  row.BindTime(0, base::Time::FromDeltaSinceWindowsEpoch(base::Microseconds(
+                      visit.visit_time_windows_epoch_micros())));
+  row.BindString(
+      1, visit.redirect_entries(visit.redirect_entries_size() - 1).url());
+  return row.Step();
+}
+
 bool HistoryRecorder::WasDeleted(const sync_pb::HistorySpecifics& visit) const {
   if (pending_.empty()) {
     return false;
@@ -125,12 +150,12 @@ HistoryRecorder::HistoryRecorder(HistoryBackend& backend)
     Fail();
     return;
   }
-  backend.history_sync_bridge_->was_deleted_ =
-      base::BindRepeating(&HistoryRecorder::WasDeleted, base::Unretained(this));
+  backend.history_sync_bridge_->skips_ =
+      base::BindRepeating(&HistoryRecorder::Skips, base::Unretained(this));
 }
 
 HistoryRecorder::~HistoryRecorder() {
-  backend_->history_sync_bridge_->was_deleted_.Reset();
+  backend_->history_sync_bridge_->skips_.Reset();
 }
 
 bool HistoryRecorder::Prepare(const std::string& membership) {

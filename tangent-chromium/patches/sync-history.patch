@@ -137,7 +137,7 @@ diff --git a/components/history/core/browser/sync/history_sync_bridge.h b/compon
  
   private:
 +  friend class HistoryRecorder;
-+  base::RepeatingCallback<bool(const sync_pb::HistorySpecifics&)> was_deleted_;
++  base::RepeatingCallback<bool(const sync_pb::HistorySpecifics&)> skips_;
 +
    // Synchronously loads sync metadata from the HistorySyncMetadataDatabase and
    // passes it to the processor so that it can start tracking changes.
@@ -149,8 +149,8 @@ diff --git a/components/history/core/browser/sync/history_sync_bridge.cc b/compo
        continue;
      }
  
-+    // A clear may race a batch already on its way from Tangent.
-+    if (was_deleted_ && was_deleted_.Run(specifics)) {
++    // Tangent can send a visit that was just deleted here, or is still here.
++    if (skips_ && skips_.Run(specifics)) {
 +      continue;
 +    }
      if (specifics.originator_cache_guid() == GetLocalCacheGuid()) {

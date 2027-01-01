@@ -49,7 +49,11 @@ class HistoryRecorder final : public syncer::DataTypeSyncBridge,
     base::Time end;
   };
   static std::optional<Scope> Parse(const syncer::EntityData& entity);
+  // Whether an arriving visit must be left alone: it was deleted here, or it
+  // is a recovery of a visit that History still has.
+  bool Skips(const sync_pb::HistorySpecifics& visit) const;
   bool WasDeleted(const sync_pb::HistorySpecifics& visit) const;
+  bool IsStillHere(const sync_pb::HistorySpecifics& visit) const;
   using Changes = std::unique_ptr<syncer::MetadataChangeList>;
   using Error = std::optional<syncer::ModelError>;
   sql::Database& db() const;
