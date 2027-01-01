@@ -20,6 +20,7 @@
 #include "base/test/run_until.h"
 #include "base/test/simple_test_clock.h"
 #include "base/test/test_future.h"
+#include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
@@ -300,6 +301,27 @@ IN_PROC_BROWSER_TEST_F(TangentTabSleepTest, SleepsAndComesBackWhereItWas) {
   history.GoBack();
   back.Wait();
   EXPECT_EQ(Page(away)->GetLastCommittedURL(), Url("before"));
+}
+
+// Chromium ends a load that is still going after the sleeping page has taken
+// over the tab's identity and before it has taken its place in the strip. The
+// extensions hear about that load, and ask which tab it was.
+IN_PROC_BROWSER_TEST_F(TangentTabSleepTest, AnExtensionAsksWhileItFallsAsleep) {
+  ShowSpace();
+  const std::string tab = Open("loading");
+  content::WebContents* const page = Page(tab);
+  TabStripModel* const model = host_->tab_strip_model();
+  const int id = extensions::ExtensionTabUtil::GetTabId(page);
+  ASSERT_NE(id, -1);
+  auto asleep = content::WebContents::Create(
+      content::WebContents::CreateParams(browser()->GetProfile()));
+  content::WebContents* const sleeping = asleep.get();
+  page->AboutToBeDiscarded(sleeping);
+  EXPECT_EQ(extensions::ExtensionTabUtil::GetTabId(page), id);
+  const auto gone = model->DiscardWebContents(page, std::move(asleep));
+  ASSERT_EQ(Page(tab), sleeping);
+  EXPECT_EQ(extensions::ExtensionTabUtil::GetTabId(sleeping), id);
+  ExpectSystemInvariants();
 }
 
 IN_PROC_BROWSER_TEST_F(TangentTabSleepTest, AMutedTabComesBackMuted) {
