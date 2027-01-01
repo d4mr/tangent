@@ -1174,6 +1174,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, HistorySaysWhenATabWasArchived) {
   EXPECT_EQ(TangentTabId::CustomTitle(ShownPage("letters")), u"Mum");
   Settle();
   EXPECT_EQ(entries().size(), 2u);
+  // History lists what was visited by the time it opens.
+  ASSERT_TRUE(content::WaitForLoadStop(ShownPage("letters")));
   OpenHistory();
   EXPECT_TRUE(HasNotes(@"Page letters", {"", ""}));
 

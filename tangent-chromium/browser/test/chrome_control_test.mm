@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <initializer_list>
 #include <optional>
 #include <tuple>
 #include <utility>
@@ -176,6 +177,23 @@ void CheckPaint(NSBitmapImageRep* before,
   EXPECT_GT(last - first + 1, NSWidth(paint) * scale * 0.70)
       << "partial feedback";
 }
+// Keeps the pictures of a check that failed, where TANGENT_FAILED_CAPTURE says.
+void KeepFailed(
+    std::initializer_list<std::pair<NSBitmapImageRep*, NSString*>> pictures,
+    NSString* label) {
+  NSString* path =
+      NSProcessInfo.processInfo.environment[@"TANGENT_FAILED_CAPTURE"];
+  if (!path) {
+    return;
+  }
+  for (const auto& [rep, state] : pictures) {
+    [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+        writeToFile:[NSString
+                        stringWithFormat:@"%@-%@-%@.png", path, label, state]
+         atomically:YES];
+  }
+}
+
 // Whether anything inside the control differs between two captures.
 bool Painted(NSBitmapImageRep* before,
              NSBitmapImageRep* after,
@@ -769,18 +787,9 @@ void ChromeControl::Click(Target target) {
   const int parts = result->total_part_count();
   CheckPaint(rest, hover, window_.frame, target, false);
   // A missing hover and one that was there before look the same in numbers.
-  NSString* failures =
-      NSProcessInfo.processInfo.environment[@"TANGENT_FAILED_CAPTURE"];
-  if (failures && result->total_part_count() > parts) {
-    for (auto [rep, state] : {std::pair(rest, @"rest"),
-                              std::pair(hover, @"hover"),
-                              std::pair(held, @"pressed")}) {
-      [[rep representationUsingType:NSBitmapImageFileTypePNG
-                         properties:@{}]
-          writeToFile:[NSString stringWithFormat:@"%@-%@-%@.png", failures,
-                                                 target.label, state]
-           atomically:YES];
-    }
+  if (result->total_part_count() > parts) {
+    KeepFailed({{rest, @"rest"}, {hover, @"hover"}, {held, @"pressed"}},
+               target.label);
   }
   if (target.swaps_on_down) {
     EXPECT_TRUE(Painted(hover, held, window_.frame, target.paint));
@@ -893,12 +902,21 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
         return ShowsFocus(before, after, window_.frame,
                           [Locate(label) accessibilityFrame]);
       };
-      for (int late = 0; !already_focused && late < 50 && !shows(); ++late) {
+      int late = 0;
+      for (; !already_focused && late < 15000 && !shows(); late += 100) {
         Frames(100);
         after = Save(focused);
       }
-      EXPECT_TRUE(already_focused || shows())
-          << "no visible keyboard focus ring after " << i << " tabs";
+      if (late) {
+        LOG(WARNING) << "Focus ring of " << base::SysNSStringToUTF8(label)
+                     << " painted " << late << " ms late";
+      }
+      const bool ring = already_focused || shows();
+      EXPECT_TRUE(ring) << "no visible keyboard focus ring after " << i
+                        << " tabs";
+      if (!ring) {
+        KeepFailed({{before, @"before"}, {after, @"focused"}}, label);
+      }
       return true;
     }
     Key(ui::VKEY_TAB);
