@@ -22,6 +22,7 @@
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/json/json_reader.h"
+#include "base/run_loop.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -44,6 +45,7 @@
 #include "components/history/core/browser/history_database.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/password_manager/core/browser/ui/saved_passwords_presenter.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/storage_partition.h"
 #include "net/cookies/canonical_cookie.h"
@@ -1194,16 +1196,20 @@ IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, OnlyFavorites) {
 IN_PROC_BROWSER_TEST_F(TangentImportFlowTest, StoppedAfterItsFirstWrite) {
   MakeProfile("Brave");
   ASSERT_NO_FATAL_FAILURE(Open());
+  // Stops at the write itself: the rest can be over a moment later.
+  base::RunLoop written;
+  PrefChangeRegistrar records;
+  records.Init(g_browser_process->local_state());
+  records.Add("tangent.onboarding.import_records", written.QuitClosure());
   Tell(Everything(SourcesOf("Brave").at(0)));
-  bool finished = false;
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    finished = std::ranges::any_of(
-        replies_, [](const auto& reply) { return Kind(reply) == "finished"; });
-    return finished || FindImportRecord(*g_browser_process->local_state(),
-                                        "Brave", "Default");
-  }));
+  written.Run();
+  records.RemoveAll();
+  ASSERT_TRUE(FindImportRecord(*g_browser_process->local_state(), "Brave",
+                               "Default"));
   Close();
-  EXPECT_FALSE(finished) << "stopped too late to say anything";
+  EXPECT_TRUE(std::ranges::none_of(replies_, [](const auto& reply) {
+    return Kind(reply) == "finished";
+  })) << "stopped too late to say anything";
   base::ThreadPoolInstance::Get()->FlushForTesting();
   base::RunLoop().RunUntilIdle();
   ASSERT_EQ(NewProfiles().size(), 1u);
