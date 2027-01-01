@@ -149,10 +149,12 @@ NSString* const kNotes = @"Tangent updated. Release notes";
 NSString* const kStaged = @"TangentStagedUpdateNotice";
 const char kUrl[] = "https://tangent.place/release-notes/";
 
+using control_test::Appears;
 using control_test::ChromeControl;
 using control_test::Feedback;
 using control_test::Find;
 using control_test::Frames;
+using control_test::Goes;
 
 struct Scenario {
   std::string name;
@@ -633,9 +635,10 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
 
   void CheckNeighbors() {
-    EXPECT_EQ(Find(window_, @"Go to Song") != nil, media_);
-    EXPECT_EQ(Find(window_, @"Pause") != nil, media_);
-    EXPECT_EQ(Find(window_, @"File.pdf · Downloading · 50%") != nil, file_);
+    EXPECT_TRUE((media_ ? Appears : Goes)(window_, @"Go to Song"));
+    EXPECT_TRUE((media_ ? Appears : Goes)(window_, @"Pause"));
+    EXPECT_TRUE((file_ ? Appears : Goes)(window_,
+                                         @"File.pdf · Downloading · 50%"));
   }
   void Both() { Footer(true, true); }
   void File() { Footer(false, true); }
@@ -1110,8 +1113,9 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     ASSERT_FALSE(request_->finished);
     ASSERT_TRUE(control_test::Appears(window_, @"Allow"));
     ASSERT_TRUE(control_test::Appears(window_, @"Dismiss"));
-    EXPECT_EQ(Find(window_, @"Allow this time") != nil,
-              type == permissions::RequestType::kGeolocation);
+    EXPECT_TRUE((type == permissions::RequestType::kGeolocation
+                     ? Appears
+                     : Goes)(window_, @"Allow this time"));
     EXPECT_TRUE(control_test::Goes(second_, @"Don't allow"));
   }
   void Midi() { Ask(permissions::RequestType::kMidiSysex); }

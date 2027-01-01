@@ -21,7 +21,7 @@
     Frames(550);
     ASSERT_TRUE(media_test::Notice(page));
     EXPECT_FALSE(media_test::Notice(media_peek_.anchor));
-    EXPECT_FALSE(Find(window_, @"Play with WebKit"));
+    EXPECT_TRUE(Goes(window_, @"Play with WebKit"));
     EXPECT_FALSE(Find(second_, crash_scope_));
   }
 
@@ -31,7 +31,7 @@
                                    .shot = @"close-peek-notice",
                                    .ends_on_down = true}));
     EXPECT_FALSE(media_test::Notice(media_peek_.peek));
-    EXPECT_FALSE(Find(window_, crash_scope_));
+    EXPECT_TRUE(Goes(window_, crash_scope_));
     EXPECT_EQ(service_->DisplayedContents(view_->viewport_id()), media_peek_.anchor);
     DismissPeek(media_peek_);
     media_peek_ = {};
@@ -64,8 +64,8 @@
     crash_scope_ = @"This video needs Apple FairPlay";
     id card = Find(window_, crash_scope_);
     ASSERT_TRUE(card);
-    ASSERT_TRUE(Find(card, @"Dismiss"));
-    EXPECT_EQ(Find(card, @"Play with WebKit") != nil, secure);
+    ASSERT_TRUE(Appears(card, @"Dismiss"));
+    EXPECT_TRUE((secure ? Appears : Goes)(card, @"Play with WebKit"));
     const auto notice = media_test::Notice(page);
     ASSERT_TRUE(notice);
     const auto& facts = std::get<surfaces::InfoBarFacts>(notice->facts);
@@ -73,7 +73,7 @@
     EXPECT_EQ(facts.link_text.empty(), !offers_site);
     if (offers_site) {
       site_ = base::SysUTF8ToNSString(facts.link_text);
-      EXPECT_TRUE(Find(card, site_));
+      EXPECT_TRUE(Appears(card, site_));
     }
     EXPECT_FALSE(Find(second_, crash_scope_));
   }
@@ -112,7 +112,7 @@
       EXPECT_EQ(*TangentTabId::Get(carrier), uuid);
       EXPECT_EQ(remember, TangentContentEngine::IsOriginRemembered(carrier));
       EXPECT_FALSE(media_test::Notice(carrier));
-      EXPECT_FALSE(Find(window_, crash_scope_));
+      EXPECT_TRUE(Goes(window_, crash_scope_));
       EXPECT_FALSE(Find(second_, crash_scope_));
       EXPECT_EQ(other_->EffectiveActiveWebContents(), other);
       if (attempt)
@@ -144,7 +144,7 @@
                                      .shot = @"close-webkit",
                                      .ends_on_down = true}));
     }
-    EXPECT_FALSE(Find(window_, crash_scope_));
+    EXPECT_TRUE(Goes(window_, crash_scope_));
     EXPECT_FALSE(media_test::Notice(page));
     ASSERT_TRUE(content::NavigateToURL(page, page->GetLastCommittedURL().Resolve("/title1.html")));
     ASSERT_NO_FATAL_FAILURE(media_test::Refuse(page->GetPrimaryMainFrame()));
@@ -166,7 +166,7 @@
       ASSERT_NO_FATAL_FAILURE(media_test::Refuse(page->GetPrimaryMainFrame()));
       Frames(surfaces::kProtectedMediaNoticeDelay.InMilliseconds() + 250);
       EXPECT_EQ(user, media_test::Notice(page).has_value());
-      EXPECT_EQ(user, Find(window_, crash_scope_) != nil);
+      EXPECT_TRUE((user ? Appears : Goes)(window_, crash_scope_));
       EXPECT_FALSE(Find(second_, crash_scope_));
     }
   }

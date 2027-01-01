@@ -11,8 +11,10 @@
 namespace tangent::presentation_test {
 namespace {
 
+using control_test::Appears;
 using control_test::Find;
 using control_test::Frames;
+using control_test::Goes;
 
 class TangentDownloadTrayTest : public TangentWorkspacePresentationTest {
  protected:
@@ -102,7 +104,7 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, FooterAndRecentFiles) {
       LOG(INFO) << "TrayTrace count=" << count << " moving=" << moving
                 << " hz=" << window.screen.maximumFramesPerSecond;
       controls.Move(over, 550);
-      EXPECT_EQ(Find(window, @"Recent downloads") != nil, count > 0);
+      EXPECT_TRUE((count > 0 ? Appears : Goes)(window, @"Recent downloads"));
       LOG(INFO) << "TrayTrace leave";
       controls.Move(away, 550);
       EXPECT_TRUE(control_test::Goes(window, @"Recent downloads"));

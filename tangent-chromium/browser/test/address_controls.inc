@@ -38,9 +38,9 @@
     EXPECT_TRUE(facts->address.contains("Mira Example"));
     EXPECT_EQ(facts->email, "mira@example.test");
     EXPECT_EQ(!facts->phone.empty(), update);
-    ASSERT_TRUE(Find(window_, @"Dismiss"));
-    ASSERT_TRUE(Find(window_, @"No thanks"));
-    ASSERT_TRUE(Find(window_, update ? @"Update" : @"Save"));
+    ASSERT_TRUE(Appears(window_, @"Dismiss"));
+    ASSERT_TRUE(Appears(window_, @"No thanks"));
+    ASSERT_TRUE(Appears(window_, update ? @"Update" : @"Save"));
     EXPECT_FALSE(Find(second_, @"No thanks"));
     EXPECT_FALSE(Find(second_, @"Save address?"));
     EXPECT_FALSE(Find(second_, @"Update address?"));
@@ -70,7 +70,7 @@
     EXPECT_FALSE(controller->GetBubbleView());
     EXPECT_EQ(controller->IsBubbleActive(), !decided);
     EXPECT_TRUE(Requests::SurfacesOf(page).empty());
-    EXPECT_FALSE(Find(window_, @"No thanks"));
+    EXPECT_TRUE(Goes(window_, @"No thanks"));
     EXPECT_FALSE(Find(second_, @"No thanks"));
   }
 
@@ -93,7 +93,7 @@
       EXPECT_TRUE([Find(window_, @"Save") isAccessibilityFocused]);
       Controls().Key(ui::VKEY_ESCAPE);
       Frames();
-      EXPECT_FALSE(Find(window_, @"Save address?"));
+      EXPECT_TRUE(Goes(window_, @"Save address?"));
       EXPECT_TRUE(Requests::SurfacesOf(view_->EffectiveActiveWebContents()).empty());
       EXPECT_TRUE(AddressBook().GetProfiles().empty());
     }

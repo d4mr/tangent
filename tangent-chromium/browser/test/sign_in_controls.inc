@@ -56,7 +56,7 @@
         base::test::RunUntil([&] { return Find(window_, label) != nil; }));
     Frames(650);
     EXPECT_EQ(SignInFacts().state, state);
-    EXPECT_TRUE(Find(window_, @"Dismiss"));
+    EXPECT_TRUE(Appears(window_, @"Dismiss"));
     EXPECT_FALSE(Find(second_, label));
     EXPECT_FALSE(surfaces::SurfaceAudit::UnownedCountsForTesting().contains(
         "AccountSelectionBubbleView"));
@@ -64,8 +64,8 @@
   void SignInGone() {
     EXPECT_TRUE(
         Requests::SurfacesOf(view_->EffectiveActiveWebContents()).empty());
-    EXPECT_FALSE(Find(window_, @"Sign in to shop.test"));
-    EXPECT_FALSE(Find(window_, @"Dismiss"));
+    EXPECT_TRUE(Goes(window_, @"Sign in to shop.test"));
+    EXPECT_TRUE(Goes(window_, @"Dismiss"));
   }
 
   static constexpr NSString* kKnownAccount =
@@ -144,7 +144,7 @@
   }
 
   void PickNewAccount() {
-    ASSERT_TRUE(Find(window_, kKnownAccount));
+    ASSERT_TRUE(Appears(window_, kKnownAccount));
     ASSERT_NO_FATAL_FAILURE(
         Press({.label = kNewAccount, .shot = @"sign-in-account"}));
     // What the site gets comes before the answer.
@@ -152,7 +152,7 @@
     ASSERT_NO_FATAL_FAILURE(SignInShows(
         surfaces::FedCmFacts::State::kConfirm, @"Continue as Ada"));
     EXPECT_EQ(SignInFacts().shares.size(), 3u);
-    EXPECT_FALSE(Find(window_, kKnownAccount));
+    EXPECT_TRUE(Goes(window_, kKnownAccount));
   }
 
   void ReadTerm(NSString* label, const char* path) {
@@ -175,7 +175,7 @@
     ASSERT_TRUE(content::WaitForLoadStop(opened));
     Frames();
     // The question belongs to its page and is still there.
-    EXPECT_FALSE(Find(window_, @"Continue as Ada"));
+    EXPECT_TRUE(Goes(window_, @"Continue as Ada"));
     EXPECT_EQ(sign_in_closed_, 0);
     ASSERT_NO_FATAL_FAILURE(SelectTab(tab));
     ASSERT_NO_FATAL_FAILURE(SignInShows(
@@ -207,7 +207,7 @@
     EXPECT_EQ(sign_in_accounts_, std::vector<std::string>{expected});
     ASSERT_NO_FATAL_FAILURE(SignInShows(
         surfaces::FedCmFacts::State::kVerifying, @"Signing in to shop.test…"));
-    EXPECT_FALSE(Find(window_, @"Continue as Ada"));
+    EXPECT_TRUE(Goes(window_, @"Continue as Ada"));
   }
 
   void CloseSignIn() {
@@ -262,7 +262,7 @@
         base::BindLambdaForTesting([&] { ++sign_in_details_; })));
     ASSERT_NO_FATAL_FAILURE(SignInShows(surfaces::FedCmFacts::State::kFailed,
                                         @"idp.test couldn’t sign you in"));
-    EXPECT_FALSE(Find(window_, @"server_error"));
+    EXPECT_TRUE(Goes(window_, @"server_error"));
   }
   void FailureDetails() {
     ASSERT_NO_FATAL_FAILURE(Press({@"More details", @"sign-in-details"}));

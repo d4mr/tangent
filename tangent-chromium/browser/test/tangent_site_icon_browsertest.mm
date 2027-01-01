@@ -159,12 +159,19 @@ class TangentSiteIconTest : public TangentWorkspacePresentationTest {
   }
 
   Drawn See(NSString* title, NSString* shot = nil) {
+    return SeeAt(Place(title), shot);
+  }
+
+  NSRect Place(NSString* title) {
+    EXPECT_TRUE(control_test::Appears(window_.contentView, title))
+        << base::SysNSStringToUTF8(title);
+    return [Find(window_.contentView, title) accessibilityFrame];
+  }
+
+  Drawn SeeAt(NSRect row, NSString* shot = nil) {
     Drawn drawn;
-    id row = Find(window_.contentView, title);
-    EXPECT_TRUE(row) << base::SysNSStringToUTF8(title);
     control_test::ChromeControl control(view_, Prefix());
-    NSBitmapImageRep* part =
-        Cut(control.Save(shot), window_, [row accessibilityFrame]);
+    NSBitmapImageRep* part = Cut(control.Save(shot), window_, row);
     for (int y = 0; y < part.pixelsHigh; ++y) {
       for (int x = 0; x < part.pixelsWide; ++x) {
         NSColor* color = [[part colorAtX:x y:y]
@@ -257,12 +264,14 @@ IN_PROC_BROWSER_TEST_F(TangentSiteIconTest, TheDotStaysWhileTheSiteLoadsAPage) {
   Open("plain32");
   Ask(one_, "dot32");
   ASSERT_TRUE(Becomes(@"ChatOne", Dotted));
+  // The row has no name while the next page hasn't said its title.
+  const NSRect row = Place(@"ChatOne");
   content::NavigationController::LoadURLParams next(Chat("dot32", "ChatOne"));
   next.transition_type = ui::PAGE_TRANSITION_TYPED;
   one_->GetController().LoadURLWithParams(next);
   for (int i = 0; i < 25; ++i) {
     // The row can show a spinner in the icon's place, never the other icon.
-    const Drawn icon = See(@"ChatOne");
+    const Drawn icon = SeeAt(row);
     EXPECT_FALSE(icon.green || (icon.blue && !icon.red)) << i;
     Frames(20);
   }
