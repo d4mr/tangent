@@ -544,13 +544,7 @@ IN_PROC_BROWSER_TEST_F(TangentCrashSettingsTest, TheSwitchIsTheSetting) {
   Controls().Key(ui::VKEY_TAB);
   UseLightTheme();
   // Tab scrolls the next control into view, and the click compares pictures.
-  int moved = 255;
-  for (int i = 0; i < 20 && moved >= 4; ++i) {
-    auto* before = Controls().Save(nil);
-    Frames(300);
-    moved = control_test::Difference(before, Controls().Save(nil));
-  }
-  EXPECT_LT(moved, 4) << "the page never came to rest";
+  control_test::AtRest([&] { return Controls().Save(nil); });
   ASSERT_TRUE(Find(window_, kSwitch));
   ASSERT_FALSE([Find(window_, kSwitch) isAccessibilityFocused]);
   ASSERT_NO_FATAL_FAILURE(Controls().Click({.label = kSwitch, .shot = @"off"}));

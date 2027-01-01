@@ -259,7 +259,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabSleepTest, SleepsAndComesBackWhereItWas) {
         controls.Save(nil), Window(),
         [Find(Window(), @"Page away") accessibilityFrame]);
   };
-  NSBitmapImageRep* const before = picture_of_row();
+  NSBitmapImageRep* const before = control_test::AtRest(picture_of_row);
   ASSERT_TRUE(before);
 
   LetTabsSleep(true);
@@ -273,7 +273,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabSleepTest, SleepsAndComesBackWhereItWas) {
   EXPECT_EQ(Page(away)->GetLastCommittedURL(), Url("away"));
   EXPECT_EQ(Page(away)->GetLastActiveTime(), used);
   EXPECT_EQ(host_->tab_strip_model()->count(), 2);
-  EXPECT_LE(control_test::Difference(before, picture_of_row()), 2);
+  EXPECT_LE(control_test::DifferenceOnceLike(before, picture_of_row, 2), 2);
   EXPECT_TRUE(report.empty() || report == open_tabs) << report;
   ExpectSystemInvariants();
 

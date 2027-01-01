@@ -455,6 +455,41 @@ int Difference(NSBitmapImageRep* a, NSBitmapImageRep* b) {
   return most;
 }
 
+NSBitmapImageRep* AtRest(TakePicture take) {
+  NSBitmapImageRep* last = take();
+  for (int i = 0; i < 20; ++i) {
+    Frames(300);
+    NSBitmapImageRep* next = take();
+    if (Difference(last, next) <= 4) {
+      return next;
+    }
+    last = next;
+  }
+  ADD_FAILURE() << "the window never came to rest";
+  return last;
+}
+
+namespace {
+int DifferenceOnce(NSBitmapImageRep* from,
+                   TakePicture take,
+                   base::FunctionRef<bool(int)> enough) {
+  int difference = Difference(from, take());
+  for (int i = 0; i < 20 && !enough(difference); ++i) {
+    Frames(150);
+    difference = Difference(from, take());
+  }
+  return difference;
+}
+}  // namespace
+
+int DifferenceOnceLike(NSBitmapImageRep* from, TakePicture take, int most) {
+  return DifferenceOnce(from, take, [&](int now) { return now <= most; });
+}
+
+int DifferenceOnceUnlike(NSBitmapImageRep* from, TakePicture take) {
+  return DifferenceOnce(from, take, [](int now) { return now > 60; });
+}
+
 namespace {
 
 // macOS sometimes hands over a picture of a shown window with nothing in it,

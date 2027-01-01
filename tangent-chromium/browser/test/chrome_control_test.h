@@ -25,6 +25,13 @@ NSBitmapImageRep* Cut(NSBitmapImageRep* picture, NSWindow* window, NSRect screen
 // The largest difference of one color channel, of 255 (255 if the sizes
 // differ). The same drawing can differ by a rounding step.
 int Difference(NSBitmapImageRep* a, NSBitmapImageRep* b);
+// macOS can show a frame seconds after Tangent drew it. These take pictures
+// for a while: until two in a row are the same, until one is like `from`, or
+// until one is unlike it. The last two return the last Difference.
+using TakePicture = base::FunctionRef<NSBitmapImageRep*()>;
+NSBitmapImageRep* AtRest(TakePicture take);
+int DifferenceOnceLike(NSBitmapImageRep* from, TakePicture take, int most = 4);
+int DifferenceOnceUnlike(NSBitmapImageRep* from, TakePicture take);
 
 // Screen coordinates, like accessibilityFrame. The expected paint can be
 // smaller than the accessible hit target (e.g. a text link). The guard

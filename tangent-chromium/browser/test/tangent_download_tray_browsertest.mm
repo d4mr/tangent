@@ -199,25 +199,19 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ButtonIsAtRestAfterLibrary) {
   auto picture = [&](NSString* shot) {
     return control_test::Cut(controls.Save(shot), window, button);
   };
-  // The pieces of the button's picture land one after another, and later on a
-  // busy machine. A button left looking hovered never gets there.
+  // A button left looking hovered never gets there.
   auto difference_at_rest = [&](NSBitmapImageRep* rest, NSString* shot) {
-    int difference = 0;
-    for (int i = 0; i < 20; ++i) {
-      difference = control_test::Difference(rest, picture(shot));
-      if (difference <= 4) {
-        break;
-      }
-      Frames(150);
-    }
-    return difference;
+    return control_test::DifferenceOnceLike(rest,
+                                            [&] { return picture(shot); });
   };
   leave(700);
-  NSBitmapImageRep* rest = picture(@"rest");
+  NSBitmapImageRep* rest =
+      control_test::AtRest([&] { return picture(@"rest"); });
+  ASSERT_TRUE(rest);
   controls.Move(over, 700);
-  NSBitmapImageRep* hovered = picture(@"hovered");
-  ASSERT_TRUE(rest && hovered);
-  ASSERT_GT(control_test::Difference(rest, hovered), 60)
+  ASSERT_GT(control_test::DifferenceOnceUnlike(
+                rest, [&] { return picture(@"hovered"); }),
+            60)
       << "the picture shows the hover";
   leave(900);
   ASSERT_LE(difference_at_rest(rest, @"left"), 4) << "without the Library";

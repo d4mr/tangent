@@ -456,17 +456,22 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       name("He rang the old shop. \"They asked about all 100 cameras? And I "
            "told them no.\"",
            label));
-  NSBitmapImageRep* one_line = picture(@"one-line", label);
+  NSBitmapImageRep* one_line =
+      control_test::AtRest([&] { return picture(@"one-line", label); });
+  ASSERT_TRUE(one_line);
   ASSERT_NO_FATAL_FAILURE(name("Something else", @"Go to Something else"));
-  NSBitmapImageRep* other = picture(@"other", @"Go to Something else");
+  EXPECT_GT(control_test::DifferenceOnceUnlike(
+                one_line,
+                [&] { return picture(@"other", @"Go to Something else"); }),
+            60)
+      << "the picture shows the title";
   ASSERT_NO_FATAL_FAILURE(
       name("He rang the old shop.\n\n\"They asked about all 100 cameras?\r\n"
            "And I told them no.\"",
            label));
-  NSBitmapImageRep* several = picture(@"several-lines", label);
-  ASSERT_TRUE(one_line && other && several);
-  EXPECT_GT(control_test::Difference(one_line, other), 60) << "the picture shows the title";
-  EXPECT_LE(control_test::Difference(one_line, several), 4);
+  EXPECT_LE(control_test::DifferenceOnceLike(
+                one_line, [&] { return picture(@"several-lines", label); }),
+            4);
 
   // The title still leads to its tab.
   const std::string elsewhere = AddTab(host, true, url);
