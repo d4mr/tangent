@@ -260,8 +260,7 @@ mod sec {
                 return None;
             }
             let mut info: CFDictionaryRef = std::ptr::null();
-            if SecCodeCopySigningInformation(code.0, K_SEC_CS_SIGNING_INFORMATION, &mut info) != 0
-            {
+            if SecCodeCopySigningInformation(code.0, K_SEC_CS_SIGNING_INFORMATION, &mut info) != 0 {
                 return None;
             }
             let info = Owned(info);
@@ -283,7 +282,10 @@ mod sec {
             if CFStringGetCString(value, buf.as_mut_ptr(), 1024, K_CF_STRING_ENCODING_UTF8) == 0 {
                 return None;
             }
-            std::ffi::CStr::from_ptr(buf.as_ptr()).to_str().ok().map(str::to_string)
+            std::ffi::CStr::from_ptr(buf.as_ptr())
+                .to_str()
+                .ok()
+                .map(str::to_string)
         }
     }
 
@@ -313,7 +315,10 @@ mod tests {
         let token = peer_audit_token(a.as_raw_fd()).unwrap();
         assert_eq!(token_pid(&token), std::process::id() as i32);
         let me = code_identity(&Subject::Token(token)).expect("test binary is signed");
-        assert_eq!(me.executable, std::env::current_exe().unwrap().canonicalize().unwrap());
+        assert_eq!(
+            me.executable,
+            std::env::current_exe().unwrap().canonicalize().unwrap()
+        );
         // The arm64 linker ad-hoc signs every binary: a cdhash at least.
         assert!(me.cdhash.is_some(), "{me:?}");
         assert!(me.key().is_some());
@@ -326,7 +331,10 @@ mod tests {
         let me = std::env::current_exe().unwrap().canonicalize().unwrap();
         let host = resolve_host(token, |id| id.executable == me).unwrap();
         assert_ne!(host.executable, me);
-        assert_eq!(Some(host.executable), executable(parent_pid(std::process::id() as i32).unwrap()));
+        assert_eq!(
+            Some(host.executable),
+            executable(parent_pid(std::process::id() as i32).unwrap())
+        );
     }
 
     fn fake(path: &str) -> HostIdentity {
@@ -346,7 +354,12 @@ mod tests {
             20 => Some(1),
             _ => None,
         };
-        let all_ours = resolve_with(Subject::Pid(30), |_| true, |s| Some(fake(&s.pid().to_string())), chain);
+        let all_ours = resolve_with(
+            Subject::Pid(30),
+            |_| true,
+            |s| Some(fake(&s.pid().to_string())),
+            chain,
+        );
         assert_eq!(all_ours, Err(PeerError::NoHost));
         let unsigned_parent = resolve_with(
             Subject::Pid(30),
@@ -363,7 +376,12 @@ mod tests {
         );
         assert_eq!(host.unwrap().executable, PathBuf::from("20"));
         // A cycle in reported parents cannot spin forever.
-        let cycle = resolve_with(Subject::Pid(5), |_| true, |_| Some(fake("x")), |p| Some(p + 1));
+        let cycle = resolve_with(
+            Subject::Pid(5),
+            |_| true,
+            |_| Some(fake("x")),
+            |p| Some(p + 1),
+        );
         assert_eq!(cycle, Err(PeerError::NoHost));
     }
 }

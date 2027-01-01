@@ -17,10 +17,15 @@ use std::rc::Rc;
 
 use secant::prelude::*;
 use secant_kit::chrome::spacing::{FOOTER_GAP, ROW_GAP, SECTION_GAP, SIDEBAR_INSET};
-use secant_kit::chrome::{Audio, PressOn, RowEnd, RowList, SIDEBAR_BODY, SIDEBAR_NAV, SIDEBAR_URL_BAR_HEIGHT, TOOLBAR_HEIGHT, WINDOW_INSET, action_row, favorite, favorites, folder_row, glaze, reload_button, row_list, sidebar_url_bar, space_pill, space_rail, tab_row, SpaceIcon};
+use secant_kit::chrome::{
+    Audio, PressOn, RowEnd, RowList, SIDEBAR_BODY, SIDEBAR_NAV, SIDEBAR_URL_BAR_HEIGHT, SpaceIcon,
+    TOOLBAR_HEIGHT, WINDOW_INSET, action_row, favorite, favorites, folder_row, glaze,
+    reload_button, row_list, sidebar_url_bar, space_pill, space_rail, tab_row,
+};
 use secant_kit::chrome::{Glyph, TabRow, glyph, toolbar_button};
 
 use super::HostBridge;
+use super::drag::{favorite_drop_anchor, today_reorder_anchor};
 use super::drag_regions::probe_keys;
 use super::secant_host::paint;
 use super::secant_library::on_down;
@@ -28,11 +33,13 @@ use super::secant_media_chip::MediaChipModel;
 use super::secant_overlay::Through;
 use super::secant_rename::RenameModel;
 use super::secant_sidebar_edge::{EdgeModel, SidebarResize};
-use super::sections::{READING_LIST_LABEL, ReadingListPress, ReadingListProjection, ReadingListRow, reading_mark_label, reading_remove_label};
+use super::sections::{
+    READING_LIST_LABEL, ReadingListPress, ReadingListProjection, ReadingListRow,
+    reading_mark_label, reading_remove_label,
+};
 use super::sidebar_model::{Entry, EntryId, PeekBadge, SavedEntry, SidebarModel};
 use super::top_bar::{NavVerb, pane_nav_event};
 use crate::commands::Command;
-use super::drag::{favorite_drop_anchor, today_reorder_anchor};
 use crate::host_event::{HostEvent, InsertBefore};
 use crate::state::{SavedKey, SavedSlot, SavedTarget, TabKey, WindowState};
 
@@ -40,8 +47,15 @@ use crate::state::{SavedKey, SavedSlot, SavedTarget, TabKey, WindowState};
 /// a whole-split move, save, or demotion.
 #[derive(Clone, PartialEq)]
 enum PaneDrag {
-    Today { pane: TabKey, peer: TabKey },
-    Saved { folder: SavedKey, pane: SavedKey, peer: SavedKey },
+    Today {
+        pane: TabKey,
+        peer: TabKey,
+    },
+    Saved {
+        folder: SavedKey,
+        pane: SavedKey,
+        peer: SavedKey,
+    },
 }
 
 enum PaneDrop<'a> {
@@ -62,7 +76,11 @@ impl PaneDrag {
                 };
                 // The folder disappears on separation. Its old leading edge
                 // is now immediately before the remaining pane.
-                let anchor = if before == Some(&pane) { Some(&peer) } else { before };
+                let anchor = if before == Some(&pane) {
+                    Some(&peer)
+                } else {
+                    before
+                };
                 host.emit(HostEvent::SplitPaneDropped {
                     target: pane,
                     partner_id: peer.uuid().to_string(),
@@ -71,18 +89,33 @@ impl PaneDrag {
                 });
             }
             Self::Saved { folder, pane, peer } => {
-                let target = host.state.borrow().visible_saved_row(&folder)
-                    .filter(|row| row.folder_open).map(|row| row.target());
+                let target = host
+                    .state
+                    .borrow()
+                    .visible_saved_row(&folder)
+                    .filter(|row| row.folder_open)
+                    .map(|row| row.target());
                 let Some(target) = target else { return };
                 let (folder_id, before_saved_id) = match drop {
                     PaneDrop::Today(_) => return,
                     PaneDrop::Swap => (String::new(), InsertBefore::APPEND),
                     PaneDrop::Saved(slot) => {
                         let state = host.state.borrow();
-                        let Some(space) = state.active_space_id else { return };
+                        let Some(space) = state.active_space_id else {
+                            return;
+                        };
                         let dest = state.saved_slot_target(space, &slot);
-                        let anchor = if dest.before.as_ref() == Some(&folder) { Some(&peer) } else { dest.before.as_ref() };
-                        (dest.parent_folder.map(|id| id.uuid().to_string()).unwrap_or_default(), InsertBefore::saved(anchor))
+                        let anchor = if dest.before.as_ref() == Some(&folder) {
+                            Some(&peer)
+                        } else {
+                            dest.before.as_ref()
+                        };
+                        (
+                            dest.parent_folder
+                                .map(|id| id.uuid().to_string())
+                                .unwrap_or_default(),
+                            InsertBefore::saved(anchor),
+                        )
                     }
                 };
                 host.emit(HostEvent::SavedSplitPaneDropped {
@@ -103,22 +136,46 @@ impl PaneDrag {
 fn pane_row(cx: &mut Cx, row: El, pane: PaneDrag, second: bool, host: &Rc<Host>) -> El {
     use secant_kit::chrome::{DropAim, drop_aim, retarget};
     let row = row.drag_self_only();
-    let Some(drag) = cx.dragging::<PaneDrag>() else { return row };
+    let Some(drag) = cx.dragging::<PaneDrag>() else {
+        return row;
+    };
     let own = pane == drag;
     let sibling = match (&pane, &drag) {
-        (PaneDrag::Today { pane, peer }, PaneDrag::Today { pane: a, peer: b }) => pane == b && peer == a,
-        (PaneDrag::Saved { folder, pane, peer }, PaneDrag::Saved { folder: f, pane: a, peer: b }) => folder == f && pane == b && peer == a,
+        (PaneDrag::Today { pane, peer }, PaneDrag::Today { pane: a, peer: b }) => {
+            pane == b && peer == a
+        }
+        (
+            PaneDrag::Saved { folder, pane, peer },
+            PaneDrag::Saved {
+                folder: f,
+                pane: a,
+                peer: b,
+            },
+        ) => folder == f && pane == b && peer == a,
         _ => false,
     };
     if !own && !sibling {
         return row;
     }
-    let aim = sibling.then(|| DropAim::Slot { list: "split-panes".into(), hole: usize::from(second) });
+    let aim = sibling.then(|| DropAim::Slot {
+        list: "split-panes".into(),
+        hole: usize::from(second),
+    });
     let row = if own {
         row.opacity(0.18)
     } else if drop_aim(cx) == aim {
-        let rule = el().left(4.).right(4.).height(2.).radius(1.).fill(Tok::Accent).pass_through();
-        row.child(if second { rule.bottom(0.) } else { rule.top(0.) })
+        let rule = el()
+            .left(4.)
+            .right(4.)
+            .height(2.)
+            .radius(1.)
+            .fill(Tok::Accent)
+            .pass_through();
+        row.child(if second {
+            rule.bottom(0.)
+        } else {
+            rule.top(0.)
+        })
     } else {
         row
     };
@@ -155,8 +212,16 @@ pub(crate) struct Host {
 /// What the chrome asks of the frame's root, which owns the window's machinery.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RootRequest {
-    OpenBackHistory { target: crate::state::TabTarget, anchor: secant_kit::chrome::MenuAnchor, forward: bool, dark: bool },
-    FinishBackHistory { request: i32, entry_id: Option<i32> },
+    OpenBackHistory {
+        target: crate::state::TabTarget,
+        anchor: secant_kit::chrome::MenuAnchor,
+        forward: bool,
+        dark: bool,
+    },
+    FinishBackHistory {
+        request: i32,
+        entry_id: Option<i32>,
+    },
     Command(Command),
     /// Switch to this space, as a pick on the rail does.
     SwitchSpace(uuid::Uuid),
@@ -179,18 +244,36 @@ pub(crate) enum RootRequest {
     ClosePalette,
     /// A pinned extension action was pressed: its popup's right edge goes at
     /// `right` (window points).
-    RunExtensionAction { id: String, right: f32 },
+    RunExtensionAction {
+        id: String,
+        right: f32,
+    },
     /// A prompt card's answer: held by the root until the card is armed.
-    AnswerSurface { id: crate::surfaces::SurfaceId, action: crate::surfaces::SurfaceAction, choices: Vec<u64> },
+    AnswerSurface {
+        id: crate::surfaces::SurfaceId,
+        action: crate::surfaces::SurfaceAction,
+        choices: Vec<u64>,
+    },
     /// A quiet prompt card was pressed: it opens into the full card.
     ExpandSurface(crate::surfaces::SurfaceId),
     /// A chooser's option was pressed.
-    ToggleSurfaceOption { id: crate::surfaces::SurfaceId, key: u64, multiple: bool },
+    ToggleSurfaceOption {
+        id: crate::surfaces::SurfaceId,
+        key: u64,
+        multiple: bool,
+    },
     /// An auth card's Sign in, or Enter in one of its fields.
-    SignIn { id: crate::surfaces::SurfaceId, credentials: crate::surfaces::Credentials },
+    SignIn {
+        id: crate::surfaces::SurfaceId,
+        credentials: crate::surfaces::Credentials,
+    },
     /// A find card's query, step or dismissal (`query` exactly for
     /// [`crate::surfaces::SurfaceAction::Find`]).
-    Find { id: crate::surfaces::SurfaceId, action: crate::surfaces::SurfaceAction, query: Option<String> },
+    Find {
+        id: crate::surfaces::SurfaceId,
+        action: crate::surfaces::SurfaceAction,
+        query: Option<String>,
+    },
     /// A feedback card's button, with the two answers when it has fields.
     AnswerFeedback {
         alert: crate::extension_refusals::AlertId,
@@ -245,16 +328,29 @@ pub(crate) enum RootRequest {
     Rename(super::sidebar::RenamePress),
     /// A margin control or a press outside the card: this Peek closes,
     /// or becomes a tab.
-    ClosePeek { peek: Box<crate::state::PeekSnapshot>, promote: bool },
+    ClosePeek {
+        peek: Box<crate::state::PeekSnapshot>,
+        promote: bool,
+    },
     /// The Peek card's "Open in Split": the peeked page becomes the
     /// trailing pane beside the tab behind it.
-    SplitPeek { peek: Box<crate::state::PeekSnapshot> },
+    SplitPeek {
+        peek: Box<crate::state::PeekSnapshot>,
+    },
     /// A key a Peek may own, routed by the root's one key precedence.
-    PeekKey { key: &'static str, platform: bool },
+    PeekKey {
+        key: &'static str,
+        platform: bool,
+    },
     /// The Peek bar's copy-link button.
     CopyPeekUrl,
     /// A scroll on the sidebar, for the space swipe.
-    SwipeScroll { dx: f32, dy: f32, phase: crate::ui_types::TouchPhase, momentum: bool },
+    SwipeScroll {
+        dx: f32,
+        dy: f32,
+        phase: crate::ui_types::TouchPhase,
+        momentum: bool,
+    },
     /// Repaint the sidebar after a selection gesture.
     TabSelectionChanged,
     /// Toggle whether the Saved section under the space header is collapsed.
@@ -285,7 +381,10 @@ pub(crate) enum RootRequest {
     /// A profile management action triggered on `tangent://settings` → Profiles.
     ProfileAction(super::secant_settings::ProfileActionRequest),
     /// Mutate a Chromium-backed browser setting from `tangent://settings`.
-    BrowserSettingAction { key: String, value: String },
+    BrowserSettingAction {
+        key: String,
+        value: String,
+    },
     /// Dismiss or restore the sidebar's "Drag to add Favorites" empty-state card.
     SetFavoritesHintDismissed(bool),
     /// An action triggered on Tangent's native `tangent://dev` page.
@@ -296,12 +395,20 @@ pub(crate) enum RootRequest {
 
 impl Host {
     pub(crate) fn new(state: Rc<RefCell<WindowState>>, bridge: HostBridge) -> Rc<Self> {
-        Rc::new(Self { state, bridge, requests: RefCell::new(Vec::new()), theme_drag: std::cell::Cell::new(false), split_preview: Default::default() })
+        Rc::new(Self {
+            state,
+            bridge,
+            requests: RefCell::new(Vec::new()),
+            theme_drag: std::cell::Cell::new(false),
+            split_preview: Default::default(),
+        })
     }
 
     pub(super) fn publish_split_preview(&self) {
         let offset = self.split_preview.get();
-        let Ok(mut state) = self.state.try_borrow_mut() else { return };
+        let Ok(mut state) = self.state.try_borrow_mut() else {
+            return;
+        };
         if state.split_preview != offset {
             state.split_preview = offset;
             drop(state);
@@ -322,8 +429,11 @@ impl Host {
             } else {
                 state.clear_tab_selection();
                 match id {
-                    EntryId::Live(target) => Some(HostEvent::TabSelected { target: target.clone() }),
-                    EntryId::Saved(key) => self.saved_target_in(&state, key)
+                    EntryId::Live(target) => Some(HostEvent::TabSelected {
+                        target: target.clone(),
+                    }),
+                    EntryId::Saved(key) => self
+                        .saved_target_in(&state, key)
                         .map(|target| HostEvent::SavedTabActivated { target }),
                 }
             }
@@ -338,12 +448,16 @@ impl Host {
         let event = {
             let mut state = self.state.borrow_mut();
             state.tab_selection_context(id).or_else(|| match id {
-                EntryId::Live(target) => Some(HostEvent::TabContextRequested { target: target.clone() }),
+                EntryId::Live(target) => Some(HostEvent::TabContextRequested {
+                    target: target.clone(),
+                }),
                 EntryId::Saved(key) => {
                     if let Some(folder) = saved_split_menu {
-                        self.saved_target_in(&state, folder).map(|target| HostEvent::SavedFolderContextRequested { target })
+                        self.saved_target_in(&state, folder)
+                            .map(|target| HostEvent::SavedFolderContextRequested { target })
                     } else {
-                        self.saved_target_in(&state, key).map(|target| HostEvent::SavedTabContextRequested { target })
+                        self.saved_target_in(&state, key)
+                            .map(|target| HostEvent::SavedTabContextRequested { target })
                     }
                 }
             })
@@ -384,14 +498,23 @@ impl Host {
 
     fn saved_target_in(&self, state: &WindowState, key: &SavedKey) -> Option<SavedTarget> {
         let space = state.active_space_id?;
-        state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key).map(|row| row.target())
+        state
+            .saved_tabs
+            .iter()
+            .find(|row| row.space_id() == space && &row.key() == key)
+            .map(|row| row.target())
     }
 
     /// The live tab bound to saved row `key`, when it is loaded.
     fn bound_tab(&self, key: &SavedKey) -> Option<crate::state::TabKey> {
         let state = self.state.borrow();
         let space = state.active_space_id?;
-        state.saved_tabs.iter().find(|row| row.space_id() == space && &row.key() == key)?.tab_key.clone()
+        state
+            .saved_tabs
+            .iter()
+            .find(|row| row.space_id() == space && &row.key() == key)?
+            .tab_key
+            .clone()
     }
 
     /// A second window can close a parent during a gesture. Recheck the
@@ -402,7 +525,9 @@ impl Host {
         if state.seal.refuses_durable() {
             return None;
         }
-        state.saved_tabs.iter()
+        state
+            .saved_tabs
+            .iter()
             .find(|row| row.space_id() == space && row.is_favorite && row.target.matches_key(key))
             .or_else(|| state.visible_saved_row(key))
     }
@@ -411,10 +536,18 @@ impl Host {
     /// reorders ([`today_reorder_anchor`]); a Favorite or Saved tab is demoted
     /// into Today (materialized first if unloaded so it opens as a live Today
     /// tab rather than disappearing).
-    fn today_dropped(&self, dragged: &EntryId, today: &[crate::state::TabKey], today_starts: &[usize], slot: usize) {
+    fn today_dropped(
+        &self,
+        dragged: &EntryId,
+        today: &[crate::state::TabKey],
+        today_starts: &[usize],
+        slot: usize,
+    ) {
         match dragged {
             EntryId::Live(key) => {
-                let Some(cur) = today.iter().position(|row| row == key) else { return };
+                let Some(cur) = today.iter().position(|row| row == key) else {
+                    return;
+                };
                 // A split occupies `cur_start..cur_end` (2+ entries in `today`),
                 // so dropping it back onto either edge of its own span is a
                 // no-op, and its header moves the split by its lead.
@@ -432,13 +565,18 @@ impl Host {
                         before_tab_id: InsertBefore::tab(today.get(slot)),
                     });
                 } else if let Some(before_tab_id) = today_reorder_anchor(today, cur, slot) {
-                    self.emit(HostEvent::TabReordered { target: key.clone(), before_tab_id });
+                    self.emit(HostEvent::TabReordered {
+                        target: key.clone(),
+                        before_tab_id,
+                    });
                 }
             }
             EntryId::Saved(key) => {
                 let (target, loaded, split) = {
                     let state = self.state.borrow();
-                    let Some(row) = Self::drag_row(&state, key) else { return };
+                    let Some(row) = Self::drag_row(&state, key) else {
+                        return;
+                    };
                     if row.is_folder && state.saved_split(row.space_id(), key).is_none() {
                         return;
                     }
@@ -449,7 +587,9 @@ impl Host {
                     return;
                 }
                 if !loaded {
-                    self.emit(HostEvent::SavedTabActivated { target: target.clone() });
+                    self.emit(HostEvent::SavedTabActivated {
+                        target: target.clone(),
+                    });
                 }
                 self.emit(HostEvent::SavedTabRemoved { target });
             }
@@ -458,14 +598,21 @@ impl Host {
 
     /// A pair involving durable rows opens as a unit. Never remove a source
     /// or change the displayed tab in anticipation of a successful split.
-    pub(super) fn split_pair(&self, dragged: &EntryId, onto: &EntryId, side: crate::host_event::SplitSide) {
+    pub(super) fn split_pair(
+        &self,
+        dragged: &EntryId,
+        onto: &EntryId,
+        side: crate::host_event::SplitSide,
+    ) {
         let (left, right) = match side {
             crate::host_event::SplitSide::Left => (dragged, onto),
             crate::host_event::SplitSide::Right => (onto, dragged),
         };
         let event = {
             let state = self.state.borrow();
-            if let EntryId::Saved(key) = dragged && Self::drag_row(&state, key).is_none() {
+            if let EntryId::Saved(key) = dragged
+                && Self::drag_row(&state, key).is_none()
+            {
                 return;
             }
             state.sidebar_split_event(left, right)
@@ -477,7 +624,12 @@ impl Host {
 
     /// The dragged entry takes the indicated side. For two Today tabs the
     /// destination joins the shown source, so its side is the opposite.
-    fn split_dropped(&self, dragged: &EntryId, onto: &crate::state::TabKey, side: secant_kit::chrome::OntoSide) {
+    fn split_dropped(
+        &self,
+        dragged: &EntryId,
+        onto: &crate::state::TabKey,
+        side: secant_kit::chrome::OntoSide,
+    ) {
         let joins = drop_side(side).opposite();
         let EntryId::Live(key) = dragged else {
             self.split_pair(dragged, &EntryId::Live(onto.clone()), drop_side(side));
@@ -486,15 +638,25 @@ impl Host {
         let eligible = {
             let state = self.state.borrow();
             let single = |wanted: &crate::state::TabKey| {
-                state.active_space_id.is_some_and(|space| state.today_tabs(space).any(|tab| &tab.key == wanted && tab.split_group == 0))
+                state.active_space_id.is_some_and(|space| {
+                    state
+                        .today_tabs(space)
+                        .any(|tab| &tab.key == wanted && tab.split_group == 0)
+                })
             };
             key != onto && single(key) && single(onto)
         };
         if eligible {
             // A sidebar-to-sidebar split pairs the dragged tab with the
             // destination. Only this committed drop needs to activate it.
-            self.emit(HostEvent::TabSelected { target: key.clone() });
-            self.emit(HostEvent::SplitCreate { target: onto.clone(), side: Some(joins), place_at_target: true });
+            self.emit(HostEvent::TabSelected {
+                target: key.clone(),
+            });
+            self.emit(HostEvent::SplitCreate {
+                target: onto.clone(),
+                side: Some(joins),
+                place_at_target: true,
+            });
         }
     }
 
@@ -507,12 +669,24 @@ impl Host {
             EntryId::Live(key) => {
                 let (folder_id, anchor, split) = {
                     let state = self.state.borrow();
-                    let Some(space) = state.active_space_id else { return };
+                    let Some(space) = state.active_space_id else {
+                        return;
+                    };
                     let target = state.saved_slot_target(space, slot);
-                    let split = state.tabs.iter().any(|tab| &tab.key == key && tab.split_group != 0);
-                    let folder_id = target.parent_folder.as_ref().map(|folder| folder.uuid().to_string());
+                    let split = state
+                        .tabs
+                        .iter()
+                        .any(|tab| &tab.key == key && tab.split_group != 0);
+                    let folder_id = target
+                        .parent_folder
+                        .as_ref()
+                        .map(|folder| folder.uuid().to_string());
                     let anchor = if split {
-                        target.parent_folder.is_none().then_some(target.before).flatten()
+                        target
+                            .parent_folder
+                            .is_none()
+                            .then_some(target.before)
+                            .flatten()
                     } else {
                         target.before
                     };
@@ -521,17 +695,28 @@ impl Host {
                 let before_saved_id = InsertBefore::saved(anchor.as_ref());
                 // A pane of a split saves the whole split as one item.
                 self.emit(if split {
-                    HostEvent::SplitSave { target: key.clone(), before_saved_id }
+                    HostEvent::SplitSave {
+                        target: key.clone(),
+                        before_saved_id,
+                    }
                 } else {
-                    HostEvent::TabSaveRequested { target: key.clone(), before_saved_id, folder_id }
+                    HostEvent::TabSaveRequested {
+                        target: key.clone(),
+                        before_saved_id,
+                        folder_id,
+                    }
                 });
             }
             EntryId::Saved(key) => {
                 let move_op = {
                     let state = self.state.borrow();
-                    let Some(space) = state.active_space_id else { return };
+                    let Some(space) = state.active_space_id else {
+                        return;
+                    };
                     // A saved split moves as one item; other folders do not drag.
-                    let Some(row) = Self::drag_row(&state, key) else { return };
+                    let Some(row) = Self::drag_row(&state, key) else {
+                        return;
+                    };
                     if row.is_folder && state.saved_split(space, key).is_none() {
                         return;
                     }
@@ -539,12 +724,20 @@ impl Host {
                     if !row.is_favorite && state.saved_drop_is_noop(space, key, &drop_target) {
                         return;
                     }
-                    let folder_id = drop_target.parent_folder.as_ref().map(|folder| folder.uuid().to_string()).unwrap_or_default();
+                    let folder_id = drop_target
+                        .parent_folder
+                        .as_ref()
+                        .map(|folder| folder.uuid().to_string())
+                        .unwrap_or_default();
                     let before_saved_id = InsertBefore::saved(drop_target.before.as_ref());
                     Some((row.target(), folder_id, before_saved_id))
                 };
                 if let Some((target, folder_id, before_saved_id)) = move_op {
-                    self.emit(HostEvent::SavedTabMovedToFolder { target, folder_id, before_saved_id });
+                    self.emit(HostEvent::SavedTabMovedToFolder {
+                        target,
+                        folder_id,
+                        before_saved_id,
+                    });
                 }
             }
         }
@@ -553,7 +746,12 @@ impl Host {
     /// A Today tab in no split dropped onto the middle of the saved row
     /// `onto`: the two become a saved split in the row's place and the
     /// tab on the half the slot held.
-    fn saved_split_dropped(&self, dragged: &EntryId, onto: &SavedKey, side: secant_kit::chrome::OntoSide) {
+    fn saved_split_dropped(
+        &self,
+        dragged: &EntryId,
+        onto: &SavedKey,
+        side: secant_kit::chrome::OntoSide,
+    ) {
         if Self::drag_row(&self.state.borrow(), onto).is_none() {
             return;
         }
@@ -563,12 +761,20 @@ impl Host {
         };
         let target = {
             let state = self.state.borrow();
-            let single = state.active_space_id.is_some_and(|space| state.today_tabs(space).any(|tab| &tab.key == key && tab.split_group == 0));
+            let single = state.active_space_id.is_some_and(|space| {
+                state
+                    .today_tabs(space)
+                    .any(|tab| &tab.key == key && tab.split_group == 0)
+            });
             single.then(|| self.saved_target_in(&state, onto)).flatten()
         };
         if let Some(target) = target {
             let side = drop_side(side);
-            self.emit(HostEvent::SavedSplitCreated { target, tab: key.clone(), side });
+            self.emit(HostEvent::SavedSplitCreated {
+                target,
+                tab: key.clone(),
+                side,
+            });
         }
     }
 
@@ -576,14 +782,27 @@ impl Host {
     /// row moves into that folder at its end, and a Today tab is saved directly
     /// into that folder.
     fn saved_dropped_into_folder(&self, dragged: &EntryId, folder_key: &SavedKey) {
-        if !self.state.borrow().visible_saved_row(folder_key).is_some_and(|row| row.is_folder) {
+        if !self
+            .state
+            .borrow()
+            .visible_saved_row(folder_key)
+            .is_some_and(|row| row.is_folder)
+        {
             return;
         }
         match dragged {
             EntryId::Live(key) => {
-                let split = self.state.borrow().tabs.iter().any(|tab| &tab.key == key && tab.split_group != 0);
+                let split = self
+                    .state
+                    .borrow()
+                    .tabs
+                    .iter()
+                    .any(|tab| &tab.key == key && tab.split_group != 0);
                 if split {
-                    self.emit(HostEvent::SplitSave { target: key.clone(), before_saved_id: InsertBefore::APPEND });
+                    self.emit(HostEvent::SplitSave {
+                        target: key.clone(),
+                        before_saved_id: InsertBefore::APPEND,
+                    });
                 } else {
                     self.emit(HostEvent::TabSaveRequested {
                         target: key.clone(),
@@ -598,9 +817,16 @@ impl Host {
                 }
                 let target = {
                     let state = self.state.borrow();
-                    let Some(space) = state.active_space_id else { return };
-                    let Some(row) = Self::drag_row(&state, key).filter(|row| !row.is_folder) else { return };
-                    let drop_target = crate::state::SavedDropTarget { parent_folder: Some(folder_key.clone()), before: None };
+                    let Some(space) = state.active_space_id else {
+                        return;
+                    };
+                    let Some(row) = Self::drag_row(&state, key).filter(|row| !row.is_folder) else {
+                        return;
+                    };
+                    let drop_target = crate::state::SavedDropTarget {
+                        parent_folder: Some(folder_key.clone()),
+                        before: None,
+                    };
                     if !row.is_favorite && state.saved_drop_is_noop(space, key, &drop_target) {
                         return;
                     }
@@ -632,11 +858,19 @@ impl Host {
                     EntryId::Saved(key) => {
                         let row = Self::drag_row(&state, key).filter(|row| !row.is_folder)?;
                         let target = row.target();
-                        let before_saved_id = favorite_drop_anchor(&tiles, row.is_favorite.then_some(key), slot)?;
+                        let before_saved_id =
+                            favorite_drop_anchor(&tiles, row.is_favorite.then_some(key), slot)?;
                         Some(if row.is_favorite {
-                            HostEvent::FavoriteReordered { target, before_saved_id }
+                            HostEvent::FavoriteReordered {
+                                target,
+                                before_saved_id,
+                            }
                         } else {
-                            HostEvent::SavedTabFavoriteChanged { target, favorite: true, before_saved_id }
+                            HostEvent::SavedTabFavoriteChanged {
+                                target,
+                                favorite: true,
+                                before_saved_id,
+                            }
                         })
                     }
                 }
@@ -659,7 +893,8 @@ impl Host {
 
     pub(super) fn begin_extension_side_panel_drag(&self, x: f32) {
         let mut state = self.state.borrow_mut();
-        if state.extension_side_panel_anim.is_none() && state.extension_side_panel.is_some()
+        if state.extension_side_panel_anim.is_none()
+            && state.extension_side_panel.is_some()
             && let Some(width) = state.extension_side_panel_width()
         {
             state.extension_side_panel_drag = Some((x, width as f32));
@@ -669,7 +904,9 @@ impl Host {
     pub(super) fn nudge_extension_side_panel(&self, delta: f32) {
         let width = {
             let state = self.state.borrow();
-            let Some(width) = state.extension_side_panel_width() else { return };
+            let Some(width) = state.extension_side_panel_width() else {
+                return;
+            };
             width as f32 + delta * state.full_island_rect().2 as f32
         };
         WindowState::resize_extension_side_panel(&self.state, width);
@@ -690,7 +927,15 @@ impl Host {
 
     /// All dividers keep the drag when the pointer crosses a page. A move
     /// without the primary button also ends a drag whose release was missed.
-    pub(super) fn track_divider_drag(&self, kind: u32, x: f32, y: f32, button: u32, clicks: u32, command: bool) {
+    pub(super) fn track_divider_drag(
+        &self,
+        kind: u32,
+        x: f32,
+        y: f32,
+        button: u32,
+        clicks: u32,
+        command: bool,
+    ) {
         let left = !matches!(button, 1 | 2);
         let moving = kind == 2 && left && button != u32::MAX && clicks > 0;
         if kind != 2 && !(kind == 1 && left) {
@@ -698,7 +943,11 @@ impl Host {
         }
         let (dock, split, panel) = {
             let state = self.state.borrow();
-            (state.divider_drag.is_some(), state.split_drag.is_some_and(|drag| !drag.released), state.extension_side_panel_drag)
+            (
+                state.divider_drag.is_some(),
+                state.split_drag.is_some_and(|drag| !drag.released),
+                state.extension_side_panel_drag,
+            )
         };
         if dock {
             if moving {
@@ -722,9 +971,22 @@ impl Host {
     }
 
     /// Begin a theme picker drag on `control`, whose window rect is `rect`.
-    pub(super) fn begin_theme_drag(&self, control: super::theme_picker::ThemeControl, rect: (f32, f32, f32, f32), x: f32, y: f32) {
+    pub(super) fn begin_theme_drag(
+        &self,
+        control: super::theme_picker::ThemeControl,
+        rect: (f32, f32, f32, f32),
+        x: f32,
+        y: f32,
+    ) {
         self.theme_drag.set(true);
-        self.request(RootRequest::ThemePicker(super::theme_picker::ThemePress::Begin { control, rect, x, y }));
+        self.request(RootRequest::ThemePicker(
+            super::theme_picker::ThemePress::Begin {
+                control,
+                rect,
+                x,
+                y,
+            },
+        ));
     }
 
     /// Whether a window-level chrome drag is live (a theme picker control
@@ -732,7 +994,9 @@ impl Host {
     pub(super) fn chrome_drag_live(&self) -> bool {
         self.theme_drag.get()
             || self.state.borrow().sidebar_resizing
-            || self.requests.borrow().iter().any(|request| matches!(request, RootRequest::SidebarResize(SidebarResize::Begin(_))))
+            || self.requests.borrow().iter().any(|request| {
+                matches!(request, RootRequest::SidebarResize(SidebarResize::Begin(_)))
+            })
     }
 
     /// The window-level tracking of a theme picker drag: every move steps it,
@@ -757,11 +1021,21 @@ impl Host {
     /// and ends on the left button's release; the auto-hidden sidebar
     /// reveals and retracts by where the pointer moves, and retracts on a
     /// release outside the window. `edge` is what the paint shows.
-    pub(super) fn track_sidebar_edge(&self, edge: Option<EdgeModel>, kind: u32, x: f32, y: f32, button: u32, window: (f32, f32)) {
+    pub(super) fn track_sidebar_edge(
+        &self,
+        edge: Option<EdgeModel>,
+        kind: u32,
+        x: f32,
+        y: f32,
+        button: u32,
+        window: (f32, f32),
+    ) {
         let left = !matches!(button, 1 | 2);
         // A press taken this input has asked to begin; the root runs it after.
         let resizing = self.state.borrow().sidebar_resizing
-            || self.requests.borrow().iter().any(|request| matches!(request, RootRequest::SidebarResize(SidebarResize::Begin(_))));
+            || self.requests.borrow().iter().any(|request| {
+                matches!(request, RootRequest::SidebarResize(SidebarResize::Begin(_)))
+            });
         if resizing {
             match kind {
                 2 => self.request(RootRequest::SidebarResize(SidebarResize::Move(x))),
@@ -776,7 +1050,11 @@ impl Host {
                     self.request(RootRequest::SidebarPeek(peek));
                 }
             }
-            1 if left && edge.autohide && edge.peek && (x < 0.0 || y < 0.0 || x >= window.0 || y >= window.1) => {
+            1 if left
+                && edge.autohide
+                && edge.peek
+                && (x < 0.0 || y < 0.0 || x >= window.0 || y >= window.1) =>
+            {
                 self.request(RootRequest::SidebarPeek(false));
             }
             _ => {}
@@ -789,7 +1067,12 @@ impl Host {
     }
 
     pub(super) fn back_request(&self) -> Option<(i32, bool)> {
-        self.state.borrow().back_history.menu.as_ref().map(|menu| (menu.request, menu.anchor.tracking))
+        self.state
+            .borrow()
+            .back_history
+            .menu
+            .as_ref()
+            .map(|menu| (menu.request, menu.anchor.tracking))
     }
 
     pub(super) fn request(&self, request: RootRequest) {
@@ -805,22 +1088,37 @@ impl Host {
     pub(crate) fn press_outside_peek(&self, x: f32, y: f32) {
         let peek = {
             let state = self.state.borrow();
-            state.peek.as_ref().filter(|_| !state.point_is_inside_peek_overlay(x, y)).cloned()
+            state
+                .peek
+                .as_ref()
+                .filter(|_| !state.point_is_inside_peek_overlay(x, y))
+                .cloned()
         };
         if let Some(peek) = peek {
-            self.request(RootRequest::ClosePeek { peek: Box::new(peek), promote: false });
+            self.request(RootRequest::ClosePeek {
+                peek: Box::new(peek),
+                promote: false,
+            });
         }
     }
 
     /// A press on a page Tangent draws in the inactive half of a split makes
     /// that half the active one, as a press on a web page there does. The
     /// selection is the one its tab row asks for. The page, if it was so.
-    pub(crate) fn press_drawn_half(&self, is_page: fn(&str) -> bool) -> Option<super::secant_overlay::DrawnPage> {
+    pub(crate) fn press_drawn_half(
+        &self,
+        is_page: fn(&str) -> bool,
+    ) -> Option<super::secant_overlay::DrawnPage> {
         let (target, page) = {
             let state = self.state.borrow();
             // Under an attached Peek a press only closes the Peek.
-            let tab = state.inactive_native_half(is_page).filter(|_| state.peek.is_none())?;
-            (tab.key.clone(), super::secant_overlay::DrawnPage::at(&tab.url))
+            let tab = state
+                .inactive_native_half(is_page)
+                .filter(|_| state.peek.is_none())?;
+            (
+                tab.key.clone(),
+                super::secant_overlay::DrawnPage::at(&tab.url),
+            )
         };
         self.emit(HostEvent::TabSelected { target });
         page
@@ -854,7 +1152,10 @@ fn today_says(entry: &Entry) -> Vec<&'static str> {
         Audio::Muted => Some("Muted"),
         Audio::Silent => None,
     };
-    [entry.loading.then_some("Loading"), sound].into_iter().flatten().collect()
+    [entry.loading.then_some("Loading"), sound]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 fn drop_side(side: secant_kit::chrome::OntoSide) -> crate::host_event::SplitSide {
@@ -889,7 +1190,8 @@ fn entry_icon(entry: &Entry) -> Option<SpaceIcon> {
         if crate::state::is_tangent_history_url(&entry.url) {
             return Some(SpaceIcon::Glyph(Glyph::History));
         }
-        crate::state::saved_data_for_url(&entry.url).map(|kind| SpaceIcon::Glyph(super::secant_saved_data::section_icon(kind)))
+        crate::state::saved_data_for_url(&entry.url)
+            .map(|kind| SpaceIcon::Glyph(super::secant_saved_data::section_icon(kind)))
     })
 }
 
@@ -899,7 +1201,11 @@ fn with_favicon(row: TabRow, entry: &Entry) -> TabRow {
     if let Some(icon) = entry_icon(entry) {
         return row.icon(icon);
     }
-    match entry.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
+    match entry
+        .favicon
+        .as_ref()
+        .and_then(super::secant_favicons::bitmap)
+    {
         Some(bitmap) => row.favicon(&bitmap),
         None => row,
     }
@@ -913,12 +1219,23 @@ fn today_row(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc
     {
         return today_row_in(cx, entry, rename, host, 0, None);
     }
-    cx.memo(row_key(&entry.id), (Through(host.clone()), entry.clone()), |cx, (host, entry)| today_row_in(cx, entry, None, &host.0, 0, None))
+    cx.memo(
+        row_key(&entry.id),
+        (Through(host.clone()), entry.clone()),
+        |cx, (host, entry)| today_row_in(cx, entry, None, &host.0, 0, None),
+    )
 }
 
 /// Select on release. A drag needs the previously shown page as its anchor,
 /// including when the source tab is outside an existing split.
-fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: &Rc<Host>, indent: u8, pane: Option<PaneDrag>) -> El {
+fn today_row_in(
+    cx: &mut Cx,
+    entry: &Entry,
+    rename: Option<&RenameModel>,
+    host: &Rc<Host>,
+    indent: u8,
+    pane: Option<PaneDrag>,
+) -> El {
     let EntryId::Live(target) = entry.id.clone() else {
         return el();
     };
@@ -926,7 +1243,9 @@ fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: 
     let (select, menu, close, mute) = (host.clone(), host.clone(), host.clone(), host.clone());
     let (close_target, mute_target) = (target.clone(), target.clone());
     let (press_id, menu_id) = (entry.id.clone(), entry.id.clone());
-    let selected = HostEvent::TabSelected { target: target.clone() };
+    let selected = HostEvent::TabSelected {
+        target: target.clone(),
+    };
     let row = with_favicon(tab_row(cx, entry.title.clone()), entry)
         .key(row_key(&entry.id))
         .selected(entry.active)
@@ -943,8 +1262,16 @@ fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: 
         .on_down(selection_no_drag)
         .on_press(move |_, modifiers| select.tab_pressed(&press_id, modifiers))
         .on_context_menu(move |_, _| menu.tab_context_menu(&menu_id, None))
-        .on_close(move |_| close.emit(HostEvent::TabClosed { target: close_target.clone() }))
-        .on_audio(move |_| mute.emit(HostEvent::TabMuteToggled { target: mute_target.clone() }));
+        .on_close(move |_| {
+            close.emit(HostEvent::TabClosed {
+                target: close_target.clone(),
+            })
+        })
+        .on_audio(move |_| {
+            mute.emit(HostEvent::TabMuteToggled {
+                target: mute_target.clone(),
+            })
+        });
     let row = match pane {
         Some(payload) => El::from(row.drag(payload)),
         None if entry.split_group != 0 => El::from(row),
@@ -966,7 +1293,9 @@ fn today_row_in(cx: &mut Cx, entry: &Entry, rename: Option<&RenameModel>, host: 
 fn peek_badge(badge: &PeekBadge) -> secant_kit::chrome::PeekBadge {
     use secant_kit::chrome::PeekBadge as Drawn;
     match badge {
-        PeekBadge::Icon(png) => super::secant_favicons::bitmap(png).map_or(Drawn::Blank, Drawn::Icon),
+        PeekBadge::Icon(png) => {
+            super::secant_favicons::bitmap(png).map_or(Drawn::Blank, Drawn::Icon)
+        }
         PeekBadge::Loading => Drawn::Loading,
         PeekBadge::Blank => Drawn::Blank,
     }
@@ -983,20 +1312,25 @@ fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chr
     let tile = favorite(cx, entry.title.clone());
     let tile = if let Some(icon) = entry_icon(entry) {
         tile.custom_icon(icon)
-    } else if let Some(bitmap) = entry.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
+    } else if let Some(bitmap) = entry
+        .favicon
+        .as_ref()
+        .and_then(super::secant_favicons::bitmap)
+    {
         tile.icon(&bitmap)
     } else {
         tile
     };
-    tile
-        .key(row_key(&entry.id))
+    tile.key(row_key(&entry.id))
         .selected(entry.active || entry.multi_selected)
         .loading(entry.loading)
         .in_other_window(entry.in_other_window)
         .peek(entry.peek.as_ref().map(peek_badge))
         .audio(audio(entry))
         .on_audio(move |_| match &mute_id {
-            EntryId::Live(target) => mute.emit(HostEvent::TabMuteToggled { target: target.clone() }),
+            EntryId::Live(target) => mute.emit(HostEvent::TabMuteToggled {
+                target: target.clone(),
+            }),
             EntryId::Saved(key) => {
                 if let Some(target) = mute.bound_tab(key) {
                     mute.emit(HostEvent::TabMuteToggled { target });
@@ -1009,7 +1343,8 @@ fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chr
         .on_press(move |_, modifiers| {
             // Preserve Cmd-click to detach a loaded favorite. Shift/Option
             // can start a selection on any tile, then Cmd toggles membership.
-            if modifiers.cmd && !press.state.borrow().has_tab_selection()
+            if modifiers.cmd
+                && !press.state.borrow().has_tab_selection()
                 && let EntryId::Saved(key) = &id
                 && let Some(target) = press.bound_tab(key)
             {
@@ -1025,14 +1360,30 @@ fn favorite_tile(cx: &mut Cx, entry: &Entry, host: &Rc<Host>) -> secant_kit::chr
 /// and activates the row as it comes up (a drag out does not open it);
 /// the right button asks for its menu; the end control unloads a loaded
 /// row and removes an unloaded one. Not the chrome's alone.
-fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8, rename: Option<&RenameModel>, host: &Rc<Host>) -> El {
+fn saved_row(
+    cx: &mut Cx,
+    entry: &Entry,
+    depth: u8,
+    rename: Option<&RenameModel>,
+    host: &Rc<Host>,
+) -> El {
     let EntryId::Saved(key) = entry.id.clone() else {
         return el();
     };
     let renaming = rename.filter(|model| model.rename.is_saved(&key, false));
-    let end = if entry.loaded { RowEnd::Unload } else { RowEnd::Remove };
+    let end = if entry.loaded {
+        RowEnd::Unload
+    } else {
+        RowEnd::Remove
+    };
     let loaded = entry.loaded;
-    let (activate, dbl, menu, control, mute) = (host.clone(), host.clone(), host.clone(), host.clone(), host.clone());
+    let (activate, dbl, menu, control, mute) = (
+        host.clone(),
+        host.clone(),
+        host.clone(),
+        host.clone(),
+        host.clone(),
+    );
     let (dbl_key, control_key, mute_key) = (key.clone(), key.clone(), key.clone());
     let (press_id, menu_id) = (entry.id.clone(), entry.id.clone());
     let is_renaming = renaming.is_some();
@@ -1069,7 +1420,11 @@ fn saved_row(cx: &mut Cx, entry: &Entry, depth: u8, rename: Option<&RenameModel>
         })
         .end(end, move |_| {
             if let Some(target) = control.saved_target(&control_key) {
-                control.emit(if loaded { HostEvent::SavedTabUnloaded { target } } else { HostEvent::SavedTabRemoved { target } });
+                control.emit(if loaded {
+                    HostEvent::SavedTabUnloaded { target }
+                } else {
+                    HostEvent::SavedTabRemoved { target }
+                });
             }
         })
         .into();
@@ -1130,7 +1485,12 @@ fn reading_list(model: &ReadingListModel, host: &Rc<Host>) -> El {
         .role(Role::Button)
         .label(READING_LIST_LABEL)
         .expanded(!list.collapsed)
-        .child(text(READING_LIST_LABEL).font_size(11.0).weight(600.0).ink(Ink::Faint));
+        .child(
+            text(READING_LIST_LABEL)
+                .font_size(11.0)
+                .weight(600.0)
+                .ink(Ink::Faint),
+        );
     if list.unread > 0 {
         header = header.child(
             row()
@@ -1142,15 +1502,35 @@ fn reading_list(model: &ReadingListModel, host: &Rc<Host>) -> El {
                 .radius(7.0)
                 .fill(hover)
                 .decorative()
-                .child(text(list.unread.to_string()).font_size(model.caption).ink(Ink::Quiet)),
+                .child(
+                    text(list.unread.to_string())
+                        .font_size(model.caption)
+                        .ink(Ink::Quiet),
+                ),
         );
     }
-    let chevron = if list.collapsed { Glyph::ChevronRight } else { Glyph::ChevronDown };
+    let chevron = if list.collapsed {
+        Glyph::ChevronRight
+    } else {
+        Glyph::ChevronDown
+    };
     header = header.child(el().grow()).child(
-        icon(&glyph(chevron)).size(12.0, 12.0).ink(Ink::Faint).opacity(0.0).group_hover(READING_HEADER, |s| s.opacity(1.0)).decorative(),
+        icon(&glyph(chevron))
+            .size(12.0, 12.0)
+            .ink(Ink::Faint)
+            .opacity(0.0)
+            .group_hover(READING_HEADER, |s| s.opacity(1.0))
+            .decorative(),
     );
-    let header = on_down(header, move |_| toggle.request(RootRequest::ReadingList(ReadingListPress::ToggleCollapsed)));
-    let mut section = column().key("reading-list").fill_width().role(Role::Group).label(READING_LIST_LABEL).child(header);
+    let header = on_down(header, move |_| {
+        toggle.request(RootRequest::ReadingList(ReadingListPress::ToggleCollapsed))
+    });
+    let mut section = column()
+        .key("reading-list")
+        .fill_width()
+        .role(Role::Group)
+        .label(READING_LIST_LABEL)
+        .child(header);
     if !list.collapsed {
         for entry in &list.rows {
             section = section.child(reading_row(model, entry, host));
@@ -1165,8 +1545,14 @@ fn reading_list(model: &ReadingListModel, host: &Rc<Host>) -> El {
                 .cursor(Cursor::Pointer)
                 .role(Role::Button)
                 .label(format!("{more} more"))
-                .child(text(format!("＋ {more} more")).font_size(model.caption).ink(Ink::Faint));
-            section = section.child(on_down(line, move |_| show.request(RootRequest::ReadingList(ReadingListPress::ShowAll))));
+                .child(
+                    text(format!("＋ {more} more"))
+                        .font_size(model.caption)
+                        .ink(Ink::Faint),
+                );
+            section = section.child(on_down(line, move |_| {
+                show.request(RootRequest::ReadingList(ReadingListPress::ShowAll))
+            }));
         }
     }
     section
@@ -1186,12 +1572,27 @@ fn reading_row(model: &ReadingListModel, entry: &ReadingListRow, host: &Rc<Host>
             .align(Align::Center)
             .justify(Justify::Center)
             .opacity(dim)
-            .child(text(entry.monogram.clone()).font_size(model.caption).weight(600.0).ink(Ink::Quiet)),
+            .child(
+                text(entry.monogram.clone())
+                    .font_size(model.caption)
+                    .weight(600.0)
+                    .ink(Ink::Quiet),
+            ),
     );
     if !entry.is_read {
-        slot = slot.child(el().top(-1.0).right(-1.0).size(4.0, 4.0).radius(2.0).fill(paint(model.accent)));
+        slot = slot.child(
+            el().top(-1.0)
+                .right(-1.0)
+                .size(4.0, 4.0)
+                .radius(2.0)
+                .fill(paint(model.accent)),
+        );
     }
-    let ink = if entry.is_read { Ink::Faint } else { Ink::Quiet };
+    let ink = if entry.is_read {
+        Ink::Faint
+    } else {
+        Ink::Quiet
+    };
     let hover = paint(model.hover);
     let (open, open_url) = (host.clone(), entry.url.clone());
     let line = row()
@@ -1207,7 +1608,13 @@ fn reading_row(model: &ReadingListModel, entry: &ReadingListRow, host: &Rc<Host>
         .role(Role::Button)
         .label(entry.title.clone())
         .child(slot)
-        .child(text(entry.title.clone()).font_size(model.row_text).ink(ink).truncate().grow())
+        .child(
+            text(entry.title.clone())
+                .font_size(model.row_text)
+                .ink(ink)
+                .truncate()
+                .grow(),
+        )
         .child(
             text(entry.host.clone())
                 .font_size(model.caption)
@@ -1216,7 +1623,11 @@ fn reading_row(model: &ReadingListModel, entry: &ReadingListRow, host: &Rc<Host>
                 .max_width(88.0)
                 .group_hover(&group, |s| s.opacity(0.0)),
         );
-    let line = on_down(line, move |_| open.emit(HostEvent::ReadingListOpen { url: open_url.clone() }));
+    let line = on_down(line, move |_| {
+        open.emit(HostEvent::ReadingListOpen {
+            url: open_url.clone(),
+        })
+    });
     let control = |glyph_of: Glyph, ink: Ink, label: String, event: HostEvent| {
         let host = host.clone();
         column()
@@ -1230,7 +1641,12 @@ fn reading_row(model: &ReadingListModel, entry: &ReadingListRow, host: &Rc<Host>
             // Its press is its own.
             .press_keeps_focus()
             .on_press_down(move |_| host.emit(event.clone()))
-            .child(icon(&glyph(glyph_of)).size(13.0, 13.0).ink(ink).decorative())
+            .child(
+                icon(&glyph(glyph_of))
+                    .size(13.0, 13.0)
+                    .ink(ink)
+                    .decorative(),
+            )
     };
     let controls = row()
         .right(model.md)
@@ -1240,12 +1656,31 @@ fn reading_row(model: &ReadingListModel, entry: &ReadingListRow, host: &Rc<Host>
         .group_hover(&group, |s| s.opacity(1.0))
         .child(control(
             Glyph::Check,
-            if entry.is_read { Ink::Accent } else { Ink::Faint },
+            if entry.is_read {
+                Ink::Accent
+            } else {
+                Ink::Faint
+            },
             reading_mark_label(&entry.title, entry.is_read),
-            HostEvent::ReadingListMarkRead { url: entry.url.clone(), read: !entry.is_read },
+            HostEvent::ReadingListMarkRead {
+                url: entry.url.clone(),
+                read: !entry.is_read,
+            },
         ))
-        .child(control(Glyph::Close, Ink::Faint, reading_remove_label(&entry.title), HostEvent::ReadingListRemove { url: entry.url.clone() }));
-    stack().fill_width().height(model.row_height).group(&group).child(line).child(controls)
+        .child(control(
+            Glyph::Close,
+            Ink::Faint,
+            reading_remove_label(&entry.title),
+            HostEvent::ReadingListRemove {
+                url: entry.url.clone(),
+            },
+        ));
+    stack()
+        .fill_width()
+        .height(model.row_height)
+        .group(&group)
+        .child(line)
+        .child(controls)
 }
 
 /// What the sidebar draws beyond its [`SidebarModel`], from the window's
@@ -1301,9 +1736,17 @@ pub(crate) enum SheetMotion {
     /// A swipe from `anchor`, at this display progress.
     Swipe { anchor: uuid::Uuid, progress: f32 },
     /// A switch of space (a pick on the rail) replaying the swipe's motion.
-    Slide { from: uuid::Uuid, direction: f32, eased: f32 },
+    Slide {
+        from: uuid::Uuid,
+        direction: f32,
+        eased: f32,
+    },
     /// Between a space and the new-space draft.
-    Draft { to_draft: bool, direction: f32, eased: f32 },
+    Draft {
+        to_draft: bool,
+        direction: f32,
+        eased: f32,
+    },
     /// Nothing moves. Up to `columns` neighbours stand beside the space, out
     /// of sight, for a swipe that may follow; the one at `side` comes first.
     Ahead { side: f32, columns: usize },
@@ -1347,12 +1790,17 @@ pub(crate) struct SheetModel {
 
 impl SheetModel {
     /// The columns for `motion`.
-    pub(crate) fn capture(state: &crate::state::WindowState, motion: SheetMotion, draft_presented: bool) -> Option<Self> {
+    pub(crate) fn capture(
+        state: &crate::state::WindowState,
+        motion: SheetMotion,
+        draft_presented: bool,
+    ) -> Option<Self> {
         let width = f32::from(state.sidebar_width);
         let spaces = state.presented_spaces();
         let column = |space: &crate::state::Space| {
             let resolved = crate::theme::Theme::resolve(&space.theme);
-            let band = super::secant_overlay::composite_band(&resolved, resolved.appearance.is_dark());
+            let band =
+                super::secant_overlay::composite_band(&resolved, resolved.appearance.is_dark());
             SheetColumn::Space(
                 Box::new(SidebarModel::capture_space(state, Some(space.id))),
                 ColumnLook {
@@ -1363,7 +1811,11 @@ impl SheetModel {
                 },
             )
         };
-        let active = || spaces.iter().find(|space| Some(space.id) == state.active_space_id);
+        let active = || {
+            spaces
+                .iter()
+                .find(|space| Some(space.id) == state.active_space_id)
+        };
         match motion {
             SheetMotion::Swipe { anchor, progress } => {
                 if draft_presented {
@@ -1371,7 +1823,11 @@ impl SheetModel {
                 }
                 let at = spaces.iter().position(|space| space.id == anchor)?;
                 let sign: f32 = if progress >= 0.0 { 1.0 } else { -1.0 };
-                let neighbour = if sign > 0.0 { spaces.get(at + 1) } else { at.checked_sub(1).and_then(|i| spaces.get(i)) };
+                let neighbour = if sign > 0.0 {
+                    spaces.get(at + 1)
+                } else {
+                    at.checked_sub(1).and_then(|i| spaces.get(i))
+                };
                 Some(Self {
                     live: column(&spaces[at]),
                     live_x: -progress * width,
@@ -1381,7 +1837,11 @@ impl SheetModel {
                     swiping: true,
                 })
             }
-            SheetMotion::Slide { from, direction, eased } => {
+            SheetMotion::Slide {
+                from,
+                direction,
+                eased,
+            } => {
                 if draft_presented {
                     return None;
                 }
@@ -1395,12 +1855,20 @@ impl SheetModel {
                     swiping: false,
                 })
             }
-            SheetMotion::Draft { to_draft, direction, eased } => {
+            SheetMotion::Draft {
+                to_draft,
+                direction,
+                eased,
+            } => {
                 if !draft_presented {
                     return None;
                 }
                 let space = column(active()?);
-                let (live, outgoing) = if to_draft { (SheetColumn::Draft, space) } else { (space, SheetColumn::Draft) };
+                let (live, outgoing) = if to_draft {
+                    (SheetColumn::Draft, space)
+                } else {
+                    (space, SheetColumn::Draft)
+                };
                 Some(Self {
                     live,
                     live_x: direction * (1.0 - eased) * width,
@@ -1414,15 +1882,36 @@ impl SheetModel {
                 if draft_presented {
                     return None;
                 }
-                let at = spaces.iter().position(|space| Some(space.id) == state.active_space_id)?;
+                let at = spaces
+                    .iter()
+                    .position(|space| Some(space.id) == state.active_space_id)?;
                 let next = spaces.get(at + 1).map(|space| (space, width));
-                let before = at.checked_sub(1).and_then(|i| spaces.get(i)).map(|space| (space, -width));
-                let order = if side < 0.0 { [before, next] } else { [next, before] };
-                let ahead: Vec<_> = order.into_iter().flatten().take(columns).map(|(space, x)| (column(space), x)).collect();
+                let before = at
+                    .checked_sub(1)
+                    .and_then(|i| spaces.get(i))
+                    .map(|space| (space, -width));
+                let order = if side < 0.0 {
+                    [before, next]
+                } else {
+                    [next, before]
+                };
+                let ahead: Vec<_> = order
+                    .into_iter()
+                    .flatten()
+                    .take(columns)
+                    .map(|(space, x)| (column(space), x))
+                    .collect();
                 if ahead.is_empty() {
                     return None;
                 }
-                Some(Self { live: column(&spaces[at]), live_x: 0.0, inert: None, ahead, rail: None, swiping: false })
+                Some(Self {
+                    live: column(&spaces[at]),
+                    live_x: 0.0,
+                    inert: None,
+                    ahead,
+                    rail: None,
+                    swiping: false,
+                })
             }
         }
     }
@@ -1439,7 +1928,11 @@ pub(crate) struct SplitLook {
 
 impl SplitLook {
     pub(crate) fn capture(theme: &crate::theme::Theme) -> Self {
-        Self { plate: theme.input_bg, rail: theme.accent, radius: theme.radius.md.into() }
+        Self {
+            plate: theme.input_bg,
+            rail: theme.accent,
+            radius: theme.radius.md.into(),
+        }
     }
 }
 
@@ -1464,7 +1957,12 @@ pub(crate) fn row_is_gone(key: &str, model: &SidebarModel, sheet: Option<&SheetM
         Some(SheetColumn::Draft) => return true,
         None => model,
     };
-    !shown.favorites.iter().chain(shown.saved.iter().map(|row| &row.entry)).chain(&shown.today).any(|entry| row_key(&entry.id) == key)
+    !shown
+        .favorites
+        .iter()
+        .chain(shown.saved.iter().map(|row| &row.entry))
+        .chain(&shown.today)
+        .any(|entry| row_key(&entry.id) == key)
 }
 
 /// Each Today row that stands in a split group, by its key, with its group:
@@ -1477,7 +1975,11 @@ pub(crate) fn split_rows(model: &SidebarModel) -> Vec<(String, u32)> {
         if entry.split_group != 0 {
             let group = entry.split_group;
             let mut end = at + 1;
-            while model.today.get(end).is_some_and(|next| next.split_group == group) {
+            while model
+                .today
+                .get(end)
+                .is_some_and(|next| next.split_group == group)
+            {
                 end += 1;
             }
             if end - at >= 2 {
@@ -1583,7 +2085,11 @@ fn animated_split_folder(
     let toggled = s.last_open != open;
     s.last_open = open;
     let raw_dt = (now - s.last_time).max(0.0) as f32;
-    let dt = if toggled { raw_dt.min(1.0 / 60.0) } else { raw_dt.min(0.05) };
+    let dt = if toggled {
+        raw_dt.min(1.0 / 60.0)
+    } else {
+        raw_dt.min(0.05)
+    };
     s.last_time = now;
 
     let open_target = if open { 1.0 } else { 0.0 };
@@ -1598,7 +2104,11 @@ fn animated_split_folder(
             true
         }
     } else {
-        let spring = if open { SPLIT_OPEN_SPRING } else { SPLIT_CLOSE_SPRING };
+        let spring = if open {
+            SPLIT_OPEN_SPRING
+        } else {
+            SPLIT_CLOSE_SPRING
+        };
         s.spring.step(open_target, spring, dt, 0.002)
     };
     let progress = s.spring.value.clamp(0.0, 1.0);
@@ -1628,13 +2138,20 @@ fn animated_split_folder(
         .label(title);
 
     if show_rows {
-        let card_fill = if dark { Paint::white(0.05 * progress) } else { Paint::white(0.34 * progress) };
-        let card_rim = if dark { Paint::white(0.10 * progress) } else { Paint::black(0.07 * progress) };
+        let card_fill = if dark {
+            Paint::white(0.05 * progress)
+        } else {
+            Paint::white(0.34 * progress)
+        };
+        let card_rim = if dark {
+            Paint::white(0.10 * progress)
+        } else {
+            Paint::black(0.07 * progress)
+        };
         folder = folder
             .padding_sides([0.0, 2.5 * progress, 0.0, 2.5 * progress])
             .child(
-                el()
-                    .key("folder-hover-card")
+                el().key("folder-hover-card")
                     .left(-2.5)
                     .right(-2.5)
                     .top(0.0)
@@ -1644,7 +2161,9 @@ fn animated_split_folder(
                     .border_place(secant::paint::BorderPlace::Inside)
                     .fill(Paint::Clear)
                     .hairline(Paint::Clear)
-                    .group_hover(SPLIT_FOLDER_GROUP, move |s| s.fill(card_fill).hairline(card_rim))
+                    .group_hover(SPLIT_FOLDER_GROUP, move |s| {
+                        s.fill(card_fill).hairline(card_rim)
+                    })
                     .pass_through()
                     .decorative(),
             );
@@ -1660,12 +2179,23 @@ fn animated_split_folder(
                 .enumerate()
                 .map(|(i, r)| {
                     let dy = -tuck * (i.min(6) as f32) * 3.5;
-                    let r = if dy.abs() > 0.05 { r.translate(0.0, dy) } else { r };
-                    if !open { r.pass_through().decorative() } else { r }
+                    let r = if dy.abs() > 0.05 {
+                        r.translate(0.0, dy)
+                    } else {
+                        r
+                    };
+                    if !open {
+                        r.pass_through().decorative()
+                    } else {
+                        r
+                    }
                 })
                 .collect()
         } else if !open {
-            active_rows.into_iter().map(|r| r.pass_through().decorative()).collect()
+            active_rows
+                .into_iter()
+                .map(|r| r.pass_through().decorative())
+                .collect()
         } else {
             active_rows
         };
@@ -1690,13 +2220,18 @@ fn animated_split_folder(
                 (progress * progress).clamp(0.0, 1.0)
             };
             if reduced {
-                body = body.opacity(rows_opacity).margin_sides([0.0, ROW_GAP, 0.0, 0.0]);
+                body = body
+                    .opacity(rows_opacity)
+                    .margin_sides([0.0, ROW_GAP, 0.0, 0.0]);
                 folder = folder.child(body);
             } else {
                 let row_h = secant_kit::chrome::spacing::ROW_HEIGHT;
-                let full_h = row_count as f32 * row_h + row_count.saturating_sub(1) as f32 * ROW_GAP;
+                let full_h =
+                    row_count as f32 * row_h + row_count.saturating_sub(1) as f32 * ROW_GAP;
                 let drawer_h = (full_h * progress).max(0.0);
-                body = body.opacity(rows_opacity).translate(0.0, (1.0 - progress) * -8.0);
+                body = body
+                    .opacity(rows_opacity)
+                    .translate(0.0, (1.0 - progress) * -8.0);
                 let mut drawer = column()
                     .key("split-drawer")
                     .fill_width()
@@ -1723,9 +2258,18 @@ fn animated_split_folder(
 /// right-click for the split menu, drag to move the whole group) and each pane
 /// as its own addressable row indented past the guide rail, for any number of
 /// panes.
-fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, host: &Rc<Host>) -> El {
-    let Some(lead) = panes.first() else { return el() };
-    let EntryId::Live(lead_target) = lead.id.clone() else { return el() };
+fn split_group_folder(
+    cx: &mut Cx,
+    panes: &[&Entry],
+    extras: &SidebarExtras,
+    host: &Rc<Host>,
+) -> El {
+    let Some(lead) = panes.first() else {
+        return el();
+    };
+    let EntryId::Live(lead_target) = lead.id.clone() else {
+        return el();
+    };
     let group_id = lead.split_group;
     let open = !extras.collapsed_today_splits.contains(&group_id);
     let any_active = panes.iter().any(|p| p.active);
@@ -1735,12 +2279,29 @@ fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, hos
         .get(&group_id)
         .filter(|name| !name.trim().is_empty())
         .cloned()
-        .unwrap_or_else(|| crate::state::default_split_title(panes.iter().map(|p| (p.title.as_str(), p.url.as_str()))));
-    let renaming = extras.rename.as_ref().filter(|model| model.rename.is_today_split(group_id));
+        .unwrap_or_else(|| {
+            crate::state::default_split_title(
+                panes.iter().map(|p| (p.title.as_str(), p.url.as_str())),
+            )
+        });
+    let renaming = extras
+        .rename
+        .as_ref()
+        .filter(|model| model.rename.is_today_split(group_id));
     let is_renaming = renaming.is_some();
 
-    let (click_host, toggle_host, dbl, menu, separate) = (host.clone(), host.clone(), host.clone(), host.clone(), host.clone());
-    let (select_target, menu_target, sep_target) = (lead_target.clone(), lead_target.clone(), lead_target.clone());
+    let (click_host, toggle_host, dbl, menu, separate) = (
+        host.clone(),
+        host.clone(),
+        host.clone(),
+        host.clone(),
+        host.clone(),
+    );
+    let (select_target, menu_target, sep_target) = (
+        lead_target.clone(),
+        lead_target.clone(),
+        lead_target.clone(),
+    );
     let icon = SpaceIcon::Glyph(Glyph::Split);
     let any_in_other_window = panes.iter().any(|pane| pane.in_other_window);
     let mut header_row = tab_row(cx, title.clone())
@@ -1755,10 +2316,11 @@ fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, hos
         .focus_on_press(false)
         .drag(lead.id.clone())
         .on_press(move |_, _| {
-            if !is_renaming
-                && (any_in_other_window || !any_active) {
-                    click_host.emit(HostEvent::TabSelected { target: select_target.clone() });
-                }
+            if !is_renaming && (any_in_other_window || !any_active) {
+                click_host.emit(HostEvent::TabSelected {
+                    target: select_target.clone(),
+                });
+            }
         })
         .on_disclose(move |_| {
             if !is_renaming {
@@ -1770,33 +2332,50 @@ fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, hos
                 dbl.request(RootRequest::BeginRenameTodaySplit(group_id));
             }
         })
-        .on_context_menu(move |_, _| menu.emit(HostEvent::TabContextRequested { target: menu_target.clone() }))
-        .end(RowEnd::Unsplit, move |_| separate.emit(HostEvent::SplitClose { target: sep_target.clone() }));
+        .on_context_menu(move |_, _| {
+            menu.emit(HostEvent::TabContextRequested {
+                target: menu_target.clone(),
+            })
+        })
+        .end(RowEnd::Unsplit, move |_| {
+            separate.emit(HostEvent::SplitClose {
+                target: sep_target.clone(),
+            })
+        });
     header_row = header_row.folder_look(open);
     if !open {
         header_row = header_row.count(panes.len());
     }
     let header = match renaming {
-        Some(model) => super::secant_rename::over_row(cx, El::from(header_row), 0, model, None, host),
+        Some(model) => {
+            super::secant_rename::over_row(cx, El::from(header_row), 0, model, None, host)
+        }
         None => El::from(header_row),
     };
 
     let pane_rows: Vec<El> = if open {
         let rename = extras.rename.as_ref();
-        panes.iter().enumerate().map(|(i, pane)| {
-            let payload = match panes {
-                [_, _] => match (&pane.id, &panes[1 - i].id) {
-                    (EntryId::Live(key), EntryId::Live(peer)) => Some(PaneDrag::Today { pane: key.clone(), peer: peer.clone() }),
+        panes
+            .iter()
+            .enumerate()
+            .map(|(i, pane)| {
+                let payload = match panes {
+                    [_, _] => match (&pane.id, &panes[1 - i].id) {
+                        (EntryId::Live(key), EntryId::Live(peer)) => Some(PaneDrag::Today {
+                            pane: key.clone(),
+                            peer: peer.clone(),
+                        }),
+                        _ => None,
+                    },
                     _ => None,
-                },
-                _ => None,
-            };
-            let row = today_row_in(cx, pane, rename, host, 0, payload.clone());
-            match payload {
-                Some(payload) => pane_row(cx, row, payload, i == 1, host),
-                None => row,
-            }
-        }).collect()
+                };
+                let row = today_row_in(cx, pane, rename, host, 0, payload.clone());
+                match payload {
+                    Some(payload) => pane_row(cx, row, payload, i == 1, host),
+                    None => row,
+                }
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -1820,7 +2399,11 @@ fn split_folder_rest_height(open: bool, pane_count: usize) -> f32 {
     }
     // The card's 2.5 points above and below.
     let pad = 5.0;
-    ROW_HEIGHT + ROW_GAP + pane_count as f32 * ROW_HEIGHT + pane_count.saturating_sub(1) as f32 * ROW_GAP + pad
+    ROW_HEIGHT
+        + ROW_GAP
+        + pane_count as f32 * ROW_HEIGHT
+        + pane_count.saturating_sub(1) as f32 * ROW_GAP
+        + pad
 }
 
 /// A saved split rendered as the same minimal collapsible/renameable folder:
@@ -1843,12 +2426,20 @@ fn saved_split_folder(
     };
     let open = !split.collapsed;
     let loaded = saved.entry.loaded;
-    let end = if loaded { RowEnd::Unload } else { RowEnd::Remove };
+    let end = if loaded {
+        RowEnd::Unload
+    } else {
+        RowEnd::Remove
+    };
     let control = {
         let (host, folder) = (host.clone(), folder_key.clone());
         move |_: &mut Act| {
             if let Some(target) = host.saved_target(&folder) {
-                host.emit(if loaded { HostEvent::SavedTabUnloaded { target } } else { HostEvent::SavedTabRemoved { target } });
+                host.emit(if loaded {
+                    HostEvent::SavedTabUnloaded { target }
+                } else {
+                    HostEvent::SavedTabRemoved { target }
+                });
             }
         }
     };
@@ -1860,7 +2451,10 @@ fn saved_split_folder(
             }
         }
     };
-    let renaming = extras.rename.as_ref().filter(|model| model.rename.is_saved(&folder_key, true));
+    let renaming = extras
+        .rename
+        .as_ref()
+        .filter(|model| model.rename.is_saved(&folder_key, true));
     let is_renaming = renaming.is_some();
     let is_active = saved.entry.active;
     let lead_pane_key = match &split.panes[0].id {
@@ -1909,7 +2503,8 @@ fn saved_split_folder(
     if !open {
         header_row = header_row.count(split.panes.len());
     }
-    let header: El = super::capture::on_row(cx, El::from(header_row), saved.entry.capture, depth, &[]);
+    let header: El =
+        super::capture::on_row(cx, El::from(header_row), saved.entry.capture, depth, &[]);
     let header = match renaming {
         Some(model) => super::secant_rename::over_row(cx, header, depth, model, None, host),
         None => header,
@@ -1921,7 +2516,9 @@ fn saved_split_folder(
             .iter()
             .enumerate()
             .map(|(i, pane)| {
-                let EntryId::Saved(key) = pane.id.clone() else { return el() };
+                let EntryId::Saved(key) = pane.id.clone() else {
+                    return el();
+                };
                 let (press, menu) = (host.clone(), host.clone());
                 let (press_id, menu_id) = (pane.id.clone(), pane.id.clone());
                 let folder = folder_key.clone();
@@ -1940,9 +2537,17 @@ fn saved_split_folder(
                     .on_press(move |_, modifiers| press.tab_pressed(&press_id, modifiers))
                     .on_context_menu(move |_, _| menu.tab_context_menu(&menu_id, Some(&folder)));
                 // Like Today, only a pair offers a two-way swap gesture.
-                let [_, _] = split.panes.as_slice() else { return row.into() };
-                let EntryId::Saved(peer) = split.panes[1 - i].id.clone() else { return row.into() };
-                let payload = PaneDrag::Saved { folder: folder_key.clone(), pane: key, peer };
+                let [_, _] = split.panes.as_slice() else {
+                    return row.into();
+                };
+                let EntryId::Saved(peer) = split.panes[1 - i].id.clone() else {
+                    return row.into();
+                };
+                let payload = PaneDrag::Saved {
+                    folder: folder_key.clone(),
+                    pane: key,
+                    peer,
+                };
                 pane_row(cx, row.drag(payload.clone()).into(), payload, i == 1, host)
             })
             .collect()
@@ -1976,7 +2581,13 @@ pub(crate) fn element(
     extras: &SidebarExtras,
 ) -> El {
     // The Library animates the width itself and slides the strip aside.
-    let reveal = if library.is_none() { extras.effective_width.and_then(|shown| Reveal::of(shown, model.presence.width)) } else { None };
+    let reveal = if library.is_none() {
+        extras
+            .effective_width
+            .and_then(|shown| Reveal::of(shown, model.presence.width))
+    } else {
+        None
+    };
     let strip = strip(cx, model, host, draft, reading, extras, reveal);
     match library {
         Some(library) => super::secant_library::slide(cx, library, strip, host),
@@ -2004,21 +2615,32 @@ impl Reveal {
         }
         let q = ((shown - edge) / (width - edge)).clamp(0.0, 1.0);
         let t = ((q - 0.15) / (0.75 - 0.15)).clamp(0.0, 1.0);
-        Some(Self { shown, shift: width - shown, fade: t * t * (3.0 - 2.0 * t) })
+        Some(Self {
+            shown,
+            shift: width - shown,
+            fade: t * t * (3.0 - 2.0 * t),
+        })
     }
 }
 
 /// Only mounted cards take up space inside the measured footer.
 fn media_slot(cx: &mut Cx, extras: &SidebarExtras, width: f32, host: &Rc<Host>) -> Option<El> {
     let width = (width - 2.0 * SIDEBAR_INSET).max(120.0);
-    let player = extras.media.as_ref().map(|m| super::secant_media_chip::element(cx, m, width, host));
+    let player = extras
+        .media
+        .as_ref()
+        .map(|m| super::secant_media_chip::element(cx, m, width, host));
     let Some(notice) = &extras.update else {
         return player;
     };
     // Both cards yield to the recent downloads overlay as one footer.
-    Some(column().fill_width().gap(FOOTER_GAP)
-        .child(update::element(cx, width, notice, host))
-        .children(player))
+    Some(
+        column()
+            .fill_width()
+            .gap(FOOTER_GAP)
+            .child(update::element(cx, width, notice, host))
+            .children(player),
+    )
 }
 
 /// Fixed height of the dismissible "Drag to add Favorites" empty-state card.
@@ -2034,7 +2656,12 @@ fn dashed_rounded_rect_icon(w: f32, h: f32, radius: f32) -> secant::vector::Icon
     thread_local! {
         static CACHE: RefCell<Option<((u16, u16), Icon)>> = const { RefCell::new(None) };
     }
-    if let Some(icon) = CACHE.with(|c| c.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, i)| i.clone())) {
+    if let Some(icon) = CACHE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, i)| i.clone())
+    }) {
         return icon;
     }
 
@@ -2077,7 +2704,11 @@ fn dashed_rounded_rect_icon(w: f32, h: f32, radius: f32) -> secant::vector::Icon
         let mut rem = dist.clamp(0.0, total);
         for (i, &len) in seg_lens.iter().enumerate() {
             if rem <= len || i + 1 == seg_lens.len() {
-                let t = if len > 1e-4 { (rem / len).clamp(0.0, 1.0) } else { 0.0 };
+                let t = if len > 1e-4 {
+                    (rem / len).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 let a = pts[i];
                 let b = pts[i + 1];
                 return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
@@ -2132,7 +2763,11 @@ fn favorites_star_icon() -> secant::vector::Icon {
         let angle = (-90.0_f32 + i as f32 * 36.0).to_radians();
         let x = cx + r * angle.cos();
         let y = cy + r * angle.sin();
-        path = if i == 0 { path.move_to(x, y) } else { path.line_to(x, y) };
+        path = if i == 0 {
+            path.move_to(x, y)
+        } else {
+            path.line_to(x, y)
+        };
     }
     let icon = Icon::new([0.0, 0.0, 24.0, 24.0], vec![path.close().fill()]);
     STAR.with(|s| *s.borrow_mut() = Some(icon.clone()));
@@ -2148,19 +2783,46 @@ fn favorites_empty_card(cx: &mut Cx, width: f32, host: &Rc<Host>, takes: bool) -
     let t = cx.theme();
     let dark = t.dark;
     let card_w = width.max(120.0);
-    let border_paint = if dark { Paint::white(0.20) } else { Paint::black(0.20) };
+    let border_paint = if dark {
+        Paint::white(0.20)
+    } else {
+        Paint::black(0.20)
+    };
     let rest_fill = Paint::Clear;
-    let drop_fill = if dark { Paint::white(0.06) } else { Paint::black(0.05) };
+    let drop_fill = if dark {
+        Paint::white(0.06)
+    } else {
+        Paint::black(0.05)
+    };
     let drop_border = Paint::Raw(t.accent, 0.85);
-    let badge_bg = if dark { Paint::white(0.95) } else { Paint::black(0.86) };
-    let badge_halo = if dark { Paint::white(0.12) } else { Paint::black(0.08) };
+    let badge_bg = if dark {
+        Paint::white(0.95)
+    } else {
+        Paint::black(0.86)
+    };
+    let badge_halo = if dark {
+        Paint::white(0.12)
+    } else {
+        Paint::black(0.08)
+    };
     let star_cutout = if dark {
-        Paint::Raw(secant::color::Oklch::new(0.14, t.surface.c * 0.4, t.surface.h_deg), 1.0)
+        Paint::Raw(
+            secant::color::Oklch::new(0.14, t.surface.c * 0.4, t.surface.h_deg),
+            1.0,
+        )
     } else {
         Paint::white(0.98)
     };
-    let close_hover = if dark { Paint::white(0.12) } else { Paint::black(0.08) };
-    let close_press = if dark { Paint::white(0.20) } else { Paint::black(0.14) };
+    let close_hover = if dark {
+        Paint::white(0.12)
+    } else {
+        Paint::black(0.08)
+    };
+    let close_press = if dark {
+        Paint::white(0.20)
+    } else {
+        Paint::black(0.14)
+    };
 
     let badge = row()
         .size(28.0, 28.0)
@@ -2175,7 +2837,11 @@ fn favorites_empty_card(cx: &mut Cx, width: f32, host: &Rc<Host>, takes: bool) -
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .fill(badge_bg)
-                .child(icon(&favorites_star_icon()).size(13.0, 13.0).ink(star_cutout)),
+                .child(
+                    icon(&favorites_star_icon())
+                        .size(13.0, 13.0)
+                        .ink(star_cutout),
+                ),
         );
 
     let copy = column()
@@ -2205,7 +2871,8 @@ fn favorites_empty_card(cx: &mut Cx, width: f32, host: &Rc<Host>, takes: bool) -
 
     const FAVORITES_DISMISS_GROUP: &str = "favorites-hint-dismiss";
     let dismiss_host = host.clone();
-    let close = move |_: &mut Act| dismiss_host.request(RootRequest::SetFavoritesHintDismissed(true));
+    let close =
+        move |_: &mut Act| dismiss_host.request(RootRequest::SetFavoritesHintDismissed(true));
     let dismiss = row()
         .key("favorites-hint-dismiss")
         .top(7.0)
@@ -2246,15 +2913,21 @@ fn favorites_empty_card(cx: &mut Cx, width: f32, host: &Rc<Host>, takes: bool) -
         .fill(if dragging_over { drop_fill } else { rest_fill });
 
     if dragging_over {
-        card = card.border(1.5, drop_border).border_place(BorderPlace::Inside);
+        card = card
+            .border(1.5, drop_border)
+            .border_place(BorderPlace::Inside);
     } else {
-        let dashed = icon(&dashed_rounded_rect_icon(card_w, FAVORITES_CARD_HEIGHT, 12.0))
-            .left(0.0)
-            .top(0.0)
-            .size(card_w, FAVORITES_CARD_HEIGHT)
-            .ink(border_paint)
-            .pass_through()
-            .decorative();
+        let dashed = icon(&dashed_rounded_rect_icon(
+            card_w,
+            FAVORITES_CARD_HEIGHT,
+            12.0,
+        ))
+        .left(0.0)
+        .top(0.0)
+        .size(card_w, FAVORITES_CARD_HEIGHT)
+        .ink(border_paint)
+        .pass_through()
+        .decorative();
         card = card.child(dashed);
     }
 
@@ -2285,12 +2958,17 @@ struct RowWindow(Option<std::ops::Range<f32>>);
 
 impl RowWindow {
     fn omit(&self, top: f32) -> bool {
-        self.0.as_ref().is_some_and(|range| top + ROW_HEIGHT <= range.start || top >= range.end)
+        self.0
+            .as_ref()
+            .is_some_and(|range| top + ROW_HEIGHT <= range.start || top >= range.end)
     }
 
     fn spacer(count: usize) -> (El, f32) {
         let height = count as f32 * ROW_PITCH - ROW_GAP;
-        (el().fill_width().height(height).pass_through().decorative(), height)
+        (
+            el().fill_width().height(height).pass_through().decorative(),
+            height,
+        )
     }
 }
 
@@ -2325,28 +3003,47 @@ impl<'a> SavedTree<'a> {
         let (extras, host, space) = (self.extras, self.host, self.space);
         if let Some(split) = &row.split {
             let height = split_folder_rest_height(!split.collapsed, split.panes.len());
-            return (saved_split_folder(cx, row, split, row.depth, extras, host), height);
+            return (
+                saved_split_folder(cx, row, split, row.depth, extras, host),
+                height,
+            );
         }
         let Some((collapsed, _)) = row.folder else {
             if self.window.omit(top) {
                 let mut count = 1;
                 while self.window.omit(top + count as f32 * ROW_PITCH)
-                    && self.rows.next_if(|next| next.depth == row.depth && next.folder.is_none() && next.split.is_none()).is_some()
+                    && self
+                        .rows
+                        .next_if(|next| {
+                            next.depth == row.depth && next.folder.is_none() && next.split.is_none()
+                        })
+                        .is_some()
                 {
                     count += 1;
                 }
                 return RowWindow::spacer(count);
             }
             let element = match (&row.entry.id, &extras.rename) {
-                (EntryId::Saved(key), Some(model)) if model.rename.is_saved(key, false) => saved_row(cx, &row.entry, row.depth, Some(model), host),
+                (EntryId::Saved(key), Some(model)) if model.rename.is_saved(key, false) => {
+                    saved_row(cx, &row.entry, row.depth, Some(model), host)
+                }
                 // Remembered, as a Today row is.
-                _ => cx.memo(row_key(&row.entry.id), (Through(host.clone()), row.entry.clone(), row.depth), |cx, (host, entry, depth)| saved_row(cx, entry, *depth, None, &host.0)),
+                _ => cx.memo(
+                    row_key(&row.entry.id),
+                    (Through(host.clone()), row.entry.clone(), row.depth),
+                    |cx, (host, entry, depth)| saved_row(cx, entry, *depth, None, &host.0),
+                ),
             };
             return (element, ROW_HEIGHT);
         };
 
-        let (drop, drop_into, toggle, menu) = (host.clone(), host.clone(), host.clone(), host.clone());
-        let (toggle_id, menu_id, folder_id) = (row.entry.id.clone(), row.entry.id.clone(), row.entry.id.clone());
+        let (drop, drop_into, toggle, menu) =
+            (host.clone(), host.clone(), host.clone(), host.clone());
+        let (toggle_id, menu_id, folder_id) = (
+            row.entry.id.clone(),
+            row.entry.id.clone(),
+            row.entry.id.clone(),
+        );
         let renaming = extras.rename.as_ref().filter(|model| match &row.entry.id {
             EntryId::Saved(key) => model.rename.is_saved(key, true),
             EntryId::Live(_) => false,
@@ -2374,9 +3071,13 @@ impl<'a> SavedTree<'a> {
                     menu.emit(HostEvent::SavedFolderContextRequested { target });
                 }
             });
-        if self.steady && renaming.is_none() && let EntryId::Saved(key) = &row.entry.id {
+        if self.steady
+            && renaming.is_none()
+            && let EntryId::Saved(key) = &row.entry.id
+        {
             let target = flyouts::Trigger::Folder(key.clone());
-            folder = folder.on_header_hover(move |act, over| flyouts::hover(act, target.clone(), over));
+            folder =
+                folder.on_header_hover(move |act, over| flyouts::hover(act, target.clone(), over));
         }
         // Kit slots count children. Each is a place next to a row on screen,
         // which the host finds again in the whole tree.
@@ -2393,7 +3094,10 @@ impl<'a> SavedTree<'a> {
         let end = match last {
             // Rows it doesn't show may follow the last one it does.
             Some(last) if collapsed => slot_after(last),
-            _ => self.rows.peek().map_or(Some(SavedSlot::End), |next| slot_before(next)),
+            _ => self
+                .rows
+                .peek()
+                .map_or(Some(SavedSlot::End), |next| slot_before(next)),
         };
         slots.extend(end);
         let folder = folder
@@ -2409,7 +3113,9 @@ impl<'a> SavedTree<'a> {
             });
         let height = folder.rest_height();
         let folder: El = if self.steady {
-            cx.scope(format!("folder/{space}/{}", row_key(&row.entry.id)), |cx| folder.motion(cx).into())
+            cx.scope(format!("folder/{space}/{}", row_key(&row.entry.id)), |cx| {
+                folder.motion(cx).into()
+            })
         } else {
             folder.into()
         };
@@ -2449,20 +3155,70 @@ enum Standing {
 /// column a swipe takes hold of is the one that rested. A drag needs its
 /// catchers, so its builds are not kept.
 #[allow(clippy::too_many_arguments)]
-fn remembered_column(cx: &mut Cx, theme: &secant::theme::Theme, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, standing: Standing, catchers: &mut Vec<El>) -> El {
+fn remembered_column(
+    cx: &mut Cx,
+    theme: &secant::theme::Theme,
+    model: &SidebarModel,
+    host: &Rc<Host>,
+    reading: Option<&ReadingListModel>,
+    extras: &SidebarExtras,
+    standing: Standing,
+    catchers: &mut Vec<El>,
+) -> El {
     let live = standing != Standing::Inert;
-    let key = format!("column/{}", model.space.map_or_else(String::new, |space| space.to_string()));
+    let key = format!(
+        "column/{}",
+        model
+            .space
+            .map_or_else(String::new, |space| space.to_string())
+    );
     let focused = keeps_stops(cx, model);
     cx.themed(theme, |cx| {
         if cx.drag_source().is_some() {
-            let steady = live && extras.sheet.as_ref().is_none_or(|sheet| !sheet.ahead.is_empty());
-            return cx.scope(key, |cx| space_column(cx, model, host, reading, extras, live, steady, focused, catchers));
+            let steady = live
+                && extras
+                    .sheet
+                    .as_ref()
+                    .is_none_or(|sheet| !sheet.ahead.is_empty());
+            return cx.scope(key, |cx| {
+                space_column(
+                    cx, model, host, reading, extras, live, steady, focused, catchers,
+                )
+            });
         }
-        let extras = SidebarExtras { media: None, update: None, effective_width: None, sidebar_bar: None, sheet: None, ..extras.clone() };
-        let facts = (Through(host.clone()), model.clone(), reading.cloned(), extras, standing, focused);
-        cx.memo(key, facts, |cx, (host, model, reading, extras, standing, focused)| {
-            space_column(cx, model, &host.0, reading.as_ref(), extras, *standing != Standing::Inert, *standing == Standing::Resting, *focused, &mut Vec::new())
-        })
+        let extras = SidebarExtras {
+            media: None,
+            update: None,
+            effective_width: None,
+            sidebar_bar: None,
+            sheet: None,
+            ..extras.clone()
+        };
+        let facts = (
+            Through(host.clone()),
+            model.clone(),
+            reading.cloned(),
+            extras,
+            standing,
+            focused,
+        );
+        cx.memo(
+            key,
+            facts,
+            |cx, (host, model, reading, extras, standing, focused)| {
+                space_column(
+                    cx,
+                    model,
+                    &host.0,
+                    reading.as_ref(),
+                    extras,
+                    *standing != Standing::Inert,
+                    *standing == Standing::Resting,
+                    *focused,
+                    &mut Vec::new(),
+                )
+            },
+        )
     })
 }
 
@@ -2475,7 +3231,17 @@ fn remembered_column(cx: &mut Cx, theme: &secant::theme::Theme, model: &SidebarM
 /// the whole destination grid aims into favourites, and the header below
 /// it aims at the top of Saved.
 #[allow(clippy::too_many_arguments)]
-fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, live: bool, steady: bool, focused: bool, catchers: &mut Vec<El>) -> El {
+fn space_column(
+    cx: &mut Cx,
+    model: &SidebarModel,
+    host: &Rc<Host>,
+    reading: Option<&ReadingListModel>,
+    extras: &SidebarExtras,
+    live: bool,
+    steady: bool,
+    focused: bool,
+    catchers: &mut Vec<El>,
+) -> El {
     let width = model.presence.width;
     let inner = width - 2.0 * SIDEBAR_INSET;
     let takes = live && !extras.sealed;
@@ -2483,23 +3249,47 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
     // space so a space switch never inherits the previous space's favourites
     // height or row memory.
     let drag_on = takes && steady && cx.drag_source().is_some();
-    let show_empty_card = model.favorites.is_empty() && !extras.favorites_hint_dismissed && !extras.sealed;
-    let tiles: Vec<_> = model.favorites.iter().map(|entry| favorite_tile(cx, entry, host)).collect();
+    let show_empty_card =
+        model.favorites.is_empty() && !extras.favorites_hint_dismissed && !extras.sealed;
+    let tiles: Vec<_> = model
+        .favorites
+        .iter()
+        .map(|entry| favorite_tile(cx, entry, host))
+        .collect();
     // The gap under the favourites is theirs: with none, the header sits
     // at the top, and a drag that opens the first cell opens it.
-    let mut grid = favorites(cx).width(inner).tiles(tiles).trailing_gap(SECTION_GAP);
+    let mut grid = favorites(cx)
+        .width(inner)
+        .tiles(tiles)
+        .trailing_gap(SECTION_GAP);
     if !extras.sealed {
         let drop = host.clone();
-        grid = grid.on_drop::<EntryId>(move |_, dragged, slot| drop.favorite_dropped(&dragged, slot));
+        grid =
+            grid.on_drop::<EntryId>(move |_, dragged, slot| drop.favorite_dropped(&dragged, slot));
     }
-    let space = model.space.map_or_else(String::new, |space| space.to_string());
+    let space = model
+        .space
+        .map_or_else(String::new, |space| space.to_string());
     let grid: El = cx.scope(format!("favorites/{space}"), |cx| {
         if show_empty_card {
-            if drag_on && model.spaces.iter().any(|space| Some(space.id) == model.space) {
+            if drag_on
+                && model
+                    .spaces
+                    .iter()
+                    .any(|space| Some(space.id) == model.space)
+            {
                 let drop = host.clone();
                 let top = extras.sheet_top() + SECTION_GAP + FAVORITES_CARD_HEIGHT + SECTION_GAP;
-                let header = el().key("space-header-catch").left(SIDEBAR_INSET).top(top).width(inner).height(ROW_HEIGHT);
-                catchers.push(secant_kit::chrome::header_drop::<EntryId>("Saved".to_string(), move |_, dragged| drop.saved_dropped(&dragged, &SavedSlot::Top))(header));
+                let header = el()
+                    .key("space-header-catch")
+                    .left(SIDEBAR_INSET)
+                    .top(top)
+                    .width(inner)
+                    .height(ROW_HEIGHT);
+                catchers.push(secant_kit::chrome::header_drop::<EntryId>(
+                    "Saved".to_string(),
+                    move |_, dragged| drop.saved_dropped(&dragged, &SavedSlot::Top),
+                )(header));
             }
             return favorites_empty_card(cx, inner, host, takes);
         }
@@ -2510,40 +3300,91 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
             // Share one boundary. A new row belongs to the expanded
             // grid immediately, even while the header is sliding down.
             let height = grid.drop_height();
-            let empty_reach = if height == 0.0 { ROW_HEIGHT * 0.45 } else { 0.0 };
+            let empty_reach = if height == 0.0 {
+                ROW_HEIGHT * 0.45
+            } else {
+                0.0
+            };
             let top = extras.sheet_top() + SECTION_GAP;
             let boundary = top + height + empty_reach;
             catchers.push(grid.drop_zone(top, boundary).left(SIDEBAR_INSET).top(0.0));
-            if model.spaces.iter().any(|space| Some(space.id) == model.space) {
+            if model
+                .spaces
+                .iter()
+                .any(|space| Some(space.id) == model.space)
+            {
                 let drop = host.clone();
-                let header = el().key("space-header-catch").left(SIDEBAR_INSET).top(boundary).width(inner).height(ROW_HEIGHT - empty_reach);
-                catchers.push(secant_kit::chrome::header_drop::<EntryId>("Saved".to_string(), move |_, dragged| drop.saved_dropped(&dragged, &SavedSlot::Top))(header));
+                let header = el()
+                    .key("space-header-catch")
+                    .left(SIDEBAR_INSET)
+                    .top(boundary)
+                    .width(inner)
+                    .height(ROW_HEIGHT - empty_reach);
+                catchers.push(secant_kit::chrome::header_drop::<EntryId>(
+                    "Saved".to_string(),
+                    move |_, dragged| drop.saved_dropped(&dragged, &SavedSlot::Top),
+                )(header));
             }
         }
         grid.into()
     });
     // Zero height, out of the column's flow (no gap of its own): where the
     // sidebar's content starts, for the drag zones.
-    let content = el().key(probe_keys::SIDEBAR_CONTENT).left(0.0).right(0.0).top(0.0).height(0.0).decorative();
+    let content = el()
+        .key(probe_keys::SIDEBAR_CONTENT)
+        .left(0.0)
+        .right(0.0)
+        .top(0.0)
+        .height(0.0)
+        .decorative();
     let header = space_header(cx, model, extras, host, live);
     let scroll_key = format!("{SIDEBAR_BODY}-{}", extras.scroll_visit);
     // The lists fill whatever width they get, so a drag of the sidebar's
     // edge lays them out again and builds none of their rows.
     let body = if cx.drag_source().is_some() {
-        cx.scope("lists", |cx| space_lists(cx, model, host, reading, extras, live, steady, focused))
+        cx.scope("lists", |cx| {
+            space_lists(cx, model, host, reading, extras, live, steady, focused)
+        })
     } else {
         let mut model = model.clone();
         model.presence.width = 0.0;
-        let facts = (Through(host.clone()), model, reading.cloned(), extras.clone(), live, steady, focused);
-        cx.memo("lists", facts, |cx, (host, model, reading, extras, live, steady, focused)| {
-            space_lists(cx, model, &host.0, reading.as_ref(), extras, *live, *steady, *focused)
-        })
+        let facts = (
+            Through(host.clone()),
+            model,
+            reading.cloned(),
+            extras.clone(),
+            live,
+            steady,
+            focused,
+        );
+        cx.memo(
+            "lists",
+            facts,
+            |cx, (host, model, reading, extras, live, steady, focused)| {
+                space_lists(
+                    cx,
+                    model,
+                    &host.0,
+                    reading.as_ref(),
+                    extras,
+                    *live,
+                    *steady,
+                    *focused,
+                )
+            },
+        )
     };
     // One slot whether or not the column is live, so the body keeps its
     // element path. The body clips its own content. Keep the indicators
     // in the padding outside that clip so scrolling glyphs never show through.
     const RULE: f32 = 1.0;
-    let mut region = stack().fill_width().grow().basis(0.0).clip().padding_xy(0.0, RULE).child(body.fill_height());
+    let mut region = stack()
+        .fill_width()
+        .grow()
+        .basis(0.0)
+        .clip()
+        .padding_xy(0.0, RULE)
+        .child(body.fill_height());
     if live {
         // Scroll tells: a hairline under the fixed header once
         // content is above, one above the rail while content remains below.
@@ -2561,21 +3402,43 @@ fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opt
         };
         region = region
             .child(hairline(ScrollEdge::Before).key("scroll-before").top(-RULE))
-            .child(hairline(ScrollEdge::After).key("scroll-after").bottom(-RULE));
+            .child(
+                hairline(ScrollEdge::After)
+                    .key("scroll-after")
+                    .bottom(-RULE),
+            );
     }
     column()
         .width(width)
         .fill_height()
-        .child(column().fill_width().padding_sides([SIDEBAR_INSET, SECTION_GAP, SIDEBAR_INSET, 0.0]).child(content).child(grid).children(header))
+        .child(
+            column()
+                .fill_width()
+                .padding_sides([SIDEBAR_INSET, SECTION_GAP, SIDEBAR_INSET, 0.0])
+                .child(content)
+                .child(grid)
+                .children(header),
+        )
         .child(region)
 }
 
 /// What scrolls in a space's column: Saved, the Reading List and the open
 /// tabs. It knows nothing of the sidebar's width.
 #[allow(clippy::too_many_arguments)]
-fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, live: bool, steady: bool, focused: bool) -> El {
+fn space_lists(
+    cx: &mut Cx,
+    model: &SidebarModel,
+    host: &Rc<Host>,
+    reading: Option<&ReadingListModel>,
+    extras: &SidebarExtras,
+    live: bool,
+    steady: bool,
+    focused: bool,
+) -> El {
     let drag_on = live && !extras.sealed && steady && cx.drag_source().is_some();
-    let space = model.space.map_or_else(String::new, |space| space.to_string());
+    let space = model
+        .space
+        .map_or_else(String::new, |space| space.to_string());
     // Saved: rows, and folders holding the rows under them, in one list
     // that takes Today rows. Folded by the space header, the list stays and
     // holds only the open tabs and their folders.
@@ -2591,7 +3454,11 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
         && cx.drag_landing().is_none()
         && !extras.assistive_navigation;
     let window = RowWindow(virtualize.then(|| {
-        if live { cx.scroll_window(&scroll_key, OVERSCAN) } else { 0.0..cx.size().map_or(1600.0, |size| size.1) + OVERSCAN }
+        if live {
+            cx.scroll_window(&scroll_key, OVERSCAN)
+        } else {
+            0.0..cx.size().map_or(1600.0, |size| size.1) + OVERSCAN
+        }
     }));
     let mut top = 0.0;
     let mut tree = SavedTree {
@@ -2606,14 +3473,28 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
     let mut last = None;
     let dragging = cx.dragging::<EntryId>();
     let single = |entry: &Entry| matches!(entry.id, EntryId::Live(_)) && entry.split_group == 0;
-    let dragged = dragging.as_ref().and_then(|id| model.today.iter().position(|entry| &entry.id == id && single(entry)));
-    let saved_source = dragging.as_ref().and_then(|id| {
-        model.saved.iter().position(|row| &row.entry.id == id && row.folder.is_none() && row.split.is_none())
+    let dragged = dragging.as_ref().and_then(|id| {
+        model
+            .today
+            .iter()
+            .position(|entry| &entry.id == id && single(entry))
     });
-    let from_grid = dragging.as_ref().is_some_and(|id| model.favorites.iter().any(|entry| &entry.id == id));
+    let saved_source = dragging.as_ref().and_then(|id| {
+        model
+            .saved
+            .iter()
+            .position(|row| &row.entry.id == id && row.folder.is_none() && row.split.is_none())
+    });
+    let from_grid = dragging
+        .as_ref()
+        .is_some_and(|id| model.favorites.iter().any(|entry| &entry.id == id));
     let saved_dragged = from_grid || saved_source.is_some();
     let mut saved_onto: Vec<(usize, secant_kit::chrome::OntoSide, SavedKey)> = Vec::new();
-    let position = |row: &SavedEntry| shown_saved.iter().position(|other| std::ptr::eq(other, row));
+    let position = |row: &SavedEntry| {
+        shown_saved
+            .iter()
+            .position(|other| std::ptr::eq(other, row))
+    };
     while let Some(row) = tree.rows.next() {
         slots.extend(slot_before(row));
         last = Some(row);
@@ -2645,7 +3526,10 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
     });
     let saved = {
         let (drop, onto) = (host.clone(), host.clone());
-        let targets: Vec<_> = saved_onto.iter().map(|(item, side, _)| (*item, *side)).collect();
+        let targets: Vec<_> = saved_onto
+            .iter()
+            .map(|(item, side, _)| (*item, *side))
+            .collect();
         if matches!(cx.dragging::<PaneDrag>(), Some(PaneDrag::Saved { .. })) {
             let host = host.clone();
             let slots = slots.clone();
@@ -2655,19 +3539,17 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
                 }
             });
         }
-        saved.on_drop::<EntryId>(move |_, dragged, slot| {
-            if let Some(slot) = slots.get(slot) {
-                drop.saved_dropped(&dragged, slot);
-            }
-        })
-        .on_drop_onto::<EntryId>(
-            targets,
-            move |_, dragged, item, side| {
+        saved
+            .on_drop::<EntryId>(move |_, dragged, slot| {
+                if let Some(slot) = slots.get(slot) {
+                    drop.saved_dropped(&dragged, slot);
+                }
+            })
+            .on_drop_onto::<EntryId>(targets, move |_, dragged, item, side| {
                 if let Some((_, _, key)) = saved_onto.iter().find(|(at, _, _)| *at == item) {
                     onto.saved_split_dropped(&dragged, key, side);
                 }
-            },
-        )
+            })
     };
     // The rule between the pinned rows and the open tabs: its room is what
     // separates them, so an empty Saved leaves no hole. It and the Reading
@@ -2677,8 +3559,18 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
         .fill_width()
         .height(2.0 * RULE_MARGIN)
         .decorative()
-        .child(el().left(0.0).right(0.0).top(RULE_MARGIN).height(1.0).fill(glaze(cx).rule));
-    let rule = if drag_on { saved.catch(rule, saved_end) } else { rule };
+        .child(
+            el().left(0.0)
+                .right(0.0)
+                .top(RULE_MARGIN)
+                .height(1.0)
+                .fill(glaze(cx).rule),
+        );
+    let rule = if drag_on {
+        saved.catch(rule, saved_end)
+    } else {
+        rule
+    };
     let has_saved = !shown_saved.is_empty();
     let reading_top = if has_saved { SECTION_GAP } else { ROW_GAP };
     if has_saved {
@@ -2692,12 +3584,24 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
                 top += READING_LINE;
             }
         }
-        let reading = column().key("reading-slot").fill_width().padding_sides([0.0, reading_top, 0.0, 0.0]).child(reading_list(reading, host));
-        if drag_on { saved.catch(reading, saved_end) } else { reading }
+        let reading = column()
+            .key("reading-slot")
+            .fill_width()
+            .padding_sides([0.0, reading_top, 0.0, 0.0])
+            .child(reading_list(reading, host));
+        if drag_on {
+            saved.catch(reading, saved_end)
+        } else {
+            reading
+        }
     });
     let saved = list_in_motion(cx, "saved-rows", model, steady, saved, &window);
     top += 2.0 * RULE_MARGIN + ROW_PITCH;
-    let today_window = if window.0.is_some() && focused { RowWindow(None) } else { window };
+    let today_window = if window.0.is_some() && focused {
+        RowWindow(None)
+    } else {
+        window
+    };
 
     // Keyed: the Reading List coming and going above it never moves its
     // place in the tree (a focused New Tab keeps focus).
@@ -2705,9 +3609,14 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
         let host = host.clone();
         let tip_theme = cx.theme().clone();
         // On the down.
-        on_down(El::from(action_row(cx, Glyph::Plus, "New Tab").claims(false)), move |_| host.request(RootRequest::Command(Command::NewTab)))
-            .key("new-tab")
-            .tooltip(move || secant_kit::tooltip_with_keys(&tip_theme, "New Tab", &["⌘", "T"]).layer(Place::TOOLTIP))
+        on_down(
+            El::from(action_row(cx, Glyph::Plus, "New Tab").claims(false)),
+            move |_| host.request(RootRequest::Command(Command::NewTab)),
+        )
+        .key("new-tab")
+        .tooltip(move || {
+            secant_kit::tooltip_with_keys(&tip_theme, "New Tab", &["⌘", "T"]).layer(Place::TOOLTIP)
+        })
     };
     // A split tile is one item of the list: a slot past it counts both of its
     // tabs.
@@ -2719,7 +3628,12 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
         today_starts.push(at);
         if entry.split_group == 0 && today_window.omit(top) {
             let start = at;
-            while model.today.get(at).is_some_and(|next| next.split_group == 0) && today_window.omit(top) {
+            while model
+                .today
+                .get(at)
+                .is_some_and(|next| next.split_group == 0)
+                && today_window.omit(top)
+            {
                 at += 1;
                 top += ROW_PITCH;
             }
@@ -2729,7 +3643,11 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
         if entry.split_group != 0 {
             let group = entry.split_group;
             let mut end = at + 1;
-            while model.today.get(end).is_some_and(|next| next.split_group == group) {
+            while model
+                .today
+                .get(end)
+                .is_some_and(|next| next.split_group == group)
+            {
                 end += 1;
             }
             if end - at >= 2 {
@@ -2749,23 +3667,43 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
             // Until the pointer crosses the engaged row, the slot opens
             // on the side matching list order (the tab higher in the
             // list leading); then it follows the pointer's half.
-            let side = if from < at { secant_kit::chrome::OntoSide::Leading } else { secant_kit::chrome::OntoSide::Trailing };
+            let side = if from < at {
+                secant_kit::chrome::OntoSide::Leading
+            } else {
+                secant_kit::chrome::OntoSide::Trailing
+            };
             onto.push((today.len(), side, key.clone()));
         } else if let EntryId::Live(key) = &entry.id
             && saved_dragged
             && single(entry)
         {
             // From Saved, above: it leads until the pointer says.
-            onto.push((today.len(), secant_kit::chrome::OntoSide::Leading, key.clone()));
+            onto.push((
+                today.len(),
+                secant_kit::chrome::OntoSide::Leading,
+                key.clone(),
+            ));
         }
-        today.push((today_row(cx, entry, extras.rename.as_ref(), host), ROW_HEIGHT));
+        today.push((
+            today_row(cx, entry, extras.rename.as_ref(), host),
+            ROW_HEIGHT,
+        ));
         top += ROW_PITCH;
         at += 1;
     }
     let today_end = today.len();
     today_starts.push(model.today.len());
-    let keys: Vec<crate::state::TabKey> =
-        model.today.iter().filter_map(|entry| if let EntryId::Live(key) = &entry.id { Some(key.clone()) } else { None }).collect();
+    let keys: Vec<crate::state::TabKey> = model
+        .today
+        .iter()
+        .filter_map(|entry| {
+            if let EntryId::Live(key) = &entry.id {
+                Some(key.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
     let today = {
         let drop = host.clone();
         // Grow to catch drops anywhere below the last tab only while a drag is
@@ -2785,25 +3723,39 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
                 }
             });
         }
-        list
-            .on_drop::<EntryId>(move |_, dragged, slot| {
-                let target_slot = today_starts.get(slot).copied().unwrap_or(keys.len());
-                drop.today_dropped(&dragged, &keys, &today_starts, target_slot);
-            })
-            .on_drop_onto::<EntryId>(targets, move |_, dragged, item, side| {
-                if let Some((_, _, key)) = onto.iter().find(|(at, _, _)| *at == item) {
-                    split.split_dropped(&dragged, key, side);
-                }
-            })
+        list.on_drop::<EntryId>(move |_, dragged, slot| {
+            let target_slot = today_starts.get(slot).copied().unwrap_or(keys.len());
+            drop.today_dropped(&dragged, &keys, &today_starts, target_slot);
+        })
+        .on_drop_onto::<EntryId>(targets, move |_, dragged, item, side| {
+            if let Some((_, _, key)) = onto.iter().find(|(at, _, _)| *at == item) {
+                split.split_dropped(&dragged, key, side);
+            }
+        })
     };
     // New Tab, and the gap under it, are Today's first slot to a drag.
-    let new_tab = column().key("new-tab-slot").fill_width().padding_sides([0.0, 0.0, 0.0, ROW_GAP]).child(new_tab);
-    let new_tab = if drag_on { today.catch(new_tab, 0) } else { new_tab };
+    let new_tab = column()
+        .key("new-tab-slot")
+        .fill_width()
+        .padding_sides([0.0, 0.0, 0.0, ROW_GAP])
+        .child(new_tab);
+    let new_tab = if drag_on {
+        today.catch(new_tab, 0)
+    } else {
+        new_tab
+    };
     // Let the last tab scroll five rows clear of the rail. Keep this space
     // outside the tab list so it adds no keyboard stop or insertion slot.
     let tail = el().fill_width().height(5.0 * ROW_PITCH - 2.0 * FOOTER_GAP);
-    let tail = if drag_on { today.catch(tail, today_end) } else { tail.decorative() };
-    let today = list_in_motion(cx, "today-rows", model, steady, today, &today_window).role(Role::TabList).label("Tabs").key(probe_keys::TODAY);
+    let tail = if drag_on {
+        today.catch(tail, today_end)
+    } else {
+        tail.decorative()
+    };
+    let today = list_in_motion(cx, "today-rows", model, steady, today, &today_window)
+        .role(Role::TabList)
+        .label("Tabs")
+        .key(probe_keys::TODAY);
 
     let body = column()
         .fill_width()
@@ -2817,7 +3769,14 @@ fn space_lists(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Opti
         .child(tail);
     // A press on its bare part is not taken: the region scrolls and is
     // otherwise the sidebar's.
-    if live { body.key(scroll_key.clone()).scroll().role(Role::Group).on_press_through(|_| {}) } else { body.clip() }
+    if live {
+        body.key(scroll_key.clone())
+            .scroll()
+            .role(Role::Group)
+            .on_press_through(|_| {})
+    } else {
+        body.clip()
+    }
 }
 
 /// The room above and below the pinned rows' rule.
@@ -2829,13 +3788,32 @@ const RULE_MARGIN: f32 = 8.0;
 ///
 /// Hidden from assistive technology: the same menu is on the rail's tab for the
 /// space, and the gate's logs pin that walk.
-fn space_header(cx: &mut Cx, model: &SidebarModel, extras: &SidebarExtras, host: &Rc<Host>, live: bool) -> Option<El> {
-    let space = model.spaces.iter().find(|space| Some(space.id) == model.space)?;
-    let renaming = extras.rename.as_ref().filter(|rename| rename.rename.is_space(space.id));
+fn space_header(
+    cx: &mut Cx,
+    model: &SidebarModel,
+    extras: &SidebarExtras,
+    host: &Rc<Host>,
+    live: bool,
+) -> Option<El> {
+    let space = model
+        .spaces
+        .iter()
+        .find(|space| Some(space.id) == model.space)?;
+    let renaming = extras
+        .rename
+        .as_ref()
+        .filter(|rename| rename.rename.is_space(space.id));
     // The field takes the name's place while it is edited.
-    let name = if renaming.is_some() { String::new() } else { space.name.clone() };
+    let name = if renaming.is_some() {
+        String::new()
+    } else {
+        space.name.clone()
+    };
     let icon = SpaceIcon::parse(&space.icon).unwrap_or(SpaceIcon::Glyph(Glyph::Globe));
-    let mut pill = space_pill(cx, name).icon(icon).seed(space.seed).collapsed(extras.saved_collapsed, model.has_saved);
+    let mut pill = space_pill(cx, name)
+        .icon(icon)
+        .seed(space.seed)
+        .collapsed(extras.saved_collapsed, model.has_saved);
     let acts = live && !extras.sealed;
     if acts {
         let (toggle, menu, drop) = (host.clone(), host.clone(), host.clone());
@@ -2844,25 +3822,48 @@ fn space_header(cx: &mut Cx, model: &SidebarModel, extras: &SidebarExtras, host:
             .on_toggle(move |_| {
                 toggle.request(RootRequest::ToggleSavedSection);
             })
-            .on_menu(move |_, _| menu.emit(HostEvent::SpaceMenuRequested { space_id: space_id.clone() }))
-            .on_drop::<EntryId>("Saved", move |_, dragged| drop.saved_dropped(&dragged, &SavedSlot::Top))
+            .on_menu(move |_, _| {
+                menu.emit(HostEvent::SpaceMenuRequested {
+                    space_id: space_id.clone(),
+                })
+            })
+            .on_drop::<EntryId>("Saved", move |_, dragged| {
+                drop.saved_dropped(&dragged, &SavedSlot::Top)
+            })
             .motion(cx);
     }
     let pill = El::from(pill).decorative();
     let pill = if acts { pill } else { pill.pass_through() };
     let field = renaming.map(|rename| super::secant_rename::over_header(cx, rename, host));
-    Some(stack().key("space-header-slot").fill_width().height(ROW_HEIGHT).child(pill).children(field))
+    Some(
+        stack()
+            .key("space-header-slot")
+            .fill_width()
+            .height(ROW_HEIGHT)
+            .child(pill)
+            .children(field),
+    )
 }
 
 /// The hairlines' fade: 120ms, as a spring without bounce.
-const HAIRLINE_FADE: secant::motion::Spring = secant::motion::Spring::new(super::anim::FADE_MS / 1000.0, 0.0);
+const HAIRLINE_FADE: secant::motion::Spring =
+    secant::motion::Spring::new(super::anim::FADE_MS / 1000.0, 0.0);
 
 /// A list of `model`'s space, in a scope of its own (the kit's motion keeps
 /// its memory per scope, and each space's rows are their own), with that
 /// motion on while `steady`: rows arriving and leaving, and the room a drag
 /// opens where it will land.
-fn list_in_motion(cx: &mut Cx, name: &str, model: &SidebarModel, steady: bool, list: RowList, window: &RowWindow) -> El {
-    let space = model.space.map_or_else(String::new, |space| space.to_string());
+fn list_in_motion(
+    cx: &mut Cx,
+    name: &str,
+    model: &SidebarModel,
+    steady: bool,
+    list: RowList,
+    window: &RowWindow,
+) -> El {
+    let space = model
+        .space
+        .map_or_else(String::new, |space| space.to_string());
     cx.scope(format!("{name}/{space}"), |cx| {
         if !steady {
             return list.into();
@@ -2870,20 +3871,38 @@ fn list_in_motion(cx: &mut Cx, name: &str, model: &SidebarModel, steady: bool, l
         // Crossing the overscan boundary isn't a tab insertion/removal.
         // Reset arrival memory without changing any element keys or paths.
         match &window.0 {
-            Some(range) => cx.component(&format!("window-{}-{}", range.start, range.end), |cx| list.motion(cx).into()),
+            Some(range) => cx.component(&format!("window-{}-{}", range.start, range.end), |cx| {
+                list.motion(cx).into()
+            }),
             None => list.motion(cx).into(),
         }
     })
 }
 
 /// The new-space draft as a column of the sheet.
-fn draft_column(cx: &mut Cx, width: f32, draft: &super::secant_space_draft::DraftModel, host: &Rc<Host>) -> El {
+fn draft_column(
+    cx: &mut Cx,
+    width: f32,
+    draft: &super::secant_space_draft::DraftModel,
+    host: &Rc<Host>,
+) -> El {
     column()
         .width(width)
         .fill_height()
         .padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, 0.0])
-        .child(el().key(probe_keys::SIDEBAR_CONTENT).fill_width().height(0.0).decorative())
-        .child(column().grow().fill_width().clip().child(super::secant_space_draft::element(cx, draft, host)))
+        .child(
+            el().key(probe_keys::SIDEBAR_CONTENT)
+                .fill_width()
+                .height(0.0)
+                .decorative(),
+        )
+        .child(
+            column()
+                .grow()
+                .fill_width()
+                .clip()
+                .child(super::secant_space_draft::element(cx, draft, host)),
+        )
 }
 
 /// A display-only column of the sheet at `x`: drawn, and any press on it
@@ -2892,7 +3911,9 @@ fn draft_column(cx: &mut Cx, width: f32, draft: &super::secant_space_draft::Draf
 /// elements when it starts to move.
 fn inert_column(whose: &SheetColumn, column: El, width: f32, x: f32) -> El {
     let whose = match whose {
-        SheetColumn::Space(space, _) => space.space.map_or_else(String::new, |space| space.to_string()),
+        SheetColumn::Space(space, _) => space
+            .space
+            .map_or_else(String::new, |space| space.to_string()),
         SheetColumn::Draft => "draft".to_string(),
     };
     let shown = stack()
@@ -2900,17 +3921,40 @@ fn inert_column(whose: &SheetColumn, column: El, width: f32, x: f32) -> El {
         .fill_width()
         .fill_height()
         .child(column.pass_through().decorative())
-        .child(el().fill_width().fill_height().press_keeps_focus().on_press_down(|_| {}).decorative());
-    stack().key(format!("beside/{whose}")).width(width).fill_height().translate(x, 0.0).child(shown)
+        .child(
+            el().fill_width()
+                .fill_height()
+                .press_keeps_focus()
+                .on_press_down(|_| {})
+                .decorative(),
+        );
+    stack()
+        .key(format!("beside/{whose}"))
+        .width(width)
+        .fill_height()
+        .translate(x, 0.0)
+        .child(shown)
 }
 
 /// The sidebar's own column: what the Library slides aside. The kit's
 /// `sidebar` layout, composed here because the sheet must clip at the
 /// sidebar's full width (the kit's slot clips inside its padding) and its
 /// live column may be the one riding in (the kit's neighbour is inert).
-fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&super::secant_space_draft::DraftModel>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, reveal: Option<Reveal>) -> El {
+fn strip(
+    cx: &mut Cx,
+    model: &SidebarModel,
+    host: &Rc<Host>,
+    draft: Option<&super::secant_space_draft::DraftModel>,
+    reading: Option<&ReadingListModel>,
+    extras: &SidebarExtras,
+    reveal: Option<Reveal>,
+) -> El {
     let width = model.presence.width;
-    let active = model.spaces.iter().position(|space| space.active).unwrap_or(0);
+    let active = model
+        .spaces
+        .iter()
+        .position(|space| space.active)
+        .unwrap_or(0);
     let ids: Rc<Vec<uuid::Uuid>> = Rc::new(model.spaces.iter().map(|space| space.id).collect());
     let spaces = {
         let (pick, menu, add, library) = (host.clone(), host.clone(), host.clone(), host.clone());
@@ -2933,36 +3977,64 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             rail = rail
                 .on_context_menu(move |_, index, _| {
                     if let Some(space) = menu_ids.get(index) {
-                        menu.emit(HostEvent::SpaceMenuRequested { space_id: space.to_string() });
+                        menu.emit(HostEvent::SpaceMenuRequested {
+                            space_id: space.to_string(),
+                        });
                     }
                 })
                 .on_add(move |_| add.request(RootRequest::Command(Command::NewSpace)));
         }
-        rail
-            .on_pick(move |_, index| {
-                if let Some(space) = ids.get(index) {
-                    pick.request(RootRequest::SwitchSpace(*space));
-                }
-            })
-            // The Library button: through the root.
-            .on_downloads_hover(|act, over| flyouts::hover(act, flyouts::Trigger::Downloads, over))
-            .on_downloads(move |_| library.request(RootRequest::OpenLibrary(crate::state::LibrarySection::Downloads)))
-            .build(cx)
+        rail.on_pick(move |_, index| {
+            if let Some(space) = ids.get(index) {
+                pick.request(RootRequest::SwitchSpace(*space));
+            }
+        })
+        // The Library button: through the root.
+        .on_downloads_hover(|act, over| flyouts::hover(act, flyouts::Trigger::Downloads, over))
+        .on_downloads(move |_| {
+            library.request(RootRequest::OpenLibrary(
+                crate::state::LibrarySection::Downloads,
+            ))
+        })
+        .build(cx)
     };
 
     // The window's toggle, in the traffic-light row: outside the sidebar's
     // navigation, and no Tab stop: ⌘S is its key.
     let toggle = {
         let host = host.clone();
-        El::from(toolbar_button(cx, Glyph::Sidebar, "Hide sidebar").shortcut(&["⌘", "S"]).focus_stop(false).on_press(move |act| {
-            // Its press focuses the sidebar.
-            act.focus_key(secant_kit::chrome::SIDEBAR_NAV);
-            host.request(RootRequest::Command(Command::ToggleSidebar));
-        }))
-            .key(probe_keys::TOGGLE_BUTTON)
+        El::from(
+            toolbar_button(cx, Glyph::Sidebar, "Hide sidebar")
+                .shortcut(&["⌘", "S"])
+                .focus_stop(false)
+                .on_press(move |act| {
+                    // Its press focuses the sidebar.
+                    act.focus_key(secant_kit::chrome::SIDEBAR_NAV);
+                    host.request(RootRequest::Command(Command::ToggleSidebar));
+                }),
+        )
+        .key(probe_keys::TOGGLE_BUTTON)
     };
 
-    let quiet = SidebarExtras { media: None, update: None, split: extras.split, rename: None, sheet: None, scroll_visit: 0, assistive_navigation: extras.assistive_navigation, hairline: extras.hairline, effective_width: None, saved_collapsed: extras.saved_collapsed, sealed: extras.sealed, page_takes: Vec::new(), collapsed_today_splits: extras.collapsed_today_splits.clone(), today_split_names: extras.today_split_names.clone(), sidebar_bar: None, window_fullscreen: extras.window_fullscreen, favorites_hint_dismissed: extras.favorites_hint_dismissed };
+    let quiet = SidebarExtras {
+        media: None,
+        update: None,
+        split: extras.split,
+        rename: None,
+        sheet: None,
+        scroll_visit: 0,
+        assistive_navigation: extras.assistive_navigation,
+        hairline: extras.hairline,
+        effective_width: None,
+        saved_collapsed: extras.saved_collapsed,
+        sealed: extras.sealed,
+        page_takes: Vec::new(),
+        collapsed_today_splits: extras.collapsed_today_splits.clone(),
+        today_split_names: extras.today_split_names.clone(),
+        sidebar_bar: None,
+        window_fullscreen: extras.window_fullscreen,
+        favorites_hint_dismissed: extras.favorites_hint_dismissed,
+    };
     let catchers = std::cell::RefCell::new(Vec::new());
     let build = |cx: &mut Cx, column: &SheetColumn, live: bool| -> Option<El> {
         match column {
@@ -2973,29 +4045,71 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
                     Some(sheet) if sheet.swiping => Standing::Resting,
                     _ => Standing::Arriving,
                 };
-                let extras = SidebarExtras { split: Some(look.split), hairline: look.hairline, ..if live { extras.clone() } else { quiet.clone() } };
+                let extras = SidebarExtras {
+                    split: Some(look.split),
+                    hairline: look.hairline,
+                    ..if live { extras.clone() } else { quiet.clone() }
+                };
                 let (lo, hi) = look.band;
-                Some(remembered_column(cx, &theme, space, host, reading, &extras, standing, &mut catchers.borrow_mut()).ink_band(lo, hi))
+                Some(
+                    remembered_column(
+                        cx,
+                        &theme,
+                        space,
+                        host,
+                        reading,
+                        &extras,
+                        standing,
+                        &mut catchers.borrow_mut(),
+                    )
+                    .ink_band(lo, hi),
+                )
             }
             SheetColumn::Draft => draft.map(|draft| draft_column(cx, width, draft, host)),
         }
     };
-    let beside = |cx: &mut Cx, column: &SheetColumn, x: f32| Some(inert_column(column, build(cx, column, false)?, width, x));
-    let ahead: Vec<El> = extras.sheet.iter().flat_map(|sheet| &sheet.ahead).filter_map(|(column, x)| beside(cx, column, *x)).collect();
-    let (live, live_is_draft, inert) = match extras.sheet.as_ref().filter(|sheet| sheet.ahead.is_empty()) {
-        Some(sheet) => {
-            let live = build(cx, &sheet.live, true).unwrap_or_else(|| el().decorative()).translate(sheet.live_x, 0.0);
-            let inert = sheet.inert.as_ref().and_then(|(column, x)| beside(cx, column, *x));
-            (live, matches!(sheet.live, SheetColumn::Draft), inert)
-        }
-        None => match draft {
-            Some(draft) => (draft_column(cx, width, draft, host), true, None),
-            None => {
-                let theme = cx.theme().clone();
-                (remembered_column(cx, &theme, model, host, reading, extras, Standing::Resting, &mut catchers.borrow_mut()), false, None)
-            }
-        },
+    let beside = |cx: &mut Cx, column: &SheetColumn, x: f32| {
+        Some(inert_column(column, build(cx, column, false)?, width, x))
     };
+    let ahead: Vec<El> = extras
+        .sheet
+        .iter()
+        .flat_map(|sheet| &sheet.ahead)
+        .filter_map(|(column, x)| beside(cx, column, *x))
+        .collect();
+    let (live, live_is_draft, inert) =
+        match extras.sheet.as_ref().filter(|sheet| sheet.ahead.is_empty()) {
+            Some(sheet) => {
+                let live = build(cx, &sheet.live, true)
+                    .unwrap_or_else(|| el().decorative())
+                    .translate(sheet.live_x, 0.0);
+                let inert = sheet
+                    .inert
+                    .as_ref()
+                    .and_then(|(column, x)| beside(cx, column, *x));
+                (live, matches!(sheet.live, SheetColumn::Draft), inert)
+            }
+            None => match draft {
+                Some(draft) => (draft_column(cx, width, draft, host), true, None),
+                None => {
+                    let theme = cx.theme().clone();
+                    (
+                        remembered_column(
+                            cx,
+                            &theme,
+                            model,
+                            host,
+                            reading,
+                            extras,
+                            Standing::Resting,
+                            &mut catchers.borrow_mut(),
+                        ),
+                        false,
+                        None,
+                    )
+                }
+            },
+        };
     // Keyed by what it holds, so a focused row keeps its place in the tree
     // as the sheet starts and stops moving.
     let sheet = stack()
@@ -3003,15 +4117,33 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .fill_width()
         .grow()
         .clip()
-        .child(live.key(if live_is_draft { "draft-column" } else { "space-column" }))
+        .child(live.key(if live_is_draft {
+            "draft-column"
+        } else {
+            "space-column"
+        }))
         .children(inert)
         .children(ahead);
-    let media = if live_is_draft { None } else { media_slot(cx, extras, width, host) };
+    let media = if live_is_draft {
+        None
+    } else {
+        media_slot(cx, extras, width, host)
+    };
     // The empty slot's spacing belongs above the footer. Keeping an empty
     // chip inside would make eight points of bare sidebar undraggable.
-    let margin = if !live_is_draft && media.is_none() { 2. * FOOTER_GAP } else { FOOTER_GAP };
+    let margin = if !live_is_draft && media.is_none() {
+        2. * FOOTER_GAP
+    } else {
+        FOOTER_GAP
+    };
     let media = match (media, flyouts::status(cx, host)) {
-        (Some(media), Some(status)) => Some(column().fill_width().gap(FOOTER_GAP).child(media).child(status)),
+        (Some(media), Some(status)) => Some(
+            column()
+                .fill_width()
+                .gap(FOOTER_GAP)
+                .child(media)
+                .child(status),
+        ),
         (None, status) if !live_is_draft => status,
         (media, _) => media,
     };
@@ -3030,7 +4162,11 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
     // the card toolbar's centre line. In Sidebar URL Bar mode, compact Back,
     // Forward, and Reload/Stop controls sit at the right end of this same row.
     // Its bare space moves the window.
-    let lights_left = if extras.window_fullscreen { SIDEBAR_INSET } else { LIGHTS_ROOM };
+    let lights_left = if extras.window_fullscreen {
+        SIDEBAR_INSET
+    } else {
+        LIGHTS_ROOM
+    };
     let mut lights = row()
         .key("lights")
         .width(width)
@@ -3045,44 +4181,75 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
             move |_: &mut Act| host.emit(pane_nav_event(None, verb))
         };
         let back_btn = {
-            let mut b = toolbar_button(cx, Glyph::Back, "Back").shortcut(&["⌘", "←"]).compact(true).enabled(bar.back).focus_stop(false);
+            let mut b = toolbar_button(cx, Glyph::Back, "Back")
+                .shortcut(&["⌘", "←"])
+                .compact(true)
+                .enabled(bar.back)
+                .focus_stop(false);
             if bar.back {
                 b = b.on_press(nav_emit(NavVerb::Back));
                 if let Some(target) = bar.active_tab.clone().filter(|_| !bar.webkit) {
-                    b = b.on_hold(super::secant_back_history::hold(host, target, false, cx.theme().dark));
+                    b = b.on_hold(super::secant_back_history::hold(
+                        host,
+                        target,
+                        false,
+                        cx.theme().dark,
+                    ));
                 }
             }
             El::from(b).key("sidebar-back")
         };
         let fwd_btn = {
-            let mut b = toolbar_button(cx, Glyph::Forward, "Forward").shortcut(&["⌘", "→"]).compact(true).enabled(bar.forward).focus_stop(false);
+            let mut b = toolbar_button(cx, Glyph::Forward, "Forward")
+                .shortcut(&["⌘", "→"])
+                .compact(true)
+                .enabled(bar.forward)
+                .focus_stop(false);
             if bar.forward {
                 b = b.on_press(nav_emit(NavVerb::Forward));
                 if let Some(target) = bar.active_tab.clone().filter(|_| !bar.webkit) {
-                    b = b.on_hold(super::secant_back_history::hold(host, target, true, cx.theme().dark));
+                    b = b.on_hold(super::secant_back_history::hold(
+                        host,
+                        target,
+                        true,
+                        cx.theme().dark,
+                    ));
                 }
             }
             El::from(b).key("sidebar-forward")
         };
-        let reload_btn = reload_button(cx, bar.loading, bar.reload_pulse, nav_emit(NavVerb::Reload), nav_emit(NavVerb::Stop))
-            .key("sidebar-reload")
-            .compact(true)
-            .enabled(bar.page_shown && bar.reload_enabled)
-            .focus_stop(false);
-        lights = lights
-            .child(el().grow().height(1.0).pass_through().decorative())
-            .child(
-                row()
-                    .key(probe_keys::SIDEBAR_NAV_CLUSTER)
-                    .gap(1.0)
-                    .align(Align::Center)
-                    .children(bar.translation.as_ref().map(|id| super::secant_top_bar::translation_button(cx, host, id, true)))
-                    .child(back_btn)
-                    .child(fwd_btn)
-                    .child(reload_btn),
-            );
+        let reload_btn = reload_button(
+            cx,
+            bar.loading,
+            bar.reload_pulse,
+            nav_emit(NavVerb::Reload),
+            nav_emit(NavVerb::Stop),
+        )
+        .key("sidebar-reload")
+        .compact(true)
+        .enabled(bar.page_shown && bar.reload_enabled)
+        .focus_stop(false);
+        lights =
+            lights
+                .child(el().grow().height(1.0).pass_through().decorative())
+                .child(
+                    row()
+                        .key(probe_keys::SIDEBAR_NAV_CLUSTER)
+                        .gap(1.0)
+                        .align(Align::Center)
+                        .children(bar.translation.as_ref().map(|id| {
+                            super::secant_top_bar::translation_button(cx, host, id, true)
+                        }))
+                        .child(back_btn)
+                        .child(fwd_btn)
+                        .child(reload_btn),
+                );
 
-        let shown = if bar.page_shown { bar.shown.clone() } else { String::new() };
+        let shown = if bar.page_shown {
+            bar.shown.clone()
+        } else {
+            String::new()
+        };
         let at = bar.copied_ago.map(|ago| cx.now() - ago);
         let mut pill = sidebar_url_bar(cx, shown)
             .marker(if bar.page_shown { bar.marker } else { None })
@@ -3099,24 +4266,37 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         }
         if bar.page_shown && !bar.address.is_empty() {
             let host = host.clone();
-            pill = pill.on_copy(move |_| host.request(RootRequest::Command(Command::CopyCurrentUrl)));
+            pill =
+                pill.on_copy(move |_| host.request(RootRequest::Command(Command::CopyCurrentUrl)));
         }
         if bar.page_shown {
             let host = host.clone();
-            pill = pill.site_menu(bar.site_menu_open, move |_| host.request(RootRequest::ToggleSiteMenu));
+            pill = pill.site_menu(bar.site_menu_open, move |_| {
+                host.request(RootRequest::ToggleSiteMenu)
+            });
         }
         if bar.page_shown && bar.page_actions_visible {
-            pill = pill
-                .pin_hover_group(SIDEBAR_HOVER)
-                .pinned_actions(width - 2.0 * SIDEBAR_INSET, bar.pinned.iter().map(|action| action.button(host)));
+            pill = pill.pin_hover_group(SIDEBAR_HOVER).pinned_actions(
+                width - 2.0 * SIDEBAR_INSET,
+                bar.pinned.iter().map(|action| action.button(host)),
+            );
         }
         let pill = El::from(pill);
-        let pill = if bar.address.is_empty() { pill } else { pill.value(bar.address.clone()) };
+        let pill = if bar.address.is_empty() {
+            pill
+        } else {
+            pill.value(bar.address.clone())
+        };
         Some(
             row()
                 .key(probe_keys::SIDEBAR_URL_BAR)
                 .fill_width()
-                .padding_sides([SIDEBAR_INSET, SIDEBAR_URL_BAR_TOP_GAP, SIDEBAR_INSET, SIDEBAR_URL_BAR_BOTTOM_GAP])
+                .padding_sides([
+                    SIDEBAR_INSET,
+                    SIDEBAR_URL_BAR_TOP_GAP,
+                    SIDEBAR_INSET,
+                    SIDEBAR_URL_BAR_BOTTOM_GAP,
+                ])
                 .child(pill.key(probe_keys::URL_PILL)),
         )
     } else {
@@ -3127,21 +4307,53 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
     // A pane released over the page cancels instead of hitting a list slot.
     let mut catchers = catchers.into_inner();
     if !extras.sealed && !live_is_draft && cx.drag_source().is_some() {
-        let page_droppable = cx.dragging::<EntryId>().is_some_and(|id| extras.page_takes.contains(&id));
-        let lane = el().key("drag-lane").left(SIDEBAR_INSET).top(0.).width(width - 2. * SIDEBAR_INSET).height(1.).pass_through().decorative();
+        let page_droppable = cx
+            .dragging::<EntryId>()
+            .is_some_and(|id| extras.page_takes.contains(&id));
+        let lane = el()
+            .key("drag-lane")
+            .left(SIDEBAR_INSET)
+            .top(0.)
+            .width(width - 2. * SIDEBAR_INSET)
+            .height(1.)
+            .pass_through()
+            .decorative();
         catchers.push(if page_droppable {
-            lane.drag_lane::<EntryId>(SIDEBAR_INSET + 12.).lane_breakout(36., 14.)
+            lane.drag_lane::<EntryId>(SIDEBAR_INSET + 12.)
+                .lane_breakout(36., 14.)
         } else if cx.dragging::<PaneDrag>().is_some() {
             lane.drag_lane::<PaneDrag>(SIDEBAR_INSET + 12.)
         } else {
             lane.drag_lane::<EntryId>(f32::INFINITY)
         });
-        let media = if extras.media.is_some() { super::sidebar::MEDIA_CHIP_HEIGHT + FOOTER_GAP } else { FOOTER_GAP };
-        let notice = if extras.update.is_some() { update::COMPACT + FOOTER_GAP } else { 0.0 };
-        let footer_top = cx.size().map_or(f32::INFINITY, |(_, height)| height - SIDEBAR_INSET - secant_kit::chrome::RAIL_HEIGHT - media - notice);
-        let ghost_w = if page_droppable && cx.drag_off_lane() { f32::INFINITY } else { width - 2.0 * SIDEBAR_INSET };
+        let media = if extras.media.is_some() {
+            super::sidebar::MEDIA_CHIP_HEIGHT + FOOTER_GAP
+        } else {
+            FOOTER_GAP
+        };
+        let notice = if extras.update.is_some() {
+            update::COMPACT + FOOTER_GAP
+        } else {
+            0.0
+        };
+        let footer_top = cx.size().map_or(f32::INFINITY, |(_, height)| {
+            height - SIDEBAR_INSET - secant_kit::chrome::RAIL_HEIGHT - media - notice
+        });
+        let ghost_w = if page_droppable && cx.drag_off_lane() {
+            f32::INFINITY
+        } else {
+            width - 2.0 * SIDEBAR_INSET
+        };
         let ghost_top = extras.sheet_top();
-        secant_kit::chrome::ghost_within(cx, Some([SIDEBAR_INSET, ghost_top, ghost_w, (footer_top - ghost_top).max(ROW_HEIGHT)]));
+        secant_kit::chrome::ghost_within(
+            cx,
+            Some([
+                SIDEBAR_INSET,
+                ghost_top,
+                ghost_w,
+                (footer_top - ghost_top).max(ROW_HEIGHT),
+            ]),
+        );
     } else {
         secant_kit::chrome::ghost_within(cx, None);
     }
@@ -3156,15 +4368,26 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
         .children(url_bar_row)
         .child(sheet)
         .child(footer);
-    let strip = column().key(probe_keys::SIDEBAR).group(SIDEBAR_HOVER).instant_hover_exit().fill_height();
+    let strip = column()
+        .key(probe_keys::SIDEBAR)
+        .group(SIDEBAR_HOVER)
+        .instant_hover_exit()
+        .fill_height();
     match reveal {
         // The lights row holds still, so the toggle never crosses the
         // traffic lights; the rest leaves past the left edge. A transform,
         // so the tiles' springs do not trail it.
-        Some(Reveal { shown, shift, fade }) => {
-            strip.width(shown).clip().child(lights.opacity(fade)).child(nav.translate(-shift, 0.0).opacity(fade)).children(catchers)
-        }
-        None => strip.width(width).child(lights).child(nav).children(catchers),
+        Some(Reveal { shown, shift, fade }) => strip
+            .width(shown)
+            .clip()
+            .child(lights.opacity(fade))
+            .child(nav.translate(-shift, 0.0).opacity(fade))
+            .children(catchers),
+        None => strip
+            .width(width)
+            .child(lights)
+            .child(nav)
+            .children(catchers),
     }
 }
 
@@ -3182,16 +4405,20 @@ const SIDEBAR_URL_BAR_BOTTOM_GAP: f32 = 6.0;
 /// Bottom y coordinate (in window points) of the sidebar URL bar capsule when
 /// Sidebar URL Bar mode is active — used to hang the Site Menu and extension
 /// popups cleanly below the address bar.
-pub(crate) const SIDEBAR_URL_BAR_BOTTOM: f32 = LIGHTS_HEIGHT + SIDEBAR_URL_BAR_TOP_GAP + SIDEBAR_URL_BAR_HEIGHT;
+pub(crate) const SIDEBAR_URL_BAR_BOTTOM: f32 =
+    LIGHTS_HEIGHT + SIDEBAR_URL_BAR_TOP_GAP + SIDEBAR_URL_BAR_HEIGHT;
 
 impl SidebarExtras {
     /// The ghost and both drop targets use strip coordinates. Their origin
     /// follows the space sheet, including the optional URL bar above it.
     fn sheet_top(&self) -> f32 {
-        if self.sidebar_bar.is_some() { SIDEBAR_URL_BAR_BOTTOM + SIDEBAR_URL_BAR_BOTTOM_GAP } else { LIGHTS_HEIGHT }
+        if self.sidebar_bar.is_some() {
+            SIDEBAR_URL_BAR_BOTTOM + SIDEBAR_URL_BAR_BOTTOM_GAP
+        } else {
+            LIGHTS_HEIGHT
+        }
     }
 }
-
 
 #[cfg(test)]
 mod reveal_tests {
@@ -3204,7 +4431,10 @@ mod reveal_tests {
         let gone = Reveal::of(8.0, 240.0).expect("collapsed");
         assert_eq!((gone.shown, gone.shift, gone.fade), (8.0, 232.0, 0.0));
         let nearly = Reveal::of(239.0, 240.0).expect("still moving");
-        assert_eq!(nearly.fade, 1.0, "the content is whole before the width lands");
+        assert_eq!(
+            nearly.fade, 1.0,
+            "the content is whole before the width lands"
+        );
         let middle = Reveal::of(124.0, 240.0).expect("half way");
         assert!((middle.fade - 0.5).abs() < 0.2, "{middle:?}");
     }
@@ -3244,19 +4474,38 @@ mod favicon_tests {
     }
 
     fn live(favicon: Option<Png>) -> Entry {
-        entry(EntryId::Live(TabKey::new(ProfileKey::new("Default"), uuid::Uuid::from_u128(1))), favicon)
+        entry(
+            EntryId::Live(TabKey::new(
+                ProfileKey::new("Default"),
+                uuid::Uuid::from_u128(1),
+            )),
+            favicon,
+        )
     }
 
     fn saved(favicon: Option<Png>) -> Entry {
-        let key = SavedTarget::new(ProfileKey::new("Default"), uuid::Uuid::from_u128(2), uuid::Uuid::from_u128(3));
+        let key = SavedTarget::new(
+            ProfileKey::new("Default"),
+            uuid::Uuid::from_u128(2),
+            uuid::Uuid::from_u128(3),
+        );
         entry(EntryId::Saved(key.key()), favicon)
     }
 
     /// The bitmap ids a built element draws.
     fn pictures(build: impl Fn(&mut Cx, &Rc<Host>) -> El + 'static) -> Vec<u64> {
-        let state = Rc::new(RefCell::new(WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None)));
+        let state = Rc::new(RefCell::new(WindowState::new(
+            1280.0,
+            800.0,
+            std::ptr::null_mut(),
+            None,
+            None,
+        )));
         let host = Host::new(state.clone(), HostBridge::for_window(state));
-        let spec = ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark };
+        let spec = ThemeSpec {
+            seed: Seed::new(0.26, 0.7, 265.0),
+            appearance: Appearance::Dark,
+        };
         let mut ui = Ui::new(spec, move |cx| build(cx, &host));
         ui.frame(240.0, 200.0, 0.0);
         let drawn = ui.scene().prims.iter().filter_map(|prim| match prim {
@@ -3287,7 +4536,11 @@ mod favicon_tests {
     #[test]
     fn autofill_uses_its_own_icons_unless_the_user_picked_one() {
         let mut tab = live(None);
-        for (url, glyph) in [("tangent://passwords", Glyph::Key), ("tangent://addresses", Glyph::MapPin), ("tangent://payments", Glyph::CreditCard)] {
+        for (url, glyph) in [
+            ("tangent://passwords", Glyph::Key),
+            ("tangent://addresses", Glyph::MapPin),
+            ("tangent://payments", Glyph::CreditCard),
+        ] {
             tab.url = url.into();
             assert_eq!(entry_icon(&tab), Some(SpaceIcon::Glyph(glyph)));
         }
@@ -3302,25 +4555,56 @@ mod favicon_tests {
         let png: Png = Arc::new(PngImage::from_bytes(VALID.to_vec()));
         let id = secant_favicons::bitmap(&png).unwrap().id();
         let window = |appearance, selected| {
-            let state = Rc::new(RefCell::new(WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None)));
+            let state = Rc::new(RefCell::new(WindowState::new(
+                1280.0,
+                800.0,
+                std::ptr::null_mut(),
+                None,
+                None,
+            )));
             let host = Host::new(state.clone(), HostBridge::for_window(state));
             let mut entry = live(Some(png.clone()));
             entry.title = TITLE.into();
             entry.active = selected;
-            let spec = ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance };
+            let spec = ThemeSpec {
+                seed: Seed::new(0.26, 0.7, 265.0),
+                appearance,
+            };
             Ui::new(spec, move |cx| today_row(cx, &entry, None, &host))
         };
-        let mut windows = [window(Appearance::Light, true), window(Appearance::Dark, false)];
+        let mut windows = [
+            window(Appearance::Light, true),
+            window(Appearance::Dark, false),
+        ];
         let mut gpu = secant::gpu::Headless::new().expect("a GPU");
         for ui in &mut windows {
             // The 160 point sidebar has eight points of inset on each side.
             ui.frame(144.0, 40.0, 0.0);
-            let title = ui.scene().texts().find(|t| t.shaped.shown == TITLE).expect("full title under the fade");
+            let title = ui
+                .scene()
+                .texts()
+                .find(|t| t.shaped.shown == TITLE)
+                .expect("full title under the fade");
             let [start, end] = title.fade.expect("long titles fade at the edge");
             assert!(title.origin[0] < start && start < end && end <= 144.0);
-            assert!(title.shaped.runs.iter().flat_map(|r| &r.glyphs).all(|g| g.0 != 0));
-            assert!((title.shaped.width - secant::text::shape_line(TITLE, 12.0, 500.0).width).abs() < 0.01);
-            assert!(ui.scene().prims.iter().any(|p| matches!(p, Prim::Picture(pic) if pic.bitmap.id() == id)));
+            assert!(
+                title
+                    .shaped
+                    .runs
+                    .iter()
+                    .flat_map(|r| &r.glyphs)
+                    .all(|g| g.0 != 0)
+            );
+            assert!(
+                (title.shaped.width - secant::text::shape_line(TITLE, 12.0, 500.0).width).abs()
+                    < 0.01
+            );
+            assert!(
+                ui.scene()
+                    .prims
+                    .iter()
+                    .any(|p| matches!(p, Prim::Picture(pic) if pic.bitmap.id() == id))
+            );
 
             // Isolate the real title so the plate, icon and close button
             // cannot contribute pixels to the measurement.
@@ -3335,11 +4619,17 @@ mod favicon_tests {
             let plain = render(None);
             let ink = |image: &secant::gpu::Image, from: f32, to: f32| -> u32 {
                 (0..image.height)
-                    .flat_map(|y| ((2.0 * from).ceil() as u32..(2.0 * to).ceil() as u32).map(move |x| u32::from(image.pixel(x, y)[3])))
+                    .flat_map(|y| {
+                        ((2.0 * from).ceil() as u32..(2.0 * to).ceil() as u32)
+                            .map(move |x| u32::from(image.pixel(x, y)[3]))
+                    })
                     .sum()
             };
             let edge = ink(&faded, start, end);
-            assert!(edge > 0 && edge < ink(&plain, start, end), "the title fades gradually");
+            assert!(
+                edge > 0 && edge < ink(&plain, start, end),
+                "the title fades gradually"
+            );
             assert_eq!(ink(&faded, end, 144.0), 0, "no ink beyond the title slot");
         }
     }
@@ -3347,7 +4637,9 @@ mod favicon_tests {
     #[test]
     fn every_row_kind_draws_the_decoded_favicon() {
         let png: Png = Arc::new(PngImage::from_bytes(VALID.to_vec()));
-        let id = secant_favicons::bitmap(&png).expect("the product logo decodes").id();
+        let id = secant_favicons::bitmap(&png)
+            .expect("the product logo decodes")
+            .id();
         assert_eq!(today(Some(png.clone())), vec![id], "Today row");
         assert_eq!(saved_list(Some(png.clone())), vec![id], "Saved row");
         assert!(tile(Some(png)).contains(&id), "Favorite tile");
@@ -3369,8 +4661,18 @@ mod favicon_tests {
     #[test]
     fn bad_favicon_bytes_draw_the_fallback_like_no_favicon() {
         let bad = || Some(Arc::new(PngImage::from_bytes(b"not a png".to_vec())));
-        for drawn in [today(bad()), saved_list(bad()), tile(bad()), today(None), saved_list(None), tile(None)] {
-            assert!(drawn.is_empty(), "no bitmap without a decoded favicon: {drawn:?}");
+        for drawn in [
+            today(bad()),
+            saved_list(bad()),
+            tile(bad()),
+            today(None),
+            saved_list(None),
+            tile(None),
+        ] {
+            assert!(
+                drawn.is_empty(),
+                "no bitmap without a decoded favicon: {drawn:?}"
+            );
         }
     }
 }
@@ -3380,9 +4682,16 @@ mod drag_drop_tests {
     use super::*;
     use crate::state::{ProfileKey, SavedTab, TabKey};
 
-    fn saved_item(space: uuid::Uuid, id: u128, is_favorite: bool, loaded: bool, is_folder: bool) -> (SavedTab, Option<crate::state::Tab>) {
+    fn saved_item(
+        space: uuid::Uuid,
+        id: u128,
+        is_favorite: bool,
+        loaded: bool,
+        is_folder: bool,
+    ) -> (SavedTab, Option<crate::state::Tab>) {
         let profile = ProfileKey::new("Default");
-        let tab_key = loaded.then(|| TabKey::new(profile.clone(), uuid::Uuid::from_u128(1000 + id)));
+        let tab_key =
+            loaded.then(|| TabKey::new(profile.clone(), uuid::Uuid::from_u128(1000 + id)));
         let live_tab = tab_key.as_ref().map(|key| crate::state::Tab {
             key: key.clone(),
             title: format!("Item {id}"),
@@ -3404,7 +4713,11 @@ mod drag_drop_tests {
         let row = SavedTab {
             target: SavedTarget::new(profile, space, uuid::Uuid::from_u128(id)),
             title: format!("Item {id}"),
-            url: if is_folder { String::new() } else { format!("https://example.com/{id}") },
+            url: if is_folder {
+                String::new()
+            } else {
+                format!("https://example.com/{id}")
+            },
             favicon_png: None,
             tab_key,
             is_favorite,
@@ -3435,11 +4748,17 @@ mod drag_drop_tests {
         (host, space)
     }
 
-    use super::super::{secant_overlay::{OverlayPaint, OverlayRoot}, test_frame};
+    use super::super::{
+        secant_overlay::{OverlayPaint, OverlayRoot},
+        test_frame,
+    };
 
     fn hover_root(host: &Host) -> (OverlayRoot, OverlayPaint) {
         let mut root = OverlayRoot::new(1.0);
-        root.attach_sidebar(host.state.clone(), HostBridge::for_window(host.state.clone()));
+        root.attach_sidebar(
+            host.state.clone(),
+            HostBridge::for_window(host.state.clone()),
+        );
         let paint = OverlayPaint {
             sidebar: Some(SidebarModel::capture(&host.state.borrow())),
             width: 1028.0,
@@ -3452,7 +4771,10 @@ mod drag_drop_tests {
 
     fn hover_at(root: &mut OverlayRoot, paint: &OverlayPaint, rect: [f32; 4], now: f64) {
         let [x, y, w, h] = rect;
-        root.ui().input(Input::PointerMove { x: x + w * 0.5, y: y + h * 0.5 });
+        root.ui().input(Input::PointerMove {
+            x: x + w * 0.5,
+            y: y + h * 0.5,
+        });
         root.layout(paint.clone(), 1028.0, 800.0, now);
         root.layout(paint.clone(), 1028.0, 800.0, now + 0.45);
         root.layout(paint.clone(), 1028.0, 800.0, now + 0.65);
@@ -3460,15 +4782,28 @@ mod drag_drop_tests {
 
     #[test]
     fn hover_folder_searches_only_descendants_and_activates_the_match() {
-        let rows = [0, 1, 1, 2, 0].into_iter().enumerate().map(|(i, depth)| {
-            let (mut row, tab) = saved_item(test_frame::SPACE, i as u128 + 1, false, false, i == 0 || i == 2);
-            row.depth = depth;
-            (row, tab)
-        }).collect();
+        let rows = [0, 1, 1, 2, 0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, depth)| {
+                let (mut row, tab) = saved_item(
+                    test_frame::SPACE,
+                    i as u128 + 1,
+                    false,
+                    false,
+                    i == 0 || i == 2,
+                );
+                row.depth = depth;
+                (row, tab)
+            })
+            .collect();
         let (host, _) = setup_host(rows);
         let key = host.state.borrow().saved_tabs[0].key();
         let (mut root, paint) = hover_root(&host);
-        let header = root.ui().rect_of_key_in(&row_key(&EntryId::Saved(key)), "folder").unwrap();
+        let header = root
+            .ui()
+            .rect_of_key_in(&row_key(&EntryId::Saved(key)), "folder")
+            .unwrap();
         hover_at(&mut root, &paint, header, 0.1);
         let ui = root.ui();
         assert!(ui.rect_of_key(flyouts::PANEL).is_some());
@@ -3480,9 +4815,15 @@ mod drag_drop_tests {
         let [_, panel_y, _, panel_h] = ui.rect_of_key(flyouts::PANEL).unwrap();
         assert_eq!(first_y - (rule_y + rule_h), 4.0);
         assert_eq!(panel_y + panel_h - (last_y + last_h), 6.0);
-        assert!(root.take_requests().iter().any(|r| matches!(r, RootRequest::FolderSearchFocused(true))));
+        assert!(
+            root.take_requests()
+                .iter()
+                .any(|r| matches!(r, RootRequest::FolderSearchFocused(true)))
+        );
         // Type as soon as the panel opens, with the pointer still on the folder.
-        root.ui().input(Input::Commit { text: "!".to_string() });
+        root.ui().input(Input::Commit {
+            text: "!".to_string(),
+        });
         root.layout(paint.clone(), 1028.0, 800.0, 0.76);
         // Crossing into the panel must not select the query again.
         let field = root.ui().rect_of_key(flyouts::FIELD).unwrap();
@@ -3495,24 +4836,46 @@ mod drag_drop_tests {
         assert!((mx + mw / 2.0 - (px + pw / 2.0 + 10.5)).abs() < 2.0);
         assert!((my + mh / 2.0 - (py + ph - 28.0)).abs() < 2.0);
         assert!(root.ui().rect_of_key("folder-result-0").is_none());
-        root.ui().input(Input::KeyDown { key: secant::Key::Enter, modifiers: Modifiers::NONE, repeat: false });
+        root.ui().input(Input::KeyDown {
+            key: secant::Key::Enter,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        });
         root.layout(paint.clone(), 1028.0, 800.0, 2.01);
         assert_eq!(root.ui().focused_key(), Some(flyouts::FIELD));
-        root.ui().input(Input::KeyDown { key: secant::Key::Backspace, modifiers: Modifiers::NONE, repeat: false });
-        root.ui().input(Input::Commit { text: "EXAMPLE.COM/4".to_string() });
+        root.ui().input(Input::KeyDown {
+            key: secant::Key::Backspace,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        });
+        root.ui().input(Input::Commit {
+            text: "EXAMPLE.COM/4".to_string(),
+        });
         root.layout(paint.clone(), 1028.0, 800.0, 2.02);
         assert!(root.ui().rect_of_key("folder-result-0").is_some());
         assert!(root.ui().rect_of_key("folder-result-1").is_none());
-        root.ui().input(Input::KeyDown { key: secant::Key::Enter, modifiers: Modifiers::NONE, repeat: false });
+        root.ui().input(Input::KeyDown {
+            key: secant::Key::Enter,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        });
         root.layout(paint, 1028.0, 800.0, 2.1);
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
-        assert!(root.take_requests().iter().any(|r| matches!(r, RootRequest::FolderSearchFocused(false))));
-        assert!(test_frame::take_events().iter().any(|e| e.contains("saved_tab_activated") && e.contains("000000000004")));
+        assert!(
+            root.take_requests()
+                .iter()
+                .any(|r| matches!(r, RootRequest::FolderSearchFocused(false)))
+        );
+        assert!(
+            test_frame::take_events()
+                .iter()
+                .any(|e| e.contains("saved_tab_activated") && e.contains("000000000004"))
+        );
     }
 
     #[test]
     fn the_entire_live_footer_stays_out_of_native_window_dragging() {
-        use crate::frame::{drag_regions, secant_overlay::keyed_geometry, secant_media_chip::CHIP};
+        use crate::frame::{drag_regions, secant_media_chip::CHIP, secant_overlay::keyed_geometry};
         use crate::state::{DownloadRow, DownloadState, MediaStatus, UpdateNotice, UpdatePhase};
 
         let (host, _) = setup_host(vec![]);
@@ -3523,7 +4886,10 @@ mod drag_drop_tests {
         }
         let (mut root, mut paint) = hover_root(&host);
         let flags = drag_regions::DragRegionUi {
-            enabled: true, sidebar_expanded: true, sidebar_width: 200., window: (1028., 800.),
+            enabled: true,
+            sidebar_expanded: true,
+            sidebar_width: 200.,
+            window: (1028., 800.),
             ..Default::default()
         };
         // Keep the same root through removal. A stale exclusion would leave
@@ -3531,38 +4897,87 @@ mod drag_drop_tests {
         for mask in (0..8).rev() {
             let (update, media, download) = (mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
             paint.sidebar_extras.update = update.then(|| UpdateNotice {
-                phase: UpdatePhase::Installed, build: "123".into(), version: "1.2".into(),
-                automatic_downloads: Some(true), sidebar_visible: true, can_check: true,
+                phase: UpdatePhase::Installed,
+                build: "123".into(),
+                version: "1.2".into(),
+                automatic_downloads: Some(true),
+                sidebar_visible: true,
+                can_check: true,
             });
-            paint.sidebar_extras.media = media.then(|| MediaChipModel::capture(
-                &MediaStatus {
-                    key: test_frame::tab(0).key, title: "Test song".into(), playing: true,
-                    player_muted: Some(false), can_previous: true, can_next: true, artwork_png: None,
-                    duration_ms: 10000, position_ms: 500, playback_rate: 0., position_updated_at: None,
-                }, &host.state.borrow(), &crate::theme::Theme::default_dark(),
-            ));
-            paint.recent = download.then(|| DownloadRow {
-                filename: "test.pdf".into(), kind: "pdf".into(), host: "example.com".into(), time_unix_sec: 0,
-                id: 22, icon_png: None, received_bytes: 25, total_bytes: Some(100), state: DownloadState::InProgress,
-                actions: Default::default(), reason: String::new(),
-            }).into_iter().collect();
-            root.layout(paint.clone(), 1028., 800., f64::from(8-mask));
+            paint.sidebar_extras.media = media.then(|| {
+                MediaChipModel::capture(
+                    &MediaStatus {
+                        key: test_frame::tab(0).key,
+                        title: "Test song".into(),
+                        playing: true,
+                        player_muted: Some(false),
+                        can_previous: true,
+                        can_next: true,
+                        artwork_png: None,
+                        duration_ms: 10000,
+                        position_ms: 500,
+                        playback_rate: 0.,
+                        position_updated_at: None,
+                    },
+                    &host.state.borrow(),
+                    &crate::theme::Theme::default_dark(),
+                )
+            });
+            paint.recent = download
+                .then(|| DownloadRow {
+                    filename: "test.pdf".into(),
+                    kind: "pdf".into(),
+                    host: "example.com".into(),
+                    time_unix_sec: 0,
+                    id: 22,
+                    icon_png: None,
+                    received_bytes: 25,
+                    total_bytes: Some(100),
+                    state: DownloadState::InProgress,
+                    actions: Default::default(),
+                    reason: String::new(),
+                })
+                .into_iter()
+                .collect();
+            root.layout(paint.clone(), 1028., 800., f64::from(8 - mask));
             let ui = root.read_ui();
             let geometry = keyed_geometry(ui);
-            let zones = drag_regions::compute_drag_zones(&drag_regions::layout_from(&flags, &geometry, false));
+            let zones = drag_regions::compute_drag_zones(&drag_regions::layout_from(
+                &flags, &geometry, false,
+            ));
             let [_, top, _, _] = geometry.sidebar_footer.unwrap();
-            let drag = |x, y| zones.iter().any(|z| x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h);
-            assert!(drag(145., 20.) && drag(90., top - 1.), "lost drag area for {mask}: {zones:?}");
+            let drag = |x, y| {
+                zones
+                    .iter()
+                    .any(|z| x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h)
+            };
+            assert!(
+                drag(145., 20.) && drag(90., top - 1.),
+                "lost drag area for {mask}: {zones:?}"
+            );
             assert!(!drag(90., top + 1.));
             if mask == 0 {
                 assert!(drag(90., 730.), "a dismissed notice left a hole");
             }
-            for (key, mounted) in [("update-card", update), (CHIP, media), (flyouts::STATUS, download), ("downloads", true)] {
-                let rect = ui.rect_of_key_in(probe_keys::SIDEBAR_FOOTER, key).filter(|r| r[2] > 0. && r[3] > 0.);
+            for (key, mounted) in [
+                ("update-card", update),
+                (CHIP, media),
+                (flyouts::STATUS, download),
+                ("downloads", true),
+            ] {
+                let rect = ui
+                    .rect_of_key_in(probe_keys::SIDEBAR_FOOTER, key)
+                    .filter(|r| r[2] > 0. && r[3] > 0.);
                 assert_eq!(rect.is_some(), mounted, "{key} in {mask}");
                 if let Some([x, y, w, h]) = rect {
-                    assert!(y >= top && !zones.iter().any(|z| z.x < x+w && x < z.x+z.w && z.y < y+h && y < z.y+z.h),
-                        "{key} in {mask} overlaps a native drag zone: {zones:?}");
+                    assert!(
+                        y >= top
+                            && !zones.iter().any(|z| z.x < x + w
+                                && x < z.x + z.w
+                                && z.y < y + h
+                                && y < z.y + z.h),
+                        "{key} in {mask} overlaps a native drag zone: {zones:?}"
+                    );
                 }
             }
         }
@@ -3574,12 +4989,31 @@ mod drag_drop_tests {
         let (host, _) = setup_host(vec![]);
         let (mut root, _) = hover_root(&host);
         let mut file = DownloadRow {
-            filename: "Installer.dmg".into(), kind: "DMG".into(), host: "example.com".into(),
-            time_unix_sec: 0, id: 22, icon_png: None, received_bytes: 25, total_bytes: Some(100),
-            state: DownloadState::Held, actions: Default::default(), reason: String::new(),
+            filename: "Installer.dmg".into(),
+            kind: "DMG".into(),
+            host: "example.com".into(),
+            time_unix_sec: 0,
+            id: 22,
+            icon_png: None,
+            received_bytes: 25,
+            total_bytes: Some(100),
+            state: DownloadState::Held,
+            actions: Default::default(),
+            reason: String::new(),
         };
-        let old = DownloadRow { id: 21, filename: "Other.dmg".into(), state: DownloadState::Complete, ..file.clone() };
-        let snapshot = || OverlayPaint::capture(&host.state.borrow(), &crate::theme::Theme::default_dark(), &Default::default());
+        let old = DownloadRow {
+            id: 21,
+            filename: "Other.dmg".into(),
+            state: DownloadState::Complete,
+            ..file.clone()
+        };
+        let snapshot = || {
+            OverlayPaint::capture(
+                &host.state.borrow(),
+                &crate::theme::Theme::default_dark(),
+                &Default::default(),
+            )
+        };
         {
             let mut state = host.state.borrow_mut();
             state.width = 1028.;
@@ -3589,27 +5023,47 @@ mod drag_drop_tests {
         }
         assert!(snapshot().arrival.is_none());
         root.layout(snapshot(), 1028., 800., 0.);
-        assert!(root.ui().find_label("Installer.dmg · Waiting for approval").is_some());
+        assert!(
+            root.ui()
+                .find_label("Installer.dmg · Waiting for approval")
+                .is_some()
+        );
         file.state = DownloadState::InProgress;
-        host.state.borrow_mut().set_active_downloads(vec![file.clone()], 0.1);
+        host.state
+            .borrow_mut()
+            .set_active_downloads(vec![file.clone()], 0.1);
         let mut paint = snapshot();
         paint.top_bar = None;
         root.layout(paint.clone(), 1028., 800., 0.1);
         root.layout(paint.clone(), 1028., 800., 0.18);
-        assert!(root.ui().find_label("Installer.dmg · Downloading · 25%").is_some());
+        assert!(
+            root.ui()
+                .find_label("Installer.dmg · Downloading · 25%")
+                .is_some()
+        );
         let [x, y, _, _] = root.ui().rect_of_key("download-arrival").unwrap();
         assert!(y < 100.);
         assert!(root.ui().rect_of_key("download-notice").is_some());
         root.layout(paint.clone(), 1028., 800., 0.5);
         let [left, top, _, _] = root.ui().rect_of_key("download-arrival").unwrap();
         assert!(left < x && top > y);
-        let tray = root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
+        let tray = root
+            .ui()
+            .rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads")
+            .unwrap();
         hover_at(&mut root, &paint, tray, 1.);
         assert!(root.ui().rect_of_key("recent-21").is_some());
         file.state = DownloadState::Paused;
-        host.state.borrow_mut().set_active_downloads(vec![file.clone()], 1.7);
+        host.state
+            .borrow_mut()
+            .set_active_downloads(vec![file.clone()], 1.7);
         root.layout(snapshot(), 1028., 800., 1.7);
-        assert!(root.ui().scene().texts().any(|t| t.shaped.shown.starts_with("Paused")));
+        assert!(
+            root.ui()
+                .scene()
+                .texts()
+                .any(|t| t.shaped.shown.starts_with("Paused"))
+        );
         let file_rect = root.ui().rect_of_key("recent-22").unwrap();
         hover_at(&mut root, &snapshot(), file_rect, 1.72);
         let [x, y, w, h] = root.ui().rect_of_key("recent-22").unwrap();
@@ -3619,10 +5073,19 @@ mod drag_drop_tests {
         root.ui().input(Input::PointerUp { x, y });
         root.layout(snapshot(), 1028., 800., 2.38);
         let requests = root.take_requests();
-        assert!(requests.contains(&RootRequest::OpenLibrary(LibrarySection::Downloads)), "{requests:?}");
-        assert!(!test_frame::take_events().iter().any(|e| e.contains("downloads_open")));
+        assert!(
+            requests.contains(&RootRequest::OpenLibrary(LibrarySection::Downloads)),
+            "{requests:?}"
+        );
+        assert!(
+            !test_frame::take_events()
+                .iter()
+                .any(|e| e.contains("downloads_open"))
+        );
         file.state = DownloadState::Complete;
-        host.state.borrow_mut().set_recent_downloads(vec![file.clone(), old.clone()], file.id, 2.4);
+        host.state
+            .borrow_mut()
+            .set_recent_downloads(vec![file.clone(), old.clone()], file.id, 2.4);
         assert_eq!(snapshot().recent, [file, old]);
         host.state.borrow_mut().set_active_downloads(vec![], 2.4);
         root.layout(snapshot(), 1028., 800., 2.6);
@@ -3640,10 +5103,21 @@ mod drag_drop_tests {
         let (host, _) = setup_host(vec![]);
         let (root, _) = hover_root(&host);
         let file = DownloadRow {
-            filename: "Installer.dmg".into(), kind: "DMG".into(), host: "example.com".into(),
-            time_unix_sec: 0, id: 22, icon_png: None, received_bytes: 100, total_bytes: Some(100),
-            state: DownloadState::Held, reason: "It may be dangerous".into(),
-            actions: crate::state::DownloadActions { keep, discard: true, ..Default::default() },
+            filename: "Installer.dmg".into(),
+            kind: "DMG".into(),
+            host: "example.com".into(),
+            time_unix_sec: 0,
+            id: 22,
+            icon_png: None,
+            received_bytes: 100,
+            total_bytes: Some(100),
+            state: DownloadState::Held,
+            reason: "It may be dangerous".into(),
+            actions: crate::state::DownloadActions {
+                keep,
+                discard: true,
+                ..Default::default()
+            },
         };
         let mut state = host.state.borrow_mut();
         state.width = 1028.;
@@ -3656,9 +5130,18 @@ mod drag_drop_tests {
     }
 
     fn run(host: &Rc<Host>, root: &mut OverlayRoot, from: f64, to: f64) {
-        let paint = OverlayPaint::capture(&host.state.borrow(), &crate::theme::Theme::default_dark(), &Default::default());
+        let paint = OverlayPaint::capture(
+            &host.state.borrow(),
+            &crate::theme::Theme::default_dark(),
+            &Default::default(),
+        );
         for frame in 0..=((to - from) * 60.).ceil() as u32 {
-            root.layout(paint.clone(), 1028., 800., (from + f64::from(frame) / 60.).min(to));
+            root.layout(
+                paint.clone(),
+                1028.,
+                800.,
+                (from + f64::from(frame) / 60.).min(to),
+            );
         }
     }
 
@@ -3672,7 +5155,10 @@ mod drag_drop_tests {
     /// next frame.
     fn commands(host: &Rc<Host>, root: &mut OverlayRoot, now: f64) -> Vec<String> {
         run(host, root, now, now);
-        test_frame::take_events().into_iter().filter(|e| e.contains("downloads_command")).collect()
+        test_frame::take_events()
+            .into_iter()
+            .filter(|e| e.contains("downloads_command"))
+            .collect()
     }
 
     /// No card, no page: the row itself opens under the pointer and answers,
@@ -3685,36 +5171,62 @@ mod drag_drop_tests {
             run(&host, &mut root, 0., 0.2);
             let [x, y, w, h] = root.ui().rect_of_key(flyouts::STATUS).unwrap();
             assert!(root.ui().find_label("Keep Installer.dmg").is_none());
-            root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+            root.ui().input(Input::PointerMove {
+                x: x + w / 2.,
+                y: y + h / 2.,
+            });
             run(&host, &mut root, 0.2, 0.4);
-            assert!(root.ui().find_label("Keep Installer.dmg").is_none(), "opened in passing");
+            assert!(
+                root.ui().find_label("Keep Installer.dmg").is_none(),
+                "opened in passing"
+            );
             run(&host, &mut root, 0.4, 0.75);
             let keep = root.ui().find_label("Keep Installer.dmg").unwrap();
             click(&mut root, keep);
-            assert!(commands(&host, &mut root, 0.75).is_empty(), "the opening took a press");
+            assert!(
+                commands(&host, &mut root, 0.75).is_empty(),
+                "the opening took a press"
+            );
             run(&host, &mut root, 0.75, 1.3);
             let [_, top, _, tall] = root.ui().rect_of_key(flyouts::STATUS).unwrap();
-            assert!(tall > h + 50. && (top + tall - y - h).abs() < 0.5, "the foot moved");
+            assert!(
+                tall > h + 50. && (top + tall - y - h).abs() < 0.5,
+                "the foot moved"
+            );
             let keep = root.ui().find_label("Keep Installer.dmg").unwrap();
             let delete = root.ui().find_label("Delete Installer.dmg").unwrap();
             assert!(keep.0 < delete.0 && keep.1 == delete.1);
             // Dragging off takes the press back.
-            root.ui().input(Input::PointerDown { x: keep.0, y: keep.1 });
+            root.ui().input(Input::PointerDown {
+                x: keep.0,
+                y: keep.1,
+            });
             root.ui().input(Input::PointerMove { x: 600., y: 200. });
             root.ui().input(Input::PointerUp { x: 600., y: 200. });
             assert!(commands(&host, &mut root, 1.3).is_empty());
-            root.ui().input(Input::PointerMove { x: keep.0, y: keep.1 });
+            root.ui().input(Input::PointerMove {
+                x: keep.0,
+                y: keep.1,
+            });
             run(&host, &mut root, 1.3, 2.3);
             click(&mut root, keep);
             let [sent] = commands(&host, &mut root, 2.3).try_into().unwrap();
             assert!(sent.contains(r#""id":22,"command":"keep""#), "{sent}");
             // The same file asks something else: the second click of a
             // double click must not answer it.
-            let other = DownloadRow { reason: "It was sent insecurely".into(), ..file };
-            host.state.borrow_mut().set_active_downloads(vec![other], 2.4);
+            let other = DownloadRow {
+                reason: "It was sent insecurely".into(),
+                ..file
+            };
+            host.state
+                .borrow_mut()
+                .set_active_downloads(vec![other], 2.4);
             run(&host, &mut root, 2.4, 2.5);
             click(&mut root, keep);
-            assert!(commands(&host, &mut root, 2.5).is_empty(), "one click answered two questions");
+            assert!(
+                commands(&host, &mut root, 2.5).is_empty(),
+                "one click answered two questions"
+            );
             // Leaving closes it, and it is as tall as before.
             root.ui().input(Input::PointerMove { x: 600., y: 200. });
             run(&host, &mut root, 2.5, 3.2);
@@ -3728,7 +5240,13 @@ mod drag_drop_tests {
     fn a_held_file_is_answered_from_the_keyboard() {
         let (host, mut root, _) = held_file(240., true);
         run(&host, &mut root, 0., 0.2);
-        let key = |root: &mut OverlayRoot, key| { root.ui().input(Input::KeyDown { key, modifiers: Modifiers::NONE, repeat: false }); };
+        let key = |root: &mut OverlayRoot, key| {
+            root.ui().input(Input::KeyDown {
+                key,
+                modifiers: Modifiers::NONE,
+                repeat: false,
+            });
+        };
         for _ in 0..40 {
             if root.ui().focused_key() == Some("download-heading") {
                 break;
@@ -3776,9 +5294,15 @@ mod drag_drop_tests {
     fn a_finished_file_stays_while_it_is_in_use() {
         for keyboard in [false, true] {
             let (host, mut root, file) = held_file(240., true);
-            let done = DownloadRow { state: DownloadState::Complete, actions: Default::default(), ..file };
+            let done = DownloadRow {
+                state: DownloadState::Complete,
+                actions: Default::default(),
+                ..file
+            };
             host.state.borrow_mut().set_active_downloads(vec![], 0.);
-            host.state.borrow_mut().set_recent_downloads(vec![done], 22, 0.);
+            host.state
+                .borrow_mut()
+                .set_recent_downloads(vec![done], 22, 0.);
             run(&host, &mut root, 0., 1.);
             let [x, y, w, h] = root.ui().rect_of_key(flyouts::STATUS).unwrap();
             let at = (x + w / 2., y + h / 2.);
@@ -3788,14 +5312,20 @@ mod drag_drop_tests {
                 root.ui().input(Input::PointerMove { x: at.0, y: at.1 });
             }
             run(&host, &mut root, 1., 6.);
-            assert!(root.ui().rect_of_key(flyouts::STATUS).is_some(), "it went while in use (keyboard: {keyboard})");
+            assert!(
+                root.ui().rect_of_key(flyouts::STATUS).is_some(),
+                "it went while in use (keyboard: {keyboard})"
+            );
             if keyboard {
                 root.ui().blur();
             } else {
                 root.ui().input(Input::PointerMove { x: 600., y: 300. });
             }
             run(&host, &mut root, 6., 7.);
-            assert!(root.ui().rect_of_key(flyouts::STATUS).is_none(), "it stayed (keyboard: {keyboard})");
+            assert!(
+                root.ui().rect_of_key(flyouts::STATUS).is_none(),
+                "it stayed (keyboard: {keyboard})"
+            );
         }
     }
 
@@ -3819,33 +5349,72 @@ mod drag_drop_tests {
             (DownloadState::Held, file.actions),
             (DownloadState::Complete, Default::default()),
         ] {
-            let row = DownloadRow { state, actions, received_bytes: 50, ..file.clone() };
-            let (active, recent) = if state == DownloadState::Complete { (vec![], vec![row]) } else { (vec![row], vec![]) };
-            host.state.borrow_mut().set_active_downloads(active, now.get());
-            host.state.borrow_mut().set_recent_downloads(recent, file.id, now.get());
+            let row = DownloadRow {
+                state,
+                actions,
+                received_bytes: 50,
+                ..file.clone()
+            };
+            let (active, recent) = if state == DownloadState::Complete {
+                (vec![], vec![row])
+            } else {
+                (vec![row], vec![])
+            };
+            host.state
+                .borrow_mut()
+                .set_active_downloads(active, now.get());
+            host.state
+                .borrow_mut()
+                .set_recent_downloads(recent, file.id, now.get());
             let rest = shot(&mut root, (600., 300.), 0.6);
             let card = root.ui().rect_of_key(flyouts::STATUS).unwrap();
             let [x, y, w, h] = card;
             let beside = shot(&mut root, (x + w / 2., y - 60.), 0.2);
-            assert!(changed(&rest, &beside, card) < 0.01, "{state:?} lit from elsewhere in the sidebar");
+            assert!(
+                changed(&rest, &beside, card) < 0.01,
+                "{state:?} lit from elsewhere in the sidebar"
+            );
             let over = shot(&mut root, (x + w / 2., y + h / 2.), 0.15);
-            assert!(changed(&beside, &over, card) > 0.9, "{state:?} did not light up");
+            assert!(
+                changed(&beside, &over, card) > 0.9,
+                "{state:?} did not light up"
+            );
         }
 
         // The same in the tray, for a held file below another.
-        let old = DownloadRow { id: 21, filename: "Old.pdf".into(), state: DownloadState::Complete, actions: Default::default(), ..file.clone() };
-        host.state.borrow_mut().set_active_downloads(vec![file], now.get());
-        host.state.borrow_mut().set_recent_downloads(vec![old], 0, now.get());
+        let old = DownloadRow {
+            id: 21,
+            filename: "Old.pdf".into(),
+            state: DownloadState::Complete,
+            actions: Default::default(),
+            ..file.clone()
+        };
+        host.state
+            .borrow_mut()
+            .set_active_downloads(vec![file], now.get());
+        host.state
+            .borrow_mut()
+            .set_recent_downloads(vec![old], 0, now.get());
         shot(&mut root, (600., 300.), 0.6);
         let middle = |[x, y, w, h]: [f32; 4]| (x + w / 2., y + h / 2.);
-        let button = middle(root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap());
+        let button = middle(
+            root.ui()
+                .rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads")
+                .unwrap(),
+        );
         shot(&mut root, button, 1.2);
-        let (held, old) = (root.ui().rect_of_key("recent-22").unwrap(), root.ui().rect_of_key("recent-21").unwrap());
+        let (held, old) = (
+            root.ui().rect_of_key("recent-22").unwrap(),
+            root.ui().rect_of_key("recent-21").unwrap(),
+        );
         let other = shot(&mut root, middle(old), 0.2);
         let over = shot(&mut root, middle(held), 0.15);
         let [x, y, _, h] = held;
         // Beside the file's mark, where nothing but the highlight is drawn.
-        assert!(changed(&other, &over, [x + 2., y + h / 2. - 2., 6., 4.]) > 0.9, "the tray's held file was lit already");
+        assert!(
+            changed(&other, &over, [x + 2., y + h / 2. - 2., 6., 4.]) > 0.9,
+            "the tray's held file was lit already"
+        );
     }
 
     /// The ring is drawn outside the row it is on, so nothing around the row
@@ -3854,19 +5423,41 @@ mod drag_drop_tests {
     fn a_focused_file_shows_its_whole_ring() {
         let mut gpu = secant::gpu::Headless::new().expect("a GPU");
         let (host, mut root, file) = held_file(240., true);
-        let old = DownloadRow { id: 21, filename: "Old.pdf".into(), state: DownloadState::Complete, actions: Default::default(), ..file };
-        host.state.borrow_mut().set_recent_downloads(vec![old], 0, 0.);
+        let old = DownloadRow {
+            id: 21,
+            filename: "Old.pdf".into(),
+            state: DownloadState::Complete,
+            actions: Default::default(),
+            ..file
+        };
+        host.state
+            .borrow_mut()
+            .set_recent_downloads(vec![old], 0, 0.);
         run(&host, &mut root, 0., 0.2);
         let mut now = 0.2;
-        for (row, tray) in [("download-heading", false), ("recent-21", true), ("recent-22", true)] {
+        for (row, tray) in [
+            ("download-heading", false),
+            ("recent-21", true),
+            ("recent-22", true),
+        ] {
             if tray {
-                let [x, y, w, h] = root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
-                root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+                let [x, y, w, h] = root
+                    .ui()
+                    .rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads")
+                    .unwrap();
+                root.ui().input(Input::PointerMove {
+                    x: x + w / 2.,
+                    y: y + h / 2.,
+                });
             }
             run(&host, &mut root, now, now + 0.6);
             let before = gpu.render(root.ui().scene(), 1028., 800., 2.).unwrap();
             for _ in 0..40 {
-                root.ui().input(Input::KeyDown { key: Key::Tab, modifiers: Modifiers::NONE, repeat: false });
+                root.ui().input(Input::KeyDown {
+                    key: Key::Tab,
+                    modifiers: Modifiers::NONE,
+                    repeat: false,
+                });
                 if root.ui().focused_key() == Some(row) {
                     break;
                 }
@@ -3877,9 +5468,20 @@ mod drag_drop_tests {
             let after = gpu.render(root.ui().scene(), 1028., 800., 2.).unwrap();
             let [x, y, w, h] = root.ui().rect_of_key(row).unwrap();
             let (cx, cy) = (x + w / 2., y + h / 2.);
-            for (side, at) in [("left", (x - 2., cy)), ("right", (x + w + 2., cy)), ("top", (cx, y - 2.)), ("bottom", (cx, y + h + 2.))] {
-                let pixel = |image: &secant::gpu::Image| image.pixel((at.0 * 2.) as u32, (at.1 * 2.) as u32);
-                assert_ne!(pixel(&before), pixel(&after), "{row} has no ring on its {side}");
+            for (side, at) in [
+                ("left", (x - 2., cy)),
+                ("right", (x + w + 2., cy)),
+                ("top", (cx, y - 2.)),
+                ("bottom", (cx, y + h + 2.)),
+            ] {
+                let pixel = |image: &secant::gpu::Image| {
+                    image.pixel((at.0 * 2.) as u32, (at.1 * 2.) as u32)
+                };
+                assert_ne!(
+                    pixel(&before),
+                    pixel(&after),
+                    "{row} has no ring on its {side}"
+                );
             }
         }
     }
@@ -3890,23 +5492,41 @@ mod drag_drop_tests {
     fn a_held_file_offers_what_the_host_takes() {
         let (host, mut root, file) = held_file(240., false);
         let running = DownloadRow {
-            id: 23, filename: "Movie.mp4".into(), state: DownloadState::InProgress, received_bytes: 5,
-            reason: String::new(), actions: Default::default(), ..file.clone()
+            id: 23,
+            filename: "Movie.mp4".into(),
+            state: DownloadState::InProgress,
+            received_bytes: 5,
+            reason: String::new(),
+            actions: Default::default(),
+            ..file.clone()
         };
-        host.state.borrow_mut().set_active_downloads(vec![running, file.clone()], 0.);
+        host.state
+            .borrow_mut()
+            .set_active_downloads(vec![running, file.clone()], 0.);
         run(&host, &mut root, 0., 0.2);
         let [x, y, w, h] = root.ui().rect_of_key(flyouts::STATUS).unwrap();
-        root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+        root.ui().input(Input::PointerMove {
+            x: x + w / 2.,
+            y: y + h / 2.,
+        });
         run(&host, &mut root, 0.2, 1.3);
         assert!(root.ui().find_label("Delete Installer.dmg").is_some());
         assert!(root.ui().find_label("Keep Installer.dmg").is_none());
-        host.state.borrow_mut().set_active_downloads(vec![DownloadRow { actions: Default::default(), ..file }], 1.3);
+        host.state.borrow_mut().set_active_downloads(
+            vec![DownloadRow {
+                actions: Default::default(),
+                ..file
+            }],
+            1.3,
+        );
         run(&host, &mut root, 1.3, 2.);
         assert!(root.ui().find_label("Delete Installer.dmg").is_none());
         root.take_requests();
         click(&mut root, (x + w / 2., y + h / 2.));
         run(&host, &mut root, 2., 2.);
-        assert!(root.take_requests().contains(&RootRequest::OpenLibrary(crate::state::LibrarySection::Downloads)));
+        assert!(root.take_requests().contains(&RootRequest::OpenLibrary(
+            crate::state::LibrarySection::Downloads
+        )));
     }
 
     /// The recent downloads cover the row, so a held file opens there too: a
@@ -3916,18 +5536,34 @@ mod drag_drop_tests {
         for width in [200., 300.] {
             let (host, mut root, _) = held_file(width, true);
             run(&host, &mut root, 0., 0.2);
-            let [x, y, w, h] = root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
-            root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+            let [x, y, w, h] = root
+                .ui()
+                .rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads")
+                .unwrap();
+            root.ui().input(Input::PointerMove {
+                x: x + w / 2.,
+                y: y + h / 2.,
+            });
             let under = root.ui().rect_of_key(flyouts::STATUS).unwrap();
             run(&host, &mut root, 0.2, 1.2);
             assert!(root.ui().find_label("Delete Installer.dmg").is_none());
             let [x, y, w, h] = root.ui().rect_of_key("recent-22").unwrap();
-            assert_eq!([x, y, w, h], under, "a file's highlight is not where the sidebar's row is");
-            root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+            assert_eq!(
+                [x, y, w, h],
+                under,
+                "a file's highlight is not where the sidebar's row is"
+            );
+            root.ui().input(Input::PointerMove {
+                x: x + w / 2.,
+                y: y + h / 2.,
+            });
             run(&host, &mut root, 1.2, 2.2);
             let [_, top, _, _] = root.ui().rect_of_key("recent-22").unwrap();
             let [_, _, _, more] = root.ui().rect_of_key("recent-question-22").unwrap();
-            assert!((y - top - more).abs() < 0.5, "it opens upwards, its foot in place");
+            assert!(
+                (y - top - more).abs() < 0.5,
+                "it opens upwards, its foot in place"
+            );
             let delete = root.ui().find_label("Delete Installer.dmg").unwrap();
             click(&mut root, delete);
             let [sent] = commands(&host, &mut root, 2.2).try_into().unwrap();
@@ -3940,11 +5576,25 @@ mod drag_drop_tests {
         use crate::state::{DownloadRow, DownloadState};
         let (host, _) = setup_host(vec![]);
         let (mut root, _) = hover_root(&host);
-        let snapshot = || OverlayPaint::capture(&host.state.borrow(), &crate::theme::Theme::default_dark(), &Default::default());
+        let snapshot = || {
+            OverlayPaint::capture(
+                &host.state.borrow(),
+                &crate::theme::Theme::default_dark(),
+                &Default::default(),
+            )
+        };
         let mut file = DownloadRow {
-            filename: "Installer.dmg".into(), kind: "DMG".into(), host: "example.com".into(),
-            time_unix_sec: 0, id: 22, icon_png: None, received_bytes: 100, total_bytes: Some(100),
-            state: DownloadState::Held, actions: Default::default(), reason: String::new(),
+            filename: "Installer.dmg".into(),
+            kind: "DMG".into(),
+            host: "example.com".into(),
+            time_unix_sec: 0,
+            id: 22,
+            icon_png: None,
+            received_bytes: 100,
+            total_bytes: Some(100),
+            state: DownloadState::Held,
+            actions: Default::default(),
+            reason: String::new(),
         };
         {
             let mut state = host.state.borrow_mut();
@@ -3972,12 +5622,17 @@ mod drag_drop_tests {
             root.layout(snapshot(), 1028., 800., t);
             assert!(root.ui().rect_of_key("download-status").is_some());
             if t > 3.1 {
-                assert!(root.ui().rect_of_key("download-notice").is_none(), "notice still present at {t}");
+                assert!(
+                    root.ui().rect_of_key("download-notice").is_none(),
+                    "notice still present at {t}"
+                );
             }
         }
         root.layout(snapshot(), 1028., 800., 4.01);
         assert!(root.ui().rect_of_key("download-status").is_none());
-        host.state.borrow_mut().set_recent_downloads(vec![file], 0, 5.);
+        host.state
+            .borrow_mut()
+            .set_recent_downloads(vec![file], 0, 5.);
         root.layout(snapshot(), 1028., 800., 5.);
         assert!(root.ui().rect_of_key("download-arrival").is_none());
         assert!(root.ui().rect_of_key("download-status").is_none());
@@ -3991,24 +5646,33 @@ mod drag_drop_tests {
         let (host, _) = setup_host(vec![]);
         let (mut root, mut paint) = hover_root(&host);
         let (mut other, other_paint) = hover_root(&host);
-        paint.recent = (1..=128).map(|id| DownloadRow {
-            filename: format!("Proof-{id}"),
-            id,
-            kind: "pdf".into(),
-            host: "example.com".into(),
-            time_unix_sec: 0,
-            icon_png: None,
-            received_bytes: 4096,
-            total_bytes: Some(4096),
-            state: DownloadState::Complete,
-            actions: Default::default(), reason: String::new(),
-        }).collect();
+        paint.recent = (1..=128)
+            .map(|id| DownloadRow {
+                filename: format!("Proof-{id}"),
+                id,
+                kind: "pdf".into(),
+                host: "example.com".into(),
+                time_unix_sec: 0,
+                icon_png: None,
+                received_bytes: 4096,
+                total_bytes: Some(4096),
+                state: DownloadState::Complete,
+                actions: Default::default(),
+                reason: String::new(),
+            })
+            .collect();
         let tick = |root: &mut OverlayRoot, frame: u32| {
             root.layout(paint.clone(), 1028., 800., frame as f64 / 120.);
         };
         tick(&mut root, 1);
-        let [x, y, w, h] = root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
-        let enter = || Input::PointerMove { x: x + w / 2., y: y + h / 2. };
+        let [x, y, w, h] = root
+            .ui()
+            .rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads")
+            .unwrap();
+        let enter = || Input::PointerMove {
+            x: x + w / 2.,
+            y: y + h / 2.,
+        };
         root.ui().input(enter());
         // A frame is one composite of the visible list. Count the enclosing
         // layers of the actual labels, independent of icon and toolbar art.
@@ -4019,7 +5683,9 @@ mod drag_drop_tests {
             for (i, prim) in ui.scene().prims.iter().enumerate() {
                 match prim {
                     Prim::Layer(layer) => layers.push((i, layer.opacity)),
-                    Prim::EndLayer => { layers.pop(); }
+                    Prim::EndLayer => {
+                        layers.pop();
+                    }
                     Prim::Text(t) if t.shaped.shown.starts_with("Proof-") => {
                         let &(id, opacity) = layers.last().expect("file list is fading");
                         assert!(opacity > 0.0 && opacity < 1.0);
@@ -4032,21 +5698,34 @@ mod drag_drop_tests {
             }
             assert!((2..=15).contains(&labels), "{labels} visible labels");
         };
-        for frame in 2..=20 { tick(&mut root, frame); }
+        for frame in 2..=20 {
+            tick(&mut root, frame);
+        }
         check_fade(root.ui());
         assert!(root.ui().rect_of_key("recent-1").is_none());
-        for frame in 21..=80 { tick(&mut root, frame); }
+        for frame in 21..=80 {
+            tick(&mut root, frame);
+        }
         let max = root.ui().scroll_state("recent-files").unwrap().max;
         jump(root.ui(), max);
         let bottom = root.ui().rect_of_key("recent-1").unwrap();
         assert!((bottom[1] + bottom[3] + FOOTER_GAP + 2. - y).abs() < 1.);
         root.ui().input(Input::PointerLeave);
-        for frame in 82..=93 { tick(&mut root, frame); }
+        for frame in 82..=93 {
+            tick(&mut root, frame);
+        }
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
         check_fade(root.ui());
-        assert!(root.ui().scene().texts().any(|t| t.shaped.shown == "Proof-1"));
+        assert!(
+            root.ui()
+                .scene()
+                .texts()
+                .any(|t| t.shaped.shown == "Proof-1")
+        );
         root.ui().input(enter());
-        for frame in 94..=111 { tick(&mut root, frame); }
+        for frame in 94..=111 {
+            tick(&mut root, frame);
+        }
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_some());
         check_fade(root.ui());
         other.layout(other_paint, 1028., 800., 1.);
@@ -4064,19 +5743,42 @@ mod drag_drop_tests {
             state.url_text = "https://example.com/report.pdf".into();
         }
         let (mut root, mut paint) = hover_root(&host);
-        paint.top_bar = Some(super::super::secant_top_bar::TopBarModel::capture(&host.state.borrow(), &Default::default()));
+        paint.top_bar = Some(super::super::secant_top_bar::TopBarModel::capture(
+            &host.state.borrow(),
+            &Default::default(),
+        ));
         paint.recent.push(crate::state::DownloadRow {
-            filename: "report.pdf".into(), kind: "pdf".into(), host: "example.com".into(),
-            time_unix_sec: 0, id: 14, icon_png: None, received_bytes: 4096, total_bytes: Some(4096),
-            state: crate::state::DownloadState::Complete, actions: Default::default(), reason: String::new(),
+            filename: "report.pdf".into(),
+            kind: "pdf".into(),
+            host: "example.com".into(),
+            time_unix_sec: 0,
+            id: 14,
+            icon_png: None,
+            received_bytes: 4096,
+            total_bytes: Some(4096),
+            state: crate::state::DownloadState::Complete,
+            actions: Default::default(),
+            reason: String::new(),
         });
         for id in [13, 12, 11] {
-            paint.recent.push(crate::state::DownloadRow { id, filename: format!("{id}.pdf"), ..paint.recent[0].clone() });
+            paint.recent.push(crate::state::DownloadRow {
+                id,
+                filename: format!("{id}.pdf"),
+                ..paint.recent[0].clone()
+            });
         }
-        paint.arrival = Some(crate::state::DownloadArrival { id: 14, started: 0.1, after_hold: false, completed: Some(0.1) });
+        paint.arrival = Some(crate::state::DownloadArrival {
+            id: 14,
+            started: 0.1,
+            after_hold: false,
+            completed: Some(0.1),
+        });
         root.layout(paint.clone(), 1028.0, 800.0, 0.1);
         root.layout(paint.clone(), 1028.0, 800.0, 0.16);
-        let [link_x, link_y, w, h] = root.ui().rect_of_key_in(probe_keys::URL_PILL, "copy").unwrap();
+        let [link_x, link_y, w, h] = root
+            .ui()
+            .rect_of_key_in(probe_keys::URL_PILL, "copy")
+            .unwrap();
         let [x, y, a, b] = root.ui().rect_of_key("download-arrival").unwrap();
         assert!((x + a / 2.0 - link_x - w / 2.0).abs() < 1.5);
         assert!((y + b / 2.0 - link_y - h / 2.0).abs() < 1.5);
@@ -4085,16 +5787,25 @@ mod drag_drop_tests {
         assert!(mid_x < x && mid_y > y);
         root.layout(paint.clone(), 1028.0, 800.0, 0.9);
         assert!(root.ui().rect_of_key("download-arrival").is_none());
-        let tray = root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
+        let tray = root
+            .ui()
+            .rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads")
+            .unwrap();
         hover_at(&mut root, &paint, tray, 1.0);
         assert!(root.ui().find_label("View Library").is_none());
         for i in 1..=36 {
             root.layout(paint.clone(), 1028.0, 800.0, 1.65 + i as f64 / 120.0);
         }
-        let mask = root.ui().scene().prims.iter().find_map(|p| match p {
-            secant::scene::Prim::Layer(layer) => layer.mask,
-            _ => None,
-        }).expect("the tab column fades into the space theme");
+        let mask = root
+            .ui()
+            .scene()
+            .prims
+            .iter()
+            .find_map(|p| match p {
+                secant::scene::Prim::Layer(layer) => layer.mask,
+                _ => None,
+            })
+            .expect("the tab column fades into the space theme");
         assert!(mask.strength > 0.95);
         let oldest = root.ui().rect_of_key("recent-11").unwrap();
         let file = root.ui().rect_of_key("recent-14").unwrap();
@@ -4109,11 +5820,22 @@ mod drag_drop_tests {
         // NSMenu can consume the matching up. The native bridge pauses
         // forwarding during tracking, well past the normal 75 ms exit delay.
         root.ui().input(Input::PointerButton {
-            x: x + w / 2.0, y: y + h / 2.0, button: secant::Button::Secondary, down: true, clicks: 1, modifiers: Modifiers::NONE,
+            x: x + w / 2.0,
+            y: y + h / 2.0,
+            button: secant::Button::Secondary,
+            down: true,
+            clicks: 1,
+            modifiers: Modifiers::NONE,
         });
         root.layout(paint.clone(), 1028.0, 800.0, 2.655);
         let events = test_frame::take_events();
-        assert_eq!(events.iter().filter(|e| e.contains("downloads_context_requested") && e.contains("14")).count(), 1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.contains("downloads_context_requested") && e.contains("14"))
+                .count(),
+            1
+        );
         assert!(!events.iter().any(|e| e.contains("downloads_open")));
         root.layout(paint.clone(), 1028.0, 800.0, 3.0);
         assert!(root.ui().rect_of_key("recent-14").is_some());
@@ -4122,20 +5844,35 @@ mod drag_drop_tests {
         root.layout(paint.clone(), 1028.0, 800.0, 3.01);
         root.layout(paint.clone(), 1028.0, 800.0, 3.15);
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
-        assert!(!test_frame::take_events().iter().any(|e| e.contains("downloads_open")));
+        assert!(
+            !test_frame::take_events()
+                .iter()
+                .any(|e| e.contains("downloads_open"))
+        );
         hover_at(&mut root, &paint, tray, 3.2);
         hover_at(&mut root, &paint, file, 3.9);
         for down in [true, false] {
             root.ui().input(Input::PointerButton {
-                x: x + w / 2.0, y: y + h / 2.0, button: secant::Button::Primary, down, clicks: 1, modifiers: Modifiers::NONE,
+                x: x + w / 2.0,
+                y: y + h / 2.0,
+                button: secant::Button::Primary,
+                down,
+                clicks: 1,
+                modifiers: Modifiers::NONE,
             });
         }
         root.layout(paint.clone(), 1028.0, 800.0, 4.56);
-        assert!(test_frame::take_events().iter().any(|e| e.contains("downloads_open") && e.contains("14")));
+        assert!(
+            test_frame::take_events()
+                .iter()
+                .any(|e| e.contains("downloads_open") && e.contains("14"))
+        );
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
         // With the pointer released, the exiting rows no longer intercept
         // input. Give them a head start before bringing the tabs back.
-        for i in 1..=4 { root.layout(paint.clone(), 1028.0, 800.0, 4.56 + i as f64 / 120.0); }
+        for i in 1..=4 {
+            root.layout(paint.clone(), 1028.0, 800.0, 4.56 + i as f64 / 120.0);
+        }
         assert!(root.ui().scene().prims.iter().any(|p| matches!(p,
             secant::scene::Prim::Layer(layer) if layer.mask.is_some_and(|m| m.strength > 0.90)
         )));
@@ -4143,7 +5880,9 @@ mod drag_drop_tests {
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_some());
         hover_at(&mut root, &paint, [750.0, 400.0, 1.0, 1.0], 5.5);
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
-        for i in 1..=70 { root.layout(paint.clone(), 1028.0, 800.0, 6.15 + i as f64 / 120.0); }
+        for i in 1..=70 {
+            root.layout(paint.clone(), 1028.0, 800.0, 6.15 + i as f64 / 120.0);
+        }
         assert!(!root.ui().scene().prims.iter().any(|p| matches!(p,
             secant::scene::Prim::Layer(layer) if layer.mask.is_some()
         )));
@@ -4151,32 +5890,54 @@ mod drag_drop_tests {
 
     fn large_sidebar(nested: bool, today: usize) -> (Ui, Vec<String>, Vec<String>) {
         let space = super::super::test_frame::SPACE;
-        let rows = (1..=250).map(|id| {
-            let (mut saved, tab) = saved_item(space, id, false, false, nested && id <= 2);
-            if nested {
-                saved.depth = (id - 1).min(2) as u8;
-                saved.folder_open = saved.is_folder;
-            }
-            (saved, tab)
-        }).collect();
+        let rows = (1..=250)
+            .map(|id| {
+                let (mut saved, tab) = saved_item(space, id, false, false, nested && id <= 2);
+                if nested {
+                    saved.depth = (id - 1).min(2) as u8;
+                    saved.folder_open = saved.is_folder;
+                }
+                (saved, tab)
+            })
+            .collect();
         let (host, _) = setup_host(rows);
         host.state.borrow_mut().tabs = (0..today).map(super::super::test_frame::tab).collect();
         let model = SidebarModel::capture(&host.state.borrow());
         assert_eq!(model.saved.len(), 250);
         assert_eq!(model.today.len(), today);
-        let saved = model.saved.iter().map(|row| row_key(&row.entry.id)).collect();
+        let saved = model
+            .saved
+            .iter()
+            .map(|row| row_key(&row.entry.id))
+            .collect();
         let tabs = model.today.iter().map(|row| row_key(&row.id)).collect();
-        let extras = SidebarExtras { favorites_hint_dismissed: true, ..Default::default() };
-        let spec = ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark };
+        let extras = SidebarExtras {
+            favorites_hint_dismissed: true,
+            ..Default::default()
+        };
+        let spec = ThemeSpec {
+            seed: Seed::new(0.26, 0.7, 265.0),
+            appearance: Appearance::Dark,
+        };
         let mut ui = Ui::new(spec, move |cx| {
-            stack().fill_width().fill_height().child(element(cx, &model, &host, None, None, None, &extras))
+            stack()
+                .fill_width()
+                .fill_height()
+                .child(element(cx, &model, &host, None, None, None, &extras))
         });
         ui.frame(1028.0, 800.0, 1.0 / 120.0);
         (ui, saved, tabs)
     }
 
     fn jump(ui: &mut Ui, distance: f32) {
-        ui.input(Input::Scroll { x: 100.0, y: 360.0, dx: 0.0, dy: -distance, precise: true, phase: ScrollPhase::Wheel });
+        ui.input(Input::Scroll {
+            x: 100.0,
+            y: 360.0,
+            dx: 0.0,
+            dy: -distance,
+            precise: true,
+            phase: ScrollPhase::Wheel,
+        });
         ui.frame(1028.0, 800.0, 1.0 / 120.0);
     }
 
@@ -4187,28 +5948,53 @@ mod drag_drop_tests {
         for sealed in [false, true] {
             let (_frame, state) = test_frame::mount(|_| {});
             if sealed {
-                state.borrow_mut().install_incognito_seal(uuid::Uuid::from_u128(0xACE));
+                state
+                    .borrow_mut()
+                    .install_incognito_seal(uuid::Uuid::from_u128(0xACE));
             }
             let name = if sealed { "Incognito" } else { "Work" };
             let host = Host::new(state.clone(), HostBridge::for_window(state.clone()));
             let model = SidebarModel::capture(&state.borrow());
             assert_eq!(model.spaces.len(), 1);
-            let extras = SidebarExtras { sealed, ..Default::default() };
-            let spec = ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark };
+            let extras = SidebarExtras {
+                sealed,
+                ..Default::default()
+            };
+            let spec = ThemeSpec {
+                seed: Seed::new(0.26, 0.7, 265.0),
+                appearance: Appearance::Dark,
+            };
             let mut ui = Ui::new(spec, {
                 let host = host.clone();
-                move |cx| stack().fill_width().fill_height().child(element(cx, &model, &host, None, None, None, &extras))
+                move |cx| {
+                    stack()
+                        .fill_width()
+                        .fill_height()
+                        .child(element(cx, &model, &host, None, None, None, &extras))
+                }
             });
             ui.settle(1028.0, 800.0, 1.0 / 60.0, 60);
             assert_eq!(ui.find_label("New Space").is_some(), !sealed);
-            assert!(ui.find_label("Library").is_some() || ui.find_label("Downloads").is_some(), "the rail's other end stays");
+            assert!(
+                ui.find_label("Library").is_some() || ui.find_label("Downloads").is_some(),
+                "the rail's other end stays"
+            );
             let [x, y, w, h] = ui.rect_of_key("space-rail").unwrap();
             // The one space's icon stands in the middle of the rail.
             for down in [true, false] {
-                ui.input(Input::PointerButton { x: x + w / 2.0, y: y + h / 2.0, button: secant::Button::Secondary, down, clicks: 1, modifiers: Modifiers::NONE });
+                ui.input(Input::PointerButton {
+                    x: x + w / 2.0,
+                    y: y + h / 2.0,
+                    button: secant::Button::Secondary,
+                    down,
+                    clicks: 1,
+                    modifiers: Modifiers::NONE,
+                });
                 ui.frame(1028.0, 800.0, 1.0 / 60.0);
             }
-            let asked = test_frame::take_events().iter().any(|event| event.contains("space_menu_requested"));
+            let asked = test_frame::take_events()
+                .iter()
+                .any(|event| event.contains("space_menu_requested"));
             assert_eq!(asked, !sealed, "{name}");
         }
     }
@@ -4240,13 +6026,24 @@ mod drag_drop_tests {
             assert_eq!(anchor, rect);
             assert_eq!(ui.scroll_state(&key).unwrap().max, max);
             assert!(ui.rect_of_key(&keys[6]).is_none());
-            assert!(keys.iter().filter(|key| ui.rect_of_key(key).is_some()).count() < 55);
+            assert!(
+                keys.iter()
+                    .filter(|key| ui.rect_of_key(key).is_some())
+                    .count()
+                    < 55
+            );
             let (x, y) = (rect[0] + 90.0, rect[1] + 15.0);
             ui.input(Input::PointerDown { x, y });
             ui.input(Input::PointerUp { x, y });
             ui.frame(1028.0, 800.0, 1.0 / 120.0);
             let events = super::super::test_frame::take_events();
-            assert!(events.iter().any(|event| event.contains("saved_tab_activated") && event.contains(&keys[200][6..])), "{events:?}");
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event.contains("saved_tab_activated")
+                        && event.contains(&keys[200][6..])),
+                "{events:?}"
+            );
             jump(&mut ui, max);
             assert!(ui.rect_of_key(keys.last().unwrap()).is_some());
             jump(&mut ui, -max);
@@ -4264,15 +6061,24 @@ mod drag_drop_tests {
         let (x, start, end) = (x + 80.0, y + 16.0, footer - 80.0);
         ui.input(Input::PointerDown { x, y: start });
         for i in 1..=10 {
-            ui.input(Input::PointerMove { x, y: start + (end - start) * i as f32 / 10.0 });
+            ui.input(Input::PointerMove {
+                x,
+                y: start + (end - start) * i as f32 / 10.0,
+            });
             ui.frame(1028.0, 800.0, 1.0 / 120.0);
         }
         ui.input(Input::PointerUp { x, y: end });
         ui.frame(1028.0, 800.0, 1.0 / 120.0);
         let events = test_frame::take_events();
-        let reorder = events.iter().find(|event| event.contains("tab_reordered")).unwrap_or_else(|| panic!("{events:?}"));
+        let reorder = events
+            .iter()
+            .find(|event| event.contains("tab_reordered"))
+            .unwrap_or_else(|| panic!("{events:?}"));
         let reorder: serde_json::Value = serde_json::from_str(reorder).unwrap();
-        assert_eq!(reorder["target"]["tab_id"], test_frame::tab(0).key.uuid().to_string());
+        assert_eq!(
+            reorder["target"]["tab_id"],
+            test_frame::tab(0).key.uuid().to_string()
+        );
         assert_eq!(reorder.get("before_tab_id"), Some(&serde_json::Value::Null));
     }
 
@@ -4306,14 +6112,25 @@ mod drag_drop_tests {
     fn sidebar_scroll_cost() {
         let space = uuid::Uuid::from_u128(0x5ace);
         for count in [50_u128, 182, 1002] {
-            let rows = (1..=count).map(|id| saved_item(space, id, false, false, false)).collect();
+            let rows = (1..=count)
+                .map(|id| saved_item(space, id, false, false, false))
+                .collect();
             let (host, _) = setup_host(rows);
             let model = SidebarModel::capture(&host.state.borrow());
             assert_eq!(model.saved.len(), count as usize);
-            let extras = SidebarExtras { favorites_hint_dismissed: true, ..Default::default() };
-            let spec = ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark };
+            let extras = SidebarExtras {
+                favorites_hint_dismissed: true,
+                ..Default::default()
+            };
+            let spec = ThemeSpec {
+                seed: Seed::new(0.26, 0.7, 265.0),
+                appearance: Appearance::Dark,
+            };
             let mut ui = Ui::new(spec, move |cx| {
-                stack().fill_width().fill_height().child(element(cx, &model, &host, None, None, None, &extras))
+                stack()
+                    .fill_width()
+                    .fill_height()
+                    .child(element(cx, &model, &host, None, None, None, &extras))
             });
             let dt = 1.0 / 120.0;
             ui.frame(1028.0, 1289.0, dt);
@@ -4323,7 +6140,14 @@ mod drag_drop_tests {
             for i in 0..264 {
                 let start = std::time::Instant::now();
                 let dy = if i % 120 < 60 { -6.0 } else { 6.0 };
-                ui.input(Input::Scroll { x: 110.0, y: 420.0, dx: 0.0, dy, precise: true, phase: ScrollPhase::Changed });
+                ui.input(Input::Scroll {
+                    x: 110.0,
+                    y: 420.0,
+                    dx: 0.0,
+                    dy,
+                    precise: true,
+                    phase: ScrollPhase::Changed,
+                });
                 ui.frame(1028.0, 1289.0, dt);
                 if i >= 24 {
                     samples.push(start.elapsed().as_micros());
@@ -4331,7 +6155,10 @@ mod drag_drop_tests {
             }
             assert_eq!(ui.scroll_state(&key).unwrap().offset, 144.0);
             samples.sort_unstable();
-            eprintln!("{count} rows, first {first:?}, scroll p50 {} us, p95 {} us", samples[120], samples[228]);
+            eprintln!(
+                "{count} rows, first {first:?}, scroll p50 {} us, p95 {} us",
+                samples[120], samples[228]
+            );
         }
     }
 
@@ -4345,7 +6172,11 @@ mod drag_drop_tests {
         let mut link = saved_item(space, 3, false, false, false);
         link.0.depth = 1;
         let favorite = saved_item(space, 4, true, false, false);
-        let (folder, source, tile) = (child.0.target(), EntryId::Saved(link.0.key()), EntryId::Saved(favorite.0.key()));
+        let (folder, source, tile) = (
+            child.0.target(),
+            EntryId::Saved(link.0.key()),
+            EntryId::Saved(favorite.0.key()),
+        );
         let (host, _) = setup_host(vec![parent, child, link, favorite]);
         {
             let mut state = host.state.borrow_mut();
@@ -4374,41 +6205,96 @@ mod drag_drop_tests {
         let saved_loaded = saved_item(space, 3, false, true, false);
         let saved_unloaded = saved_item(space, 4, false, false, false);
         let folder = saved_item(space, 5, false, false, true);
-        let (k1, k2, k3, k4, k5) = (fav_loaded.0.key(), fav_unloaded.0.key(), saved_loaded.0.key(), saved_unloaded.0.key(), folder.0.key());
-        let (host, _) = setup_host(vec![fav_loaded, fav_unloaded, saved_loaded, saved_unloaded, folder]);
+        let (k1, k2, k3, k4, k5) = (
+            fav_loaded.0.key(),
+            fav_unloaded.0.key(),
+            saved_loaded.0.key(),
+            saved_unloaded.0.key(),
+            folder.0.key(),
+        );
+        let (host, _) = setup_host(vec![
+            fav_loaded,
+            fav_unloaded,
+            saved_loaded,
+            saved_unloaded,
+            folder,
+        ]);
 
         // Loaded Favorite -> Today: removes saved/favorite row (C++ demotes live tab to Today).
         host.today_dropped(&EntryId::Saved(k1.clone()), &[], &[], 0);
         let events = super::super::test_frame::take_events();
-        assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_removed""#)), "{events:?}");
-        assert!(!events.iter().any(|e| e.contains(r#""type":"saved_tab_activated""#)), "{events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| e.contains(r#""type":"saved_tab_removed""#)),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.contains(r#""type":"saved_tab_activated""#)),
+            "{events:?}"
+        );
 
         // Unloaded Favorite -> Today: materializes first, then removes row so it lands in Today.
         host.today_dropped(&EntryId::Saved(k2.clone()), &[], &[], 0);
         let events = super::super::test_frame::take_events();
-        let act_pos = events.iter().position(|e| e.contains(r#""type":"saved_tab_activated""#));
-        let rem_pos = events.iter().position(|e| e.contains(r#""type":"saved_tab_removed""#));
-        assert!(act_pos.is_some() && rem_pos.is_some() && act_pos < rem_pos, "{events:?}");
+        let act_pos = events
+            .iter()
+            .position(|e| e.contains(r#""type":"saved_tab_activated""#));
+        let rem_pos = events
+            .iter()
+            .position(|e| e.contains(r#""type":"saved_tab_removed""#));
+        assert!(
+            act_pos.is_some() && rem_pos.is_some() && act_pos < rem_pos,
+            "{events:?}"
+        );
 
         // Loaded Saved -> Today: removes saved row (live tab stays in Today).
         host.today_dropped(&EntryId::Saved(k3.clone()), &[], &[], 0);
         let events = super::super::test_frame::take_events();
-        assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_removed""#)), "{events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| e.contains(r#""type":"saved_tab_removed""#)),
+            "{events:?}"
+        );
 
         // Unloaded Saved -> Today: activates then removes.
         host.today_dropped(&EntryId::Saved(k4.clone()), &[], &[], 0);
         let events = super::super::test_frame::take_events();
-        assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_activated""#)), "{events:?}");
-        assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_removed""#)), "{events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| e.contains(r#""type":"saved_tab_activated""#)),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| e.contains(r#""type":"saved_tab_removed""#)),
+            "{events:?}"
+        );
 
         // Favorite -> Saved: emits saved_tab_moved_to_folder (C++ MoveFavoriteToFolder).
         host.saved_dropped(&EntryId::Saved(k1.clone()), &SavedSlot::Top);
         let events = super::super::test_frame::take_events();
-        assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_moved_to_folder""#)), "{events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| e.contains(r#""type":"saved_tab_moved_to_folder""#)),
+            "{events:?}"
+        );
 
         // Favorite -> Folder middle: moves into that folder.
         host.saved_dropped_into_folder(&EntryId::Saved(k1), &k5);
         let events = super::super::test_frame::take_events();
-        assert!(events.iter().any(|e| e.contains(r#""type":"saved_tab_moved_to_folder""#) && e.contains(&k5.uuid().to_string())), "{events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| e.contains(r#""type":"saved_tab_moved_to_folder""#)
+                    && e.contains(&k5.uuid().to_string())),
+            "{events:?}"
+        );
     }
 }

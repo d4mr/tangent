@@ -117,7 +117,11 @@ impl Presence {
     /// Visibility `0..=1`, eased: what the surface should look like now.
     pub(crate) fn visibility(&self) -> f32 {
         let target = if self.open { 1.0 } else { 0.0 };
-        let full = if self.open { PANEL_ENTER_MS } else { PANEL_EXIT_MS };
+        let full = if self.open {
+            PANEL_ENTER_MS
+        } else {
+            PANEL_EXIT_MS
+        };
         let span = (target - self.from).abs() * full;
         if span <= 0.0 {
             return target;
@@ -130,7 +134,11 @@ impl Presence {
     /// Under Reduce Motion it is already there.
     pub(crate) fn progress(&self) -> f32 {
         let target = if self.open { 1.0 } else { 0.0 };
-        let full = if self.open { PANEL_ENTER_MS } else { PANEL_EXIT_MS };
+        let full = if self.open {
+            PANEL_ENTER_MS
+        } else {
+            PANEL_EXIT_MS
+        };
         let span = (target - self.from).abs() * full;
         if span <= 0.0 {
             return target;
@@ -146,7 +154,11 @@ impl Presence {
     /// Whether the entry or exit is still under way.
     pub(crate) fn is_moving(&self) -> bool {
         let visibility = self.visibility();
-        if self.open { visibility < 1.0 } else { visibility > 0.0 }
+        if self.open {
+            visibility < 1.0
+        } else {
+            visibility > 0.0
+        }
     }
 }
 
@@ -296,11 +308,13 @@ impl Spring {
         while remaining > 0.0 {
             let dt = remaining.min(0.004);
             remaining -= dt;
-            let force = -config.stiffness * (self.value - self.target) - config.damping * self.velocity;
+            let force =
+                -config.stiffness * (self.value - self.target) - config.damping * self.velocity;
             self.velocity += force * dt;
             self.value += self.velocity * dt;
         }
-        if (self.value - self.target).abs() < config.rest && self.velocity.abs() < config.rest * 8.0 {
+        if (self.value - self.target).abs() < config.rest && self.velocity.abs() < config.rest * 8.0
+        {
             self.jump(self.target);
             return false;
         }
@@ -374,7 +388,9 @@ impl AnimClock {
     /// run as [`AnimClock::start`] does.
     pub(crate) fn stamp(&mut self) {
         #[cfg(test)]
-        { self.test_progress = None; }
+        {
+            self.test_progress = None;
+        }
         self.started = Some(Instant::now());
         self.reduced = reduce_motion();
     }

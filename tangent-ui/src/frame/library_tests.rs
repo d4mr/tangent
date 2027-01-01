@@ -53,11 +53,35 @@ fn controls_are_exactly_the_hosts_actions_in_a_fixed_order() {
     use DownloadCommand as C;
     let mut download = row(1, "a.zip", "Zip Archive");
     assert_eq!(download.commands().count(), 0);
-    download.actions = A { pause: true, resume: false, cancel: true, retry: false, ..Default::default() };
-    assert_eq!(download.commands().collect::<Vec<_>>(), vec![C::Pause, C::Cancel]);
-    download.actions = A { pause: false, resume: true, cancel: true, retry: false, ..Default::default() };
-    assert_eq!(download.commands().collect::<Vec<_>>(), vec![C::Resume, C::Cancel]);
-    download.actions = A { pause: false, resume: false, cancel: false, retry: true, ..Default::default() };
+    download.actions = A {
+        pause: true,
+        resume: false,
+        cancel: true,
+        retry: false,
+        ..Default::default()
+    };
+    assert_eq!(
+        download.commands().collect::<Vec<_>>(),
+        vec![C::Pause, C::Cancel]
+    );
+    download.actions = A {
+        pause: false,
+        resume: true,
+        cancel: true,
+        retry: false,
+        ..Default::default()
+    };
+    assert_eq!(
+        download.commands().collect::<Vec<_>>(),
+        vec![C::Resume, C::Cancel]
+    );
+    download.actions = A {
+        pause: false,
+        resume: false,
+        cancel: false,
+        retry: true,
+        ..Default::default()
+    };
     assert_eq!(download.commands().collect::<Vec<_>>(), vec![C::Retry]);
 }
 
@@ -68,7 +92,11 @@ fn a_held_downloads_answers_are_not_controls() {
     use DownloadCommand as C;
     let mut download = row(1, "a.dmg", "Disk image");
     assert!(download.answers().is_empty());
-    download.actions = crate::state::DownloadActions { keep: true, discard: true, ..Default::default() };
+    download.actions = crate::state::DownloadActions {
+        keep: true,
+        discard: true,
+        ..Default::default()
+    };
     assert_eq!(download.answers(), vec![C::Discard, C::Keep]);
     assert_eq!(download.commands().count(), 0);
 }
@@ -86,13 +114,19 @@ fn status_reads_the_transfer_and_the_state() {
     let mut download = in_flight(1, DownloadState::InProgress);
     download.received_bytes = 12_345_678;
     download.total_bytes = Some(40_000_000);
-    assert_eq!(download_status(&download).as_deref(), Some("12.3 MB of 40.0 MB"));
+    assert_eq!(
+        download_status(&download).as_deref(),
+        Some("12.3 MB of 40.0 MB")
+    );
     assert_eq!(download.fraction(), Some(12_345_678.0 / 40_000_000.0));
     download.total_bytes = None;
     assert_eq!(download_status(&download).as_deref(), Some("12.3 MB"));
     assert_eq!(download.fraction(), None);
     download.state = DownloadState::Paused;
-    assert_eq!(download_status(&download).as_deref(), Some("Paused · 12.3 MB"));
+    assert_eq!(
+        download_status(&download).as_deref(),
+        Some("Paused · 12.3 MB")
+    );
     download.state = DownloadState::Cancelled;
     assert_eq!(download_status(&download).as_deref(), Some("Cancelled"));
     download.state = DownloadState::Interrupted;
@@ -109,7 +143,10 @@ fn status_reads_the_transfer_and_the_state() {
 fn the_library_offers_the_rows_it_does_not_hold() {
     assert_eq!(show_more_label(200, 200), None);
     assert_eq!(show_more_label(3, 2), None);
-    assert_eq!(show_more_label(200, 950).as_deref(), Some("Show more · 750 not shown"));
+    assert_eq!(
+        show_more_label(200, 950).as_deref(),
+        Some("Show more · 750 not shown")
+    );
 }
 
 /// With a kind chip on, Enter on the first armed row opens the first row shown,
@@ -135,11 +172,26 @@ fn enter_opens_the_armed_row_of_the_filtered_list() {
 
 #[test]
 fn the_extension_decides_the_kind_before_the_host_label() {
-    assert_eq!(DownloadKind::of(&row(1, "form.pdf", "Document")), DownloadKind::Pdf);
-    assert_eq!(DownloadKind::of(&row(1, "installer-1.54.2.dmg", "")), DownloadKind::App);
-    assert_eq!(DownloadKind::of(&row(1, "clip.MP4", "")), DownloadKind::Video);
-    assert_eq!(DownloadKind::of(&row(1, "noext", "Zip Archive")), DownloadKind::Archive);
-    assert_eq!(DownloadKind::of(&row(1, "noext", "Download")), DownloadKind::Other);
+    assert_eq!(
+        DownloadKind::of(&row(1, "form.pdf", "Document")),
+        DownloadKind::Pdf
+    );
+    assert_eq!(
+        DownloadKind::of(&row(1, "installer-1.54.2.dmg", "")),
+        DownloadKind::App
+    );
+    assert_eq!(
+        DownloadKind::of(&row(1, "clip.MP4", "")),
+        DownloadKind::Video
+    );
+    assert_eq!(
+        DownloadKind::of(&row(1, "noext", "Zip Archive")),
+        DownloadKind::Archive
+    );
+    assert_eq!(
+        DownloadKind::of(&row(1, "noext", "Download")),
+        DownloadKind::Other
+    );
 }
 
 #[test]
@@ -170,9 +222,14 @@ fn days_group_by_local_calendar_not_by_elapsed_hours() {
     };
     assert_eq!(DayGroup::of(&at(100, 9, 2026), &now), DayGroup::Today);
     assert_eq!(DayGroup::of(&at(99, 9, 2026), &now), DayGroup::Yesterday);
-    assert!(matches!(DayGroup::of(&at(96, 9, 2026), &now), DayGroup::Weekday(_)));
+    assert!(matches!(
+        DayGroup::of(&at(96, 9, 2026), &now),
+        DayGroup::Weekday(_)
+    ));
     assert_eq!(DayGroup::of(&at(92, 9, 2026), &now), DayGroup::LastWeek);
     assert_eq!(DayGroup::of(&at(60, 7, 2026), &now).label(&now), "August");
-    assert_eq!(DayGroup::of(&at(-200, 2, 2025), &now).label(&now), "March 2025");
+    assert_eq!(
+        DayGroup::of(&at(-200, 2, 2025), &now).label(&now),
+        "March 2025"
+    );
 }
-

@@ -7,7 +7,6 @@
 //! that points at its button, and arrives and leaves on the house panel
 //! motion ([`components::presented`] over a [`Presence`]).
 
-
 use super::anim::Presence;
 use super::*;
 use crate::host_event::{HostEvent, SiteControlAction};
@@ -15,7 +14,8 @@ use crate::state::{PageEngine, SecurityLevel, SiteControls, SiteCookies};
 use crate::surfaces::PermissionKind;
 
 const BEAK_H: f32 = 9.0;
-pub(super) const PANEL_TOP: f32 = crate::state::EDGE_PADDING + crate::state::TOP_BAR_HEIGHT - 2.0 + BEAK_H;
+pub(super) const PANEL_TOP: f32 =
+    crate::state::EDGE_PADDING + crate::state::TOP_BAR_HEIGHT - 2.0 + BEAK_H;
 const WEB_STORE: &str = "https://chromewebstore.google.com/category/extensions";
 /// macOS's privacy indicators: green for the camera, orange for the mic.
 const HUE_CAMERA: f32 = 150.0;
@@ -33,7 +33,11 @@ pub(super) struct SiteMenu {
 
 impl SiteMenu {
     pub(super) fn new() -> Self {
-        SiteMenu { presence: Presence::default(), generation: 0, ended_at_open: 0 }
+        SiteMenu {
+            presence: Presence::default(),
+            generation: 0,
+            ended_at_open: 0,
+        }
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -108,7 +112,11 @@ impl EngineContext {
         let can_enter_webkit = state.active_tab_id.is_some()
             && !state.empty_state
             && (state.url_text.starts_with("https://") || state.url_text.starts_with("http://"));
-        Self { engine: state.page_engine, can_enter_webkit, may_remember: !state.seal.refuses_durable() }
+        Self {
+            engine: state.page_engine,
+            can_enter_webkit,
+            may_remember: !state.seal.refuses_durable(),
+        }
     }
 }
 
@@ -126,10 +134,20 @@ fn engine_rows(facts: &SiteControls, context: EngineContext) -> Vec<SettingRow> 
             in_use: None,
             title: "Play with WebKit".into(),
             state: "For protected video (DRM)".into(),
-            control: RowControl::Engine { on: false, press: EnginePress::SwitchToWebKit },
+            control: RowControl::Engine {
+                on: false,
+                press: EnginePress::SwitchToWebKit,
+            },
         }];
     }
-    let control = if facts.engine_switchable { RowControl::Engine { on: true, press: EnginePress::BackToChromium } } else { RowControl::None };
+    let control = if facts.engine_switchable {
+        RowControl::Engine {
+            on: true,
+            press: EnginePress::BackToChromium,
+        }
+    } else {
+        RowControl::None
+    };
     let mut rows = vec![SettingRow {
         id: "site-engine".into(),
         kind: RowKind::Engine,
@@ -146,7 +164,10 @@ fn engine_rows(facts: &SiteControls, context: EngineContext) -> Vec<SettingRow> 
             in_use: None,
             title: format!("Always use WebKit for {}", facts.site),
             state: if on { "On" } else { "Off" }.into(),
-            control: RowControl::Engine { on, press: EnginePress::Remember(!on) },
+            control: RowControl::Engine {
+                on,
+                press: EnginePress::Remember(!on),
+            },
         });
     }
     rows.push(SettingRow {
@@ -163,22 +184,43 @@ fn engine_rows(facts: &SiteControls, context: EngineContext) -> Vec<SettingRow> 
 /// The rows, in order: a WebKit page's engine rows, every PageInfo
 /// permission, third-party cookies when Chromium shows that control, and
 /// zoom.
-fn setting_rows(facts: Option<&SiteControls>, zoom: i32, context: EngineContext) -> Vec<SettingRow> {
+fn setting_rows(
+    facts: Option<&SiteControls>,
+    zoom: i32,
+    context: EngineContext,
+) -> Vec<SettingRow> {
     let mut rows = Vec::new();
     if let Some(facts) = facts {
         rows.extend(engine_rows(facts, context));
-        rows.extend(facts.permissions.iter().enumerate().map(|(row, permission)| {
-            let hue = if permission.kind == PermissionKind::Microphone { HUE_MIC } else { HUE_CAMERA };
-            let action = SiteControlAction::Permission { row };
-            SettingRow {
-                id: format!("site-permission-{row}"),
-                kind: RowKind::Permission(permission.kind),
-                in_use: permission.in_use.then_some(hue),
-                title: permission.title.clone(),
-                state: permission.state.clone(),
-                control: if permission.settable { RowControl::Switch { on: permission.on, action } } else { RowControl::None },
-            }
-        }));
+        rows.extend(
+            facts
+                .permissions
+                .iter()
+                .enumerate()
+                .map(|(row, permission)| {
+                    let hue = if permission.kind == PermissionKind::Microphone {
+                        HUE_MIC
+                    } else {
+                        HUE_CAMERA
+                    };
+                    let action = SiteControlAction::Permission { row };
+                    SettingRow {
+                        id: format!("site-permission-{row}"),
+                        kind: RowKind::Permission(permission.kind),
+                        in_use: permission.in_use.then_some(hue),
+                        title: permission.title.clone(),
+                        state: permission.state.clone(),
+                        control: if permission.settable {
+                            RowControl::Switch {
+                                on: permission.on,
+                                action,
+                            }
+                        } else {
+                            RowControl::None
+                        },
+                    }
+                }),
+        );
         if facts.cookies != SiteCookies::Hidden {
             let allowed = facts.cookies == SiteCookies::Allowed;
             let mut state = String::from(if allowed { "Allowed" } else { "Blocked" });
@@ -186,17 +228,45 @@ fn setting_rows(facts: Option<&SiteControls>, zoom: i32, context: EngineContext)
                 state.push_str(" by your settings");
             } else if let Some(count) = facts.cookie_sites_allowed {
                 // Chromium's count of sites allowed to use cookies here.
-                state += &format!(" · {count} site{} allowed", if count == 1 { "" } else { "s" });
+                state += &format!(
+                    " · {count} site{} allowed",
+                    if count == 1 { "" } else { "s" }
+                );
             }
             let action = SiteControlAction::ThirdPartyCookies { blocked: allowed };
-            let control = if facts.cookies_enforced { RowControl::None } else { RowControl::Switch { on: allowed, action } };
+            let control = if facts.cookies_enforced {
+                RowControl::None
+            } else {
+                RowControl::Switch {
+                    on: allowed,
+                    action,
+                }
+            };
             let title = String::from("Third-Party Cookies");
-            rows.push(SettingRow { id: "site-cookies".into(), kind: RowKind::Cookies, in_use: None, title, state, control });
+            rows.push(SettingRow {
+                id: "site-cookies".into(),
+                kind: RowKind::Cookies,
+                in_use: None,
+                title,
+                state,
+                control,
+            });
         }
     }
-    let state = if zoom == 100 { String::from("Default") } else { format!("{zoom}%") };
+    let state = if zoom == 100 {
+        String::from("Default")
+    } else {
+        format!("{zoom}%")
+    };
     let title = String::from("Zoom");
-    rows.push(SettingRow { id: "site-zoom".into(), kind: RowKind::Zoom, in_use: None, title, state, control: RowControl::Zoom });
+    rows.push(SettingRow {
+        id: "site-zoom".into(),
+        kind: RowKind::Zoom,
+        in_use: None,
+        title,
+        state,
+        control: RowControl::Zoom,
+    });
     rows
 }
 
@@ -228,7 +298,10 @@ impl BrowserFrame {
     }
 
     fn site_control(&mut self, control: SiteControlAction) {
-        self.emit(HostEvent::SiteControl { generation: self.site_menu.generation, control });
+        self.emit(HostEvent::SiteControl {
+            generation: self.site_menu.generation,
+            control,
+        });
     }
 
     fn engine_press(&mut self, press: EnginePress) {
@@ -236,17 +309,26 @@ impl BrowserFrame {
             EnginePress::SwitchToWebKit => {
                 let target = self.state.borrow().active_tab_id.clone();
                 if let Some(target) = target {
-                    self.leave_site_menu(HostEvent::PageEngineRequested { target, engine: PageEngine::WebKit.wire() });
+                    self.leave_site_menu(HostEvent::PageEngineRequested {
+                        target,
+                        engine: PageEngine::WebKit.wire(),
+                    });
                 }
             }
             EnginePress::BackToChromium => {
                 let target = self.state.borrow().active_tab_id.clone();
                 if let Some(target) = target {
-                    self.leave_site_menu(HostEvent::PageEngineRequested { target, engine: PageEngine::Chromium.wire() });
+                    self.leave_site_menu(HostEvent::PageEngineRequested {
+                        target,
+                        engine: PageEngine::Chromium.wire(),
+                    });
                 }
             }
             EnginePress::Remember(remember) => {
-                self.emit(HostEvent::WebkitOriginRemembered { generation: self.site_menu.generation, remember });
+                self.emit(HostEvent::WebkitOriginRemembered {
+                    generation: self.site_menu.generation,
+                    remember,
+                });
             }
         }
     }
@@ -256,7 +338,6 @@ impl BrowserFrame {
         self.close_transient_ui();
         self.emit(event);
     }
-
 }
 
 /// A row of the site menu, as [`SiteMenuProjection::rows`] holds it.
@@ -299,19 +380,36 @@ impl BrowserFrame {
             return None;
         }
         let state = self.state.borrow();
-        let facts = state.site_controls.clone().filter(|facts| facts.generation == self.site_menu.generation);
-        let rows = setting_rows(facts.as_ref(), state.zoom_percent, EngineContext::of(&state))
-            .into_iter()
-            .map(|row| {
-                let switch = match row.control {
-                    RowControl::Switch { on, .. } | RowControl::Engine { on, .. } => Some(on),
-                    _ => None,
-                };
-                (row.id.to_string(), row.kind, row.in_use, row.title, row.state, switch)
-            })
-            .collect();
+        let facts = state
+            .site_controls
+            .clone()
+            .filter(|facts| facts.generation == self.site_menu.generation);
+        let rows = setting_rows(
+            facts.as_ref(),
+            state.zoom_percent,
+            EngineContext::of(&state),
+        )
+        .into_iter()
+        .map(|row| {
+            let switch = match row.control {
+                RowControl::Switch { on, .. } | RowControl::Engine { on, .. } => Some(on),
+                _ => None,
+            };
+            (
+                row.id.to_string(),
+                row.kind,
+                row.in_use,
+                row.title,
+                row.state,
+                switch,
+            )
+        })
+        .collect();
         Some(SiteMenuProjection {
-            site: facts.as_ref().map(|facts| facts.site.clone()).filter(|site| !site.is_empty()),
+            site: facts
+                .as_ref()
+                .map(|facts| facts.site.clone())
+                .filter(|site| !site.is_empty()),
             security: facts.as_ref().map(|facts| facts.security_level),
             rows,
             zoom: state.zoom_percent,
@@ -342,7 +440,12 @@ impl BrowserFrame {
         match press {
             SitePress::Command(command) => {
                 // A page key closes the menu first; the zoom steps keep it.
-                if !matches!(command, crate::commands::Command::ZoomIn | crate::commands::Command::ZoomOut | crate::commands::Command::ActualSize) {
+                if !matches!(
+                    command,
+                    crate::commands::Command::ZoomIn
+                        | crate::commands::Command::ZoomOut
+                        | crate::commands::Command::ActualSize
+                ) {
                     self.close_transient_ui();
                 }
                 self.run_command(command);
@@ -353,16 +456,26 @@ impl BrowserFrame {
             // (Options, Manage, Remove) end the host's site controls session.
             SitePress::ExtensionMenu(id) => self.emit(HostEvent::ExtensionContextRequested { id }),
             SitePress::Pin(id) => self.emit(HostEvent::ExtensionPinToggled { id }),
-            SitePress::AddExtensions => self.leave_site_menu(HostEvent::Navigate { target: "new_tab", input: WEB_STORE.into() }),
+            SitePress::AddExtensions => self.leave_site_menu(HostEvent::Navigate {
+                target: "new_tab",
+                input: WEB_STORE.into(),
+            }),
             SitePress::Manage => self.leave_site_menu(HostEvent::ExtensionsManage),
             SitePress::Toggle(id) => {
                 let control = {
                     let state = self.state.borrow();
-                    let facts = state.site_controls.clone().filter(|facts| facts.generation == self.site_menu.generation);
-                    setting_rows(facts.as_ref(), state.zoom_percent, EngineContext::of(&state))
-                        .into_iter()
-                        .find(|row| row.id.as_str() == id)
-                        .map(|row| row.control)
+                    let facts = state
+                        .site_controls
+                        .clone()
+                        .filter(|facts| facts.generation == self.site_menu.generation);
+                    setting_rows(
+                        facts.as_ref(),
+                        state.zoom_percent,
+                        EngineContext::of(&state),
+                    )
+                    .into_iter()
+                    .find(|row| row.id.as_str() == id)
+                    .map(|row| row.control)
                 };
                 match control {
                     Some(RowControl::Switch { action, .. }) => self.site_control(action),
@@ -370,7 +483,10 @@ impl BrowserFrame {
                     _ => {}
                 }
             }
-            SitePress::Security => self.leave_site_menu(HostEvent::SiteSettingsRequested { page: None, anchor: None }),
+            SitePress::Security => self.leave_site_menu(HostEvent::SiteSettingsRequested {
+                page: None,
+                anchor: None,
+            }),
             SitePress::Settings => {
                 self.site_control(SiteControlAction::SiteSettings);
                 self.close_transient_ui();

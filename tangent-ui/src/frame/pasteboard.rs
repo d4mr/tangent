@@ -124,7 +124,11 @@ pub(super) fn has_image() -> bool {
         let file_url: Option<Retained<NSString>> = msg_send![board, stringForType: &*file_url_type];
         if let Some(file_url) = file_url {
             let items: *mut AnyObject = msg_send![board, pasteboardItems];
-            let count: usize = if items.is_null() { 0 } else { msg_send![items, count] };
+            let count: usize = if items.is_null() {
+                0
+            } else {
+                msg_send![items, count]
+            };
             return count <= 1 && url_is_image_file(&file_url.to_string());
         }
         let plain_text_type = NSString::from_str(PLAIN_TEXT);

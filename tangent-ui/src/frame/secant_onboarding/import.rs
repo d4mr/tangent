@@ -41,16 +41,25 @@ fn capitalized(text: &str) -> String {
 fn left_reason(left: &Left, browser: &str) -> String {
     match left.reason {
         Reason::Denied => "Access wasn’t allowed in the macOS prompt.".into(),
-        Reason::NoKey => format!("{browser}’s key isn’t in this Mac’s Keychain. Open {browser} once, then try again."),
+        Reason::NoKey => format!(
+            "{browser}’s key isn’t in this Mac’s Keychain. Open {browser} once, then try again."
+        ),
         Reason::KeyError => "macOS couldn’t open the Keychain. Unlock it, then try again.".into(),
         Reason::WrongKey => format!("The key on this Mac doesn’t open {browser}’s data."),
-        Reason::Unreadable => format!("Tangent couldn’t read {browser}’s file. It’s damaged or from a newer version."),
+        Reason::Unreadable => {
+            format!("Tangent couldn’t read {browser}’s file. It’s damaged or from a newer version.")
+        }
         Reason::PrimaryPassword => format!("{browser} protects them with a Primary Password."),
         Reason::Canceled => "No file was chosen.".into(),
         Reason::Skipped if left.count == 1 => "1 entry is damaged or incomplete.".into(),
-        Reason::Skipped if left.count > 1 => format!("{} entries are damaged or incomplete.", left.count),
+        Reason::Skipped if left.count > 1 => {
+            format!("{} entries are damaged or incomplete.", left.count)
+        }
         Reason::Skipped => "Some entries are damaged or incomplete.".into(),
-        Reason::NoRoom => format!("Tangent has no room for the sign-ins of {}.", count(left.count, "site")),
+        Reason::NoRoom => format!(
+            "Tangent has no room for the sign-ins of {}.",
+            count(left.count, "site")
+        ),
         Reason::Destination => "Tangent couldn’t save them.".into(),
     }
 }
@@ -259,12 +268,22 @@ fn transfer_mark(cx: &Cx, t: &Transfer) -> El {
             .expect("bundled Arc logo");
     }
     let dot = |opacity| {
-        el().size(4., 4.).radius(2.).fill(GOLD).opacity(opacity).decorative()
+        el().size(4., 4.)
+            .radius(2.)
+            .fill(GOLD)
+            .opacity(opacity)
+            .decorative()
     };
     let browser = t.browser();
-    let icon = t.sources.iter().find(|s| s.browser == browser).and_then(|s| s.icon.as_ref());
+    let icon = t
+        .sources
+        .iter()
+        .find(|s| s.browser == browser)
+        .and_then(|s| s.icon.as_ref());
     let source = match icon {
-        _ if browser == "Arc" => image(&ARC.with(Clone::clone)).fit(Fit::Contain).size(48., 48.),
+        _ if browser == "Arc" => image(&ARC.with(Clone::clone))
+            .fit(Fit::Contain)
+            .size(48., 48.),
         Some(icon) => image(icon).fit(Fit::Contain).size(48., 48.),
         None => icon_slot(ornament("globe", 40., WHITE), 48.),
     };
@@ -305,7 +324,10 @@ fn group_detail(browser: &str, group: &Group) -> String {
     if group.locked.is_some() {
         format!("{kind}  ·  after approval")
     } else {
-        format!("{kind}  ·  {}", count(group.count, if group.space { "tab" } else { "link" }))
+        format!(
+            "{kind}  ·  {}",
+            count(group.count, if group.space { "tab" } else { "link" })
+        )
     }
 }
 
@@ -433,7 +455,14 @@ fn summary(t: &Transfer, mut list: El, sink: &ActionSink) -> El {
             sink,
         ));
     } else if t.current().is_some_and(|s| !s.saves_passwords()) {
-        list = list.child(option("Saved passwords", &no_passwords(t.browser()), "key", None, None, sink));
+        list = list.child(option(
+            "Saved passwords",
+            &no_passwords(t.browser()),
+            "key",
+            None,
+            None,
+            sink,
+        ));
     }
     if t.has_sessions() {
         list = list.child(option(
@@ -481,10 +510,13 @@ fn leftovers(t: &Transfer, mut list: El, sink: &ActionSink) -> El {
         }
         for part in left {
             let reason = left_reason(part, browser);
-            let at = rows.iter().position(|(r, ..)| *r == reason).unwrap_or_else(|| {
-                rows.push((reason, Vec::new(), Vec::new()));
-                rows.len() - 1
-            });
+            let at = rows
+                .iter()
+                .position(|(r, ..)| *r == reason)
+                .unwrap_or_else(|| {
+                    rows.push((reason, Vec::new(), Vec::new()));
+                    rows.len() - 1
+                });
             let (_, items, names) = &mut rows[at];
             if !items.contains(&part.item) {
                 items.push(part.item);
@@ -496,23 +528,32 @@ fn leftovers(t: &Transfer, mut list: El, sink: &ActionSink) -> El {
     }
     for (reason, items, names) in rows {
         let title = capitalized(&item_names(&items));
-        let detail = if several { format!("{}: {reason}", names.join(", ")) } else { reason };
+        let detail = if several {
+            format!("{}: {reason}", names.join(", "))
+        } else {
+            reason
+        };
         list = list.child(
-            glass(row().role(Role::Group).label(format!("Not imported: {title}. {detail}")), 15.)
-                .fill_width()
-                .shrink(0.)
-                .align(Align::Center)
-                .padding_xy(16., 9.)
-                .gap(14.)
-                .child(icon_slot(ornament("warning-circle", 22., GOLD), 30.))
-                .child(
-                    column()
-                        .grow()
-                        .min_width(0.)
-                        .gap(3.)
-                        .child(text(&title).font_size(15.).weight(560.).ink(WHITE).wrap())
-                        .child(text(&detail).font_size(13.).ink(Paint::white(0.72)).wrap()),
-                ),
+            glass(
+                row()
+                    .role(Role::Group)
+                    .label(format!("Not imported: {title}. {detail}")),
+                15.,
+            )
+            .fill_width()
+            .shrink(0.)
+            .align(Align::Center)
+            .padding_xy(16., 9.)
+            .gap(14.)
+            .child(icon_slot(ornament("warning-circle", 22., GOLD), 30.))
+            .child(
+                column()
+                    .grow()
+                    .min_width(0.)
+                    .gap(3.)
+                    .child(text(&title).font_size(15.).weight(560.).ink(WHITE).wrap())
+                    .child(text(&detail).font_size(13.).ink(Paint::white(0.72)).wrap()),
+            ),
         );
     }
     list
@@ -671,23 +712,53 @@ pub(super) fn storage_explanation(item: &str, w: f32, h: f32, skip: bool, sink: 
         .child(caption("Tangent uses your Mac’s Keychain to protect saved passwords and cookies on this Mac.").font_size(if compact { 13. } else { 16. }));
     if !compact {
         body = body.child(
-            column().fill_width().align(Align::Center).gap(9.)
+            column()
+                .fill_width()
+                .align(Align::Center)
+                .gap(9.)
                 .child(caption("macOS prompt preview").font_size(12.).weight(550.))
                 .child(keychain_preview(item)),
         );
     }
     let guidance = if compact {
-        &format!("If macOS asks about “{item}”, confirm it with your Mac login password and choose “Allow”.")
+        &format!(
+            "If macOS asks about “{item}”, confirm it with your Mac login password and choose “Allow”."
+        )
     } else {
         "If macOS asks, confirm with your Mac login password, or Touch ID if it’s offered, and choose “Allow”. Only macOS sees your password."
     };
-    body = body.child(caption(guidance).font_size(if compact { 13. } else { 14. }).ink(WHITE));
-    column().fill_width().fill_height().align(Align::Center)
-        .padding_sides([0., 58., 0., 20.]).gap(if compact { 12. } else { 24. })
-        .child(column().key("storage-explanation").width(width).grow().min_height(0.).scroll()
-            .align(Align::Center).child(el().grow()).child(body.shrink(0.)))
-        .child(main_button(if skip { "Finish setup" } else { "Continue" }, OnboardingAction::ConfirmStorage, sink))
-        .child(el().grow().max_height(if compact { 0. } else { (h - 530.).max(0.) * 0.5 }))
+    body = body.child(
+        caption(guidance)
+            .font_size(if compact { 13. } else { 14. })
+            .ink(WHITE),
+    );
+    column()
+        .fill_width()
+        .fill_height()
+        .align(Align::Center)
+        .padding_sides([0., 58., 0., 20.])
+        .gap(if compact { 12. } else { 24. })
+        .child(
+            column()
+                .key("storage-explanation")
+                .width(width)
+                .grow()
+                .min_height(0.)
+                .scroll()
+                .align(Align::Center)
+                .child(el().grow())
+                .child(body.shrink(0.)),
+        )
+        .child(main_button(
+            if skip { "Finish setup" } else { "Continue" },
+            OnboardingAction::ConfirmStorage,
+            sink,
+        ))
+        .child(el().grow().max_height(if compact {
+            0.
+        } else {
+            (h - 530.).max(0.) * 0.5
+        }))
 }
 
 const GUIDE_GAP: f32 = 16.;
@@ -698,9 +769,21 @@ const GUIDE_TOP: f32 = 52.;
 /// Where the guide goes beside a prompt that was found.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Spot {
-    Below { left: f32, top: f32, width: f32 },
-    Above { left: f32, bottom: f32, width: f32 },
-    Beside { left: f32, top: f32, width: f32 },
+    Below {
+        left: f32,
+        top: f32,
+        width: f32,
+    },
+    Above {
+        left: f32,
+        bottom: f32,
+        width: f32,
+    },
+    Beside {
+        left: f32,
+        top: f32,
+        width: f32,
+    },
     /// The prompt covers the view. Any text would be under it.
     Nowhere,
 }
@@ -709,26 +792,43 @@ enum Spot {
 /// above. `tall` and `side_tall` are what the guide needs at most.
 fn guide_spot([x, y, pw, ph]: [f32; 4], w: f32, h: f32, tall: f32, side_tall: f32) -> Spot {
     let width = (w - 2. * GUIDE_MARGIN).min(400.);
-    let left = (x + (pw - width) / 2.).clamp(GUIDE_MARGIN, (w - width - GUIDE_MARGIN).max(GUIDE_MARGIN));
+    let left =
+        (x + (pw - width) / 2.).clamp(GUIDE_MARGIN, (w - width - GUIDE_MARGIN).max(GUIDE_MARGIN));
     let below = (y + ph + GUIDE_GAP).max(GUIDE_TOP);
     if below + tall <= h - GUIDE_MARGIN {
-        return Spot::Below { left, top: below, width };
+        return Spot::Below {
+            left,
+            top: below,
+            width,
+        };
     }
     let side_top = y.min(h - GUIDE_MARGIN - side_tall).max(GUIDE_TOP);
     if side_top + side_tall <= h - GUIDE_MARGIN {
         let right = (x + pw + GUIDE_GAP).max(GUIDE_MARGIN);
         let room = w - GUIDE_MARGIN - right;
         if room >= 230. {
-            return Spot::Beside { left: right, top: side_top, width: room.min(330.) };
+            return Spot::Beside {
+                left: right,
+                top: side_top,
+                width: room.min(330.),
+            };
         }
         let room = x - GUIDE_GAP - GUIDE_MARGIN;
         if room >= 230. {
             let width = room.min(330.);
-            return Spot::Beside { left: x - GUIDE_GAP - width, top: side_top, width };
+            return Spot::Beside {
+                left: x - GUIDE_GAP - width,
+                top: side_top,
+                width,
+            };
         }
     }
     if y - GUIDE_GAP - tall >= GUIDE_TOP {
-        return Spot::Above { left, bottom: h - y + GUIDE_GAP, width };
+        return Spot::Above {
+            left,
+            bottom: h - y + GUIDE_GAP,
+            width,
+        };
     }
     Spot::Nowhere
 }
@@ -791,7 +891,11 @@ pub(super) fn keychain_companion_frame(
         .padding_sides([0., 0., 0., inset])
         .gap(if compact { 4. } else { 10. })
         .child(guide.key("keychain-companion-top").shrink(0.))
-        .child(note(guide_detail(importing, short)).key("keychain-companion-bottom").shrink(0.))
+        .child(
+            note(guide_detail(importing, short))
+                .key("keychain-companion-bottom")
+                .shrink(0.),
+        )
 }
 
 fn guide_title(label: &str) -> El {
@@ -824,16 +928,29 @@ fn companion_beside(item: &str, importing: bool, prompt: [f32; 4], w: f32, h: f3
     let full = guide_spot(prompt, w, h, 176., 250.);
     let brief = full == Spot::Nowhere;
     // Little room: one short sentence is better than none.
-    let spot = if brief { guide_spot(prompt, w, h, 44., 90.) } else { full };
+    let spot = if brief {
+        guide_spot(prompt, w, h, 44., 90.)
+    } else {
+        full
+    };
     let place = match spot {
         Spot::Below { left, top, width } | Spot::Beside { left, top, width } => {
             column().left(left).top(top).width(width)
         }
-        Spot::Above { left, bottom, width } => column().left(left).bottom(bottom).width(width),
+        Spot::Above {
+            left,
+            bottom,
+            width,
+        } => column().left(left).bottom(bottom).width(width),
         Spot::Nowhere => return stack().fill_width().fill_height(),
     };
     let guide = if brief {
-        place.child(caption("Confirm it here, then choose “Allow”.").font_size(13.).line_height(1.3).ink(WHITE))
+        place.child(
+            caption("Confirm it here, then choose “Allow”.")
+                .font_size(13.)
+                .line_height(1.3)
+                .ink(WHITE),
+        )
     } else {
         let card = glass(column().align(Align::Center).gap(7.), 20.)
             .fill_width()
@@ -847,17 +964,28 @@ fn companion_beside(item: &str, importing: bool, prompt: [f32; 4], w: f32, h: f3
             .child(caption(guide_detail(importing, false)).font_size(12.).line_height(1.3));
         place.child(card)
     };
-    stack()
-        .fill_width()
-        .fill_height()
-        .child(guide.key("keychain-guide").align(Align::Center).animate(motion::SNAPPY))
+    stack().fill_width().fill_height().child(
+        guide
+            .key("keychain-guide")
+            .align(Align::Center)
+            .animate(motion::SNAPPY),
+    )
 }
 
-pub(super) fn panel(cx: &mut Cx, t: &Transfer, import_only: bool, prompt: Option<[f32; 4]>, w: f32, h: f32, sink: &ActionSink) -> El {
+pub(super) fn panel(
+    cx: &mut Cx,
+    t: &Transfer,
+    import_only: bool,
+    prompt: Option<[f32; 4]>,
+    w: f32,
+    h: f32,
+    sink: &ActionSink,
+) -> El {
     if t.page == Page::Committing
-        && let Some(browser) = t.keychain_prompt.as_deref() {
-            return keychain_companion_frame(&keychain_label(browser), true, prompt, w, h);
-        }
+        && let Some(browser) = t.keychain_prompt.as_deref()
+    {
+        return keychain_companion_frame(&keychain_label(browser), true, prompt, w, h);
+    }
     let wide = (w - 48.).clamp(260., 476.);
     let compact = h < 500.;
     let key = format!("transfer-list-{:?}", t.page);
@@ -872,7 +1000,9 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, import_only: bool, prompt: Option
     let later = || {
         if import_only {
             return match (t.page, t.imported.is_empty()) {
-                (Page::Discovering | Page::Reading, _) => link("Cancel", OnboardingAction::Close, sink),
+                (Page::Discovering | Page::Reading, _) => {
+                    link("Cancel", OnboardingAction::Close, sink)
+                }
                 (_, false) => link("Done", OnboardingAction::Close, sink),
                 (_, true) => el(),
             };
@@ -954,7 +1084,11 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, import_only: bool, prompt: Option
             let can_import = t.pending().next().is_some() && !t.elsewhere;
             actions = actions.child(
                 main_button(
-                    &if w < 460. { "Import".into() } else { format!("Import {source}") },
+                    &if w < 460. {
+                        "Import".into()
+                    } else {
+                        format!("Import {source}")
+                    },
                     OnboardingAction::Transfer(Choice::Commit),
                     sink,
                 )
@@ -1033,15 +1167,19 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, import_only: bool, prompt: Option
                 actions = actions.child(later());
             }
             if t.can_import() {
-                actions = actions.child(main_button(
-                    if t.password_file {
-                        "Choose file"
-                    } else {
-                        "Import"
-                    },
-                    OnboardingAction::Transfer(Choice::Commit),
-                    sink,
-                ).disabled(t.elsewhere).opacity(if t.elsewhere { 0.42 } else { 1. }));
+                actions = actions.child(
+                    main_button(
+                        if t.password_file {
+                            "Choose file"
+                        } else {
+                            "Import"
+                        },
+                        OnboardingAction::Transfer(Choice::Commit),
+                        sink,
+                    )
+                    .disabled(t.elsewhere)
+                    .opacity(if t.elsewhere { 0.42 } else { 1. }),
+                );
             } else {
                 actions = actions.child(main_button(
                     "Choose data",
@@ -1220,9 +1358,11 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, import_only: bool, prompt: Option
                         .gap(6.)
                         .shrink(0.)
                         .child(
-                            caption("Confirm with your Mac login password or, if offered, Touch ID.")
-                                .font_size(14.)
-                                .ink(WHITE),
+                            caption(
+                                "Confirm with your Mac login password or, if offered, Touch ID.",
+                            )
+                            .font_size(14.)
+                            .ink(WHITE),
                         )
                         .child(caption("Then choose “Allow”.").font_size(14.)),
                 )
@@ -1235,22 +1375,30 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, import_only: bool, prompt: Option
                         .child(caption("Only macOS sees your password.").font_size(13.)),
                 );
             actions = actions
-                .child(link(
-                    if w < 400. {
-                        "Skip"
-                    } else if t.has_open_selection() {
-                        "Import the rest"
-                    } else {
-                        "Not now"
-                    },
-                    OnboardingAction::Transfer(Choice::SkipProtected),
-                    sink,
-                ).disabled(t.elsewhere).opacity(if t.elsewhere { 0.42 } else { 1. }))
-                .child(main_button(
-                    "Continue",
-                    OnboardingAction::Transfer(Choice::ConfirmKeychain),
-                    sink,
-                ).disabled(t.elsewhere).opacity(if t.elsewhere { 0.42 } else { 1. }));
+                .child(
+                    link(
+                        if w < 400. {
+                            "Skip"
+                        } else if t.has_open_selection() {
+                            "Import the rest"
+                        } else {
+                            "Not now"
+                        },
+                        OnboardingAction::Transfer(Choice::SkipProtected),
+                        sink,
+                    )
+                    .disabled(t.elsewhere)
+                    .opacity(if t.elsewhere { 0.42 } else { 1. }),
+                )
+                .child(
+                    main_button(
+                        "Continue",
+                        OnboardingAction::Transfer(Choice::ConfirmKeychain),
+                        sink,
+                    )
+                    .disabled(t.elsewhere)
+                    .opacity(if t.elsewhere { 0.42 } else { 1. }),
+                );
             message.clear();
             (
                 format!("Unlock your {source} data"),
@@ -1352,16 +1500,18 @@ pub(super) fn panel(cx: &mut Cx, t: &Transfer, import_only: bool, prompt: Option
     if !message.is_empty() {
         list = list.child(caption(&message).ink(GOLD));
     }
-    if t.page == Page::Done && missing || matches!(
-        t.page,
-        Page::Summary
-            | Page::Profiles
-            | Page::Data
-            | Page::Destination
-            | Page::Browsers
-            | Page::Review
-            | Page::Keychain
-    ) {
+    if t.page == Page::Done && missing
+        || matches!(
+            t.page,
+            Page::Summary
+                | Page::Profiles
+                | Page::Data
+                | Page::Destination
+                | Page::Browsers
+                | Page::Review
+                | Page::Keychain
+        )
+    {
         let width = (w - 44.).min(match t.page {
             Page::Summary => 582.,
             Page::Keychain => 442.,

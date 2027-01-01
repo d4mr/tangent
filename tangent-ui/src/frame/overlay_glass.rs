@@ -34,10 +34,22 @@ pub(crate) struct OverlayGlassUi {
 
 /// The frontmost panel the Secant overlay shows (`x, y, w, h`, corner
 /// radius, window points), or none: pushed when it changed.
-pub(crate) fn publish(cell: &RefCell<OverlayGlassUi>, bridge: &HostBridge, panel: Option<([f32; 4], f32)>) {
+pub(crate) fn publish(
+    cell: &RefCell<OverlayGlassUi>,
+    bridge: &HostBridge,
+    panel: Option<([f32; 4], f32)>,
+) {
     {
-        let Ok(mut ui) = cell.try_borrow_mut() else { return };
-        ui.geometry = panel.map(|([x, y, w, h], corner_radius)| OverlayGlassGeometry { x, y, w, h, corner_radius });
+        let Ok(mut ui) = cell.try_borrow_mut() else {
+            return;
+        };
+        ui.geometry = panel.map(|([x, y, w, h], corner_radius)| OverlayGlassGeometry {
+            x,
+            y,
+            w,
+            h,
+            corner_radius,
+        });
     }
     push(cell, bridge);
 }

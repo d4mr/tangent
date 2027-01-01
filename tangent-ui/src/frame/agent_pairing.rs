@@ -82,7 +82,9 @@ fn step(showing: Option<PromptId>, pending: &[PromptId]) -> Step {
     match showing {
         Some(prompt) if !pending.contains(&prompt) => Step::Withdraw,
         Some(_) => Step::Keep,
-        None => pending.first().map_or(Step::Keep, |&prompt| Step::Present(prompt)),
+        None => pending
+            .first()
+            .map_or(Step::Keep, |&prompt| Step::Present(prompt)),
     }
 }
 
@@ -107,7 +109,10 @@ pub(crate) fn follow(moved: bool) {
 pub(crate) fn window_destroyed(window: u64) {
     let lost = SHOWING.with(|showing| {
         let mut showing = showing.borrow_mut();
-        showing.as_ref().is_some_and(|s| s.window == window).then(|| showing.take())
+        showing
+            .as_ref()
+            .is_some_and(|s| s.window == window)
+            .then(|| showing.take())
     });
     if lost.is_some() {
         sync_now();
@@ -142,7 +147,10 @@ fn sync() {
                 }
             }
             Step::Present(prompt) => {
-                let prompt = pending.iter().find(|p| p.prompt == prompt).expect("listed above");
+                let prompt = pending
+                    .iter()
+                    .find(|p| p.prompt == prompt)
+                    .expect("listed above");
                 WAITING.set(!present(prompt));
                 return;
             }
@@ -159,12 +167,21 @@ fn present(prompt: &PairingPrompt) -> bool {
     SERIAL.set(serial);
     // SAFETY: the entry is live, so its host view is.
     let sheet = unsafe {
-        crate::alerts::begin_sheet(entry.window.ns_view(), &alert(prompt), move |reply| answered(serial, id, reply.map(|r| r.button)))
+        crate::alerts::begin_sheet(entry.window.ns_view(), &alert(prompt), move |reply| {
+            answered(serial, id, reply.map(|r| r.button))
+        })
     };
     let Some(sheet) = sheet else {
         return false;
     };
-    SHOWING.with(|showing| *showing.borrow_mut() = Some(Showing { prompt: id, window, serial, sheet }));
+    SHOWING.with(|showing| {
+        *showing.borrow_mut() = Some(Showing {
+            prompt: id,
+            window,
+            serial,
+            sheet,
+        })
+    });
     true
 }
 
@@ -190,7 +207,9 @@ fn answered(serial: u64, prompt: PromptId, answer: Option<usize>) {
         return;
     };
     let (profile, sealed) = match answer {
-        ALLOW => super::window_entry(window).map_or((None, false), |entry| grant(&entry.state.borrow())),
+        ALLOW => {
+            super::window_entry(window).map_or((None, false), |entry| grant(&entry.state.borrow()))
+        }
         _ => (None, false),
     };
     crate::agent::bridge::answer_pairing(prompt, profile, sealed);
@@ -221,7 +240,11 @@ mod tests {
 
     #[test]
     fn declining_is_the_default_button() {
-        let prompt = PairingPrompt { prompt: 1, app: "probe".into(), executable: PathBuf::from("/usr/bin/probe") };
+        let prompt = PairingPrompt {
+            prompt: 1,
+            app: "probe".into(),
+            executable: PathBuf::from("/usr/bin/probe"),
+        };
         let alert = alert(&prompt);
         assert_eq!(alert.buttons[0], "Don’t Allow");
         assert_eq!(alert.buttons[ALLOW], "Allow");
@@ -246,7 +269,11 @@ mod tests {
                 .collect();
         });
         let mut state = WindowState::new(0.0, 0.0, std::ptr::null_mut(), None, None);
-        assert_eq!(grant(&state), (None, false), "a window showing no space grants nothing");
+        assert_eq!(
+            grant(&state),
+            (None, false),
+            "a window showing no space grants nothing"
+        );
         state.active_space_id = Some(home);
         assert_eq!(grant(&state), (Some("Profile 2".into()), false));
         state.active_space_id = Some(work);

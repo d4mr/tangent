@@ -18,12 +18,19 @@ pub(crate) struct Reply {
 
 impl Reply {
     pub(crate) fn new(context: *mut c_void, done: Done) -> Self {
-        Self { context, done: Some(done) }
+        Self {
+            context,
+            done: Some(done),
+        }
     }
 
     fn finish(&mut self, value: Option<CString>) {
         if let Some(done) = self.done.take() {
-            call_host(HostCall::Translation(Effect::Reply(self.context, done, value)));
+            call_host(HostCall::Translation(Effect::Reply(
+                self.context,
+                done,
+                value,
+            )));
         }
     }
 }
@@ -42,7 +49,9 @@ pub(crate) enum Effect {
 impl Effect {
     pub(super) fn deliver(self) {
         match self {
-            Self::Reply(context, done, value) => done(context, value.as_ref().map_or(ptr::null(), |v| v.as_ptr())),
+            Self::Reply(context, done, value) => {
+                done(context, value.as_ref().map_or(ptr::null(), |v| v.as_ptr()))
+            }
             Self::Job(window, token, parent, json) => {
                 if window == 0 || (json.is_some() && super::window_entry(window).is_none()) {
                     return;
@@ -113,7 +122,9 @@ extern "C" fn receive(window: u64, token: u64, json: *const c_char) {
         "translation result",
         || (),
         || {
-            let Some(entry) = super::window_entry(window) else { return };
+            let Some(entry) = super::window_entry(window) else {
+                return;
+            };
             let event = serde_json::from_str(&unsafe { crate::c_str_to_string(json) }).ok();
             super::update_frame_later(&entry, move |frame| {
                 if let Some(panel) = &mut frame.state.borrow_mut().translation_panel {
@@ -162,7 +173,10 @@ pub(super) struct Model {
 
 impl Stage {
     pub(super) fn working(&self) -> bool {
-        matches!(self, Self::Translating(..) | Self::Applying | Self::Restoring)
+        matches!(
+            self,
+            Self::Translating(..) | Self::Applying | Self::Restoring
+        )
     }
 }
 
@@ -191,7 +205,12 @@ pub(crate) struct Panel {
 impl Drop for Panel {
     fn drop(&mut self) {
         if self.token != 0 {
-            call_host(HostCall::Translation(Effect::Job(self.window, self.token, ptr::null_mut(), None)));
+            call_host(HostCall::Translation(Effect::Job(
+                self.window,
+                self.token,
+                ptr::null_mut(),
+                None,
+            )));
         }
     }
 }
@@ -214,7 +233,11 @@ impl Panel {
             "translate": translate,
             "download": model.stage == Stage::Download,
         });
-        model.stage = if translate { Stage::Translating(0, self.strings.len()) } else { Stage::Checking };
+        model.stage = if translate {
+            Stage::Translating(0, self.strings.len())
+        } else {
+            Stage::Checking
+        };
         call_host(HostCall::Translation(Effect::Job(
             self.window,
             self.token,
@@ -224,7 +247,9 @@ impl Panel {
     }
 
     fn apply(&mut self, values: Option<Vec<String>>) {
-        let Some(mut reply) = self.reply.take() else { return };
+        let Some(mut reply) = self.reply.take() else {
+            return;
+        };
         let payload = if let Some(values) = values {
             self.model.stage = Stage::Applying;
             serde_json::json!({"pair": self.model.pair, "values": values})
@@ -286,8 +311,15 @@ impl Panel {
 
 impl crate::state::WindowState {
     pub(super) fn translation_button(&self, peek: bool) -> Option<ButtonState> {
-        let receipt = self.translation.as_ref().filter(|(_, p)| *p == peek).map(|(id, _)| id.clone());
-        let panel = self.translation_panel.as_ref().filter(|p| p.peek == peek && !p.document.is_empty());
+        let receipt = self
+            .translation
+            .as_ref()
+            .filter(|(_, p)| *p == peek)
+            .map(|(id, _)| id.clone());
+        let panel = self
+            .translation_panel
+            .as_ref()
+            .filter(|p| p.peek == peek && !p.document.is_empty());
         if receipt.is_none() && panel.is_none() {
             return None;
         }
@@ -300,7 +332,9 @@ impl crate::state::WindowState {
     }
 
     pub(super) fn dismiss_translation(&mut self) {
-        if let Some(panel) = &mut self.translation_panel && panel.visible {
+        if let Some(panel) = &mut self.translation_panel
+            && panel.visible
+        {
             if panel.keep_alive() {
                 panel.visible = false;
                 panel.model.picker = None;
@@ -321,7 +355,9 @@ impl BrowserFrame {
             state.translation_completed_at = None;
         }
         let translated = state.translation.is_some();
-        let Some(panel) = &mut state.translation_panel else { return };
+        let Some(panel) = &mut state.translation_panel else {
+            return;
+        };
         if panel.document == document && panel.peek == peek {
             if !changed {
                 return;
@@ -346,8 +382,16 @@ impl BrowserFrame {
         state.translation_panel = None;
     }
 
-    pub(crate) fn open_translation(&mut self, window: u64, parent: *mut c_void, json: String, reply: Reply) {
-        let Ok(input) = serde_json::from_str::<Input>(&json) else { return };
+    pub(crate) fn open_translation(
+        &mut self,
+        window: u64,
+        parent: *mut c_void,
+        json: String,
+        reply: Reply,
+    ) {
+        let Ok(input) = serde_json::from_str::<Input>(&json) else {
+            return;
+        };
         if input.error.is_none() && input.strings.is_empty() {
             return;
         }
@@ -356,11 +400,15 @@ impl BrowserFrame {
         // a dismissed panel or act on a different document.
         if input.refresh {
             let mut state = self.state.borrow_mut();
-            let Some(panel) = &mut state.translation_panel else { return };
+            let Some(panel) = &mut state.translation_panel else {
+                return;
+            };
             if panel.document != input.document || panel.model.applied != input.pair {
                 return;
             }
-            let Some(action) = panel.refresh.take() else { return };
+            let Some(action) = panel.refresh.take() else {
+                return;
+            };
             panel.strings = input.strings;
             panel.reply = Some(reply);
             if action == Action::Restore {
@@ -382,7 +430,11 @@ impl BrowserFrame {
             strings: input.strings,
             reply: Some(reply),
             refresh: None,
-            model: Model { pair: input.pair.clone().unwrap_or_default(), applied: input.pair, ..Model::default() },
+            model: Model {
+                pair: input.pair.clone().unwrap_or_default(),
+                applied: input.pair,
+                ..Model::default()
+            },
         };
         if let Some(message) = input.error {
             panel.model.stage = Stage::Message(message);
@@ -409,18 +461,25 @@ impl BrowserFrame {
                 }
             } else if receipt.is_some() {
                 drop(state);
-                self.emit(HostEvent::TranslatePage { receipt, refresh: false });
+                self.emit(HostEvent::TranslatePage {
+                    receipt,
+                    refresh: false,
+                });
             }
             return;
         }
-        let Some(panel) = &mut state.translation_panel else { return };
+        let Some(panel) = &mut state.translation_panel else {
+            return;
+        };
         if action == Action::Cancel {
             if panel.model.stage == Stage::Applying {
                 // The renderer already owns the reply. Undo only after its
                 // receipt arrives, against the same document.
                 panel.restore_after_apply = true;
                 panel.visible = false;
-            } else if matches!(panel.model.stage, Stage::Translating(..)) || panel.refresh == Some(Action::Submit) {
+            } else if matches!(panel.model.stage, Stage::Translating(..))
+                || panel.refresh == Some(Action::Submit)
+            {
                 state.translation_panel = None;
             }
             return;
@@ -433,25 +492,34 @@ impl BrowserFrame {
             && model.applied.is_some()
             && !matches!(model.stage, Stage::Applying | Stage::Restoring)
             && (action == Action::Restore
-                || (action == Action::Submit && matches!(model.stage, Stage::Ready | Stage::Download)))
+                || (action == Action::Submit
+                    && matches!(model.stage, Stage::Ready | Stage::Download)))
         {
             panel.refresh = Some(action);
             let receipt = state.translation.as_ref().map(|(id, _)| id.clone());
             drop(state);
-            self.emit(HostEvent::TranslatePage { receipt, refresh: true });
+            self.emit(HostEvent::TranslatePage {
+                receipt,
+                refresh: true,
+            });
             return;
         }
         match action {
             Action::Back if model.picker.take().is_some() => return,
             Action::Pick(source)
                 if !model.languages.is_empty()
-                    && !matches!(model.stage, Stage::Translating(..) | Stage::Applying | Stage::Restoring) =>
+                    && !matches!(
+                        model.stage,
+                        Stage::Translating(..) | Stage::Applying | Stage::Restoring
+                    ) =>
             {
                 model.picker = Some(source);
                 return;
             }
             Action::Choose(id) if model.languages.iter().any(|l| l.id == id) => {
-                let Some(source) = model.picker.take() else { return };
+                let Some(source) = model.picker.take() else {
+                    return;
+                };
                 if source {
                     model.pair.source = id;
                 } else {
@@ -460,14 +528,19 @@ impl BrowserFrame {
                 panel.run(false);
                 return;
             }
-            Action::Submit if matches!(model.stage, Stage::Ready | Stage::Download | Stage::Failed) => {
+            Action::Submit
+                if matches!(model.stage, Stage::Ready | Stage::Download | Stage::Failed) =>
+            {
                 let translate = model.stage != Stage::Failed;
                 panel.run(translate);
                 return;
             }
             Action::Restore
                 if model.applied.is_some()
-                    && !matches!(model.stage, Stage::Translating(..) | Stage::Applying | Stage::Restoring) =>
+                    && !matches!(
+                        model.stage,
+                        Stage::Translating(..) | Stage::Applying | Stage::Restoring
+                    ) =>
             {
                 panel.apply(None);
                 return;

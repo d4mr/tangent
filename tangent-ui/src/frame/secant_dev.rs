@@ -14,10 +14,10 @@
 
 use std::rc::Rc;
 
-use secant::prelude::*;
-use secant_kit::chrome::{Glyph, glyph, glaze};
 use secant::motion;
+use secant::prelude::*;
 use secant::theme::Theme;
+use secant_kit::chrome::{Glyph, glaze, glyph};
 
 use super::secant_sidebar::{Host, RootRequest};
 use crate::state::{BROWSER, ISLAND_RADIUS, PageEngine, WindowState};
@@ -161,7 +161,10 @@ impl DevModel {
             let sidebar_w: f32 = state.effective_sidebar_width().into();
             let (left, top, right, bottom) =
                 crate::state::island_edges(state.width as f32, state.height as f32, sidebar_w, 0.0);
-            ([left, top, (right - left).max(0.0), (bottom - top).max(0.0)], false)
+            (
+                [left, top, (right - left).max(0.0), (bottom - top).max(0.0)],
+                false,
+            )
         });
         let active_space_id = state.active_space_id;
         let (space_name, profile_name, space_count, theme_summary, appearance_label) = BROWSER.with(|b| {
@@ -209,7 +212,10 @@ impl DevModel {
             .collect();
         let favorite_count = saved_in_space.iter().filter(|r| r.is_favorite).count();
         let folder_count = saved_in_space.iter().filter(|r| r.is_folder).count();
-        let saved_count = saved_in_space.iter().filter(|r| !r.is_favorite && !r.is_folder).count();
+        let saved_count = saved_in_space
+            .iter()
+            .filter(|r| !r.is_favorite && !r.is_folder)
+            .count();
         let tab_count = state
             .tabs
             .iter()
@@ -226,7 +232,10 @@ impl DevModel {
             saved_section_collapsed: state.saved_section_collapsed,
             displayed_is_loading: state.displayed_is_loading,
             window_fullscreen: state.window_fullscreen,
-            window_size: (state.width.round().max(0.0) as u32, state.height.round().max(0.0) as u32),
+            window_size: (
+                state.width.round().max(0.0) as u32,
+                state.height.round().max(0.0) as u32,
+            ),
             sidebar_width: state.sidebar_width.into(),
             effective_sidebar_width: state.effective_sidebar_width().into(),
             space_name,
@@ -315,7 +324,11 @@ fn section_card(p: Palette, title: &str, rows: Vec<El>) -> El {
                 row()
                     .fill_width()
                     .padding_xy(16.0, 0.0)
-                    .child(el().fill_width().height(1.0).hairline_sides([true, false, false, false], p.rule))
+                    .child(
+                        el().fill_width()
+                            .height(1.0)
+                            .hairline_sides([true, false, false, false], p.rule),
+                    )
                     .decorative(),
             );
         }
@@ -345,7 +358,12 @@ fn section_card(p: Palette, title: &str, rows: Vec<El>) -> El {
         )
 }
 
-fn pill_button(key: String, label: &'static str, p: Palette, on_press: impl Fn(&mut Act) + 'static) -> El {
+fn pill_button(
+    key: String,
+    label: &'static str,
+    p: Palette,
+    on_press: impl Fn(&mut Act) + 'static,
+) -> El {
     row()
         .key(key)
         .height(28.0)
@@ -378,7 +396,11 @@ fn state_badge(label: &str, active: bool, p: Palette) -> El {
         .fill(if active { p.badge_on } else { p.badge_off })
         .hairline(p.card_rim)
         .border_place(BorderPlace::Inside)
-        .child(text(label).font_size(11.0).weight(550.0).ink(if active { Ink::Primary } else { Ink::Quiet }))
+        .child(text(label).font_size(11.0).weight(550.0).ink(if active {
+            Ink::Primary
+        } else {
+            Ink::Quiet
+        }))
         .decorative()
 }
 
@@ -470,9 +492,14 @@ fn action_row(
                 .child(text(title).font_size(13.0).weight(550.0).ink(Ink::Primary))
                 .child(text(detail).font_size(11.5).ink(Ink::Quiet).wrap()),
         )
-        .child(pill_button(format!("dev-btn-{key}"), button_label, p, move |_| {
-            send(&fire, action.clone());
-        }))
+        .child(pill_button(
+            format!("dev-btn-{key}"),
+            button_label,
+            p,
+            move |_| {
+                send(&fire, action.clone());
+            },
+        ))
 }
 
 fn metric_row(label: &'static str, value: impl Into<String>) -> El {
@@ -481,11 +508,29 @@ fn metric_row(label: &'static str, value: impl Into<String>) -> El {
         .padding_xy(16.0, 10.0)
         .gap(12.0)
         .align(Align::Center)
-        .child(text(label).font_size(12.5).weight(500.0).ink(Ink::Quiet).grow())
-        .child(text(value.into()).font_size(12.5).weight(550.0).ink(Ink::Primary))
+        .child(
+            text(label)
+                .font_size(12.5)
+                .weight(500.0)
+                .ink(Ink::Quiet)
+                .grow(),
+        )
+        .child(
+            text(value.into())
+                .font_size(12.5)
+                .weight(550.0)
+                .ink(Ink::Primary),
+        )
 }
 
-fn surface_tile(p: Palette, key: &'static str, title: &'static str, detail: &'static str, host: &Rc<Host>, action: DevAction) -> El {
+fn surface_tile(
+    p: Palette,
+    key: &'static str,
+    title: &'static str,
+    detail: &'static str,
+    host: &Rc<Host>,
+    action: DevAction,
+) -> El {
     let fire = host.clone();
     column()
         .key(format!("dev-surface-{key}"))
@@ -536,14 +581,22 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
                 .radius(8.0)
                 .squircle()
                 .align(Align::Center)
-                .justify(if compact { Justify::Center } else { Justify::Start })
+                .justify(if compact {
+                    Justify::Center
+                } else {
+                    Justify::Start
+                })
                 .fill(if on { p.rail_active } else { Paint::Clear })
                 .cursor(Cursor::Pointer)
                 .role(Role::Tab)
                 .label(label)
                 .selected(on)
                 .on_press(move |act| state.set(act, sec))
-                .child(icon(&glyph(sec.glyph())).size(15.0, 15.0).ink(if on { Ink::Primary } else { Ink::Quiet }));
+                .child(icon(&glyph(sec.glyph())).size(15.0, 15.0).ink(if on {
+                    Ink::Primary
+                } else {
+                    Ink::Quiet
+                }));
             if !compact {
                 item = item.child(
                     text(label)
@@ -568,7 +621,12 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
     let mut rail = column()
         .width(rail_w)
         .fill_height()
-        .padding_sides([12.0, if model.has_top_bar { 18.0 } else { 24.0 }, 12.0, 16.0])
+        .padding_sides([
+            12.0,
+            if model.has_top_bar { 18.0 } else { 24.0 },
+            12.0,
+            16.0,
+        ])
         .gap(4.0)
         .hairline_sides([false, true, false, false], p.rule);
     if !compact {
@@ -577,8 +635,18 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
                 .fill_width()
                 .padding_sides([10.0, 0.0, 6.0, 12.0])
                 .gap(2.0)
-                .child(text("UI Lab").font_size(16.0).weight(650.0).ink(Ink::Primary))
-                .child(text("tangent://dev").font_size(11.0).weight(500.0).ink(Ink::Faint)),
+                .child(
+                    text("UI Lab")
+                        .font_size(16.0)
+                        .weight(650.0)
+                        .ink(Ink::Primary),
+                )
+                .child(
+                    text("tangent://dev")
+                        .font_size(11.0)
+                        .weight(500.0)
+                        .ink(Ink::Faint),
+                ),
         );
     }
     rail = rail.children(rail_items);
@@ -590,7 +658,11 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
                 .gap(6.0)
                 .align(Align::Center)
                 .child(state_badge(model.appearance_label, false, p))
-                .child(text(format!("{}×{}", model.window_size.0, model.window_size.1)).font_size(11.0).ink(Ink::Faint)),
+                .child(
+                    text(format!("{}×{}", model.window_size.0, model.window_size.1))
+                        .font_size(11.0)
+                        .ink(Ink::Faint),
+                ),
         );
     }
 
@@ -617,12 +689,21 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
                         .padding_xy(16.0, 10.0)
                         .gap(10.0)
                         .align(Align::Center)
-                        .child(text("Current Favorites in Space").font_size(12.0).ink(Ink::Quiet).grow())
+                        .child(
+                            text("Current Favorites in Space")
+                                .font_size(12.0)
+                                .ink(Ink::Quiet)
+                                .grow(),
+                        )
                         .child(state_badge(
                             &if model.favorite_count == 0 {
                                 "0 favorites — card eligible".to_string()
                             } else {
-                                format!("{} favorite{} (card hidden while non-empty)", model.favorite_count, if model.favorite_count == 1 { "" } else { "s" })
+                                format!(
+                                    "{} favorite{} (card hidden while non-empty)",
+                                    model.favorite_count,
+                                    if model.favorite_count == 1 { "" } else { "s" }
+                                )
                             },
                             model.favorite_count == 0 && fav_visible,
                             p,
@@ -829,12 +910,24 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
                 column()
                     .fill_width()
                     .gap(8.0)
-                    .child(text("NATIVE SECANT PAGES").font_size(11.5).weight(600.0).letter_spacing(0.35).ink(Ink::Faint))
+                    .child(
+                        text("NATIVE SECANT PAGES")
+                            .font_size(11.5)
+                            .weight(600.0)
+                            .letter_spacing(0.35)
+                            .ink(Ink::Faint),
+                    )
                     .child(pages_grid),
                 column()
                     .fill_width()
                     .gap(8.0)
-                    .child(text("POPOVERS, SHEETS & OVERLAYS").font_size(11.5).weight(600.0).letter_spacing(0.35).ink(Ink::Faint))
+                    .child(
+                        text("POPOVERS, SHEETS & OVERLAYS")
+                            .font_size(11.5)
+                            .weight(600.0)
+                            .letter_spacing(0.35)
+                            .ink(Ink::Faint),
+                    )
                     .child(overlays_grid),
             ]
         }
@@ -843,12 +936,21 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
                 p,
                 "WINDOW & GEOMETRY",
                 vec![
-                    metric_row("Window size", format!("{} × {} pt", model.window_size.0, model.window_size.1)),
+                    metric_row(
+                        "Window size",
+                        format!("{} × {} pt", model.window_size.0, model.window_size.1),
+                    ),
                     metric_row(
                         "Sidebar width",
-                        format!("{:.0} pt (effective {:.0} pt)", model.sidebar_width, model.effective_sidebar_width),
+                        format!(
+                            "{:.0} pt (effective {:.0} pt)",
+                            model.sidebar_width, model.effective_sidebar_width
+                        ),
                     ),
-                    metric_row("Native fullscreen", if model.window_fullscreen { "Yes" } else { "No" }),
+                    metric_row(
+                        "Native fullscreen",
+                        if model.window_fullscreen { "Yes" } else { "No" },
+                    ),
                     metric_row("Active engine", model.engine_label),
                 ],
             );
@@ -856,7 +958,10 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
                 p,
                 "ACTIVE SPACE & THEME",
                 vec![
-                    metric_row("Space", format!("{} ({} total)", model.space_name, model.space_count)),
+                    metric_row(
+                        "Space",
+                        format!("{} ({} total)", model.space_name, model.space_count),
+                    ),
                     metric_row("Profile", model.profile_name.clone()),
                     metric_row("Appearance", model.appearance_label),
                     metric_row("Theme", model.theme_summary.clone()),
@@ -864,7 +969,10 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
                         "Tabs",
                         format!(
                             "{} today · {} saved · {} folders · {} favorites",
-                            model.tab_count, model.saved_count, model.folder_count, model.favorite_count
+                            model.tab_count,
+                            model.saved_count,
+                            model.folder_count,
+                            model.favorite_count
                         ),
                     ),
                 ],
@@ -873,9 +981,30 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
                 p,
                 "PERSISTED UI FLAGS",
                 vec![
-                    metric_row("favorites_hint_dismissed", if model.favorites_hint_dismissed { "true" } else { "false" }),
-                    metric_row("sidebar_autohide", if model.sidebar_autohide { "true" } else { "false" }),
-                    metric_row("sidebar_url_bar", if model.sidebar_url_bar { "true" } else { "false" }),
+                    metric_row(
+                        "favorites_hint_dismissed",
+                        if model.favorites_hint_dismissed {
+                            "true"
+                        } else {
+                            "false"
+                        },
+                    ),
+                    metric_row(
+                        "sidebar_autohide",
+                        if model.sidebar_autohide {
+                            "true"
+                        } else {
+                            "false"
+                        },
+                    ),
+                    metric_row(
+                        "sidebar_url_bar",
+                        if model.sidebar_url_bar {
+                            "true"
+                        } else {
+                            "false"
+                        },
+                    ),
                 ],
             );
             vec![window_card, space_card, flags_card]
@@ -885,10 +1014,20 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
     let under_header = cx.scroll_edges(SCROLL_KEY).unwrap_or_default().before;
     let header = column()
         .fill_width()
-        .padding_sides([28.0, if model.has_top_bar { 20.0 } else { 26.0 }, 28.0, 14.0])
+        .padding_sides([
+            28.0,
+            if model.has_top_bar { 20.0 } else { 26.0 },
+            28.0,
+            14.0,
+        ])
         .gap(4.0)
         .hairline_sides([false, false, under_header, false], p.rule)
-        .child(text(active.title()).font_size(20.0).weight(650.0).ink(Ink::Primary))
+        .child(
+            text(active.title())
+                .font_size(20.0)
+                .weight(650.0)
+                .ink(Ink::Primary),
+        )
         .child(text(active.subtitle()).font_size(12.5).ink(Ink::Quiet));
 
     let content = column()
@@ -910,8 +1049,16 @@ pub(crate) fn element(cx: &mut Cx, model: &DevModel, host: &Rc<Host>) -> El {
 
     // Subtle frosted veil matching tangent://settings & tangent://extensions
     // so the active Space's gradient and translucency shine straight through.
-    let surface_fill = if p.dark { Paint::white(0.025) } else { Paint::white(0.32) };
-    let border_rim = if p.dark { Paint::white(0.08) } else { Paint::black(0.08) };
+    let surface_fill = if p.dark {
+        Paint::white(0.025)
+    } else {
+        Paint::white(0.32)
+    };
+    let border_rim = if p.dark {
+        Paint::white(0.08)
+    } else {
+        Paint::black(0.08)
+    };
     let radii = if model.has_top_bar {
         [0.0, 0.0, ISLAND_RADIUS, ISLAND_RADIUS]
     } else {
@@ -954,7 +1101,12 @@ mod tests {
 
     #[test]
     fn tangent_dev_urls_match_as_native_secant_pages() {
-        for url in ["tangent://dev", "tangent://dev/", "TANGENT://DEV", "about:blank#tangent-dev"] {
+        for url in [
+            "tangent://dev",
+            "tangent://dev/",
+            "TANGENT://DEV",
+            "about:blank#tangent-dev",
+        ] {
             assert!(is_tangent_dev_url(url), "{url} should match");
             assert!(is_secant_native_page_url(url), "{url} should be native");
         }
@@ -965,20 +1117,43 @@ mod tests {
     #[test]
     fn dev_lab_renders_cleanly_in_dark_and_light_themes() {
         use std::cell::RefCell;
-        let state = Rc::new(RefCell::new(WindowState::new(1280.0, 820.0, std::ptr::null_mut(), None, None)));
-        let host = Host::new(state.clone(), crate::frame::HostBridge::for_window(state.clone()));
+        let state = Rc::new(RefCell::new(WindowState::new(
+            1280.0,
+            820.0,
+            std::ptr::null_mut(),
+            None,
+            None,
+        )));
+        let host = Host::new(
+            state.clone(),
+            crate::frame::HostBridge::for_window(state.clone()),
+        );
         let model = DevModel::capture(&state.borrow());
-        for appearance in [crate::theme::Appearance::Dark, crate::theme::Appearance::Light] {
-            let space_theme = crate::theme::SpaceTheme { appearance, ..crate::theme::SpaceTheme::default() };
-            let spec = crate::frame::secant_overlay::theme_spec(&crate::theme::Theme::resolve(&space_theme));
+        for appearance in [
+            crate::theme::Appearance::Dark,
+            crate::theme::Appearance::Light,
+        ] {
+            let space_theme = crate::theme::SpaceTheme {
+                appearance,
+                ..crate::theme::SpaceTheme::default()
+            };
+            let spec = crate::frame::secant_overlay::theme_spec(&crate::theme::Theme::resolve(
+                &space_theme,
+            ));
             let m = model.clone();
             let h = host.clone();
             let mut ui = secant::Ui::new(spec, move |cx| {
-                stack().fill_width().fill_height().child(element(cx, &m, &h))
+                stack()
+                    .fill_width()
+                    .fill_height()
+                    .child(element(cx, &m, &h))
             });
             ui.frame_at(1280.0, 820.0, 0.0);
             assert!(ui.rect_of_key(PANEL).is_some(), "panel should lay out");
-            assert!(ui.rect_of_key("dev-row-favorites-hint").is_some(), "favorites hint control should render");
+            assert!(
+                ui.rect_of_key("dev-row-favorites-hint").is_some(),
+                "favorites hint control should render"
+            );
         }
     }
 }

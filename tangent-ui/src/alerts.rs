@@ -101,7 +101,9 @@ pub fn remove_extension(name: &str, by: Option<&str>, report: bool) -> Alert {
     Alert {
         style: AlertStyle::Warning,
         title: format!("Remove “{name}”?"),
-        message: by.map(|by| format!("“{by}” wants to remove it.")).unwrap_or_default(),
+        message: by
+            .map(|by| format!("“{by}” wants to remove it."))
+            .unwrap_or_default(),
         buttons: vec!["Cancel".into(), "Remove".into()],
         destructive: Some(REMOVE),
         checkbox: report.then(|| "Report it to the Chrome Web Store".into()),
@@ -143,8 +145,14 @@ pub const CLOSE_WINDOW: usize = 1;
 /// Window ([`CLOSE_WINDOW`]) cancels them.
 pub fn close_with_downloads(count: u32) -> Alert {
     let (title, message) = match count {
-        1 => ("A download is still in progress".to_string(), "Closing this window cancels it."),
-        n => (format!("{n} downloads are still in progress"), "Closing this window cancels them."),
+        1 => (
+            "A download is still in progress".to_string(),
+            "Closing this window cancels it.",
+        ),
+        n => (
+            format!("{n} downloads are still in progress"),
+            "Closing this window cancels them.",
+        ),
     };
     Alert {
         style: AlertStyle::Warning,
@@ -216,8 +224,12 @@ pub unsafe fn present_sheet(
     on_answer: impl FnOnce(Option<usize>) + 'static,
 ) -> bool {
     // SAFETY: forwarded from the caller.
-    unsafe { begin_sheet(ns_view, alert, |reply| on_answer(reply.map(|reply| reply.button))) }
-        .is_some()
+    unsafe {
+        begin_sheet(ns_view, alert, |reply| {
+            on_answer(reply.map(|reply| reply.button))
+        })
+    }
+    .is_some()
 }
 
 /// A sheet [`begin_sheet`] put up, for an owner that may have to take it
@@ -295,22 +307,31 @@ pub unsafe fn begin_sheet(
     let on_answer = std::cell::Cell::new(Some(on_answer));
     let handler = block2::RcBlock::new(move |response: NSModalResponse| {
         if let Some(on_answer) = on_answer.take() {
-            on_answer(button_index(response - NSAlertFirstButtonReturn, buttons).map(|button| Reply {
-                button,
-                checked: checkbox.as_ref().is_some_and(|c| c.state() == NSControlStateValueOn),
-                text: field.as_ref().map(|field| field.stringValue().to_string()),
-            }));
+            on_answer(
+                button_index(response - NSAlertFirstButtonReturn, buttons).map(|button| Reply {
+                    button,
+                    checked: checkbox
+                        .as_ref()
+                        .is_some_and(|c| c.state() == NSControlStateValueOn),
+                    text: field.as_ref().map(|field| field.stringValue().to_string()),
+                }),
+            );
         }
     });
     ns_alert.beginSheetModalForWindow_completionHandler(&window, Some(&handler));
-    Some(Sheet { alert: ns_alert, window })
+    Some(Sheet {
+        alert: ns_alert,
+        window,
+    })
 }
 
 /// The button an NSAlert response names. Stop and abort responses, which a
 /// sheet gets when its window closes under it, name none: an alert whose
 /// first button destroys something must never read them as that button.
 fn button_index(offset: isize, buttons: usize) -> Option<usize> {
-    usize::try_from(offset).ok().filter(|index| *index < buttons)
+    usize::try_from(offset)
+        .ok()
+        .filter(|index| *index < buttons)
 }
 
 #[cfg(test)]
@@ -355,7 +376,10 @@ mod tests {
         assert_eq!(alert.checkbox, None);
         let asked = remove_extension("Vault", Some("Cleaner"), true);
         assert_eq!(asked.message, "“Cleaner” wants to remove it.");
-        assert_eq!(asked.checkbox.as_deref(), Some("Report it to the Chrome Web Store"));
+        assert_eq!(
+            asked.checkbox.as_deref(),
+            Some("Report it to the Chrome Web Store")
+        );
     }
 
     #[test]
@@ -383,7 +407,10 @@ mod tests {
         assert_eq!(one.message, "Closing this window cancels it.");
         assert_eq!(one.buttons, ["Keep Downloading", "Close Window"]);
         assert_eq!(one.destructive, Some(CLOSE_WINDOW));
-        assert_eq!(close_with_downloads(2).title, "2 downloads are still in progress");
+        assert_eq!(
+            close_with_downloads(2).title,
+            "2 downloads are still in progress"
+        );
     }
 
     #[test]
@@ -393,13 +420,19 @@ mod tests {
         assert_eq!(one.message, "Deleting it here closes its open tab.");
         assert_eq!(one.buttons, ["Not Now", "Delete Space"]);
         assert_eq!(one.destructive, Some(DELETE_SPACE));
-        assert_eq!(delete_space("School", 3).message, "Deleting it here closes its 3 open tabs.");
+        assert_eq!(
+            delete_space("School", 3).message,
+            "Deleting it here closes its 3 open tabs."
+        );
     }
 
     #[test]
     fn a_page_dialog_says_the_pages_words_and_offers_ok_first() {
         let alert = page_dialog("a.test says", "Hi", false, None);
-        assert_eq!((alert.title.as_str(), alert.message.as_str()), ("a.test says", "Hi"));
+        assert_eq!(
+            (alert.title.as_str(), alert.message.as_str()),
+            ("a.test says", "Hi")
+        );
         assert_eq!(alert.buttons, ["OK"]);
         assert_eq!(alert.input, None);
         let prompt = page_dialog("a.test says", "Name?", true, Some("Ada"));

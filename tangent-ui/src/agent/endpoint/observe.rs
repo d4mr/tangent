@@ -89,32 +89,44 @@ impl Endpoint {
             let observer = self.observers.remove(&tab).expect("listed above");
             self.observer_attaches.remove(&observer.attach);
             if !observer.failed {
-                self.effect(Effect::Detach { attach: observer.attach });
+                self.effect(Effect::Detach {
+                    attach: observer.attach,
+                });
             }
         }
-        self.facts.retain(|tab, f| driven.get(tab) == Some(&f.target_id));
+        self.facts
+            .retain(|tab, f| driven.get(tab) == Some(&f.target_id));
         for (tab, target_id) in &driven {
             if !self.observers.contains_key(tab) {
                 let attach = self.id();
                 self.observer_attaches.insert(attach, tab.clone());
-                self.observers.insert(tab.clone(), Observer {
+                self.observers.insert(
+                    tab.clone(),
+                    Observer {
+                        attach,
+                        target_id: target_id.clone(),
+                        live: false,
+                        failed: false,
+                        next_id: 1,
+                        inflight: HashMap::new(),
+                        seq: 0,
+                    },
+                );
+                self.effect(Effect::Attach {
                     attach,
                     target_id: target_id.clone(),
-                    live: false,
-                    failed: false,
-                    next_id: 1,
-                    inflight: HashMap::new(),
-                    seq: 0,
                 });
-                self.effect(Effect::Attach { attach, target_id: target_id.clone() });
             }
             self.facts.entry(tab.clone()).or_insert_with(|| TabFacts {
                 target_id: target_id.clone(),
                 ..TabFacts::default()
             });
         }
-        let shown: BTreeMap<String, TabIndicators> =
-            self.facts.iter().map(|(tab, f)| (tab.clone(), f.shown())).collect();
+        let shown: BTreeMap<String, TabIndicators> = self
+            .facts
+            .iter()
+            .map(|(tab, f)| (tab.clone(), f.shown()))
+            .collect();
         if shown != self.shown {
             self.shown = shown.clone();
             self.out.push(Output::Indicators(shown));
@@ -152,7 +164,12 @@ impl Endpoint {
         observer.live = ok;
         observer.failed = !ok;
         if ok {
-            self.ask(&tab, Query::LayoutMetrics, "Page.getLayoutMetrics", json!({}));
+            self.ask(
+                &tab,
+                Query::LayoutMetrics,
+                "Page.getLayoutMetrics",
+                json!({}),
+            );
         }
     }
 
@@ -185,23 +202,26 @@ impl Endpoint {
         let result = message.remove("result").unwrap_or(Value::Null);
         match query {
             Query::LayoutMetrics => {
-                if let (Some(zoom), Some(f)) = (Mapping::zoom_of(&result), self.facts.get_mut(&tab)) {
+                if let (Some(zoom), Some(f)) = (Mapping::zoom_of(&result), self.facts.get_mut(&tab))
+                {
                     f.mapping.zoom = zoom;
                 }
             }
-            Query::NodeAt { seq } if seq == latest => match result.get("backendNodeId").and_then(Value::as_u64) {
-                Some(node) => self.ask(
-                    &tab,
-                    Query::BoxModel { seq },
-                    "DOM.getBoxModel",
-                    json!({ "backendNodeId": node }),
-                ),
-                None => {
-                    if let Some(f) = self.facts.get_mut(&tab) {
-                        f.element = None;
+            Query::NodeAt { seq } if seq == latest => {
+                match result.get("backendNodeId").and_then(Value::as_u64) {
+                    Some(node) => self.ask(
+                        &tab,
+                        Query::BoxModel { seq },
+                        "DOM.getBoxModel",
+                        json!({ "backendNodeId": node }),
+                    ),
+                    None => {
+                        if let Some(f) = self.facts.get_mut(&tab) {
+                            f.element = None;
+                        }
                     }
                 }
-            },
+            }
             Query::BoxModel { seq } if seq == latest => {
                 if let Some(f) = self.facts.get_mut(&tab) {
                     f.element = result.pointer("/model/border").and_then(Rect::of_quad);
@@ -245,7 +265,12 @@ impl Endpoint {
         observer.seq += 1;
         let seq = observer.seq;
         // Zoom can change between clicks; read it with every element query.
-        self.ask(tab, Query::LayoutMetrics, "Page.getLayoutMetrics", json!({}));
+        self.ask(
+            tab,
+            Query::LayoutMetrics,
+            "Page.getLayoutMetrics",
+            json!({}),
+        );
         match (point.filter(|_| picks), node) {
             (Some(p), _) => self.ask(
                 tab,
@@ -254,9 +279,12 @@ impl Endpoint {
                 json!({ "x": p.x.round() as i64, "y": p.y.round() as i64,
                         "includeUserAgentShadowDOM": true }),
             ),
-            (None, node) => {
-                self.ask(tab, Query::BoxModel { seq }, "DOM.getBoxModel", json!({ "backendNodeId": node }))
-            }
+            (None, node) => self.ask(
+                tab,
+                Query::BoxModel { seq },
+                "DOM.getBoxModel",
+                json!({ "backendNodeId": node }),
+            ),
         }
     }
 

@@ -142,8 +142,13 @@ pub struct PairingPrompt {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Output {
-    Send { conn: ConnId, message: Value },
-    Close { conn: ConnId },
+    Send {
+        conn: ConnId,
+        message: Value,
+    },
+    Close {
+        conn: ConnId,
+    },
     Host(Effect),
     Prompt(PairingPrompt),
     PromptDone(PromptId),
@@ -162,7 +167,11 @@ enum OnAttached {
     Reply { id: u64, session: Option<String> },
     /// `Target.createTarget` under auto-attach: reply `{targetId}` after the
     /// `attachedToTarget` event, which Playwright needs first.
-    Created { id: u64, session: Option<String>, target_id: String },
+    Created {
+        id: u64,
+        session: Option<String>,
+        target_id: String,
+    },
     /// Auto-attach or a rebind: only the event.
     Silent,
 }
@@ -269,7 +278,11 @@ impl Endpoint {
     /// Every attach the endpoint believes is live, for a reset after a
     /// panic: C++ detaches them all.
     pub fn attach_ids(&self) -> Vec<AttachId> {
-        self.attaches.keys().chain(self.observer_attaches.keys()).copied().collect()
+        self.attaches
+            .keys()
+            .chain(self.observer_attaches.keys())
+            .copied()
+            .collect()
     }
 
     pub fn handle(&mut self, input: Input) -> Vec<Output> {
@@ -278,11 +291,17 @@ impl Endpoint {
             Input::Frame { conn, bytes } => self.frame(conn, bytes),
             Input::Disconnected { conn } => self.disconnected(conn),
             Input::Tabs(tabs) => self.tabs_changed(tabs),
-            Input::Attached { attach, ok } if self.is_observer(attach) => self.observer_attached(attach, ok),
+            Input::Attached { attach, ok } if self.is_observer(attach) => {
+                self.observer_attached(attach, ok)
+            }
             Input::Attached { attach, ok } => self.attached(attach, ok),
-            Input::HostMessage { attach, json } if self.is_observer(attach) => self.observer_message(attach, &json),
+            Input::HostMessage { attach, json } if self.is_observer(attach) => {
+                self.observer_message(attach, &json)
+            }
             Input::HostMessage { attach, json } => self.host_message(attach, &json),
-            Input::HostDetached { attach } if self.is_observer(attach) => self.observer_detached(attach),
+            Input::HostDetached { attach } if self.is_observer(attach) => {
+                self.observer_detached(attach)
+            }
             Input::HostDetached { attach } => self.host_detached(attach),
             Input::Opened { request, result } => self.opened(request, result),
             Input::Closed { request, ok } => self.closed(request, ok),
@@ -313,7 +332,10 @@ impl Endpoint {
     }
 
     fn refuse(&mut self, conn: ConnId, id: u64, session: Option<&str>, refusal: Refusal) {
-        self.send(conn, wire::error(Some(id), session, SERVER_ERROR, refusal.message()));
+        self.send(
+            conn,
+            wire::error(Some(id), session, SERVER_ERROR, refusal.message()),
+        );
     }
 
     fn effect(&mut self, effect: Effect) {
@@ -429,7 +451,12 @@ impl Endpoint {
             for conn in waiting {
                 self.send(
                     conn,
-                    wire::error(None, None, SERVER_ERROR, "Tangent: the user declined to pair this app"),
+                    wire::error(
+                        None,
+                        None,
+                        SERVER_ERROR,
+                        "Tangent: the user declined to pair this app",
+                    ),
                 );
                 self.close(conn);
             }
@@ -446,8 +473,12 @@ impl Endpoint {
             Ok(Ok(grant)) => grant,
             Ok(Err(refusal)) => {
                 let message = match refusal {
-                    GrantRefusal::NoIdentity => "Tangent: this app has no verifiable code signature",
-                    GrantRefusal::SealedProfile => "Tangent: sealed Incognito profiles cannot be granted",
+                    GrantRefusal::NoIdentity => {
+                        "Tangent: this app has no verifiable code signature"
+                    }
+                    GrantRefusal::SealedProfile => {
+                        "Tangent: sealed Incognito profiles cannot be granted"
+                    }
                 };
                 for conn in waiting {
                     self.send(conn, wire::error(None, None, SERVER_ERROR, message));
@@ -493,7 +524,12 @@ impl Endpoint {
                 for conn in bound {
                     self.send(
                         conn,
-                        wire::error(None, None, SERVER_ERROR, "Tangent: this app's pairing was revoked"),
+                        wire::error(
+                            None,
+                            None,
+                            SERVER_ERROR,
+                            "Tangent: this app's pairing was revoked",
+                        ),
                     );
                     self.close(conn);
                 }
@@ -529,7 +565,11 @@ impl Endpoint {
 
     /// Resolve a command's session: `None` for the browser session, else
     /// (root session, child session).
-    fn session_of(&self, conn: ConnId, id: Option<&String>) -> Result<Option<(String, Option<String>)>, ()> {
+    fn session_of(
+        &self,
+        conn: ConnId,
+        id: Option<&String>,
+    ) -> Result<Option<(String, Option<String>)>, ()> {
         let Some(id) = id else {
             return Ok(None);
         };
@@ -550,12 +590,23 @@ impl Endpoint {
             self.refuse(conn, command.id, sid, Refusal::UnknownSession);
             return;
         };
-        let scope = if session.is_some() { Scope::Page } else { Scope::Browser };
+        let scope = if session.is_some() {
+            Scope::Page
+        } else {
+            Scope::Browser
+        };
         match classify::classify(&command.method, scope) {
             Disposition::Refuse(refusal) => self.refuse(conn, command.id, sid, refusal),
             Disposition::Forward => {
                 let (root, child) = session.expect("Forward is page-scoped");
-                self.forward(conn, &root, child, command.id, &command.method, command.params);
+                self.forward(
+                    conn,
+                    &root,
+                    child,
+                    command.id,
+                    &command.method,
+                    command.params,
+                );
             }
             Disposition::Virtual(op) => {
                 let (root, child) = session.expect("Virtual is page-scoped");
@@ -564,7 +615,14 @@ impl Endpoint {
             Disposition::Upload(op) => {
                 let (root, child) = session.expect("Upload is page-scoped");
                 match self.uploads_allowed(conn, op, &command.params) {
-                    true => self.forward(conn, &root, child, command.id, &command.method, command.params),
+                    true => self.forward(
+                        conn,
+                        &root,
+                        child,
+                        command.id,
+                        &command.method,
+                        command.params,
+                    ),
                     false => self.refuse(conn, command.id, sid, Refusal::UploadOutsideDirectory),
                 }
             }
@@ -618,16 +676,28 @@ impl Endpoint {
         self.observe_command(&tab, root_session, wire_method, &params);
     }
 
-    fn virtual_op(&mut self, conn: ConnId, root: &str, child: Option<String>, command: Command, op: VirtualOp) {
+    fn virtual_op(
+        &mut self,
+        conn: ConnId,
+        root: &str,
+        child: Option<String>,
+        command: Command,
+        op: VirtualOp,
+    ) {
         let sid = command.session_id.as_deref();
         match op {
             // The endpoint keeps focus emulation on through its internal
             // session for as long as any agent session is attached; a
             // client's enable or disable succeeds without being forwarded.
             VirtualOp::SetFocusEmulation => self.reply(conn, command.id, sid, json!({})),
-            VirtualOp::SetDeviceMetrics => {
-                self.forward(conn, root, child, command.id, &command.method, command.params)
-            }
+            VirtualOp::SetDeviceMetrics => self.forward(
+                conn,
+                root,
+                child,
+                command.id,
+                &command.method,
+                command.params,
+            ),
             VirtualOp::ClearDeviceMetrics => {
                 let tab_id = self.clients[&conn].sessions[root].tab_id.clone();
                 let (width, height) = self
@@ -638,7 +708,9 @@ impl Endpoint {
                     .unwrap_or(targets::DEFAULT_FLOOR);
                 let params = json!({ "width": width, "height": height,
                                      "deviceScaleFactor": 0, "mobile": false });
-                let Value::Object(params) = params else { unreachable!() };
+                let Value::Object(params) = params else {
+                    unreachable!()
+                };
                 self.forward_as(
                     conn,
                     root,
@@ -671,17 +743,28 @@ impl Endpoint {
         let Some(dir) = self.uploads_dir(conn) else {
             return false;
         };
-        files.iter().all(|f| f.as_str().is_some_and(|f| inside(&dir, Path::new(f))))
+        files
+            .iter()
+            .all(|f| f.as_str().is_some_and(|f| inside(&dir, Path::new(f))))
     }
 
     // ---- Target domain -------------------------------------------------
 
-    fn target_op(&mut self, conn: ConnId, session: Option<(String, Option<String>)>, command: Command, op: TargetOp) {
+    fn target_op(
+        &mut self,
+        conn: ConnId,
+        session: Option<(String, Option<String>)>,
+        command: Command,
+        op: TargetOp,
+    ) {
         let id = command.id;
         let sid = command.session_id.clone();
         let sid = sid.as_deref();
         let params = command.params;
-        let profile = self.grant_of(conn).map(|g| g.profile.clone()).unwrap_or_default();
+        let profile = self
+            .grant_of(conn)
+            .map(|g| g.profile.clone())
+            .unwrap_or_default();
         match op {
             TargetOp::GetVersion => {
                 let v = targets::version(&targets::Version {
@@ -703,15 +786,28 @@ impl Endpoint {
                 self.reply(conn, id, sid, json!({ "targetInfos": infos }));
             }
             TargetOp::GetTargetInfo => {
-                let target = params.get("targetId").and_then(Value::as_str).map(str::to_string);
+                let target = params
+                    .get("targetId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 let target = target.or_else(|| {
-                    session.as_ref().map(|(root, _)| self.clients[&conn].sessions[root].target_id.clone())
+                    session
+                        .as_ref()
+                        .map(|(root, _)| self.clients[&conn].sessions[root].target_id.clone())
                 });
                 match target {
-                    None => self.reply(conn, id, sid, json!({ "targetInfo": targets::browser_target_info() })),
+                    None => self.reply(
+                        conn,
+                        id,
+                        sid,
+                        json!({ "targetInfo": targets::browser_target_info() }),
+                    ),
                     Some(target) => match targets::find_visible(&self.tabs, &profile, &target) {
                         Some(tab) => {
-                            let info = targets::target_info(tab, self.attached_targets(conn).contains(&target));
+                            let info = targets::target_info(
+                                tab,
+                                self.attached_targets(conn).contains(&target),
+                            );
                             self.reply(conn, id, sid, json!({ "targetInfo": info }));
                         }
                         None => self.refuse(conn, id, sid, Refusal::TargetNotGranted),
@@ -719,30 +815,47 @@ impl Endpoint {
                 }
             }
             TargetOp::GetWindowForTarget => {
-                let target = params.get("targetId").and_then(Value::as_str).map(str::to_string).or_else(|| {
-                    session.as_ref().map(|(root, _)| self.clients[&conn].sessions[root].target_id.clone())
-                });
-                match target.and_then(|t| targets::find_visible(&self.tabs, &profile, &t).cloned()) {
+                let target = params
+                    .get("targetId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        session
+                            .as_ref()
+                            .map(|(root, _)| self.clients[&conn].sessions[root].target_id.clone())
+                    });
+                match target.and_then(|t| targets::find_visible(&self.tabs, &profile, &t).cloned())
+                {
                     Some(tab) => self.reply(conn, id, sid, targets::window_for(&tab)),
                     None => self.refuse(conn, id, sid, Refusal::TargetNotGranted),
                 }
             }
             TargetOp::SetDiscoverTargets => {
-                let discover = params.get("discover").and_then(Value::as_bool).unwrap_or(false);
-                let was = std::mem::replace(&mut self.clients.get_mut(&conn).unwrap().discover, discover);
+                let discover = params
+                    .get("discover")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let was =
+                    std::mem::replace(&mut self.clients.get_mut(&conn).unwrap().discover, discover);
                 if discover && !was {
                     let attached = self.attached_targets(conn);
                     let infos: Vec<Value> = targets::visible(&self.tabs, &profile)
                         .map(|t| targets::target_info(t, attached.contains(&t.target_id)))
                         .collect();
                     for info in infos {
-                        self.send(conn, wire::event("Target.targetCreated", json!({ "targetInfo": info }), sid));
+                        self.send(
+                            conn,
+                            wire::event("Target.targetCreated", json!({ "targetInfo": info }), sid),
+                        );
                     }
                 }
                 self.reply(conn, id, sid, json!({}));
             }
             TargetOp::SetAutoAttach => {
-                let on = params.get("autoAttach").and_then(Value::as_bool).unwrap_or(false);
+                let on = params
+                    .get("autoAttach")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 if on && let Err(refusal) = targets::require_flat(&params) {
                     self.refuse(conn, id, sid, refusal);
                     return;
@@ -766,7 +879,12 @@ impl Endpoint {
                     if self.attached_tab_ids(conn).len() >= HOLD_CAP {
                         break;
                     }
-                    started.insert(self.start_attach(conn, &tab.tab_id, &tab.target_id, OnAttached::Silent));
+                    started.insert(self.start_attach(
+                        conn,
+                        &tab.tab_id,
+                        &tab.target_id,
+                        OnAttached::Silent,
+                    ));
                 }
                 if started.is_empty() {
                     self.reply(conn, id, sid, json!({}));
@@ -779,7 +897,10 @@ impl Endpoint {
                     self.refuse(conn, id, sid, refusal);
                     return;
                 }
-                let target = params.get("targetId").and_then(Value::as_str).unwrap_or_default();
+                let target = params
+                    .get("targetId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 let Some(tab) = targets::find_visible(&self.tabs, &profile, target).cloned() else {
                     self.refuse(conn, id, sid, Refusal::TargetNotGranted);
                     return;
@@ -789,13 +910,21 @@ impl Endpoint {
                     self.refuse(conn, id, sid, Refusal::HoldCapReached);
                     return;
                 }
-                self.start_attach(conn, &tab.tab_id, &tab.target_id, OnAttached::Reply {
-                    id,
-                    session: sid.map(str::to_string),
-                });
+                self.start_attach(
+                    conn,
+                    &tab.tab_id,
+                    &tab.target_id,
+                    OnAttached::Reply {
+                        id,
+                        session: sid.map(str::to_string),
+                    },
+                );
             }
             TargetOp::DetachFromTarget => {
-                let target_session = params.get("sessionId").and_then(Value::as_str).map(str::to_string);
+                let target_session = params
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
                 let Some(target_session) = target_session else {
                     self.refuse(conn, id, sid, Refusal::UnknownSession);
                     return;
@@ -822,11 +951,14 @@ impl Endpoint {
                 Ok(spec) => {
                     let grant = self.grant_of(conn).cloned().expect("active client");
                     let request = self.id();
-                    self.pending.insert(request, Pending::Open {
-                        conn,
-                        id,
-                        session: sid.map(str::to_string),
-                    });
+                    self.pending.insert(
+                        request,
+                        Pending::Open {
+                            conn,
+                            id,
+                            session: sid.map(str::to_string),
+                        },
+                    );
                     self.effect(Effect::OpenTab {
                         request,
                         profile: grant.profile,
@@ -838,9 +970,14 @@ impl Endpoint {
             },
             TargetOp::CloseTarget | TargetOp::PageClose => {
                 let tab_id = if op == TargetOp::PageClose {
-                    session.as_ref().map(|(root, _)| self.clients[&conn].sessions[root].tab_id.clone())
+                    session
+                        .as_ref()
+                        .map(|(root, _)| self.clients[&conn].sessions[root].tab_id.clone())
                 } else {
-                    let target = params.get("targetId").and_then(Value::as_str).unwrap_or_default();
+                    let target = params
+                        .get("targetId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
                     targets::find_visible(&self.tabs, &profile, target).map(|t| t.tab_id.clone())
                 };
                 let Some(tab_id) = tab_id else {
@@ -848,38 +985,62 @@ impl Endpoint {
                     return;
                 };
                 let request = self.id();
-                self.pending.insert(request, Pending::Close {
-                    conn,
-                    id,
-                    session: sid.map(str::to_string),
-                    page_close: op == TargetOp::PageClose,
+                self.pending.insert(
+                    request,
+                    Pending::Close {
+                        conn,
+                        id,
+                        session: sid.map(str::to_string),
+                        page_close: op == TargetOp::PageClose,
+                    },
+                );
+                self.effect(Effect::CloseTab {
+                    request,
+                    profile: profile.clone(),
+                    tab_id,
                 });
-                self.effect(Effect::CloseTab { request, profile: profile.clone(), tab_id });
             }
         }
     }
 
     fn attached_targets(&self, conn: ConnId) -> BTreeSet<String> {
-        self.clients[&conn].sessions.values().map(|s| s.target_id.clone()).collect()
+        self.clients[&conn]
+            .sessions
+            .values()
+            .map(|s| s.target_id.clone())
+            .collect()
     }
 
     fn attached_tab_ids(&self, conn: ConnId) -> BTreeSet<String> {
-        self.clients[&conn].sessions.values().map(|s| s.tab_id.clone()).collect()
+        self.clients[&conn]
+            .sessions
+            .values()
+            .map(|s| s.tab_id.clone())
+            .collect()
     }
 
-    fn start_attach(&mut self, conn: ConnId, tab_id: &str, target_id: &str, on_attached: OnAttached) -> AttachId {
+    fn start_attach(
+        &mut self,
+        conn: ConnId,
+        tab_id: &str,
+        target_id: &str,
+        on_attached: OnAttached,
+    ) -> AttachId {
         let attach = self.id();
         let session_id = uuid::Uuid::new_v4().simple().to_string().to_uppercase();
         self.attaches.insert(attach, (conn, session_id.clone()));
-        self.clients.get_mut(&conn).unwrap().sessions.insert(session_id, Session {
-            attach,
-            tab_id: tab_id.to_string(),
-            target_id: target_id.to_string(),
-            live: false,
-            on_attached: Some(on_attached),
-            children: BTreeSet::new(),
-            inflight: HashMap::new(),
-        });
+        self.clients.get_mut(&conn).unwrap().sessions.insert(
+            session_id,
+            Session {
+                attach,
+                tab_id: tab_id.to_string(),
+                target_id: target_id.to_string(),
+                live: false,
+                on_attached: Some(on_attached),
+                children: BTreeSet::new(),
+                inflight: HashMap::new(),
+            },
+        );
         self.effect(Effect::Attach {
             attach,
             target_id: target_id.to_string(),
@@ -888,7 +1049,10 @@ impl Endpoint {
     }
 
     fn info_for(&self, conn: ConnId, session: &Session) -> Value {
-        let profile = self.grant_of(conn).map(|g| g.profile.as_str()).unwrap_or_default();
+        let profile = self
+            .grant_of(conn)
+            .map(|g| g.profile.as_str())
+            .unwrap_or_default();
         match targets::find_visible(&self.tabs, profile, &session.target_id) {
             Some(tab) => targets::target_info(tab, true),
             None => json!({
@@ -904,7 +1068,11 @@ impl Endpoint {
         let Some((conn, session_id)) = self.attaches.get(&attach).cloned() else {
             return;
         };
-        let Some(session) = self.clients.get_mut(&conn).and_then(|c| c.sessions.get_mut(&session_id)) else {
+        let Some(session) = self
+            .clients
+            .get_mut(&conn)
+            .and_then(|c| c.sessions.get_mut(&session_id))
+        else {
             return;
         };
         let on_attached = session.on_attached.take();
@@ -913,7 +1081,9 @@ impl Endpoint {
             let session = &self.clients[&conn].sessions[&session_id];
             let info = self.info_for(conn, session);
             let event_session = match &on_attached {
-                Some(OnAttached::Reply { session, .. } | OnAttached::Created { session, .. }) => session.clone(),
+                Some(OnAttached::Reply { session, .. } | OnAttached::Created { session, .. }) => {
+                    session.clone()
+                }
                 _ => None,
             };
             self.send(
@@ -926,18 +1096,44 @@ impl Endpoint {
             );
         } else {
             self.attaches.remove(&attach);
-            self.clients.get_mut(&conn).unwrap().sessions.remove(&session_id);
+            self.clients
+                .get_mut(&conn)
+                .unwrap()
+                .sessions
+                .remove(&session_id);
         }
         match on_attached {
             Some(OnAttached::Reply { id, session }) => {
                 if ok {
-                    self.reply(conn, id, session.as_deref(), json!({ "sessionId": session_id }));
+                    self.reply(
+                        conn,
+                        id,
+                        session.as_deref(),
+                        json!({ "sessionId": session_id }),
+                    );
                 } else {
-                    self.send(conn, wire::error(Some(id), session.as_deref(), SERVER_ERROR, "Tangent: the target could not be attached"));
+                    self.send(
+                        conn,
+                        wire::error(
+                            Some(id),
+                            session.as_deref(),
+                            SERVER_ERROR,
+                            "Tangent: the target could not be attached",
+                        ),
+                    );
                 }
             }
-            Some(OnAttached::Created { id, session, target_id }) => {
-                self.reply(conn, id, session.as_deref(), json!({ "targetId": target_id }));
+            Some(OnAttached::Created {
+                id,
+                session,
+                target_id,
+            }) => {
+                self.reply(
+                    conn,
+                    id,
+                    session.as_deref(),
+                    json!({ "targetId": target_id }),
+                );
             }
             Some(OnAttached::Silent) | None => {}
         }
@@ -957,7 +1153,11 @@ impl Endpoint {
     /// End a root session: tell C++ to detach (when we initiated it) and the
     /// client that the session is gone.
     fn detach_session(&mut self, conn: ConnId, session_id: &str, tell_host: bool) {
-        let Some(session) = self.clients.get_mut(&conn).and_then(|c| c.sessions.remove(session_id)) else {
+        let Some(session) = self
+            .clients
+            .get_mut(&conn)
+            .and_then(|c| c.sessions.remove(session_id))
+        else {
             return;
         };
         self.attaches.remove(&session.attach);
@@ -965,7 +1165,9 @@ impl Endpoint {
             self.children.remove(child);
         }
         if tell_host {
-            self.effect(Effect::Detach { attach: session.attach });
+            self.effect(Effect::Detach {
+                attach: session.attach,
+            });
         }
         if session.live {
             self.send(
@@ -976,10 +1178,19 @@ impl Endpoint {
                     None,
                 ),
             );
-        } else if let Some(OnAttached::Reply { id, session } | OnAttached::Created { id, session, .. }) =
-            session.on_attached
+        } else if let Some(
+            OnAttached::Reply { id, session } | OnAttached::Created { id, session, .. },
+        ) = session.on_attached
         {
-            self.send(conn, wire::error(Some(id), session.as_deref(), SERVER_ERROR, "Tangent: the target went away while attaching"));
+            self.send(
+                conn,
+                wire::error(
+                    Some(id),
+                    session.as_deref(),
+                    SERVER_ERROR,
+                    "Tangent: the target went away while attaching",
+                ),
+            );
         }
     }
 
@@ -994,10 +1205,14 @@ impl Endpoint {
             return;
         };
         let Ok(Value::Object(mut message)) = serde_json::from_str::<Value>(json) else {
-            self.out.push(Output::Log(format!("agent: unparsable message from attach {attach}")));
+            self.out.push(Output::Log(format!(
+                "agent: unparsable message from attach {attach}"
+            )));
             return;
         };
-        let child = message.remove("sessionId").and_then(|s| s.as_str().map(str::to_string));
+        let child = message
+            .remove("sessionId")
+            .and_then(|s| s.as_str().map(str::to_string));
         let out_session = child.clone().unwrap_or_else(|| root.clone());
         if let Some(id) = message.get("id").and_then(Value::as_u64) {
             let Some(method) = self
@@ -1019,15 +1234,24 @@ impl Endpoint {
             }
             return;
         }
-        let Some(method) = message.get("method").and_then(Value::as_str).map(str::to_string) else {
+        let Some(method) = message
+            .get("method")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
             return;
         };
         let params = message.remove("params").unwrap_or(json!({}));
         match method.as_str() {
             "Target.attachedToTarget" => {
                 if let Some(new_child) = params.get("sessionId").and_then(Value::as_str) {
-                    self.children.insert(new_child.to_string(), (conn, root.clone()));
-                    if let Some(s) = self.clients.get_mut(&conn).and_then(|c| c.sessions.get_mut(&root)) {
+                    self.children
+                        .insert(new_child.to_string(), (conn, root.clone()));
+                    if let Some(s) = self
+                        .clients
+                        .get_mut(&conn)
+                        .and_then(|c| c.sessions.get_mut(&root))
+                    {
                         s.children.insert(new_child.to_string());
                     }
                 }
@@ -1035,7 +1259,11 @@ impl Endpoint {
             "Target.detachedFromTarget" => {
                 if let Some(gone) = params.get("sessionId").and_then(Value::as_str) {
                     self.children.remove(gone);
-                    if let Some(s) = self.clients.get_mut(&conn).and_then(|c| c.sessions.get_mut(&root)) {
+                    if let Some(s) = self
+                        .clients
+                        .get_mut(&conn)
+                        .and_then(|c| c.sessions.get_mut(&root))
+                    {
                         s.children.remove(gone);
                     }
                 }
@@ -1056,41 +1284,79 @@ impl Endpoint {
         let opened = match result {
             Ok(opened) => opened,
             Err(why) => {
-                self.send(conn, wire::error(Some(id), session.as_deref(), SERVER_ERROR, &format!("Tangent: the tab could not be opened: {why}")));
+                self.send(
+                    conn,
+                    wire::error(
+                        Some(id),
+                        session.as_deref(),
+                        SERVER_ERROR,
+                        &format!("Tangent: the tab could not be opened: {why}"),
+                    ),
+                );
                 return;
             }
         };
         if let Some(grant) = self.grant_of(conn).cloned()
             && grant.space_id.as_deref() != Some(opened.space_id.as_str())
-            && let Err(e) = self.store.set_space(&grant.token, Some(opened.space_id.clone()))
+            && let Err(e) = self
+                .store
+                .set_space(&grant.token, Some(opened.space_id.clone()))
         {
             self.out.push(Output::Log(format!("agent: {e}")));
         }
         let client = &self.clients[&conn];
         let under_cap = self.attached_tab_ids(conn).len() < HOLD_CAP;
         if client.auto_attach && under_cap {
-            self.start_attach(conn, &opened.tab_id, &opened.target_id, OnAttached::Created {
-                id,
-                session,
-                target_id: opened.target_id.clone(),
-            });
+            self.start_attach(
+                conn,
+                &opened.tab_id,
+                &opened.target_id,
+                OnAttached::Created {
+                    id,
+                    session,
+                    target_id: opened.target_id.clone(),
+                },
+            );
         } else {
-            self.reply(conn, id, session.as_deref(), json!({ "targetId": opened.target_id }));
+            self.reply(
+                conn,
+                id,
+                session.as_deref(),
+                json!({ "targetId": opened.target_id }),
+            );
         }
     }
 
     fn closed(&mut self, request: RequestId, ok: bool) {
-        let Some(Pending::Close { conn, id, session, page_close }) = self.pending.remove(&request) else {
+        let Some(Pending::Close {
+            conn,
+            id,
+            session,
+            page_close,
+        }) = self.pending.remove(&request)
+        else {
             return;
         };
         if !self.clients.contains_key(&conn) {
             return;
         }
-        let result = if page_close { json!({}) } else { json!({ "success": ok }) };
+        let result = if page_close {
+            json!({})
+        } else {
+            json!({ "success": ok })
+        };
         if ok || !page_close {
             self.reply(conn, id, session.as_deref(), result);
         } else {
-            self.send(conn, wire::error(Some(id), session.as_deref(), SERVER_ERROR, "Tangent: the tab could not be closed"));
+            self.send(
+                conn,
+                wire::error(
+                    Some(id),
+                    session.as_deref(),
+                    SERVER_ERROR,
+                    "Tangent: the tab could not be closed",
+                ),
+            );
         }
     }
 
@@ -1105,13 +1371,30 @@ impl Endpoint {
                 let attached = self.attached_targets(conn);
                 let d = targets::discover(&old, &self.tabs, &grant.profile, &attached);
                 for info in d.created {
-                    self.send(conn, wire::event("Target.targetCreated", json!({ "targetInfo": info }), None));
+                    self.send(
+                        conn,
+                        wire::event("Target.targetCreated", json!({ "targetInfo": info }), None),
+                    );
                 }
                 for info in d.changed {
-                    self.send(conn, wire::event("Target.targetInfoChanged", json!({ "targetInfo": info }), None));
+                    self.send(
+                        conn,
+                        wire::event(
+                            "Target.targetInfoChanged",
+                            json!({ "targetInfo": info }),
+                            None,
+                        ),
+                    );
                 }
                 for target in d.destroyed {
-                    self.send(conn, wire::event("Target.targetDestroyed", json!({ "targetId": target }), None));
+                    self.send(
+                        conn,
+                        wire::event(
+                            "Target.targetDestroyed",
+                            json!({ "targetId": target }),
+                            None,
+                        ),
+                    );
                 }
             }
             let sessions: Vec<(String, String, String, bool)> = self.clients[&conn]

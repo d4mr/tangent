@@ -71,7 +71,9 @@ pub(crate) fn element(paint_spec: &UnderlayPaint) -> El {
             );
             if width > 0.0 && height > 0.0 {
                 let tuck_radius = if plate.radius > 0.0 {
-                    (plate.radius + CORNER_TUCK).min(width * 0.5).min(height * 0.5)
+                    (plate.radius + CORNER_TUCK)
+                        .min(width * 0.5)
+                        .min(height * 0.5)
                 } else {
                     0.0
                 };
@@ -96,7 +98,13 @@ fn root(cx: &mut Cx) -> El {
 /// `scale` ([`Rounding::DevicePixels`]).
 pub(crate) fn new_ui(scale: f32) -> Ui {
     // The theme only resolves roles; every paint here is a raw colour.
-    let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, root);
+    let mut ui = Ui::new(
+        ThemeSpec {
+            seed: Seed::new(0.26, 0.7, 265.0),
+            appearance: Appearance::Dark,
+        },
+        root,
+    );
     ui.set_rounding(Rounding::DevicePixels { scale });
     ui.set_reduced_motion(super::anim::reduce_motion());
     ui
@@ -122,10 +130,20 @@ impl SecantUnderlay {
     /// # Safety
     /// `view` must be the live host NSView; it outlives this underlay (the
     /// window's destroy drops it first).
-    pub(crate) unsafe fn attach(view: NonNull<c_void>, width: f64, height: f64, scale: f32) -> Result<Self, String> {
+    pub(crate) unsafe fn attach(
+        view: NonNull<c_void>,
+        width: f64,
+        height: f64,
+        scale: f32,
+    ) -> Result<Self, String> {
         // Safety: forwarded from the caller.
         let layer = unsafe { HostLayer::attach("under", view, width, height, scale) }?;
-        Ok(Self { ui: new_ui(scale), schedule: Schedule::default(), layer, staged: false })
+        Ok(Self {
+            ui: new_ui(scale),
+            schedule: Schedule::default(),
+            layer,
+            staged: false,
+        })
     }
 
     /// The host resized the window or moved it to another display.
@@ -138,7 +156,13 @@ impl SecantUnderlay {
 
     /// One host tick, after the overlay's frame: draw if the window is on
     /// screen and the facts changed or a present is owed.
-    pub(crate) fn tick(&mut self, facts: UnderlayFacts, paint_spec: UnderlayPaint, now: f64, visible: bool) -> super::SurfaceReport {
+    pub(crate) fn tick(
+        &mut self,
+        facts: UnderlayFacts,
+        paint_spec: UnderlayPaint,
+        now: f64,
+        visible: bool,
+    ) -> super::SurfaceReport {
         let visible = visible && !self.layer.is_occluded();
         self.schedule.set_visible(visible);
         if !visible {
@@ -197,10 +221,20 @@ mod tests {
         let mut schedule = Schedule::default();
         assert!(schedule.wants(&facts, 1.0));
         super::super::secant_host::host_frame(&mut ui, 1280.0, 800.0, 1.0);
-        assert_eq!(ui.wake_in(), None, "nothing in the underlay moves on its own");
-        assert_eq!(schedule.done(facts.clone(), true, 1.0, ui.wake_in()), Tick::Presented);
+        assert_eq!(
+            ui.wake_in(),
+            None,
+            "nothing in the underlay moves on its own"
+        );
+        assert_eq!(
+            schedule.done(facts.clone(), true, 1.0, ui.wake_in()),
+            Tick::Presented
+        );
         assert!(!schedule.wants(&facts, 2.0), "still facts draw nothing");
-        assert_eq!(schedule.demand(2.0), super::super::secant_host::Demand::Idle);
+        assert_eq!(
+            schedule.demand(2.0),
+            super::super::secant_host::Demand::Idle
+        );
     }
 
     /// The frame is ONE dithered gradient quad over the whole window, with
@@ -209,7 +243,11 @@ mod tests {
     fn the_frame_is_one_dithered_gradient_with_grain() {
         use secant::scene::Prim;
         for space in [
-            crate::theme::SpaceTheme { grain: 0.5, translucency: 0.46, ..crate::theme::SpaceTheme::default_dark() },
+            crate::theme::SpaceTheme {
+                grain: 0.5,
+                translucency: 0.46,
+                ..crate::theme::SpaceTheme::default_dark()
+            },
             crate::theme::SpaceTheme {
                 seed_colors: vec![
                     crate::oklch::constrain(0.22, 0.70, 288.0).to_hsla(),
@@ -228,7 +266,17 @@ mod tests {
             let mut ui = new_ui(2.0);
             ui.provide(UnderlayPaint::new(&facts, &theme));
             let scene = super::super::secant_host::host_frame(&mut ui, 1280.0, 800.0, 1.0);
-            let quads: Vec<_> = scene.prims.iter().filter_map(|prim| if let Prim::Quad(quad) = prim { Some(quad) } else { None }).collect();
+            let quads: Vec<_> = scene
+                .prims
+                .iter()
+                .filter_map(|prim| {
+                    if let Prim::Quad(quad) = prim {
+                        Some(quad)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
             assert_eq!(quads.len(), 1, "one element paints the frame");
             assert_eq!(quads[0].rect, [0.0, 0.0, 1280.0, 800.0]);
             assert_eq!(quads[0].grain, theme.grain);
@@ -246,10 +294,15 @@ mod tests {
     fn the_schedule_draws_exactly_the_frames_that_need_it() {
         let mut schedule = Schedule::default();
         let mut log = Vec::new();
-        let mut tick = |schedule: &mut Schedule<UnderlayFacts>, facts: UnderlayFacts, presents: bool| {
-            let tick = if schedule.wants(&facts, 0.0) { schedule.done(facts, presents, 0.0, None) } else { Tick::Clean };
-            log.push(tick);
-        };
+        let mut tick =
+            |schedule: &mut Schedule<UnderlayFacts>, facts: UnderlayFacts, presents: bool| {
+                let tick = if schedule.wants(&facts, 0.0) {
+                    schedule.done(facts, presents, 0.0, None)
+                } else {
+                    Tick::Clean
+                };
+                log.push(tick);
+            };
         tick(&mut schedule, facts(0.0), true); // first frame
         tick(&mut schedule, facts(0.0), true); // still
         tick(&mut schedule, facts(0.5), false); // changed, present skipped
@@ -261,7 +314,12 @@ mod tests {
         tick(&mut schedule, facts(0.5), true); // ... back to what was shown: still owed
         tick(&mut schedule, facts(0.5), true);
         use Tick::*;
-        assert_eq!(log, [Presented, Clean, Skipped, Presented, Clean, Presented, Skipped, Presented, Clean]);
+        assert_eq!(
+            log,
+            [
+                Presented, Clean, Skipped, Presented, Clean, Presented, Skipped, Presented, Clean
+            ]
+        );
     }
 
     /// The opaque page plate shares the exact straight left/right/top/bottom
@@ -280,12 +338,29 @@ mod tests {
         let mut ui = new_ui(2.0);
         ui.provide(paint_spec);
         let scene = super::super::secant_host::host_frame(&mut ui, 1280.0, 800.0, 1.0);
-        let quads: Vec<_> = scene.prims.iter().filter_map(|prim| if let Prim::Quad(quad) = prim { Some(quad) } else { None }).collect();
+        let quads: Vec<_> = scene
+            .prims
+            .iter()
+            .filter_map(|prim| {
+                if let Prim::Quad(quad) = prim {
+                    Some(quad)
+                } else {
+                    None
+                }
+            })
+            .collect();
         // Frame quad + shadow caster (alpha == 0) + opaque page backing quad.
         let plate_quad = quads
             .iter()
-            .find(|q| q.rect == [expected.0, expected.1, expected.2, expected.3] && q.color[3] > 0.5)
+            .find(|q| {
+                q.rect == [expected.0, expected.1, expected.2, expected.3] && q.color[3] > 0.5
+            })
             .expect("opaque plate must be flush with island edges");
-        assert!(plate_quad.radii[0] > island_r, "corner radius {} must tuck inside island radius {}", plate_quad.radii[0], island_r);
+        assert!(
+            plate_quad.radii[0] > island_r,
+            "corner radius {} must tuck inside island radius {}",
+            plate_quad.radii[0],
+            island_r
+        );
     }
 }

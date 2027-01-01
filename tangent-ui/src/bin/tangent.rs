@@ -69,7 +69,10 @@ impl Cdp {
         // The published path is a link to a socket in a short private
         // directory; sun_path cannot hold most user-data paths.
         let stream = UnixStream::connect(socket_target(socket)).map_err(|e| {
-            format!("Tangent is not reachable at {} ({e}). Is Tangent running?", socket.display())
+            format!(
+                "Tangent is not reachable at {} ({e}). Is Tangent running?",
+                socket.display()
+            )
         })?;
         let waiting: Arc<Mutex<HashMap<u64, Sender<Value>>>> = Arc::default();
         let network: Arc<Mutex<VecDeque<String>>> = Arc::default();
@@ -82,9 +85,13 @@ impl Cdp {
                 if read == 0 {
                     break;
                 }
-                let Ok(frames) = decoder.push(&buf[..read]) else { break };
+                let Ok(frames) = decoder.push(&buf[..read]) else {
+                    break;
+                };
                 for frame in frames {
-                    let Ok(message) = serde_json::from_slice::<Value>(&frame) else { continue };
+                    let Ok(message) = serde_json::from_slice::<Value>(&frame) else {
+                        continue;
+                    };
                     if let Some(id) = message["id"].as_u64() {
                         if let Some(tx) = w.lock().unwrap().remove(&id) {
                             let _ = tx.send(message);
@@ -114,7 +121,12 @@ impl Cdp {
         })
     }
 
-    fn call(&mut self, method: &str, params: Value, session: Option<&str>) -> Result<Value, String> {
+    fn call(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+    ) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
         let (tx, rx) = mpsc::channel();
@@ -149,8 +161,15 @@ impl Cdp {
             json!({"targetId": target, "flatten": true}),
             None,
         )?;
-        let session = result["sessionId"].as_str().ok_or("attach returned no session")?.to_string();
-        for (method, params) in [("Page.enable", json!({})), ("Network.enable", json!({})), ("Runtime.enable", json!({}))] {
+        let session = result["sessionId"]
+            .as_str()
+            .ok_or("attach returned no session")?
+            .to_string();
+        for (method, params) in [
+            ("Page.enable", json!({})),
+            ("Network.enable", json!({})),
+            ("Runtime.enable", json!({})),
+        ] {
             self.call(method, params, Some(&session))?;
         }
         self.sessions.insert(target.clone(), session.clone());
@@ -196,27 +215,91 @@ fn tools() -> Value {
                "inputSchema": {"type": "object", "properties": properties, "required": required}})
     };
     json!([
-        tool("tabs", "List the tabs this app may drive, in the Tangent profile it is paired with.", json!({}), json!([])),
-        tool("open", "Open a tab in this app's Tangent space. It runs in the background as if visible; the user's view never moves.",
-             json!({"url": {"type": "string"}}), json!(["url"])),
+        tool(
+            "tabs",
+            "List the tabs this app may drive, in the Tangent profile it is paired with.",
+            json!({}),
+            json!([])
+        ),
+        tool(
+            "open",
+            "Open a tab in this app's Tangent space. It runs in the background as if visible; the user's view never moves.",
+            json!({"url": {"type": "string"}}),
+            json!(["url"])
+        ),
         tool("close", "Close a tab.", json!({"tab": tab}), json!([])),
-        tool("tree", "The tab's accessibility tree, one node per line as `[ref] role \"name\"`.", json!({"tab": tab}), json!([])),
-        tool("click", "Click a node (by ref) or a point.", target.clone(), json!([])),
-        tool("hover", "Move the pointer over a node (by ref) or a point.", target.clone(), json!([])),
-        tool("fill", "Replace a field's value.", json!({"ref": {"type": "integer"}, "text": {"type": "string"}, "tab": tab}), json!(["ref", "text"])),
-        tool("type", "Type text into the focused element.", json!({"text": {"type": "string"}, "tab": tab}), json!(["text"])),
-        tool("key", "Press a key: Enter, Tab, Escape, Backspace, Delete, ArrowUp/Down/Left/Right, Home, End, PageUp, PageDown, or one character.",
-             json!({"key": {"type": "string"}, "tab": tab}), json!(["key"])),
-        tool("scroll", "Scroll by dx, dy pixels at a point (default: the middle of the page).",
-             json!({"dx": {"type": "number"}, "dy": {"type": "number"}, "x": {"type": "number"}, "y": {"type": "number"}, "tab": tab}), json!([])),
-        tool("text", "The page's visible text.", json!({"tab": tab}), json!([])),
-        tool("eval", "Evaluate a JavaScript expression in the page and return its value.",
-             json!({"expression": {"type": "string"}, "tab": tab}), json!(["expression"])),
-        tool("upload", "Set a file input's files. Files must be inside this app's Tangent upload directory.",
-             json!({"ref": {"type": "integer"}, "files": {"type": "array", "items": {"type": "string"}}, "tab": tab}), json!(["ref", "files"])),
-        tool("shot", "A PNG screenshot of the tab.", json!({"tab": tab}), json!([])),
-        tool("network", "Recent requests and responses in tabs this shim attached (credentials are scrubbed by Tangent).",
-             json!({}), json!([])),
+        tool(
+            "tree",
+            "The tab's accessibility tree, one node per line as `[ref] role \"name\"`.",
+            json!({"tab": tab}),
+            json!([])
+        ),
+        tool(
+            "click",
+            "Click a node (by ref) or a point.",
+            target.clone(),
+            json!([])
+        ),
+        tool(
+            "hover",
+            "Move the pointer over a node (by ref) or a point.",
+            target.clone(),
+            json!([])
+        ),
+        tool(
+            "fill",
+            "Replace a field's value.",
+            json!({"ref": {"type": "integer"}, "text": {"type": "string"}, "tab": tab}),
+            json!(["ref", "text"])
+        ),
+        tool(
+            "type",
+            "Type text into the focused element.",
+            json!({"text": {"type": "string"}, "tab": tab}),
+            json!(["text"])
+        ),
+        tool(
+            "key",
+            "Press a key: Enter, Tab, Escape, Backspace, Delete, ArrowUp/Down/Left/Right, Home, End, PageUp, PageDown, or one character.",
+            json!({"key": {"type": "string"}, "tab": tab}),
+            json!(["key"])
+        ),
+        tool(
+            "scroll",
+            "Scroll by dx, dy pixels at a point (default: the middle of the page).",
+            json!({"dx": {"type": "number"}, "dy": {"type": "number"}, "x": {"type": "number"}, "y": {"type": "number"}, "tab": tab}),
+            json!([])
+        ),
+        tool(
+            "text",
+            "The page's visible text.",
+            json!({"tab": tab}),
+            json!([])
+        ),
+        tool(
+            "eval",
+            "Evaluate a JavaScript expression in the page and return its value.",
+            json!({"expression": {"type": "string"}, "tab": tab}),
+            json!(["expression"])
+        ),
+        tool(
+            "upload",
+            "Set a file input's files. Files must be inside this app's Tangent upload directory.",
+            json!({"ref": {"type": "integer"}, "files": {"type": "array", "items": {"type": "string"}}, "tab": tab}),
+            json!(["ref", "files"])
+        ),
+        tool(
+            "shot",
+            "A PNG screenshot of the tab.",
+            json!({"tab": tab}),
+            json!([])
+        ),
+        tool(
+            "network",
+            "Recent requests and responses in tabs this shim attached (credentials are scrubbed by Tangent).",
+            json!({}),
+            json!([])
+        ),
     ])
 }
 
@@ -235,19 +318,36 @@ fn call_tool(cdp: &mut Cdp, name: &str, args: &Value) -> Result<Content, String>
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|t| format!("{}  {}  {}", t["targetId"].as_str().unwrap_or(""), t["url"].as_str().unwrap_or(""), t["title"].as_str().unwrap_or("")))
+                .map(|t| {
+                    format!(
+                        "{}  {}  {}",
+                        t["targetId"].as_str().unwrap_or(""),
+                        t["url"].as_str().unwrap_or(""),
+                        t["title"].as_str().unwrap_or("")
+                    )
+                })
                 .collect();
-            text(if lines.is_empty() { "no tabs".into() } else { lines.join("\n") })
+            text(if lines.is_empty() {
+                "no tabs".into()
+            } else {
+                lines.join("\n")
+            })
         }
         "open" => {
             let url = args["url"].as_str().ok_or("url is required")?;
             let result = cdp.call("Target.createTarget", json!({"url": url}), None)?;
-            let target = result["targetId"].as_str().ok_or("no targetId")?.to_string();
+            let target = result["targetId"]
+                .as_str()
+                .ok_or("no targetId")?
+                .to_string();
             cdp.session(Some(&target))?;
             text(format!("opened {target}"))
         }
         "close" => {
-            let target = tab.map(str::to_string).or_else(|| cdp.current.clone()).ok_or("no tab")?;
+            let target = tab
+                .map(str::to_string)
+                .or_else(|| cdp.current.clone())
+                .ok_or("no tab")?;
             cdp.call("Target.closeTarget", json!({"targetId": target}), None)?;
             cdp.sessions.remove(&target);
             if cdp.current.as_deref() == Some(target.as_str()) {
@@ -276,7 +376,10 @@ fn call_tool(cdp: &mut Cdp, name: &str, args: &Value) -> Result<Content, String>
             let value = args["text"].as_str().ok_or("text is required")?;
             cdp.call("DOM.focus", json!({"backendNodeId": node}), Some(&s))?;
             let object = cdp.call("DOM.resolveNode", json!({"backendNodeId": node}), Some(&s))?;
-            let object_id = object["object"]["objectId"].as_str().ok_or("node has no object")?.to_string();
+            let object_id = object["object"]["objectId"]
+                .as_str()
+                .ok_or("node has no object")?
+                .to_string();
             cdp.call(
                 "Runtime.callFunctionOn",
                 json!({"objectId": object_id, "functionDeclaration":
@@ -295,20 +398,36 @@ fn call_tool(cdp: &mut Cdp, name: &str, args: &Value) -> Result<Content, String>
         "key" => {
             let s = cdp.session(tab)?;
             let key = args["key"].as_str().ok_or("key is required")?;
-            let (code, vk, text_value) = key_info(key).ok_or_else(|| format!("unknown key {key}"))?;
-            let mut down = json!({"type": "keyDown", "key": key, "code": code, "windowsVirtualKeyCode": vk});
+            let (code, vk, text_value) =
+                key_info(key).ok_or_else(|| format!("unknown key {key}"))?;
+            let mut down =
+                json!({"type": "keyDown", "key": key, "code": code, "windowsVirtualKeyCode": vk});
             if let Some(t) = &text_value {
                 down["text"] = Value::String(t.clone());
             }
             cdp.call("Input.dispatchKeyEvent", down, Some(&s))?;
-            cdp.call("Input.dispatchKeyEvent", json!({"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk}), Some(&s))?;
+            cdp.call(
+                "Input.dispatchKeyEvent",
+                json!({"type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk}),
+                Some(&s),
+            )?;
             text(format!("pressed {key}"))
         }
         "scroll" => {
             let s = cdp.session(tab)?;
             let metrics = cdp.call("Page.getLayoutMetrics", json!({}), Some(&s))?;
-            let x = args["x"].as_f64().unwrap_or(metrics["cssVisualViewport"]["clientWidth"].as_f64().unwrap_or(800.0) / 2.0);
-            let y = args["y"].as_f64().unwrap_or(metrics["cssVisualViewport"]["clientHeight"].as_f64().unwrap_or(600.0) / 2.0);
+            let x = args["x"].as_f64().unwrap_or(
+                metrics["cssVisualViewport"]["clientWidth"]
+                    .as_f64()
+                    .unwrap_or(800.0)
+                    / 2.0,
+            );
+            let y = args["y"].as_f64().unwrap_or(
+                metrics["cssVisualViewport"]["clientHeight"]
+                    .as_f64()
+                    .unwrap_or(600.0)
+                    / 2.0,
+            );
             cdp.call(
                 "Input.dispatchMouseEvent",
                 json!({"type": "mouseWheel", "x": x, "y": y,
@@ -328,31 +447,46 @@ fn call_tool(cdp: &mut Cdp, name: &str, args: &Value) -> Result<Content, String>
         }
         "eval" => {
             let s = cdp.session(tab)?;
-            let expression = args["expression"].as_str().ok_or("expression is required")?;
+            let expression = args["expression"]
+                .as_str()
+                .ok_or("expression is required")?;
             let result = cdp.call(
                 "Runtime.evaluate",
                 json!({"expression": expression, "returnByValue": true, "awaitPromise": true}),
                 Some(&s),
             )?;
             if let Some(details) = result.get("exceptionDetails") {
-                return Err(details["exception"]["description"].as_str().unwrap_or("exception").to_string());
+                return Err(details["exception"]["description"]
+                    .as_str()
+                    .unwrap_or("exception")
+                    .to_string());
             }
             text(serde_json::to_string_pretty(&result["result"]["value"]).unwrap_or_default())
         }
         "upload" => {
             let s = cdp.session(tab)?;
             let node = args["ref"].as_i64().ok_or("ref is required")?;
-            cdp.call("DOM.setFileInputFiles", json!({"backendNodeId": node, "files": args["files"]}), Some(&s))?;
+            cdp.call(
+                "DOM.setFileInputFiles",
+                json!({"backendNodeId": node, "files": args["files"]}),
+                Some(&s),
+            )?;
             text("files set".into())
         }
         "shot" => {
             let s = cdp.session(tab)?;
             let result = cdp.call("Page.captureScreenshot", json!({"format": "png"}), Some(&s))?;
-            Ok(Content::Png(result["data"].as_str().ok_or("no image")?.to_string()))
+            Ok(Content::Png(
+                result["data"].as_str().ok_or("no image")?.to_string(),
+            ))
         }
         "network" => {
             let log = cdp.network.lock().unwrap();
-            text(if log.is_empty() { "no traffic yet".into() } else { log.iter().cloned().collect::<Vec<_>>().join("\n") })
+            text(if log.is_empty() {
+                "no traffic yet".into()
+            } else {
+                log.iter().cloned().collect::<Vec<_>>().join("\n")
+            })
         }
         other => Err(format!("unknown tool {other}")),
     }
@@ -363,8 +497,16 @@ fn point(cdp: &mut Cdp, session: &str, args: &Value) -> Result<(f64, f64), Strin
         return Ok((x, y));
     }
     let node = args["ref"].as_i64().ok_or("pass ref, or x and y")?;
-    cdp.call("DOM.scrollIntoViewIfNeeded", json!({"backendNodeId": node}), Some(session))?;
-    let model = cdp.call("DOM.getBoxModel", json!({"backendNodeId": node}), Some(session))?;
+    cdp.call(
+        "DOM.scrollIntoViewIfNeeded",
+        json!({"backendNodeId": node}),
+        Some(session),
+    )?;
+    let model = cdp.call(
+        "DOM.getBoxModel",
+        json!({"backendNodeId": node}),
+        Some(session),
+    )?;
     let quad: Vec<f64> = model["model"]["content"]
         .as_array()
         .ok_or("node has no box")?
@@ -390,7 +532,9 @@ fn mouse(cdp: &mut Cdp, session: &str, kind: &str, x: f64, y: f64) -> Result<(),
 }
 
 fn key_info(key: &str) -> Option<(String, i64, Option<String>)> {
-    let named = |code: &str, vk: i64, text: Option<&str>| Some((code.to_string(), vk, text.map(str::to_string)));
+    let named = |code: &str, vk: i64, text: Option<&str>| {
+        Some((code.to_string(), vk, text.map(str::to_string)))
+    };
     match key {
         "Enter" => named("Enter", 13, Some("\r")),
         "Tab" => named("Tab", 9, None),
@@ -435,7 +579,10 @@ fn render_tree(nodes: &Value) -> String {
         if matches!(role, "none" | "generic" | "InlineTextBox") && name.is_empty() {
             continue;
         }
-        let reference = node["backendDOMNodeId"].as_i64().map(|r| format!("[{r}] ")).unwrap_or_default();
+        let reference = node["backendDOMNodeId"]
+            .as_i64()
+            .map(|r| format!("[{r}] "))
+            .unwrap_or_default();
         lines.push(format!("{reference}{role} {name:?}"));
     }
     lines.join("\n")
@@ -453,8 +600,11 @@ fn serve(socket: PathBuf) {
             continue;
         }
         let Ok(request) = serde_json::from_str::<Value>(&line) else {
-            write_line(&mut stdout, &json!({"jsonrpc": "2.0", "id": null,
-                "error": {"code": -32700, "message": "parse error"}}));
+            write_line(
+                &mut stdout,
+                &json!({"jsonrpc": "2.0", "id": null,
+                "error": {"code": -32700, "message": "parse error"}}),
+            );
             continue;
         };
         let Some(id) = request.get("id").cloned() else {

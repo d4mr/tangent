@@ -51,7 +51,14 @@ fn carry_onto(cx: &mut SecantDriver, from: &str, onto: &str) -> (f32, f32) {
     let to = centre(cx, Role::Tab, onto);
     for i in 1..=8 {
         let t = i as f32 / 8.0;
-        cx.mouse(2, start.0 + (to.0 - start.0) * t, start.1 + (to.1 - start.1) * t, 0, 0, 1);
+        cx.mouse(
+            2,
+            start.0 + (to.0 - start.0) * t,
+            start.1 + (to.1 - start.1) * t,
+            0,
+            0,
+            1,
+        );
     }
     // The rows make room as the drag passes; end on the target's middle as
     // it now stands.
@@ -64,7 +71,10 @@ fn carry_onto(cx: &mut SecantDriver, from: &str, onto: &str) -> (f32, f32) {
 }
 
 fn split_creates(events: &[String]) -> Vec<&String> {
-    events.iter().filter(|json| json.contains(r#""type":"split_create""#)).collect()
+    events
+        .iter()
+        .filter(|json| json.contains(r#""type":"split_create""#))
+        .collect()
 }
 
 #[test]
@@ -74,14 +84,30 @@ fn a_today_tab_held_on_another_splits_with_it() {
     cx.dwell(200);
     // The slot opening onto the row taps; the drop itself is silent.
     let held = take_events();
-    assert!(held.iter().any(|json| json.contains(r#""pattern":"alignment""#)), "{held:#?}");
+    assert!(
+        held.iter()
+            .any(|json| json.contains(r#""pattern":"alignment""#)),
+        "{held:#?}"
+    );
     cx.mouse(1, at.0, at.1, 0, 0, 1);
     let events = take_events();
     let created = split_creates(&events);
     assert_eq!(created.len(), 1, "{events:#?}");
-    assert!(created[0].contains(&key(2).uuid().to_string()), "the target joins the shown tab: {}", created[0]);
-    assert!(!events.iter().any(|json| json.contains(r#""type":"haptic""#)), "{events:#?}");
-    assert!(!events.iter().any(|json| json.contains("tab_reordered")), "a split is not a reorder: {events:#?}");
+    assert!(
+        created[0].contains(&key(2).uuid().to_string()),
+        "the target joins the shown tab: {}",
+        created[0]
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|json| json.contains(r#""type":"haptic""#)),
+        "{events:#?}"
+    );
+    assert!(
+        !events.iter().any(|json| json.contains("tab_reordered")),
+        "a split is not a reorder: {events:#?}"
+    );
 }
 
 /// Held at a row's top edge, outside its middle band, a drop still
@@ -105,7 +131,10 @@ fn held_at_a_rows_edge_it_still_reorders() {
     cx.mouse(1, to.0, to.1, 0, 0, 1);
     let events = take_events();
     assert!(split_creates(&events).is_empty(), "{events:#?}");
-    let reorder = events.iter().find(|json| json.contains("tab_reordered")).unwrap_or_else(|| panic!("{events:#?}"));
+    let reorder = events
+        .iter()
+        .find(|json| json.contains("tab_reordered"))
+        .unwrap_or_else(|| panic!("{events:#?}"));
     assert!(reorder.contains(&key(1).uuid().to_string()), "{reorder}");
 }
 
@@ -117,9 +146,18 @@ fn the_engaged_row_highlights_full_width_as_a_split_target() {
     cx.dwell(200);
     let engaged = bounds(&mut cx, Role::Tab, "Tab 2");
     let (rest_w, engaged_w) = (rest[2] - rest[0], engaged[2] - engaged[0]);
-    assert!((engaged_w - rest_w).abs() < 1.0, "the target stays full width (no half-width squish): {rest_w} -> {engaged_w}");
-    assert!(cx.rect_of_key("onto-slot").is_some(), "accent split-target highlight shows over the engaged row");
-    assert!(cx.rect_of_key("onto-badge").is_some(), "trailing split badge shows on the engaged row");
+    assert!(
+        (engaged_w - rest_w).abs() < 1.0,
+        "the target stays full width (no half-width squish): {rest_w} -> {engaged_w}"
+    );
+    assert!(
+        cx.rect_of_key("onto-slot").is_some(),
+        "accent split-target highlight shows over the engaged row"
+    );
+    assert!(
+        cx.rect_of_key("onto-badge").is_some(),
+        "trailing split badge shows on the engaged row"
+    );
 }
 
 /// The slot follows the pointer across the engaged row: over its trailing
@@ -137,12 +175,18 @@ fn the_slot_follows_the_pointer_across_the_engaged_row() {
     for _ in 0..3 {
         cx.mouse(2, trailing.0, trailing.1, 0, 0, 1);
     }
-    assert!(cx.rect_of_key("onto-slot").is_some(), "full-width split highlight stays engaged");
+    assert!(
+        cx.rect_of_key("onto-slot").is_some(),
+        "full-width split highlight stays engaged"
+    );
     let leading = (rest[0] + rest_w * 0.15, at.1);
     for _ in 0..3 {
         cx.mouse(2, leading.0, leading.1, 0, 0, 1);
     }
-    assert!(cx.rect_of_key("onto-slot").is_some(), "full-width split highlight stays engaged across halves");
+    assert!(
+        cx.rect_of_key("onto-slot").is_some(),
+        "full-width split highlight stays engaged across halves"
+    );
     for _ in 0..3 {
         cx.mouse(2, trailing.0, trailing.1, 0, 0, 1);
     }
@@ -151,7 +195,11 @@ fn the_slot_follows_the_pointer_across_the_engaged_row() {
     let events = take_events();
     let created = split_creates(&events);
     assert_eq!(created.len(), 1, "{events:#?}");
-    assert!(created[0].contains(r#""side":"left""#), "the shown tab lands on the right, the target joins on the left: {}", created[0]);
+    assert!(
+        created[0].contains(r#""side":"left""#),
+        "the shown tab lands on the right, the target joins on the left: {}",
+        created[0]
+    );
 }
 
 #[test]
@@ -206,15 +254,29 @@ fn a_tab_dropped_high_on_a_split_header_lands_before_the_split() {
     cx.mouse(0, start.0, start.1, 0, 0, 1);
     for i in 1..=8 {
         let t = i as f32 / 8.0;
-        cx.mouse(2, start.0 + (to.0 - start.0) * t, start.1 + (to.1 - start.1) * t, 0, 0, 1);
+        cx.mouse(
+            2,
+            start.0 + (to.0 - start.0) * t,
+            start.1 + (to.1 - start.1) * t,
+            0,
+            0,
+            1,
+        );
     }
     cx.dwell(200);
     take_events();
     cx.mouse(1, to.0, to.1, 0, 0, 1);
     let events = take_events();
     assert!(split_creates(&events).is_empty(), "{events:#?}");
-    let reorder = events.iter().find(|json| json.contains("tab_reordered")).unwrap_or_else(|| panic!("{events:#?}"));
-    assert!(reorder.contains(&key(4).uuid().to_string()) && reorder.contains(&key(2).uuid().to_string()), "before the split's lead: {reorder}");
+    let reorder = events
+        .iter()
+        .find(|json| json.contains("tab_reordered"))
+        .unwrap_or_else(|| panic!("{events:#?}"));
+    assert!(
+        reorder.contains(&key(4).uuid().to_string())
+            && reorder.contains(&key(2).uuid().to_string()),
+        "before the split's lead: {reorder}"
+    );
 }
 
 #[test]
@@ -231,8 +293,14 @@ fn dragging_a_pane_past_another_tab_extracts_only_that_pane() {
     }
     cx.mouse(1, start.0, bottom + 44.0, 0, 0, 1);
     let events = take_events();
-    assert!(!events.iter().any(|json| json.contains("tab_selected")), "{events:#?}");
-    assert!(!events.iter().any(|json| json.contains("tab_reordered")), "{events:#?}");
+    assert!(
+        !events.iter().any(|json| json.contains("tab_selected")),
+        "{events:#?}"
+    );
+    assert!(
+        !events.iter().any(|json| json.contains("tab_reordered")),
+        "{events:#?}"
+    );
     let drops = saved_events(&events, "split_pane_dropped");
     assert_eq!(drops.len(), 1, "{events:#?}");
     let drop: serde_json::Value = serde_json::from_str(drops[0]).unwrap();
@@ -276,10 +344,18 @@ fn a_split_child_drag_keeps_the_header_and_swaps_only_on_its_sibling() {
         assert_eq!(bounds(&mut cx, Role::Tab, "Tab 2 · Tab 3"), header);
         cx.mouse(1, at.0, at.1, 0, 0, 1);
         let events = take_events();
-        assert!(!events.iter().any(|e| e.contains("tab_reordered") || e.contains("tab_selected")), "{events:#?}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.contains("tab_reordered") || e.contains("tab_selected")),
+            "{events:#?}"
+        );
         let drops = saved_events(&events, "split_pane_dropped");
         assert_eq!(drops.len(), usize::from(from != to), "{events:#?}");
-        assert!(drops.iter().all(|e| e.contains(r#""swap":true"#)), "{events:#?}");
+        assert!(
+            drops.iter().all(|e| e.contains(r#""swap":true"#)),
+            "{events:#?}"
+        );
     }
 }
 
@@ -298,7 +374,12 @@ fn saved_panes_drag_individually_even_when_unloaded() {
         assert_eq!(drop["swap"], swap);
         assert_eq!(drop["pane_id"], saved_uuid(3));
         assert_eq!(drop["partner_id"], saved_uuid(2));
-        assert!(!events.iter().any(|e| e.contains("saved_tab_activated") || e.contains("saved_tab_moved")), "{events:#?}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.contains("saved_tab_activated") || e.contains("saved_tab_moved")),
+            "{events:#?}"
+        );
     }
 }
 
@@ -320,7 +401,14 @@ fn dragging_a_collapsed_split_header_up_emits_tab_reordered() {
     cx.mouse(0, start.0, start.1, 0, 0, 1);
     for i in 1..=8 {
         let t = i as f32 / 8.0;
-        cx.mouse(2, start.0 + (to.0 - start.0) * t, start.1 + (to.1 - start.1) * t, 0, 0, 1);
+        cx.mouse(
+            2,
+            start.0 + (to.0 - start.0) * t,
+            start.1 + (to.1 - start.1) * t,
+            0,
+            0,
+            1,
+        );
     }
     cx.mouse(1, to.0, to.1, 0, 0, 1);
     let events = take_events();
@@ -329,7 +417,8 @@ fn dragging_a_collapsed_split_header_up_emits_tab_reordered() {
         .find(|json| json.contains("tab_reordered"))
         .unwrap_or_else(|| panic!("expected tab_reordered, got: {events:#?}"));
     assert!(
-        reorder.contains(&key(3).uuid().to_string()) && reorder.contains(&key(0).uuid().to_string()),
+        reorder.contains(&key(3).uuid().to_string())
+            && reorder.contains(&key(0).uuid().to_string()),
         "collapsed split dragged before Tab 0: {reorder}"
     );
 }
@@ -349,18 +438,40 @@ fn a_split_is_a_minimal_folder_with_indented_panes_clear_of_the_rail_and_scales_
     let p1 = bounds(&mut cx, Role::Tab, "Tab 3");
     let p2 = bounds(&mut cx, Role::Tab, "Tab 4");
     let single = bounds(&mut cx, Role::Tab, "Tab 0");
-    assert!(header[3] <= p0[1] && p0[3] <= p1[1] && p1[3] <= p2[1], "vertical minimal folder stack: {header:?} {p0:?} {p1:?} {p2:?}");
+    assert!(
+        header[3] <= p0[1] && p0[3] <= p1[1] && p1[3] <= p2[1],
+        "vertical minimal folder stack: {header:?} {p0:?} {p1:?} {p2:?}"
+    );
     // Child tab pills start cleanly past the vertical guide rail so the rail
     // never runs underneath a selected child's candy pill.
-    let rail = cx.rect_of_key("split-guide-rail").expect("split guide rail present");
-    assert!(rail[0] + rail[2] < p0[0], "guide rail ({rail:?}) stays strictly to the left of child pill ({p0:?})");
-    assert!((p0[2] - single[2]).abs() < 1.0 && (p1[2] - single[2]).abs() < 1.0 && (p2[2] - single[2]).abs() < 1.0, "child pills align flush on the trailing edge");
+    let rail = cx
+        .rect_of_key("split-guide-rail")
+        .expect("split guide rail present");
+    assert!(
+        rail[0] + rail[2] < p0[0],
+        "guide rail ({rail:?}) stays strictly to the left of child pill ({p0:?})"
+    );
+    assert!(
+        (p0[2] - single[2]).abs() < 1.0
+            && (p1[2] - single[2]).abs() < 1.0
+            && (p2[2] - single[2]).abs() < 1.0,
+        "child pills align flush on the trailing edge"
+    );
     // The disclosure beside the active split's header folds and unfolds it.
     let fold = bounds(&mut cx, Role::Button, "Tab 2 panes");
     press(&mut cx, fold);
-    assert!(!labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 2" || t == "Tab 3" || t == "Tab 4"), "collapsed hides child panes");
+    assert!(
+        !labels(&mut cx, Role::Tab)
+            .iter()
+            .any(|t| t == "Tab 2" || t == "Tab 3" || t == "Tab 4"),
+        "collapsed hides child panes"
+    );
     press(&mut cx, fold);
-    assert!(labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 2") && labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 4"), "expanded restores all panes");
+    assert!(
+        labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 2")
+            && labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 4"),
+        "expanded restores all panes"
+    );
 }
 
 #[test]
@@ -375,15 +486,25 @@ fn clicking_an_inactive_split_header_switches_to_it_immediately() {
     press(&mut cx, header);
     let events = take_events();
     assert!(
-        events.iter().any(|json| json.contains("tab_selected") && json.contains(&key(2).uuid().to_string())),
+        events
+            .iter()
+            .any(|json| json.contains("tab_selected") && json.contains(&key(2).uuid().to_string())),
         "clicking an inactive combined split switches directly to it: {events:#?}"
     );
     // Still collapsed as a combined tab, until its disclosure is pressed.
-    assert!(!labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 2"), "switching keeps collapsed state until the disclosure is pressed");
+    assert!(
+        !labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 2"),
+        "switching keeps collapsed state until the disclosure is pressed"
+    );
     cx.host(|state| state.active_tab_id = Some(key(2)));
     let fold = bounds(&mut cx, Role::Button, "Tab 2 panes");
     press(&mut cx, fold);
-    assert!(labels(&mut cx, Role::Tab).iter().any(|t| t == "Tab 2" && labels(&mut cx, Role::Tab).contains(&"Tab 3".to_string())), "the disclosure expands it");
+    assert!(
+        labels(&mut cx, Role::Tab)
+            .iter()
+            .any(|t| t == "Tab 2" && labels(&mut cx, Role::Tab).contains(&"Tab 3".to_string())),
+        "the disclosure expands it"
+    );
 }
 
 #[test]
@@ -393,31 +514,61 @@ fn double_clicking_a_today_split_header_renames_it_inline_and_outside_click_comm
     cx.mouse(2, header.0, header.1, u32::MAX, 0, 0);
     cx.mouse(0, header.0, header.1, 0, 0, 2);
     cx.mouse(1, header.0, header.1, 0, 0, 2);
-    assert!(labels(&mut cx, Role::TextInput).iter().any(|l| l == "Rename"), "inline rename field opened: {:?}", labels(&mut cx, Role::TextInput));
+    assert!(
+        labels(&mut cx, Role::TextInput)
+            .iter()
+            .any(|l| l == "Rename"),
+        "inline rename field opened: {:?}",
+        labels(&mut cx, Role::TextInput)
+    );
     cx.key(&Keystroke::parse("cmd-a"));
     type_text(&mut cx, "Research");
     // Clicking outside the rename input exits edit mode and commits the edit.
     let outside = centre(&mut cx, Role::Tab, "Tab 0");
     cx.mouse(0, outside.0, outside.1, 0, 0, 1);
     cx.mouse(1, outside.0, outside.1, 0, 0, 1);
-    assert!(!labels(&mut cx, Role::TextInput).iter().any(|l| l == "Rename"), "clicking outside exits inline rename");
-    assert!(labels(&mut cx, Role::Tab).iter().any(|l| l == "Research"), "custom split name committed on outside click: {:?}", labels(&mut cx, Role::Tab));
-    assert!(labels(&mut cx, Role::Tab).iter().any(|l| l == "Tab 2"), "panes stay addressable underneath");
+    assert!(
+        !labels(&mut cx, Role::TextInput)
+            .iter()
+            .any(|l| l == "Rename"),
+        "clicking outside exits inline rename"
+    );
+    assert!(
+        labels(&mut cx, Role::Tab).iter().any(|l| l == "Research"),
+        "custom split name committed on outside click: {:?}",
+        labels(&mut cx, Role::Tab)
+    );
+    assert!(
+        labels(&mut cx, Role::Tab).iter().any(|l| l == "Tab 2"),
+        "panes stay addressable underneath"
+    );
 }
 
 #[test]
 fn default_split_title_shortens_verbose_page_titles() {
     assert_eq!(
         crate::state::default_split_title([
-            ("Gmail: Secure, AI-Powered Email for Everyone", "https://mail.google.com/"),
-            ("Wikipedia, the free encyclopedia", "https://en.wikipedia.org/"),
+            (
+                "Gmail: Secure, AI-Powered Email for Everyone",
+                "https://mail.google.com/"
+            ),
+            (
+                "Wikipedia, the free encyclopedia",
+                "https://en.wikipedia.org/"
+            ),
         ]),
         "Gmail · Wikipedia"
     );
     assert_eq!(
         crate::state::default_split_title([
-            ("(14) Inbox - you@gmail.com - Gmail", "https://mail.google.com/"),
-            ("GitHub · Build and ship software on a single, collaborative platform", "https://github.com/"),
+            (
+                "(14) Inbox - you@gmail.com - Gmail",
+                "https://mail.google.com/"
+            ),
+            (
+                "GitHub · Build and ship software on a single, collaborative platform",
+                "https://github.com/"
+            ),
         ]),
         "Inbox · GitHub"
     );
@@ -440,10 +591,20 @@ fn a_press_on_the_indicator_separates_the_split() {
     cx.mouse(0, at.0, at.1, 0, 0, 1);
     cx.mouse(1, at.0, at.1, 0, 0, 1);
     let events = take_events();
-    let closes: Vec<_> = events.iter().filter(|json| json.contains(r#""type":"split_close""#)).collect();
+    let closes: Vec<_> = events
+        .iter()
+        .filter(|json| json.contains(r#""type":"split_close""#))
+        .collect();
     assert_eq!(closes.len(), 1, "{events:#?}");
-    assert!(closes[0].contains(&key(2).uuid().to_string()), "{}", closes[0]);
-    assert!(!events.iter().any(|json| json.contains("tab_selected")), "the press is the indicator's own: {events:#?}");
+    assert!(
+        closes[0].contains(&key(2).uuid().to_string()),
+        "{}",
+        closes[0]
+    );
+    assert!(
+        !events.iter().any(|json| json.contains("tab_selected")),
+        "the press is the indicator's own: {events:#?}"
+    );
 }
 
 #[test]
@@ -456,10 +617,20 @@ fn a_right_press_on_the_indicator_opens_the_split_menu() {
     cx.mouse(0, at.0, at.1, 1, 0, 1);
     cx.mouse(1, at.0, at.1, 1, 0, 1);
     let events = take_events();
-    assert!(!events.iter().any(|json| json.contains("split_close")), "a right press does not separate: {events:#?}");
-    let menus: Vec<_> = events.iter().filter(|json| json.contains("tab_context_requested")).collect();
+    assert!(
+        !events.iter().any(|json| json.contains("split_close")),
+        "a right press does not separate: {events:#?}"
+    );
+    let menus: Vec<_> = events
+        .iter()
+        .filter(|json| json.contains("tab_context_requested"))
+        .collect();
     assert_eq!(menus.len(), 1, "{events:#?}");
-    assert!(menus[0].contains(&key(2).uuid().to_string()), "the split's menu, asked for its lead tab: {}", menus[0]);
+    assert!(
+        menus[0].contains(&key(2).uuid().to_string()),
+        "the split's menu, asked for its lead tab: {}",
+        menus[0]
+    );
 }
 
 #[test]
@@ -470,17 +641,33 @@ fn a_half_of_the_tile_selects_closes_and_asks_for_its_menu() {
     cx.mouse(0, at.0, at.1, 0, 0, 1);
     cx.mouse(1, at.0, at.1, 0, 0, 1);
     let events = take_events();
-    assert!(events.iter().any(|json| json.contains("tab_selected") && json.contains(&key(3).uuid().to_string())), "{events:#?}");
+    assert!(
+        events
+            .iter()
+            .any(|json| json.contains("tab_selected") && json.contains(&key(3).uuid().to_string())),
+        "{events:#?}"
+    );
     cx.mouse(0, at.0, at.1, 1, 0, 1);
     cx.mouse(1, at.0, at.1, 1, 0, 1);
     let events = take_events();
-    assert!(events.iter().any(|json| json.contains("tab_context_requested") && json.contains(&key(3).uuid().to_string())), "{events:#?}");
+    assert!(
+        events
+            .iter()
+            .any(|json| json.contains("tab_context_requested")
+                && json.contains(&key(3).uuid().to_string())),
+        "{events:#?}"
+    );
     let close = centre(&mut cx, Role::Button, "Close Tab 3");
     cx.mouse(2, close.0, close.1, 0, 0, 0);
     cx.mouse(0, close.0, close.1, 0, 0, 1);
     cx.mouse(1, close.0, close.1, 0, 0, 1);
     let events = take_events();
-    assert!(events.iter().any(|json| json.contains("tab_closed") && json.contains(&key(3).uuid().to_string())), "{events:#?}");
+    assert!(
+        events
+            .iter()
+            .any(|json| json.contains("tab_closed") && json.contains(&key(3).uuid().to_string())),
+        "{events:#?}"
+    );
 }
 
 // ---- the command bar's split commands -------------------------------------------
@@ -490,7 +677,12 @@ use crate::commands::Command;
 
 /// The labels of the nodes with `role`, in tree order.
 fn labels(cx: &mut SecantDriver, role: Role) -> Vec<String> {
-    cx.tree().nodes.iter().filter(|(_, node)| node.role() == role).filter_map(|(_, node)| node.label().map(str::to_string)).collect()
+    cx.tree()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == role)
+        .filter_map(|(_, node)| node.label().map(str::to_string))
+        .collect()
 }
 
 fn type_text(cx: &mut SecantDriver, text: &str) {
@@ -505,7 +697,13 @@ fn add_split_view_lists_the_tabs_the_shown_one_can_pair_with() {
     cx.host(|state| state.active_tab_id = Some(key(1)));
     take_events();
     cx.command(Command::AddSplitView);
-    assert!(labels(&mut cx, Role::TextInput).iter().any(|name| name == "Split with…"), "{:?}", labels(&mut cx, Role::TextInput));
+    assert!(
+        labels(&mut cx, Role::TextInput)
+            .iter()
+            .any(|name| name == "Split with…"),
+        "{:?}",
+        labels(&mut cx, Role::TextInput)
+    );
     let rows = labels(&mut cx, Role::ListItem);
     // Not the shown tab, not the split's panes; no commands, no search.
     assert_eq!(rows, ["Tab 0", "Tab 4"], "{rows:?}");
@@ -514,10 +712,19 @@ fn add_split_view_lists_the_tabs_the_shown_one_can_pair_with() {
     take_events();
     cx.key(&Keystroke::parse("enter"));
     let events = take_events();
-    assert!(!events.iter().any(|json| json.contains("palette_query") || json.contains("navigate")), "{events:#?}");
+    assert!(
+        !events
+            .iter()
+            .any(|json| json.contains("palette_query") || json.contains("navigate")),
+        "{events:#?}"
+    );
     let created = split_creates(&events);
     assert_eq!(created.len(), 1, "{events:#?}");
-    assert!(created[0].contains(&key(4).uuid().to_string()), "{}", created[0]);
+    assert!(
+        created[0].contains(&key(4).uuid().to_string()),
+        "{}",
+        created[0]
+    );
 }
 
 #[test]
@@ -526,8 +733,14 @@ fn the_command_bar_offers_the_split_command_that_would_act() {
     cx.command(Command::OpenLocation);
     type_text(&mut cx, "split");
     let rows = labels(&mut cx, Role::ListItem);
-    assert!(rows.iter().any(|row| row == "Add Split View"), "a single tab can split: {rows:?}");
-    assert!(!rows.iter().any(|row| row == "Separate Split"), "it is in no split: {rows:?}");
+    assert!(
+        rows.iter().any(|row| row == "Add Split View"),
+        "a single tab can split: {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row == "Separate Split"),
+        "it is in no split: {rows:?}"
+    );
     cx.key(&Keystroke::parse("escape"));
 
     cx.host(|state| state.active_tab_id = Some(key(2)));
@@ -535,7 +748,10 @@ fn the_command_bar_offers_the_split_command_that_would_act() {
     type_text(&mut cx, "split");
     let rows = labels(&mut cx, Role::ListItem);
     assert!(rows.iter().any(|row| row == "Separate Split"), "{rows:?}");
-    assert!(!rows.iter().any(|row| row == "Add Split View"), "a pane does not split again: {rows:?}");
+    assert!(
+        !rows.iter().any(|row| row == "Add Split View"),
+        "a pane does not split again: {rows:?}"
+    );
 }
 
 #[test]
@@ -545,10 +761,20 @@ fn separate_split_separates_the_shown_split() {
     take_events();
     cx.command(Command::SeparateSplit);
     let events = take_events();
-    assert!(events.iter().any(|json| json.contains(r#""type":"split_close""#) && json.contains(&key(3).uuid().to_string())), "{events:#?}");
+    assert!(
+        events
+            .iter()
+            .any(|json| json.contains(r#""type":"split_close""#)
+                && json.contains(&key(3).uuid().to_string())),
+        "{events:#?}"
+    );
     // A pane cannot open "Split with…".
     cx.command(Command::AddSplitView);
-    assert!(!labels(&mut cx, Role::TextInput).iter().any(|name| name == "Split with…"));
+    assert!(
+        !labels(&mut cx, Role::TextInput)
+            .iter()
+            .any(|name| name == "Split with…")
+    );
 }
 
 #[test]
@@ -561,16 +787,27 @@ fn split_commands_on_a_single_tab_with_no_partner_do_nothing() {
     take_events();
     cx.command(Command::AddSplitView);
     cx.command(Command::SeparateSplit);
-    assert!(!labels(&mut cx, Role::TextInput).iter().any(|name| name == "Split with…"));
+    assert!(
+        !labels(&mut cx, Role::TextInput)
+            .iter()
+            .any(|name| name == "Split with…")
+    );
     let events = take_events();
-    assert!(!events.iter().any(|json| json.contains("split_")), "{events:#?}");
+    assert!(
+        !events.iter().any(|json| json.contains("split_")),
+        "{events:#?}"
+    );
 }
 
 #[test]
 fn the_top_bar_split_button_opens_split_with_or_the_split_menu() {
     let mut cx = SecantDriver::mount_product(with_split);
     cx.a11y_click(Role::Button, "Split View");
-    assert!(labels(&mut cx, Role::TextInput).iter().any(|name| name == "Split with…"));
+    assert!(
+        labels(&mut cx, Role::TextInput)
+            .iter()
+            .any(|name| name == "Split with…")
+    );
     cx.key(&Keystroke::parse("escape"));
     cx.host(|state| {
         state.active_tab_id = Some(key(2));
@@ -580,8 +817,17 @@ fn the_top_bar_split_button_opens_split_with_or_the_split_menu() {
     cx.a11y_click(Role::Button, "Split View Options");
     let events = take_events();
     // The pane's split menu is the host's native one, asked for its tab.
-    assert!(events.iter().any(|json| json.contains("tab_context_requested") && json.contains(&key(2).uuid().to_string())), "{events:#?}");
-    assert!(!events.iter().any(|json| json.contains("split_close")), "{events:#?}");
+    assert!(
+        events
+            .iter()
+            .any(|json| json.contains("tab_context_requested")
+                && json.contains(&key(2).uuid().to_string())),
+        "{events:#?}"
+    );
+    assert!(
+        !events.iter().any(|json| json.contains("split_close")),
+        "{events:#?}"
+    );
 }
 
 /// Split View's keys: each asks the host about the shown split, and a tab in no
@@ -593,7 +839,12 @@ fn swap_focus_other_and_reset_ask_the_host_about_the_shown_split() {
     cx.command(Command::SwapSplitSides);
     cx.command(Command::FocusOtherPane);
     cx.command(Command::ResetSplitRatio);
-    assert!(take_events().iter().all(|json| !json.contains("split_") && !json.contains("tab_selected")), "Tab 0 is in no split");
+    assert!(
+        take_events()
+            .iter()
+            .all(|json| !json.contains("split_") && !json.contains("tab_selected")),
+        "Tab 0 is in no split"
+    );
 
     cx.host(|state| {
         state.active_tab_id = Some(key(2));
@@ -602,14 +853,31 @@ fn swap_focus_other_and_reset_ask_the_host_about_the_shown_split() {
     take_events();
     cx.command(Command::SwapSplitSides);
     let events = take_events();
-    assert!(events.iter().any(|json| json.contains(r#""type":"split_swap""#) && json.contains(&key(2).uuid().to_string())), "{events:#?}");
+    assert!(
+        events
+            .iter()
+            .any(|json| json.contains(r#""type":"split_swap""#)
+                && json.contains(&key(2).uuid().to_string())),
+        "{events:#?}"
+    );
     cx.command(Command::FocusOtherPane);
     let events = take_events();
-    assert!(events.iter().any(|json| json.contains("tab_selected") && json.contains(&key(3).uuid().to_string())), "{events:#?}");
+    assert!(
+        events
+            .iter()
+            .any(|json| json.contains("tab_selected") && json.contains(&key(3).uuid().to_string())),
+        "{events:#?}"
+    );
     cx.command(Command::ResetSplitRatio);
     let events = take_events();
-    let reset = events.iter().find(|json| json.contains(r#""type":"split_ratio_committed""#)).unwrap_or_else(|| panic!("{events:#?}"));
-    assert!(reset.contains(r#""ratio":0.5"#) && reset.contains(&key(2).uuid().to_string()), "{reset}");
+    let reset = events
+        .iter()
+        .find(|json| json.contains(r#""type":"split_ratio_committed""#))
+        .unwrap_or_else(|| panic!("{events:#?}"));
+    assert!(
+        reset.contains(r#""ratio":0.5"#) && reset.contains(&key(2).uuid().to_string()),
+        "{reset}"
+    );
 }
 
 /// "Reset Split to Equal Widths" is offered only while the panes are
@@ -625,13 +893,19 @@ fn the_command_bar_offers_reset_only_for_uneven_panes() {
     type_text(&mut cx, "split");
     let rows = labels(&mut cx, Role::ListItem);
     assert!(rows.iter().any(|row| row == "Swap Split Sides"), "{rows:?}");
-    assert!(!rows.iter().any(|row| row == "Reset Split to Equal Widths"), "{rows:?}");
+    assert!(
+        !rows.iter().any(|row| row == "Reset Split to Equal Widths"),
+        "{rows:?}"
+    );
     cx.key(&Keystroke::parse("escape"));
     cx.host(|state| state.page_panes.split_ratio = Some(0.62));
     cx.command(Command::OpenLocation);
     type_text(&mut cx, "split");
     let rows = labels(&mut cx, Role::ListItem);
-    assert!(rows.iter().any(|row| row == "Reset Split to Equal Widths"), "{rows:?}");
+    assert!(
+        rows.iter().any(|row| row == "Reset Split to Equal Widths"),
+        "{rows:?}"
+    );
 }
 
 /// "Split with…" takes a URL or a search too: Return with no tab row
@@ -641,15 +915,36 @@ fn split_with_opens_a_typed_url_beside_the_shown_tab() {
     let mut cx = SecantDriver::mount_product(seed);
     cx.command(Command::AddSplitView);
     type_text(&mut cx, "example.com/x");
-    assert!(labels(&mut cx, Role::ListItem).iter().all(|row| !row.starts_with("Tab ")), "no tab matches");
+    assert!(
+        labels(&mut cx, Role::ListItem)
+            .iter()
+            .all(|row| !row.starts_with("Tab ")),
+        "no tab matches"
+    );
     take_events();
     cx.key(&Keystroke::parse("enter"));
     let events = take_events();
-    let opened: Vec<_> = events.iter().filter(|json| json.contains(r#""type":"split_open_url""#)).collect();
+    let opened: Vec<_> = events
+        .iter()
+        .filter(|json| json.contains(r#""type":"split_open_url""#))
+        .collect();
     assert_eq!(opened.len(), 1, "{events:#?}");
-    assert!(opened[0].contains(r#""input":"example.com/x""#) && opened[0].contains(r#""side":"right""#), "{}", opened[0]);
-    assert!(opened[0].contains(&key(0).uuid().to_string()), "anchored on the shown tab: {}", opened[0]);
-    assert!(!events.iter().any(|json| json.contains(r#""type":"navigate""#) || json.contains("split_create")), "{events:#?}");
+    assert!(
+        opened[0].contains(r#""input":"example.com/x""#) && opened[0].contains(r#""side":"right""#),
+        "{}",
+        opened[0]
+    );
+    assert!(
+        opened[0].contains(&key(0).uuid().to_string()),
+        "anchored on the shown tab: {}",
+        opened[0]
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|json| json.contains(r#""type":"navigate""#) || json.contains("split_create")),
+        "{events:#?}"
+    );
 }
 
 // ---- the split divider ----------------------------------------------------
@@ -677,8 +972,13 @@ fn the_split_divider_is_a_separator_between_the_panes() {
     let mut cx = SecantDriver::mount_product(shown_split);
     let [x0, _, x1, _] = bounds(&mut cx, Role::Splitter, "Resize split");
     let island = cx.read(|state| state.page_rect());
-    let divider = cx.read(|state| state.split_divider()).expect("a split shows its divider");
-    assert_eq!((x0, x1 - x0), (divider.0 as f32, crate::devtools_dock::PANE_GAP as f32));
+    let divider = cx
+        .read(|state| state.split_divider())
+        .expect("a split shows its divider");
+    assert_eq!(
+        (x0, x1 - x0),
+        (divider.0 as f32, crate::devtools_dock::PANE_GAP as f32)
+    );
     assert!(x0 > island.0 as f32 + crate::devtools_dock::MIN_SPLIT_PANE as f32 - 1.0);
 }
 
@@ -694,18 +994,28 @@ fn dragging_the_divider_resizes_live_and_commits_once_on_release() {
     }
     let live = cx.read(|state| state.shown_split_ratio()).unwrap();
     assert!(live > 0.5, "the panes follow the pointer: {live}");
-    assert!(ratio_commits(&take_events()).is_empty(), "no commit mid-drag");
+    assert!(
+        ratio_commits(&take_events()).is_empty(),
+        "no commit mid-drag"
+    );
     cx.mouse(1, at.0 + 90.0, at.1, 0, 0, 1);
     let commits = ratio_commits(&take_events());
     assert_eq!(commits.len(), 1, "{commits:?}");
-    assert!((commits[0] - live).abs() < 1e-4, "it commits what showed: {commits:?} vs {live}");
+    assert!(
+        (commits[0] - live).abs() < 1e-4,
+        "it commits what showed: {commits:?} vs {live}"
+    );
     // Shown until the host answers; then the host's ratio is the layout's.
     assert_eq!(cx.read(|state| state.shown_split_ratio()), Some(live));
     cx.host(|state| {
         let facts = state.page_panes;
         state.answer_split_drag(facts);
     });
-    assert_eq!(cx.read(|state| state.shown_split_ratio()), Some(0.5), "a refused commit leaves the old ratio");
+    assert_eq!(
+        cx.read(|state| state.shown_split_ratio()),
+        Some(0.5),
+        "a refused commit leaves the old ratio"
+    );
 }
 
 #[test]
@@ -720,7 +1030,12 @@ fn the_divider_snaps_to_a_detent_with_a_tap_unless_command_is_held() {
     cx.mouse(2, at.0 + 6.0, at.1, 0, 0, 1);
     assert_eq!(cx.read(|state| state.shown_split_ratio()), Some(0.5));
     let events = take_events();
-    assert!(events.iter().any(|json| json.contains(r#""pattern":"alignment""#)), "{events:#?}");
+    assert!(
+        events
+            .iter()
+            .any(|json| json.contains(r#""pattern":"alignment""#)),
+        "{events:#?}"
+    );
     // Command held (bit 8 of the host's mouse modifiers).
     cx.mouse(2, at.0 + 40.0, at.1, 0, 8, 1);
     cx.mouse(2, at.0 + 6.0, at.1, 0, 8, 1);
@@ -798,15 +1113,28 @@ fn each_pane_wears_its_own_bar_over_its_own_card() {
     let divider = cx.read(|state| state.split_divider()).expect("split");
     let backs = all_bounds(&mut cx, Role::Button, "Back");
     assert_eq!(backs.len(), 2, "{backs:?}");
-    assert!(backs[0][2] <= divider.0 as f32 && backs[1][0] >= (divider.0 + divider.2) as f32, "one bar per card: {backs:?}");
+    assert!(
+        backs[0][2] <= divider.0 as f32 && backs[1][0] >= (divider.0 + divider.2) as f32,
+        "one bar per card: {backs:?}"
+    );
     // The shown pane's card has the ring.
-    let ring = cx.rect_of_key(crate::frame::secant_top_bar::PANE_RING).expect("the shown pane has a ring");
-    assert!(ring[0] + ring[2] <= divider.0 as f32 + 2.0, "around the leading card: {ring:?}");
+    let ring = cx
+        .rect_of_key(crate::frame::secant_top_bar::PANE_RING)
+        .expect("the shown pane has a ring");
+    assert!(
+        ring[0] + ring[2] <= divider.0 as f32 + 2.0,
+        "around the leading card: {ring:?}"
+    );
     // The shown pane's bar closes its own tab; the other bar closes the other.
     take_events();
     cx.a11y_click(Role::Button, "Close Tab 3");
     let events = take_events();
-    assert!(events.iter().any(|json| json.contains("tab_closed") && json.contains(&key(3).uuid().to_string())), "{events:#?}");
+    assert!(
+        events
+            .iter()
+            .any(|json| json.contains("tab_closed") && json.contains(&key(3).uuid().to_string())),
+        "{events:#?}"
+    );
 }
 
 #[test]
@@ -816,15 +1144,24 @@ fn the_other_panes_bar_navigates_its_own_tab_and_its_address_shows_it() {
     take_events();
     press(&mut cx, backs[1]);
     let events = take_events();
-    let back = events.iter().find(|json| json.contains(r#""type":"nav_back""#)).unwrap_or_else(|| panic!("{events:#?}"));
-    assert!(back.contains(&key(3).uuid().to_string()), "it names its own tab: {back}");
+    let back = events
+        .iter()
+        .find(|json| json.contains(r#""type":"nav_back""#))
+        .unwrap_or_else(|| panic!("{events:#?}"));
+    assert!(
+        back.contains(&key(3).uuid().to_string()),
+        "it names its own tab: {back}"
+    );
     // The shown pane's back names no tab: the host's shown pane.
     cx.host(|state| state.can_go_back = true);
     let backs = all_bounds(&mut cx, Role::Button, "Back");
     take_events();
     press(&mut cx, backs[0]);
     let events = take_events();
-    let back = events.iter().find(|json| json.contains(r#""type":"nav_back""#)).unwrap_or_else(|| panic!("{events:#?}"));
+    let back = events
+        .iter()
+        .find(|json| json.contains(r#""type":"nav_back""#))
+        .unwrap_or_else(|| panic!("{events:#?}"));
     assert!(!back.contains("target"), "{back}");
 }
 
@@ -834,8 +1171,13 @@ fn the_ring_follows_the_shown_pane() {
     let divider = cx.read(|state| state.split_divider()).expect("split");
     cx.host(|state| state.active_tab_id = Some(key(3)));
     cx.dwell(400);
-    let ring = cx.rect_of_key(crate::frame::secant_top_bar::PANE_RING).expect("ring");
-    assert!(ring[0] >= (divider.0 + divider.2) as f32 - 2.0, "around the trailing card now: {ring:?}");
+    let ring = cx
+        .rect_of_key(crate::frame::secant_top_bar::PANE_RING)
+        .expect("ring");
+    assert!(
+        ring[0] >= (divider.0 + divider.2) as f32 - 2.0,
+        "around the trailing card now: {ring:?}"
+    );
 }
 
 // ---- saved splits ---------------------------------------------------------
@@ -844,7 +1186,11 @@ use crate::state::{ProfileKey, SavedTab, SavedTarget, SplitLayout};
 
 fn saved_row(n: u128, title: &str, depth: u8) -> SavedTab {
     SavedTab {
-        target: SavedTarget::new(ProfileKey::new("Default"), super::super::test_frame::SPACE, uuid::Uuid::from_u128(0x1000 + n)),
+        target: SavedTarget::new(
+            ProfileKey::new("Default"),
+            super::super::test_frame::SPACE,
+            uuid::Uuid::from_u128(0x1000 + n),
+        ),
         title: title.into(),
         url: format!("https://{}.example/", title.to_lowercase()),
         favicon_png: None,
@@ -863,14 +1209,25 @@ fn saved_row(n: u128, title: &str, depth: u8) -> SavedTab {
 }
 
 fn split_folder(n: u128, layout: SplitLayout) -> SavedTab {
-    SavedTab { is_folder: true, folder_open: true, url: String::new(), split_layout: Some(layout), ..saved_row(n, "", 0) }
+    SavedTab {
+        is_folder: true,
+        folder_open: true,
+        url: String::new(),
+        split_layout: Some(layout),
+        ..saved_row(n, "", 0)
+    }
 }
 
 /// Today as [`seed`]; Saved: an unnamed saved split of Docs and Mail, then
 /// Notes.
 fn saved_split(state: &mut WindowState) {
     seed(state);
-    state.saved_tabs = vec![split_folder(1, SplitLayout::SideBySide), saved_row(2, "Docs", 1), saved_row(3, "Mail", 1), saved_row(4, "Notes", 0)];
+    state.saved_tabs = vec![
+        split_folder(1, SplitLayout::SideBySide),
+        saved_row(2, "Docs", 1),
+        saved_row(3, "Mail", 1),
+        saved_row(4, "Notes", 0),
+    ];
 }
 
 fn saved_uuid(n: u128) -> String {
@@ -878,43 +1235,84 @@ fn saved_uuid(n: u128) -> String {
 }
 
 fn saved_events<'a>(events: &'a [String], kind: &str) -> Vec<&'a String> {
-    events.iter().filter(|json| json.contains(&format!(r#""type":"{kind}""#))).collect()
+    events
+        .iter()
+        .filter(|json| json.contains(&format!(r#""type":"{kind}""#)))
+        .collect()
 }
 
 #[test]
 fn saved_split_accepts_two_to_four_direct_url_rows() {
     let space = super::super::test_frame::SPACE;
     let mut state = WindowState::new(800.0, 600.0, std::ptr::null_mut(), None, None);
-    state.saved_tabs = vec![split_folder(1, SplitLayout::Stacked), saved_row(2, "Docs", 1), saved_row(3, "Mail", 1)];
+    state.saved_tabs = vec![
+        split_folder(1, SplitLayout::Stacked),
+        saved_row(2, "Docs", 1),
+        saved_row(3, "Mail", 1),
+    ];
     let key = state.saved_tabs[0].key();
-    let split = state.saved_split(space, &key).expect("two rows: a saved split");
+    let split = state
+        .saved_split(space, &key)
+        .expect("two rows: a saved split");
     assert_eq!(split.layout, SplitLayout::Stacked);
     assert_eq!(split.panes, [1, 2]);
-    assert_eq!(state.saved_split_title(&state.saved_tabs[0], &split), "Docs · Mail");
+    assert_eq!(
+        state.saved_split_title(&state.saved_tabs[0], &split),
+        "Docs · Mail"
+    );
     state.saved_tabs[0].title = "Research".into();
-    assert_eq!(state.saved_split_title(&state.saved_tabs[0], &split), "Research");
+    assert_eq!(
+        state.saved_split_title(&state.saved_tabs[0], &split),
+        "Research"
+    );
 
     for n in 4..=5 {
         state.saved_tabs.push(saved_row(n, "News", 1));
-        assert_eq!(state.saved_split(space, &key).unwrap().panes, (1..n as usize).collect::<Vec<_>>());
+        assert_eq!(
+            state.saved_split(space, &key).unwrap().panes,
+            (1..n as usize).collect::<Vec<_>>()
+        );
         assert_eq!(state.visible_saved_rows(space).len(), 1);
     }
     state.saved_tabs.push(saved_row(6, "Extra", 1));
     let malformed: [Vec<SavedTab>; 4] = [
-        vec![split_folder(1, SplitLayout::SideBySide), saved_row(2, "Docs", 1)],
+        vec![
+            split_folder(1, SplitLayout::SideBySide),
+            saved_row(2, "Docs", 1),
+        ],
         state.saved_tabs.clone(),
         vec![
             split_folder(1, SplitLayout::SideBySide),
             saved_row(2, "Docs", 1),
-            SavedTab { is_folder: true, url: String::new(), ..saved_row(3, "Inner", 1) },
+            SavedTab {
+                is_folder: true,
+                url: String::new(),
+                ..saved_row(3, "Inner", 1)
+            },
         ],
         // The entry on a URL row means nothing.
-        vec![SavedTab { split_layout: Some(SplitLayout::SideBySide), ..saved_row(1, "Docs", 0) }, saved_row(2, "Mail", 0), saved_row(3, "Notes", 0)],
+        vec![
+            SavedTab {
+                split_layout: Some(SplitLayout::SideBySide),
+                ..saved_row(1, "Docs", 0)
+            },
+            saved_row(2, "Mail", 0),
+            saved_row(3, "Notes", 0),
+        ],
     ];
     for rows in malformed {
         state.saved_tabs = rows;
         let key = state.saved_tabs[0].key();
-        assert_eq!(state.saved_split(space, &key), None, "{:?}", state.saved_tabs.iter().map(|row| &row.title).collect::<Vec<_>>());
+        assert_eq!(
+            state.saved_split(space, &key),
+            None,
+            "{:?}",
+            state
+                .saved_tabs
+                .iter()
+                .map(|row| &row.title)
+                .collect::<Vec<_>>()
+        );
     }
 }
 
@@ -949,15 +1347,28 @@ fn an_unnamed_saved_split_is_a_minimal_folder_whose_panes_are_each_addressable()
         bounds(&mut cx, Role::Tab, "Mail"),
         bounds(&mut cx, Role::Tab, "Notes"),
     );
-    assert!(header[3] <= docs[1] && docs[3] <= mail[1] && mail[3] <= notes[1], "vertical minimal folder stack");
-    assert!(docs[0] > header[0] && mail[0] > header[0], "child pills are indented cleanly past the guide rail");
-    assert!((docs[2] - notes[2]).abs() < 1.0 && (mail[2] - notes[2]).abs() < 1.0, "child pills align flush on trailing edge");
+    assert!(
+        header[3] <= docs[1] && docs[3] <= mail[1] && mail[3] <= notes[1],
+        "vertical minimal folder stack"
+    );
+    assert!(
+        docs[0] > header[0] && mail[0] > header[0],
+        "child pills are indented cleanly past the guide rail"
+    );
+    assert!(
+        (docs[2] - notes[2]).abs() < 1.0 && (mail[2] - notes[2]).abs() < 1.0,
+        "child pills align flush on trailing edge"
+    );
     take_events();
     press(&mut cx, mail);
     let events = take_events();
     let activated = saved_events(&events, "saved_tab_activated");
     assert_eq!(activated.len(), 1, "{events:#?}");
-    assert!(activated[0].contains(&saved_uuid(3)), "the pane pressed is the one shown: {}", activated[0]);
+    assert!(
+        activated[0].contains(&saved_uuid(3)),
+        "the pane pressed is the one shown: {}",
+        activated[0]
+    );
     // Its right button asks for the split's menu, built for the folder.
     let (x, y) = ((docs[0] + docs[2]) / 2.0, (docs[1] + docs[3]) / 2.0);
     cx.mouse(0, x, y, 1, 0, 1);
@@ -980,25 +1391,51 @@ fn a_named_saved_split_switches_when_inactive_and_folds_by_its_disclosure() {
     let mut cx = SecantDriver::mount_product(named);
     let header = bounds(&mut cx, Role::Tab, "Research");
     let docs = bounds(&mut cx, Role::Tab, "Docs");
-    assert!(header[3] <= docs[1], "panes sit directly underneath the named split header");
+    assert!(
+        header[3] <= docs[1],
+        "panes sit directly underneath the named split header"
+    );
     // Inactive: clicking the header switches directly to the split.
     take_events();
     press(&mut cx, header);
     let events = take_events();
     let activated = saved_events(&events, "saved_tab_activated");
-    assert_eq!(activated.len(), 1, "clicking inactive saved split header activates it: {events:#?}");
-    assert!(activated[0].contains(&saved_uuid(2)), "activates lead pane: {}", activated[0]);
+    assert_eq!(
+        activated.len(),
+        1,
+        "clicking inactive saved split header activates it: {events:#?}"
+    );
+    assert!(
+        activated[0].contains(&saved_uuid(2)),
+        "activates lead pane: {}",
+        activated[0]
+    );
     // Active: its disclosure collapses and expands the minimal folder.
     cx.host(|state| state.active_tab_id = Some(key(2)));
     let fold = bounds(&mut cx, Role::Button, "Research panes");
     press(&mut cx, fold);
-    assert_eq!(saved_events(&take_events(), "saved_folder_toggled").len(), 1);
+    assert_eq!(
+        saved_events(&take_events(), "saved_folder_toggled").len(),
+        1
+    );
     cx.host(|state| state.saved_tabs[0].folder_open = false);
-    assert!(!labels(&mut cx, Role::Tab).iter().any(|row| row == "Docs" || row == "Mail"), "collapsed hides panes");
+    assert!(
+        !labels(&mut cx, Role::Tab)
+            .iter()
+            .any(|row| row == "Docs" || row == "Mail"),
+        "collapsed hides panes"
+    );
     press(&mut cx, fold);
-    assert_eq!(saved_events(&take_events(), "saved_folder_toggled").len(), 1);
+    assert_eq!(
+        saved_events(&take_events(), "saved_folder_toggled").len(),
+        1
+    );
     cx.host(|state| state.saved_tabs[0].folder_open = true);
-    assert!(labels(&mut cx, Role::Tab).iter().any(|row| row == "Docs") && labels(&mut cx, Role::Tab).iter().any(|row| row == "Mail"), "expanded shows panes again");
+    assert!(
+        labels(&mut cx, Role::Tab).iter().any(|row| row == "Docs")
+            && labels(&mut cx, Role::Tab).iter().any(|row| row == "Mail"),
+        "expanded shows panes again"
+    );
 }
 
 #[test]
@@ -1013,19 +1450,40 @@ fn the_saved_split_tiles_end_control_unloads_a_loaded_split_and_removes_an_unloa
         state.saved_tabs[2].tab_key = Some(key(8));
     }
     let mut cx = SecantDriver::mount_product(loaded);
-    assert!(!labels(&mut cx, Role::Tab).iter().any(|row| row == "Tab 7"), "a loaded saved split's tabs are not in Today");
+    assert!(
+        !labels(&mut cx, Role::Tab).iter().any(|row| row == "Tab 7"),
+        "a loaded saved split's tabs are not in Today"
+    );
     let header = bounds(&mut cx, Role::Tab, "Docs · Mail");
-    cx.mouse(2, (header[0] + header[2]) / 2.0, (header[1] + header[3]) / 2.0, 0, 0, 0);
+    cx.mouse(
+        2,
+        (header[0] + header[2]) / 2.0,
+        (header[1] + header[3]) / 2.0,
+        0,
+        0,
+        0,
+    );
     take_events();
     cx.a11y_click(Role::Button, "Unload Docs · Mail");
     let events = take_events();
     let unloads = saved_events(&events, "saved_tab_unloaded");
     assert_eq!(unloads.len(), 1, "{events:#?}");
-    assert!(unloads[0].contains(&saved_uuid(1)), "both panes unload: {}", unloads[0]);
+    assert!(
+        unloads[0].contains(&saved_uuid(1)),
+        "both panes unload: {}",
+        unloads[0]
+    );
 
     let mut cx = SecantDriver::mount_product(saved_split);
     let header = bounds(&mut cx, Role::Tab, "Docs · Mail");
-    cx.mouse(2, (header[0] + header[2]) / 2.0, (header[1] + header[3]) / 2.0, 0, 0, 0);
+    cx.mouse(
+        2,
+        (header[0] + header[2]) / 2.0,
+        (header[1] + header[3]) / 2.0,
+        0,
+        0,
+        0,
+    );
     take_events();
     cx.a11y_click(Role::Button, "Remove Docs · Mail");
     let events = take_events();
@@ -1046,9 +1504,16 @@ fn a_stacked_split_turns_its_divider_and_its_indicator() {
     }
     let mut cx = SecantDriver::mount_product(stacked);
     let [x0, y0, x1, y1] = bounds(&mut cx, Role::Splitter, "Resize split");
-    assert!(x1 - x0 > y1 - y0, "the divider runs across: {:?}", [x0, y0, x1, y1]);
+    assert!(
+        x1 - x0 > y1 - y0,
+        "the divider runs across: {:?}",
+        [x0, y0, x1, y1]
+    );
     let island = cx.read(|state| state.page_rect());
-    assert!(y0 > island.1 as f32 + crate::devtools_dock::split_min_pane(true) as f32 - 1.0, "between an upper and a lower pane");
+    assert!(
+        y0 > island.1 as f32 + crate::devtools_dock::split_min_pane(true) as f32 - 1.0,
+        "between an upper and a lower pane"
+    );
     // The other pane's bar stands under the divider, over its own card.
     let backs = {
         let mut backs = all_bounds(&mut cx, Role::Button, "Back");
@@ -1056,13 +1521,22 @@ fn a_stacked_split_turns_its_divider_and_its_indicator() {
         backs
     };
     assert_eq!(backs.len(), 2, "{backs:?}");
-    assert!(backs[1][1] >= y1, "the lower pane's bar is below the divider: {backs:?}");
+    assert!(
+        backs[1][1] >= y1,
+        "the lower pane's bar is below the divider: {backs:?}"
+    );
 }
 
 // ---- page-edge drop targets -----------------------------------------------
 
 fn page_drops(events: &[String]) -> Vec<&String> {
-    events.iter().filter(|json| json.contains(r#""type":"split_create""#) || json.contains(r#""type":"split_replace_pane""#)).collect()
+    events
+        .iter()
+        .filter(|json| {
+            json.contains(r#""type":"split_create""#)
+                || json.contains(r#""type":"split_replace_pane""#)
+        })
+        .collect()
 }
 
 /// Press on Today tab `from` and carry it to `to`, holding there.
@@ -1072,7 +1546,14 @@ fn carry_to(cx: &mut SecantDriver, from: &str, to: (f32, f32)) {
     cx.mouse(0, start.0, start.1, 0, 0, 1);
     for i in 1..=8 {
         let t = i as f32 / 8.0;
-        cx.mouse(2, start.0 + (to.0 - start.0) * t, start.1 + (to.1 - start.1) * t, 0, 0, 1);
+        cx.mouse(
+            2,
+            start.0 + (to.0 - start.0) * t,
+            start.1 + (to.1 - start.1) * t,
+            0,
+            0,
+            1,
+        );
     }
     for _ in 0..3 {
         cx.mouse(2, to.0, to.1, 0, 0, 1);
@@ -1096,13 +1577,26 @@ fn assert_sidebar_pair(events: &[String], left: &str, right: &str) {
     let drops = saved_events(events, "sidebar_split_requested");
     assert_eq!(drops.len(), 1, "{events:#?}");
     let event: serde_json::Value = serde_json::from_str(drops[0]).unwrap();
-    assert_eq!(event["space_id"], super::super::test_frame::SPACE.to_string());
+    assert_eq!(
+        event["space_id"],
+        super::super::test_frame::SPACE.to_string()
+    );
     for (index, id) in [left, right].iter().enumerate() {
         let row = &event["targets"][index];
-        let field = if row["kind"] == "saved" { "saved_id" } else { "tab_id" };
+        let field = if row["kind"] == "saved" {
+            "saved_id"
+        } else {
+            "tab_id"
+        };
         assert_eq!(row["target"][field], *id, "{event}");
     }
-    for kind in ["saved_tab_activated", "saved_tab_removed", "favorite_demoted", "saved_tab_moved_to_folder", "tab_selected"] {
+    for kind in [
+        "saved_tab_activated",
+        "saved_tab_removed",
+        "favorite_demoted",
+        "saved_tab_moved_to_folder",
+        "tab_selected",
+    ] {
         assert!(saved_events(events, kind).is_empty(), "{events:#?}");
     }
 }
@@ -1134,7 +1628,9 @@ fn a_held_saved_or_favorite_row_splits_without_unsaving() {
 fn split_picker_pairs_a_favorite_with_an_unloaded_saved_row_without_any_today_tabs() {
     fn only_saved(state: &mut WindowState) {
         durable_sources(state);
-        state.tabs.retain(|tab| tab.key == key(1) || tab.key == key(2));
+        state
+            .tabs
+            .retain(|tab| tab.key == key(1) || tab.key == key(2));
         state.active_tab_id = Some(key(1));
     }
     let mut cx = SecantDriver::mount_product(only_saved);
@@ -1187,9 +1683,16 @@ fn a_split_preview_follows_the_pointer_then_retracts_without_a_drop() {
     assert_eq!(cx.read(|s| s.split_preview), 0);
     cx.mouse(1, start.0, start.1, 0, 0, 1);
     let events = take_events();
-    assert!(!events.iter().any(|e| e.contains("tab_selected")), "{events:#?}");
+    assert!(
+        !events.iter().any(|e| e.contains("tab_selected")),
+        "{events:#?}"
+    );
     assert!(page_drops(&events).is_empty(), "{events:#?}");
-    assert!(events.iter().any(|e| e.contains("split_preview") && e.contains(r#""offset":0"#)));
+    assert!(
+        events
+            .iter()
+            .any(|e| e.contains("split_preview") && e.contains(r#""offset":0"#))
+    );
 }
 
 #[test]
@@ -1199,16 +1702,39 @@ fn a_today_tab_dropped_on_a_pages_edge_splits_on_that_side() {
         let (x, y, w, h) = cx.read(|state| state.page_rect());
         let at = (x as f32 + w as f32 * fraction, y as f32 + h as f32 / 2.0);
         carry_to(&mut cx, "Tab 3", at);
-        let label = if side == "left" { "Split to the left" } else { "Split to the right" };
-        assert!(labels(&mut cx, Role::Group).iter().any(|group| group == label), "the target shows while the tab is held: {:?}", labels(&mut cx, Role::Group));
+        let label = if side == "left" {
+            "Split to the left"
+        } else {
+            "Split to the right"
+        };
+        assert!(
+            labels(&mut cx, Role::Group)
+                .iter()
+                .any(|group| group == label),
+            "the target shows while the tab is held: {:?}",
+            labels(&mut cx, Role::Group)
+        );
         take_events();
         cx.mouse(1, at.0, at.1, 0, 0, 1);
         let events = take_events();
         let drops = page_drops(&events);
         assert_eq!(drops.len(), 1, "{events:#?}");
-        assert!(drops[0].contains(&key(3).uuid().to_string()) && drops[0].contains(&format!(r#""side":"{side}""#)), "{}", drops[0]);
-        assert!(!events.iter().any(|json| json.contains("tab_reordered")), "{events:#?}");
-        assert!(!labels(&mut cx, Role::Group).iter().any(|group| group.starts_with("Split to")), "the targets go with the drag");
+        assert!(
+            drops[0].contains(&key(3).uuid().to_string())
+                && drops[0].contains(&format!(r#""side":"{side}""#)),
+            "{}",
+            drops[0]
+        );
+        assert!(
+            !events.iter().any(|json| json.contains("tab_reordered")),
+            "{events:#?}"
+        );
+        assert!(
+            !labels(&mut cx, Role::Group)
+                .iter()
+                .any(|group| group.starts_with("Split to")),
+            "the targets go with the drag"
+        );
     }
 }
 
@@ -1217,7 +1743,10 @@ fn over_a_split_the_drop_replaces_the_pane_under_the_pointer() {
     let mut cx = SecantDriver::mount_product(shown_split);
     let divider = cx.read(|state| state.split_divider()).expect("split");
     let (_, y, _, h) = cx.read(|state| state.page_rect());
-    let at = ((divider.0 + divider.2) as f32 + 60.0, y as f32 + h as f32 / 2.0);
+    let at = (
+        (divider.0 + divider.2) as f32 + 60.0,
+        y as f32 + h as f32 / 2.0,
+    );
     carry_to(&mut cx, "Tab 4", at);
     take_events();
     cx.mouse(1, at.0, at.1, 0, 0, 1);
@@ -1226,8 +1755,18 @@ fn over_a_split_the_drop_replaces_the_pane_under_the_pointer() {
     assert_eq!(drops.len(), 1, "{events:#?}");
     let replaced: serde_json::Value = serde_json::from_str(drops[0]).expect("json");
     assert_eq!(replaced["type"], "split_replace_pane", "{}", drops[0]);
-    assert_eq!(replaced["target"]["tab_id"], key(3).uuid().to_string(), "the trailing pane: {}", drops[0]);
-    assert_eq!(replaced["replacement"]["tab_id"], key(4).uuid().to_string(), "{}", drops[0]);
+    assert_eq!(
+        replaced["target"]["tab_id"],
+        key(3).uuid().to_string(),
+        "the trailing pane: {}",
+        drops[0]
+    );
+    assert_eq!(
+        replaced["replacement"]["tab_id"],
+        key(4).uuid().to_string(),
+        "{}",
+        drops[0]
+    );
 }
 
 #[test]
@@ -1247,7 +1786,10 @@ fn today_rows_move_through_intermediate_positions_on_split_and_separate() {
         let end = cx.rect_of_key(&row).unwrap();
         for axis in [0, 1] {
             let progress = (mid[axis] - before[axis]) / (end[axis] - before[axis]);
-            assert!(progress > 0.0 && progress < 1.0, "{group}: {before:?} → {mid:?} → {end:?}");
+            assert!(
+                progress > 0.0 && progress < 1.0,
+                "{group}: {before:?} → {mid:?} → {end:?}"
+            );
         }
     }
 }
@@ -1273,7 +1815,10 @@ fn page_card_reverses_from_its_current_aspect_ratio() {
     aim(&mut cx, x as f32 + 10.);
     cx.motion_frame(0.035, |_, _| {});
     let between = ratio(&mut cx);
-    assert!(between > full * 0.51 && between < full * 0.95, "{full} → {between}");
+    assert!(
+        between > full * 0.51 && between < full * 0.95,
+        "{full} → {between}"
+    );
     aim(&mut cx, center);
     let reversed = ratio(&mut cx);
     assert!((reversed - between).abs() < full * 0.12);
@@ -1301,12 +1846,26 @@ fn center_selects_while_an_edge_previews_a_proportional_card_and_taps_once() {
         cx.mouse(2, x as f32 + offset, mid, 0, 0, 1);
     }
     let [_, _, narrow, tall] = cx.rect_of_key("page-drag-card").expect("half page");
-    let pane_width = cx.read(|s| crate::devtools_dock::split_panes_on(s.page_rect(), 0.5, false)[0].2);
-    assert!((wide / high * pane_width as f32 / w as f32 - narrow / tall).abs() < 0.01, "{wide}×{high} to {narrow}×{tall}");
+    let pane_width =
+        cx.read(|s| crate::devtools_dock::split_panes_on(s.page_rect(), 0.5, false)[0].2);
+    assert!(
+        (wide / high * pane_width as f32 / w as f32 - narrow / tall).abs() < 0.01,
+        "{wide}×{high} to {narrow}×{tall}"
+    );
     let [_, _, width, height] = cx.rect_of_key("page-drag-title").expect("wrapped title");
-    assert!(width <= narrow - 22. && (30.0..=46.).contains(&height), "{width}×{height} in {narrow}×{tall}");
+    assert!(
+        width <= narrow - 22. && (30.0..=46.).contains(&height),
+        "{width}×{height} in {narrow}×{tall}"
+    );
     let changes = take_events();
-    assert_eq!(changes.iter().filter(|e| e.contains(r#""pattern":"alignment""#)).count(), 1, "{changes:?}");
+    assert_eq!(
+        changes
+            .iter()
+            .filter(|e| e.contains(r#""pattern":"alignment""#))
+            .count(),
+        1,
+        "{changes:?}"
+    );
     cx.mouse(2, center, mid, 0, 0, 1);
     assert_eq!(cx.read(|s| s.split_preview), 0);
     take_events();
@@ -1332,7 +1891,11 @@ fn focus_cycles_through_all_four_and_pair_only_commands_stay_quiet() {
         cx.command(Command::ResetSplitRatio);
         cx.command(Command::FocusOtherPane);
         let events = take_events();
-        assert!(!events.iter().any(|event| event.contains("split_swap") || event.contains("split_ratio_committed")));
+        assert!(
+            !events.iter().any(
+                |event| event.contains("split_swap") || event.contains("split_ratio_committed")
+            )
+        );
         let selections = saved_events(&events, "tab_selected");
         assert_eq!(selections.len(), 1);
         assert!(selections[0].contains(&key((index + 1) % 4).uuid().to_string()));
@@ -1362,15 +1925,25 @@ fn gaps_insert_on_the_split_axis_and_four_panes_only_replace() {
             }
             let rects = cx.read(|s| s.page_panes.rects(s.page_rect()));
             let (x, y, w, h) = rects[count - 1];
-            let at = if stacked { ((x + w / 2) as f32, (y + h - 8) as f32) } else { ((x + w - 8) as f32, (y + h / 2) as f32) };
+            let at = if stacked {
+                ((x + w / 2) as f32, (y + h - 8) as f32)
+            } else {
+                ((x + w - 8) as f32, (y + h / 2) as f32)
+            };
             carry_to(&mut cx, "Tab 4", at);
             let [_, _, width, height] = cx.rect_of_key("page-drag-card").expect("page preview");
             let (dw, dh) = cx.read(|s| {
-                let facts = crate::devtools_dock::PaneFacts { pane_count: (count + 1).min(4), ..s.page_panes };
+                let facts = crate::devtools_dock::PaneFacts {
+                    pane_count: (count + 1).min(4),
+                    ..s.page_panes
+                };
                 let (_, _, w, h) = facts.rects(s.page_rect())[facts.count() - 1];
                 (w as f32, h as f32 + crate::state::TOP_BAR_HEIGHT)
             });
-            assert!((width * dh - height * dw).abs() <= dw + dh, "{width}×{height} vs {dw}×{dh}");
+            assert!(
+                (width * dh - height * dw).abs() <= dw + dh,
+                "{width}×{height} vs {dw}×{dh}"
+            );
             assert_eq!(cx.read(|s| s.page_panes.rects(s.page_rect())), rects);
             take_events();
             cx.mouse(1, at.0, at.1, 0, 0, 1);
@@ -1393,7 +1966,12 @@ fn the_page_takes_no_tab_it_could_not_place() {
     let at = (x as f32 + w as f32 * 0.2, y as f32 + h as f32 / 2.0);
     for from in ["Tab 0", "Tab 2"] {
         carry_to(&mut cx, from, at);
-        assert!(!labels(&mut cx, Role::Group).iter().any(|group| group.starts_with("Split to")), "{from}");
+        assert!(
+            !labels(&mut cx, Role::Group)
+                .iter()
+                .any(|group| group.starts_with("Split to")),
+            "{from}"
+        );
         take_events();
         cx.mouse(1, at.0, at.1, 0, 0, 1);
         assert!(page_drops(&take_events()).is_empty(), "{from}");
@@ -1411,6 +1989,14 @@ fn the_peek_card_opens_its_page_in_split() {
     let events = take_events();
     let opened = saved_events(&events, "peek_opened_in_split");
     assert_eq!(opened.len(), 1, "{events:#?}");
-    assert!(opened[0].contains(&uuid::Uuid::from_u128(0xBEEF).to_string()) && opened[0].contains(r#""generation":7"#), "{}", opened[0]);
-    assert!(saved_events(&events, "peek_promoted").is_empty(), "{events:#?}");
+    assert!(
+        opened[0].contains(&uuid::Uuid::from_u128(0xBEEF).to_string())
+            && opened[0].contains(r#""generation":7"#),
+        "{}",
+        opened[0]
+    );
+    assert!(
+        saved_events(&events, "peek_promoted").is_empty(),
+        "{events:#?}"
+    );
 }

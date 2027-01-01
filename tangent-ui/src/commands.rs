@@ -125,7 +125,8 @@ pub enum ServicePage {
 pub fn sync_origin() -> Option<&'static str> {
     let origin = option_env!("TANGENT_SYNC_ORIGIN")?;
     let lab = cfg!(debug_assertions) || option_env!("TANGENT_LOCAL_LAB").is_some();
-    (origin == tangent_sync_browser::SERVICE || lab && tangent_sync_browser::LABS.contains(&origin)).then_some(origin)
+    (origin == tangent_sync_browser::SERVICE || lab && tangent_sync_browser::LABS.contains(&origin))
+        .then_some(origin)
 }
 
 impl ServicePage {
@@ -942,7 +943,10 @@ impl Command {
             C::SaveTab => Route::Browser(COMMAND_IDC_BOOKMARK_THIS_TAB),
             C::CloseTab => Route::Browser(COMMAND_IDC_CLOSE_TAB),
             C::FindInPage => Route::Browser(COMMAND_IDC_FIND),
-            C::TranslatePage => Route::Host(HostEvent::TranslatePage { receipt: None, refresh: false }),
+            C::TranslatePage => Route::Host(HostEvent::TranslatePage {
+                receipt: None,
+                refresh: false,
+            }),
             C::Reload => Route::Browser(COMMAND_IDC_RELOAD),
             C::Print => Route::Browser(COMMAND_IDC_PRINT),
             C::NewWindow => Route::Browser(COMMAND_IDC_NEW_WINDOW),
@@ -1020,7 +1024,13 @@ impl Command {
             C::SeparateSplit | C::FocusOtherPane => in_split(),
             C::SwapSplitSides => pair(),
             // Only when the panes are not already equal (the host's ratio).
-            C::ResetSplitRatio => pair() && state.page_panes.split_ratio.is_some_and(|ratio| (ratio - 0.5).abs() > 0.005),
+            C::ResetSplitRatio => {
+                pair()
+                    && state
+                        .page_panes
+                        .split_ratio
+                        .is_some_and(|ratio| (ratio - 0.5).abs() > 0.005)
+            }
             // A Peek is a page, but not a tab to save.
             C::SaveTab => !state.empty_state,
             _ => !self.needs_page() || !state.empty_state || state.peek.is_some(),
@@ -1058,9 +1068,14 @@ pub struct Ranked {
 pub fn rank(offered: Vec<Command>, query_lc: &str) -> Ranked {
     let mut ranked = Ranked::default();
     if !query_lc.is_empty() {
-        ranked.named = offered.iter().copied().find(|command| command.strongly_matches(query_lc));
+        ranked.named = offered
+            .iter()
+            .copied()
+            .find(|command| command.strongly_matches(query_lc));
     }
-    let rest = offered.into_iter().filter(|command| Some(*command) != ranked.named);
+    let rest = offered
+        .into_iter()
+        .filter(|command| Some(*command) != ranked.named);
     let (mut near, far): (Vec<_>, Vec<_>) = rest
         .filter(|command| command.matches(query_lc) || command.is_near(query_lc))
         .partition(|command| command.is_near(query_lc));
@@ -1068,7 +1083,10 @@ pub fn rank(offered: Vec<Command>, query_lc: &str) -> Ranked {
     // with the query, then one with a word that does.
     near.sort_by_key(|command| {
         let label = row(*command).label_str().to_lowercase();
-        (!label.starts_with(query_lc), !begins_a_word(&label, query_lc))
+        (
+            !label.starts_with(query_lc),
+            !begins_a_word(&label, query_lc),
+        )
     });
     ranked.far = near.split_off(near.len().min(NEAR_COMMANDS));
     ranked.far.extend(far);
@@ -1222,9 +1240,21 @@ mod tests {
     fn split_keys_are_control_shift_on_tangents_own_ids() {
         for (command, id, glyphs) in [
             (Command::AddSplitView, COMMAND_TANGENT_ADD_SPLIT_VIEW, "⌃⇧="),
-            (Command::SeparateSplit, COMMAND_TANGENT_SEPARATE_SPLIT, "⌃⇧-"),
-            (Command::SwapSplitSides, COMMAND_TANGENT_SWAP_SPLIT_SIDES, "⌃⇧S"),
-            (Command::FocusOtherPane, COMMAND_TANGENT_FOCUS_OTHER_PANE, "⌃⇧O"),
+            (
+                Command::SeparateSplit,
+                COMMAND_TANGENT_SEPARATE_SPLIT,
+                "⌃⇧-",
+            ),
+            (
+                Command::SwapSplitSides,
+                COMMAND_TANGENT_SWAP_SPLIT_SIDES,
+                "⌃⇧S",
+            ),
+            (
+                Command::FocusOtherPane,
+                COMMAND_TANGENT_FOCUS_OTHER_PANE,
+                "⌃⇧O",
+            ),
         ] {
             let row = row(command);
             assert_eq!(row.ids[0], id, "{command:?}");
@@ -1235,8 +1265,14 @@ mod tests {
             assert!(matches!(command.route(), Route::Window(_)), "{command:?}");
         }
         let reset = row(Command::ResetSplitRatio);
-        assert!(reset.ids.is_empty() && reset.key.is_none() && reset.palette.is_some(), "Reset is palette-only");
-        assert!(matches!(Command::ResetSplitRatio.route(), Route::Window(WindowCommand::ResetSplitRatio)));
+        assert!(
+            reset.ids.is_empty() && reset.key.is_none() && reset.palette.is_some(),
+            "Reset is palette-only"
+        );
+        assert!(matches!(
+            Command::ResetSplitRatio.route(),
+            Route::Window(WindowCommand::ResetSplitRatio)
+        ));
     }
 
     /// Chromium's own handler for this id reads the active tab of a window that
@@ -1250,18 +1286,29 @@ mod tests {
         assert!(
             bindings()
                 .iter()
-                .all(|binding| binding.command != COMMAND_IDC_NEW_SPLIT_TAB || (binding.key.is_none() && binding.title.is_none())),
+                .all(|binding| binding.command != COMMAND_IDC_NEW_SPLIT_TAB
+                    || (binding.key.is_none() && binding.title.is_none())),
             "the id routes alone; Chromium's menu item and key stay"
         );
     }
 
     #[test]
     fn the_menu_bar_hears_whether_a_claimed_command_acts() {
-        assert_eq!(command_state(COMMAND_IDC_COPY_URL, |command| command == Command::CopyCurrentUrl), COMMAND_STATE_ACTS);
-        assert_eq!(command_state(COMMAND_IDC_COPY_URL, |_| false), COMMAND_STATE_IDLE);
+        assert_eq!(
+            command_state(COMMAND_IDC_COPY_URL, |command| command
+                == Command::CopyCurrentUrl),
+            COMMAND_STATE_ACTS
+        );
+        assert_eq!(
+            command_state(COMMAND_IDC_COPY_URL, |_| false),
+            COMMAND_STATE_IDLE
+        );
         // Close Tab, Find and Reload run in the host, which answers for them.
         for id in [COMMAND_IDC_CLOSE_TAB, COMMAND_IDC_FIND, COMMAND_IDC_RELOAD] {
-            assert_eq!(command_state(id, |_| unreachable!()), COMMAND_STATE_UNCLAIMED);
+            assert_eq!(
+                command_state(id, |_| unreachable!()),
+                COMMAND_STATE_UNCLAIMED
+            );
         }
     }
 
@@ -1483,8 +1530,14 @@ mod tests {
             ("passwords", Command::SavedData(SavedData::Passwords)),
             ("addresses", Command::SavedData(SavedData::Addresses)),
             ("payments", Command::SavedData(SavedData::Payments)),
-            ("ad blocker", Command::SettingsPage(SettingsSection::AdBlocker)),
-            ("keyboard shortcuts", Command::SettingsPage(SettingsSection::Shortcuts)),
+            (
+                "ad blocker",
+                Command::SettingsPage(SettingsSection::AdBlocker),
+            ),
+            (
+                "keyboard shortcuts",
+                Command::SettingsPage(SettingsSection::Shortcuts),
+            ),
             ("autofill", Command::SettingsPage(SettingsSection::Autofill)),
         ] {
             assert_eq!(found(typed).named, Some(command), "{typed:?}");
@@ -1495,15 +1548,25 @@ mod tests {
             ("login", Command::SavedData(SavedData::Passwords)),
             ("addr", Command::SavedData(SavedData::Addresses)),
             ("card", Command::SavedData(SavedData::Payments)),
-            ("shortcut", Command::SettingsPage(SettingsSection::Shortcuts)),
+            (
+                "shortcut",
+                Command::SettingsPage(SettingsSection::Shortcuts),
+            ),
             ("profile", Command::SettingsPage(SettingsSection::Profiles)),
             ("privacy", Command::SettingsPage(SettingsSection::Privacy)),
             ("import", Command::SettingsPage(SettingsSection::General)),
-            ("default search", Command::SettingsPage(SettingsSection::Search)),
+            (
+                "default search",
+                Command::SettingsPage(SettingsSection::Search),
+            ),
         ] {
             let ranked = found(typed);
             assert_eq!(ranked.named, None, "{typed:?} still searches on Enter");
-            assert!(ranked.near.contains(&command), "{typed:?} finds {:?}", ranked.near);
+            assert!(
+                ranked.near.contains(&command),
+                "{typed:?} finds {:?}",
+                ranked.near
+            );
         }
     }
 
@@ -1511,8 +1574,15 @@ mod tests {
     #[test]
     fn a_word_of_the_label_comes_before_another_name() {
         let ranked = found("addr");
-        assert_eq!(ranked.near.first(), Some(&Command::SavedData(SavedData::Addresses)), "{ranked:?}");
-        assert!(ranked.near.contains(&Command::ToggleUrlBarPlacement), "{ranked:?}");
+        assert_eq!(
+            ranked.near.first(),
+            Some(&Command::SavedData(SavedData::Addresses)),
+            "{ranked:?}"
+        );
+        assert!(
+            ranked.near.contains(&Command::ToggleUrlBarPlacement),
+            "{ranked:?}"
+        );
     }
 
     /// Every offered command's own label finds it in sight, and no query
@@ -1521,9 +1591,21 @@ mod tests {
     fn every_label_finds_its_command_in_sight() {
         for command in palette_commands(false) {
             let ranked = found(&row(command).label_str().to_lowercase());
-            assert!(ranked.named == Some(command) || ranked.near.contains(&command), "{command:?}: {ranked:?}");
-            let all: Vec<_> = ranked.named.into_iter().chain(ranked.near).chain(ranked.far).collect();
-            assert_eq!(all.iter().collect::<HashSet<_>>().len(), all.len(), "{command:?}");
+            assert!(
+                ranked.named == Some(command) || ranked.near.contains(&command),
+                "{command:?}: {ranked:?}"
+            );
+            let all: Vec<_> = ranked
+                .named
+                .into_iter()
+                .chain(ranked.near)
+                .chain(ranked.far)
+                .collect();
+            assert_eq!(
+                all.iter().collect::<HashSet<_>>().len(),
+                all.len(),
+                "{command:?}"
+            );
         }
     }
 
@@ -1531,16 +1613,38 @@ mod tests {
     fn rows_are_ordered_by_how_well_they_fit() {
         let rows = |query: &str, fitting: &[&str], loose: &[&str]| {
             let own = |pages: &[&str]| pages.iter().map(|page| page.to_string()).collect();
-            let arranged = arrange(Pages { fitting: own(fitting), loose: own(loose) }, found(query), |command| row(command).label_str().to_string());
+            let arranged = arrange(
+                Pages {
+                    fitting: own(fitting),
+                    loose: own(loose),
+                },
+                found(query),
+                |command| row(command).label_str().to_string(),
+            );
             (arranged.rows, arranged.leads)
         };
         let (about, leads) = rows("about", &["search"], &["a tab with it in its address"]);
-        assert_eq!((&about[..3], leads), (&["About Tangent", "search", "a tab with it in its address"].map(String::from)[..], true));
+        assert_eq!(
+            (&about[..3], leads),
+            (
+                &["About Tangent", "search", "a tab with it in its address"].map(String::from)[..],
+                true
+            )
+        );
         let (pass, leads) = rows("pass", &["tab", "search"], &["loose"]);
-        assert_eq!((&pass[..4], leads), (&["tab", "Saved Passwords", "search", "loose"].map(String::from)[..], true));
+        assert_eq!(
+            (&pass[..4], leads),
+            (
+                &["tab", "Saved Passwords", "search", "loose"].map(String::from)[..],
+                true
+            )
+        );
         // Only on its way to a command, the word is no reason to run it.
         assert!(!rows("pass", &[], &["loose"]).1);
-        assert_eq!(rows("weather", &["search"], &[]), (vec!["search".to_string()], true));
+        assert_eq!(
+            rows("weather", &["search"], &[]),
+            (vec!["search".to_string()], true)
+        );
     }
 
     /// Typed text navigates or searches unless it unmistakably names a command:
@@ -1564,16 +1668,31 @@ mod tests {
     #[test]
     fn support_is_public_even_without_an_account_service() {
         for (page, kind, aliases) in [
-            (ServicePage::Feedback, "feedback", &["send feedback", "feedback"][..]),
-            (ServicePage::Bug, "bug", &["report a bug", "report bug", "bug report"]),
-            (ServicePage::Feature, "feature", &["request a feature", "feature request"]),
+            (
+                ServicePage::Feedback,
+                "feedback",
+                &["send feedback", "feedback"][..],
+            ),
+            (
+                ServicePage::Bug,
+                "bug",
+                &["report a bug", "report bug", "bug report"],
+            ),
+            (
+                ServicePage::Feature,
+                "feature",
+                &["request a feature", "feature request"],
+            ),
         ] {
             let cmd = Command::Service(page);
             for alias in aliases {
                 assert_eq!(strong(alias), Some(cmd));
                 assert!(cmd.matches(alias));
             }
-            assert_eq!(page.url().unwrap(), format!("https://tangent.place/support/#{kind}"));
+            assert_eq!(
+                page.url().unwrap(),
+                format!("https://tangent.place/support/#{kind}")
+            );
         }
     }
 
@@ -1581,7 +1700,9 @@ mod tests {
     fn the_account_requires_its_configured_origin() {
         let (page, origin) = (ServicePage::Account, sync_origin());
         let cmd = Command::Service(page);
-        assert!(matches!(cmd.route(), Route::Window(WindowCommand::Service(target)) if target == page));
+        assert!(
+            matches!(cmd.route(), Route::Window(WindowCommand::Service(target)) if target == page)
+        );
         assert_eq!(palette_commands(false).contains(&cmd), origin.is_some());
         assert_eq!(page.url(), origin.map(|origin| format!("{origin}/")));
     }

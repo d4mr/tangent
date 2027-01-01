@@ -102,9 +102,19 @@ pub(crate) struct UnderlayFacts {
 pub(crate) fn default_page_fill(theme: &Theme) -> Hsla {
     if theme.appearance.is_dark() {
         let hue = crate::oklch::Oklch::from_hsla(theme.frame_base).h_deg;
-        crate::oklch::Oklch { l: 0.13, c: 0.004, h_deg: hue }.to_hsla()
+        crate::oklch::Oklch {
+            l: 0.13,
+            c: 0.004,
+            h_deg: hue,
+        }
+        .to_hsla()
     } else {
-        crate::oklch::Oklch { l: 0.995, c: 0.0, h_deg: 0.0 }.to_hsla()
+        crate::oklch::Oklch {
+            l: 0.995,
+            c: 0.0,
+            h_deg: 0.0,
+        }
+        .to_hsla()
     }
 }
 
@@ -130,7 +140,10 @@ fn capture_pane_glass(state: &WindowState) -> [bool; 4] {
                 glass[i] = crate::state::is_secant_native_page_url(&pane.url);
             }
         } else {
-            glass[0] = state.tabs.iter().any(|tab| Some(&tab.key) == state.active_tab_id.as_ref() && crate::state::is_secant_native_page_url(&tab.url));
+            glass[0] = state.tabs.iter().any(|tab| {
+                Some(&tab.key) == state.active_tab_id.as_ref()
+                    && crate::state::is_secant_native_page_url(&tab.url)
+            });
         }
     }
     glass
@@ -200,7 +213,8 @@ impl UnderlayFacts {
             return Vec::new();
         }
         let (fl, ft, fr, fb) = island_edges(self.width, self.height, self.sidebar_width, 0.0);
-        let (rl, rt, rr, rb) = island_edges(self.width, self.height, self.sidebar_width, self.recede);
+        let (rl, rt, rr, rb) =
+            island_edges(self.width, self.height, self.sidebar_width, self.recede);
         let (fw, fh) = ((fr - fl).max(0.0), (fb - ft).max(0.0));
         let (rw, rh) = ((rr - rl).max(0.0), (rb - rt).max(0.0));
         let map_recede = |(x, y, w, h): (f32, f32, f32, f32)| -> (f32, f32, f32, f32) {
@@ -209,7 +223,12 @@ impl UnderlayFacts {
             }
             let sx = rw / fw;
             let sy = rh / fh;
-            (rl + (x - fl) * sx, rt + (y - ft) * sy, (w * sx).max(0.0), (h * sy).max(0.0))
+            (
+                rl + (x - fl) * sx,
+                rt + (y - ft) * sy,
+                (w * sx).max(0.0),
+                (h * sy).max(0.0),
+            )
         };
         let panel_metrics = self
             .extension_side_panel_w
@@ -225,7 +244,11 @@ impl UnderlayFacts {
             }
             return cards;
         }
-        let bar_h = if self.has_top_bar { TOP_BAR_HEIGHT } else { 0.0 };
+        let bar_h = if self.has_top_bar {
+            TOP_BAR_HEIGHT
+        } else {
+            0.0
+        };
         let flush_page = (
             fl.round() as i32,
             (ft + bar_h).round() as i32,
@@ -239,13 +262,20 @@ impl UnderlayFacts {
             if pane.page_w <= 0 || pane.page_h <= 0 {
                 continue;
             }
-            let bar_top = if self.page_panes.stacked && index > 0 { pane.page_y as f32 - bar_h } else { ft };
+            let bar_top = if self.page_panes.stacked && index > 0 {
+                pane.page_y as f32 - bar_h
+            } else {
+                ft
+            };
             let px = pane.page_x as f32;
             let py = pane.page_y as f32;
             let pw = pane.page_w as f32;
             let ph = pane.page_h as f32;
             if !pane.has_devtools() {
-                cards.push((map_recede((px, bar_top, pw, (py + ph - bar_top).max(0.0))), Some(index)));
+                cards.push((
+                    map_recede((px, bar_top, pw, (py + ph - bar_top).max(0.0))),
+                    Some(index),
+                ));
             } else {
                 let dx = pane.devtools_x as f32;
                 let dy = pane.devtools_y as f32;
@@ -255,12 +285,18 @@ impl UnderlayFacts {
                     let min_x = px.min(dx);
                     let max_x = (px + pw).max(dx + dw);
                     if py - bar_top > 0.5 {
-                        cards.push((map_recede((min_x, bar_top, max_x - min_x, (py - bar_top).max(0.0))), Some(index)));
+                        cards.push((
+                            map_recede((min_x, bar_top, max_x - min_x, (py - bar_top).max(0.0))),
+                            Some(index),
+                        ));
                     }
                     cards.push((map_recede((px, py, pw, ph)), Some(index)));
                     cards.push((map_recede((dx, dy, dw, dh)), None));
                 } else {
-                    cards.push((map_recede((px, bar_top, pw, (py + ph - bar_top).max(0.0))), Some(index)));
+                    cards.push((
+                        map_recede((px, bar_top, pw, (py + ph - bar_top).max(0.0))),
+                        Some(index),
+                    ));
                     cards.push((map_recede((dx, dy, dw, dh)), None));
                 }
             }
@@ -276,7 +312,10 @@ impl UnderlayFacts {
 
     #[cfg(test)]
     pub(crate) fn plate_rects(&self) -> Vec<(f32, f32, f32, f32)> {
-        self.plate_specs().into_iter().map(|(rect, _)| rect).collect()
+        self.plate_specs()
+            .into_iter()
+            .map(|(rect, _)| rect)
+            .collect()
     }
 }
 
@@ -337,7 +376,8 @@ impl UnderlayPaint {
             .plate_specs()
             .into_iter()
             .map(|((x, y, width, height), pane_index)| {
-                let glass_plate = pane_index.is_some_and(|i| facts.pane_glass.get(i).copied().unwrap_or(false));
+                let glass_plate =
+                    pane_index.is_some_and(|i| facts.pane_glass.get(i).copied().unwrap_or(false));
                 let color = if glass_plate {
                     super::page_card_surface(theme, super::PageCardSurface::Glass)
                 } else {
@@ -360,7 +400,12 @@ impl UnderlayPaint {
                 }
             })
             .collect();
-        Self { width: facts.width, height: facts.height, frame, plates }
+        Self {
+            width: facts.width,
+            height: facts.height,
+            frame,
+            plates,
+        }
     }
 }
 
@@ -484,7 +529,10 @@ mod tests {
         let paint = super::UnderlayPaint::new(&facts_for(&state), &theme);
         assert_eq!(paint.frame, Some(theme.frame_paint()));
         state.fullscreen = true;
-        assert_eq!(super::UnderlayPaint::new(&facts_for(&state), &theme).frame, None);
+        assert_eq!(
+            super::UnderlayPaint::new(&facts_for(&state), &theme).frame,
+            None
+        );
     }
 
     /// A side-by-side or stacked split paints one card plate per pane and
@@ -499,17 +547,35 @@ mod tests {
         let plates = side_by_side.plate_rects();
         assert_eq!(plates.len(), 2, "two distinct pane cards: {plates:?}");
         let gap_x = plates[1].0 - (plates[0].0 + plates[0].2);
-        assert_eq!(gap_x, crate::devtools_dock::PANE_GAP as f32, "exact 8pt open gap between split panes: {plates:?}");
-        assert_eq!(plates[0].1, plates[1].1, "both cards align at the top of their bars");
-        assert_eq!(plates[0].3, plates[1].3, "both cards span full island height");
+        assert_eq!(
+            gap_x,
+            crate::devtools_dock::PANE_GAP as f32,
+            "exact 8pt open gap between split panes: {plates:?}"
+        );
+        assert_eq!(
+            plates[0].1, plates[1].1,
+            "both cards align at the top of their bars"
+        );
+        assert_eq!(
+            plates[0].3, plates[1].3,
+            "both cards span full island height"
+        );
 
         state.page_panes.stacked = true;
         let stacked = facts_for(&state);
         assert_ne!(side_by_side, stacked, "layout change dirties underlay");
         let stacked_plates = stacked.plate_rects();
-        assert_eq!(stacked_plates.len(), 2, "two stacked pane cards: {stacked_plates:?}");
+        assert_eq!(
+            stacked_plates.len(),
+            2,
+            "two stacked pane cards: {stacked_plates:?}"
+        );
         let gap_y = stacked_plates[1].1 - (stacked_plates[0].1 + stacked_plates[0].3);
-        assert_eq!(gap_y, crate::devtools_dock::PANE_GAP as f32, "exact 8pt open horizontal gap: {stacked_plates:?}");
+        assert_eq!(
+            gap_y,
+            crate::devtools_dock::PANE_GAP as f32,
+            "exact 8pt open horizontal gap: {stacked_plates:?}"
+        );
     }
 
     /// Each card's underlay plate uses that pane's opaque URL bar color (or
@@ -535,12 +601,21 @@ mod tests {
 
         let unset_light = UnderlayFacts::capture(&state, &light);
         let paint_light = super::UnderlayPaint::new(&unset_light, &light);
-        assert_eq!(paint_light.plates[0].color, super::default_page_fill(&light));
-        assert!(paint_light.plates[0].color.l > 0.95, "light theme default page fill is white");
+        assert_eq!(
+            paint_light.plates[0].color,
+            super::default_page_fill(&light)
+        );
+        assert!(
+            paint_light.plates[0].color.l > 0.95,
+            "light theme default page fill is white"
+        );
 
         state.url_bar_color = Some(white_bar);
         let with_bar = UnderlayFacts::capture(&state, &dark);
-        assert_ne!(unset_dark, with_bar, "url_bar_color change must dirty underlay");
+        assert_ne!(
+            unset_dark, with_bar,
+            "url_bar_color change must dirty underlay"
+        );
         let paint_with_bar = super::UnderlayPaint::new(&with_bar, &dark);
         assert_eq!(paint_with_bar.plates[0].color, white_bar.alpha(1.0));
 

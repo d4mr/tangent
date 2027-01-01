@@ -18,9 +18,16 @@ pub(super) fn present(layer: *const objc2::runtime::AnyObject, surface: &Surface
     let sent = unsafe { CACurrentMediaTime() };
     let completed = surface.take_presented();
     let stats = surface.stats();
-    eprintln!("TrayGpu layers={} passes={} chains={} uploads={} canvas={}", stats.layers, stats.passes, stats.chains, stats.image_uploads, stats.canvas);
-    eprintln!("Tangent present layer={layer:p} frame={} cpu_us={cpu} acquire_us={} gpu_us={} sent={sent:.6} shown={completed:?}",
-        timing.frame, timing.acquire.as_micros(), timing.gpu.unwrap_or_default().as_micros());
+    eprintln!(
+        "TrayGpu layers={} passes={} chains={} uploads={} canvas={}",
+        stats.layers, stats.passes, stats.chains, stats.image_uploads, stats.canvas
+    );
+    eprintln!(
+        "Tangent present layer={layer:p} frame={} cpu_us={cpu} acquire_us={} gpu_us={} sent={sent:.6} shown={completed:?}",
+        timing.frame,
+        timing.acquire.as_micros(),
+        timing.gpu.unwrap_or_default().as_micros()
+    );
 }
 
 /// One host tick, and the input frames since the one before.
@@ -74,10 +81,25 @@ pub(in crate::frame) fn input<T>(work: impl FnOnce() -> T) -> T {
 }
 
 /// What one surface's present cost, and how much of its tree ran again.
-pub(super) fn surface(name: &str, surface: &Surface, before: secant::Stats, ui: &secant::Ui, total: Duration) {
-    let (timing, stats, times, now) = (surface.timing(), surface.stats(), ui.frame_times(), ui.stats());
+pub(super) fn surface(
+    name: &str,
+    surface: &Surface,
+    before: secant::Stats,
+    ui: &secant::Ui,
+    total: Duration,
+) {
+    let (timing, stats, times, now) = (
+        surface.timing(),
+        surface.stats(),
+        ui.frame_times(),
+        ui.stats(),
+    );
     let (width, height) = surface.size();
-    let stats = if surface.drawn() == Drawn::Nothing { Default::default() } else { stats };
+    let stats = if surface.drawn() == Drawn::Nothing {
+        Default::default()
+    } else {
+        stats
+    };
     FRAME.with_borrow_mut(|frame| {
         let _ = write!(
             frame.surfaces,
@@ -94,7 +116,10 @@ pub(super) fn surface(name: &str, surface: &Surface, before: secant::Stats, ui: 
 }
 
 /// Run one window's host tick and record it.
-pub(in crate::frame) fn tick(window: usize, work: impl FnOnce() -> super::super::SurfaceReport) -> super::super::SurfaceReport {
+pub(in crate::frame) fn tick(
+    window: usize,
+    work: impl FnOnce() -> super::super::SurfaceReport,
+) -> super::super::SurfaceReport {
     if !on() {
         return work();
     }
@@ -130,10 +155,14 @@ pub(in crate::frame) fn sidebar(ui: &secant::Ui, visit: u64) {
     for p in &ui.scene().prims {
         match p {
             Prim::Layer(l) => {
-                if let Some(m) = l.mask { mask = mask.max(m.strength); }
+                if let Some(m) = l.mask {
+                    mask = mask.max(m.strength);
+                }
                 alpha.push(alpha.last().unwrap() * l.opacity);
             }
-            Prim::EndLayer => { alpha.pop(); }
+            Prim::EndLayer => {
+                alpha.pop();
+            }
             Prim::Text(t) if t.shaped.shown.starts_with("Tray-") && t.origin[0] < 300. => {
                 rows.push((t.xf.apply(t.origin)[1], t.color[3] * alpha.last().unwrap()));
             }
@@ -141,11 +170,24 @@ pub(in crate::frame) fn sidebar(ui: &secant::Ui, visit: u64) {
         }
     }
     let times = ui.frame_times();
-    eprintln!("TrayPaint time={:.6} panel={} mask={mask:.4} view={} layout={} paint={} rows={rows:?}", ui.now(), ui.rect_of_key("sidebar-hover-panel").is_some(), times.view.as_micros(), times.layout.as_micros(), times.paint.as_micros());
+    eprintln!(
+        "TrayPaint time={:.6} panel={} mask={mask:.4} view={} layout={} paint={} rows={rows:?}",
+        ui.now(),
+        ui.rect_of_key("sidebar-hover-panel").is_some(),
+        times.view.as_micros(),
+        times.layout.as_micros(),
+        times.paint.as_micros()
+    );
     let key = format!("{}-{visit}", secant_kit::chrome::SIDEBAR_BODY);
     if let Some(scroll) = ui.scroll_state(&key) {
         let times = ui.frame_times();
-        eprintln!("Tangent sidebar offset={} max={} view_us={} layout_us={} paint_us={}",
-            scroll.offset, scroll.max, times.view.as_micros(), times.layout.as_micros(), times.paint.as_micros());
+        eprintln!(
+            "Tangent sidebar offset={} max={} view_us={} layout_us={} paint_us={}",
+            scroll.offset,
+            scroll.max,
+            times.view.as_micros(),
+            times.layout.as_micros(),
+            times.paint.as_micros()
+        );
     }
 }

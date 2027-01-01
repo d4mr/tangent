@@ -26,15 +26,45 @@ use crate::theme::Theme;
 fn devtools_surface_colors(dark: bool) -> (Hsla, Hsla, Hsla) {
     if dark {
         // `--ref-palette-neutral15`: rgb(40, 40, 40) (#282828)
-        let bg = Hsla::from(Rgba { r: 40.0 / 255.0, g: 40.0 / 255.0, b: 40.0 / 255.0, a: 1.0 });
-        let rest = Hsla::from(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.22 });
-        let lit = Hsla::from(Rgba { r: 1.0, g: 1.0, b: 1.0, a: 0.48 });
+        let bg = Hsla::from(Rgba {
+            r: 40.0 / 255.0,
+            g: 40.0 / 255.0,
+            b: 40.0 / 255.0,
+            a: 1.0,
+        });
+        let rest = Hsla::from(Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.22,
+        });
+        let lit = Hsla::from(Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.48,
+        });
         (bg, rest, lit)
     } else {
         // Light DevTools toolbar/container surface (#f3f3f3)
-        let bg = Hsla::from(Rgba { r: 243.0 / 255.0, g: 243.0 / 255.0, b: 243.0 / 255.0, a: 1.0 });
-        let rest = Hsla::from(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.20 });
-        let lit = Hsla::from(Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.44 });
+        let bg = Hsla::from(Rgba {
+            r: 243.0 / 255.0,
+            g: 243.0 / 255.0,
+            b: 243.0 / 255.0,
+            a: 1.0,
+        });
+        let rest = Hsla::from(Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.20,
+        });
+        let lit = Hsla::from(Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.44,
+        });
         (bg, rest, lit)
     }
 }
@@ -83,12 +113,20 @@ fn divider(model: &DividerModel, host: &Rc<Host>) -> El {
     let pane = model.pane;
     let group = key(pane);
     let (x, y, w, h) = model.rect;
-    let (grip_w, grip_h) = if model.column { (4.0, 36.0) } else { (36.0, 4.0) };
+    let (grip_w, grip_h) = if model.column {
+        (4.0, 36.0)
+    } else {
+        (36.0, 4.0)
+    };
     let lit = paint(model.lit);
     let grip = el()
         .size(grip_w, grip_h)
         .radius(grip_w.min(grip_h) / 2.0)
-        .fill(paint(if model.dragging { model.lit } else { model.rest }))
+        .fill(paint(if model.dragging {
+            model.lit
+        } else {
+            model.rest
+        }))
         .group_hover(&group, move |s| s.fill(lit))
         .decorative();
     let (begin, host) = (host.clone(), host.clone());
@@ -103,7 +141,11 @@ fn divider(model: &DividerModel, host: &Rc<Host>) -> El {
         .group(&group)
         .role(Role::Separator)
         .label(divider_label(pane))
-        .cursor(if model.column { Cursor::ResizeColumn } else { Cursor::ResizeRow })
+        .cursor(if model.column {
+            Cursor::ResizeColumn
+        } else {
+            Cursor::ResizeRow
+        })
         // Taken as the button goes down, the release left alone: the drag is
         // tracked at the window's level.
         .on_press_down(|_| {})
@@ -114,7 +156,10 @@ fn divider(model: &DividerModel, host: &Rc<Host>) -> El {
         })
         .on_context_menu(move |_, p| {
             if p.button == secant::Button::Secondary {
-                host.emit(HostEvent::DevtoolsDockMenu { pane: pane as u32, side: host.dock_side() });
+                host.emit(HostEvent::DevtoolsDockMenu {
+                    pane: pane as u32,
+                    side: host.dock_side(),
+                });
             }
         })
         .menu_press(MenuPress::TakenDown)
@@ -123,12 +168,20 @@ fn divider(model: &DividerModel, host: &Rc<Host>) -> El {
 
 /// The layer of dividers, keyed so what is around it keeps its place: the
 /// split's (between the panes) and each pane's DevTools one.
-pub(crate) fn element(dividers: &[DividerModel], split: Option<&SplitDividerModel>, host: &Rc<Host>) -> El {
+pub(crate) fn element(
+    dividers: &[DividerModel],
+    split: Option<&SplitDividerModel>,
+    host: &Rc<Host>,
+) -> El {
     let layer = stack().key("devtools-dividers").fill_width().fill_height();
     if dividers.is_empty() && split.is_none() {
         return layer;
     }
-    layer.role(Role::Group).label(DIVIDERS_LABEL).children(split.map(|model| split_divider(model, host))).children(dividers.iter().map(|model| divider(model, host)))
+    layer
+        .role(Role::Group)
+        .label(DIVIDERS_LABEL)
+        .children(split.map(|model| split_divider(model, host)))
+        .children(dividers.iter().map(|model| divider(model, host)))
 }
 
 /// The split divider's key: its rect is claimed from the pages.
@@ -160,13 +213,28 @@ pub(super) struct CardDivider {
 }
 
 impl CardDivider {
-    pub(super) fn new(rect: (f32, f32, f32, f32), stacked: bool, dragging: bool, theme: &Theme) -> Self {
-        Self { rect, stacked, dragging, rest: theme.border_strong, lit: theme.text_muted }
+    pub(super) fn new(
+        rect: (f32, f32, f32, f32),
+        stacked: bool,
+        dragging: bool,
+        theme: &Theme,
+    ) -> Self {
+        Self {
+            rect,
+            stacked,
+            dragging,
+            rest: theme.border_strong,
+            lit: theme.text_muted,
+        }
     }
 
     pub(super) fn handle(&self, key: &'static str, label: &'static str) -> El {
         let (x, y, w, h) = self.rect;
-        let (grip_w, grip_h) = if self.stacked { (36.0, 3.0) } else { (3.0, 36.0) };
+        let (grip_w, grip_h) = if self.stacked {
+            (36.0, 3.0)
+        } else {
+            (3.0, 36.0)
+        };
         let lit = paint(self.lit);
         let grip = el()
             .key("divider-grip")
@@ -187,7 +255,11 @@ impl CardDivider {
             .role(Role::Separator)
             .label(label)
             .focusable()
-            .cursor(if self.stacked { Cursor::ResizeRow } else { Cursor::ResizeColumn })
+            .cursor(if self.stacked {
+                Cursor::ResizeRow
+            } else {
+                Cursor::ResizeColumn
+            })
             .on_press_down(|_| {})
             .child(grip)
     }
@@ -208,15 +280,29 @@ pub(crate) fn capture_split(state: &WindowState, theme: &Theme) -> Option<SplitD
     // between them. Stacked, the gap is only the row under the upper card,
     // its grab widened by `STACKED_GRAB` each way (the grip stays centred).
     let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
-    let rect = if stacked { (x, y - STACKED_GRAB, w, h + 2.0 * STACKED_GRAB) } else { (x, y - crate::state::TOP_BAR_HEIGHT, w, h + crate::state::TOP_BAR_HEIGHT) };
+    let rect = if stacked {
+        (x, y - STACKED_GRAB, w, h + 2.0 * STACKED_GRAB)
+    } else {
+        (
+            x,
+            y - crate::state::TOP_BAR_HEIGHT,
+            w,
+            h + crate::state::TOP_BAR_HEIGHT,
+        )
+    };
     let dragging = state.split_drag.is_some_and(|drag| !drag.released);
-    Some(SplitDividerModel { divider: CardDivider::new(rect, stacked, dragging, theme), ratio })
+    Some(SplitDividerModel {
+        divider: CardDivider::new(rect, stacked, dragging, theme),
+        ratio,
+    })
 }
 
 fn split_divider(model: &SplitDividerModel, host: &Rc<Host>) -> El {
     let stacked = model.divider.stacked;
     let (begin, keys) = (host.clone(), host.clone());
-    model.divider.handle(SPLIT_DIVIDER, SPLIT_DIVIDER_LABEL)
+    model
+        .divider
+        .handle(SPLIT_DIVIDER, SPLIT_DIVIDER_LABEL)
         .value(format!("{}%", (model.ratio * 100.0).round() as i32))
         .on_pointer_down(move |_, p| {
             if p.button != secant::Button::Primary {
@@ -230,7 +316,11 @@ fn split_divider(model: &SplitDividerModel, host: &Rc<Host>) -> El {
             }
         })
         .on_key(move |_, press| {
-            let step = if press.modifiers.shift { SPLIT_NUDGE_SHIFT } else { SPLIT_NUDGE };
+            let step = if press.modifiers.shift {
+                SPLIT_NUDGE_SHIFT
+            } else {
+                SPLIT_NUDGE
+            };
             match (press.key, stacked) {
                 (Key::Left, false) | (Key::Up, true) => keys.nudge_split(-step),
                 (Key::Right, false) | (Key::Down, true) => keys.nudge_split(step),

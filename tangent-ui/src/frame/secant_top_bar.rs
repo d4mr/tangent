@@ -18,8 +18,8 @@ use std::rc::Rc;
 
 use secant::prelude::*;
 use secant_kit::chrome::{
-    Audio, CARD_RADIUS, Glyph, SiteMarker as KitMarker, StripSurface, TOOLBAR_HEIGHT, page_fill, page_plate, pinned_action, toolbar_button,
-    top_bar, url_pill,
+    Audio, CARD_RADIUS, Glyph, SiteMarker as KitMarker, StripSurface, TOOLBAR_HEIGHT, page_fill,
+    page_plate, pinned_action, toolbar_button, top_bar, url_pill,
 };
 
 use super::capture::{self, Capture};
@@ -208,32 +208,58 @@ impl PaneBars {
         let active = panes.iter().position(|tab| tab.key == active_target)?;
         let rects = facts.rects(state.page_rect());
         let rects = &rects[..panes.len()];
-        let inactive = panes.iter().enumerate().filter(|(i, _)| *i != active).map(|(i, other)| {
-            let page = super::page_identity::project_page_identity(&other.url, other.security_level);
-            (i, InactiveBar {
-                target: other.key.clone(),
-                title: other.title.clone(),
-                back: other.can_go_back,
-                forward: other.can_go_forward,
-                loading: other.is_loading,
-                shown: if page.label.is_empty() { super::page_identity::ADDRESS_PLACEHOLDER.to_string() } else { page.label },
-                address: other.url.clone(),
-                marker: page.marker.map(kit_marker),
-                page_color: other.url_bar_color,
-                audio: if other.is_muted {
-                    Some(Audio::Muted)
-                } else if other.is_audible {
-                    Some(Audio::Playing)
-                } else {
-                    None
-                },
+        let inactive = panes
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != active)
+            .map(|(i, other)| {
+                let page =
+                    super::page_identity::project_page_identity(&other.url, other.security_level);
+                (
+                    i,
+                    InactiveBar {
+                        target: other.key.clone(),
+                        title: other.title.clone(),
+                        back: other.can_go_back,
+                        forward: other.can_go_forward,
+                        loading: other.is_loading,
+                        shown: if page.label.is_empty() {
+                            super::page_identity::ADDRESS_PLACEHOLDER.to_string()
+                        } else {
+                            page.label
+                        },
+                        address: other.url.clone(),
+                        marker: page.marker.map(kit_marker),
+                        page_color: other.url_bar_color,
+                        audio: if other.is_muted {
+                            Some(Audio::Muted)
+                        } else if other.is_audible {
+                            Some(Audio::Playing)
+                        } else {
+                            None
+                        },
+                    },
+                )
             })
-        }).collect();
+            .collect();
         Some(Self {
             active,
             active_target,
-            spans: rects.iter().map(|&(x, _, w, _)| (x as f32, (x + w) as f32)).collect(),
-            tops: rects.iter().enumerate().map(|(i, rect)| if facts.stacked && i > 0 { rect.1 as f32 - crate::state::TOP_BAR_HEIGHT } else { top }).collect(),
+            spans: rects
+                .iter()
+                .map(|&(x, _, w, _)| (x as f32, (x + w) as f32))
+                .collect(),
+            tops: rects
+                .iter()
+                .enumerate()
+                .map(|(i, rect)| {
+                    if facts.stacked && i > 0 {
+                        rect.1 as f32 - crate::state::TOP_BAR_HEIGHT
+                    } else {
+                        top
+                    }
+                })
+                .collect(),
             bottoms: rects.iter().map(|&(_, y, _, h)| (y + h) as f32).collect(),
             inactive,
         })
@@ -255,7 +281,13 @@ pub(crate) enum SplitButton {
 
 impl SplitButton {
     fn of(state: &WindowState) -> Self {
-        if state.split_shown().is_some() { Self::Menu } else { Self::Add { enabled: state.can_add_split() } }
+        if state.split_shown().is_some() {
+            Self::Menu
+        } else {
+            Self::Add {
+                enabled: state.can_add_split(),
+            }
+        }
     }
 
     fn label(self) -> &'static str {
@@ -267,11 +299,17 @@ impl SplitButton {
 }
 
 /// What a split button press asks: "Split with…", or the pane's split menu.
-fn split_press(host: &Rc<Host>, split: SplitButton, target: Option<crate::state::TabKey>) -> impl Fn(&mut Act) + 'static {
+fn split_press(
+    host: &Rc<Host>,
+    split: SplitButton,
+    target: Option<crate::state::TabKey>,
+) -> impl Fn(&mut Act) + 'static {
     let host = host.clone();
     move |_| match (split, &target) {
         (SplitButton::Add { .. }, _) => host.request(RootRequest::Command(Command::AddSplitView)),
-        (SplitButton::Menu, Some(target)) => host.emit(HostEvent::TabContextRequested { target: target.clone() }),
+        (SplitButton::Menu, Some(target)) => host.emit(HostEvent::TabContextRequested {
+            target: target.clone(),
+        }),
         (SplitButton::Menu, None) => {}
     }
 }
@@ -290,12 +328,26 @@ impl Pinned {
     pub(super) fn button(&self, host: &Rc<Host>) -> secant_kit::chrome::PinnedAction {
         let run = {
             let (host, id) = (host.clone(), self.id.clone());
-            move |_: &mut Act, right: f32| host.request(RootRequest::RunExtensionAction { id: id.clone(), right })
+            move |_: &mut Act, right: f32| {
+                host.request(RootRequest::RunExtensionAction {
+                    id: id.clone(),
+                    right,
+                })
+            }
         };
-        let title = if self.title.is_empty() { "Extension" } else { &self.title };
+        let title = if self.title.is_empty() {
+            "Extension"
+        } else {
+            &self.title
+        };
         let mut button = pinned_action(title, run)
             .badge(self.badge.clone())
-            .on_context_menu(emit(host, HostEvent::ExtensionContextRequested { id: self.id.clone() }));
+            .on_context_menu(emit(
+                host,
+                HostEvent::ExtensionContextRequested {
+                    id: self.id.clone(),
+                },
+            ));
         if let Some(bitmap) = self.icon.as_ref().and_then(super::secant_favicons::bitmap) {
             button = button.icon(&bitmap);
         }
@@ -318,7 +370,12 @@ impl TopBarModel {
     pub(crate) fn capture(state: &WindowState, facts: &RootFacts) -> Self {
         let bar = project_top_bar(state, facts.draft_open, TopBarSource::Window);
         let sidebar_width: f32 = state.effective_sidebar_width().into();
-        let (left, top, mut right, _) = crate::state::island_edges(state.width as f32, state.height as f32, sidebar_width, state.peek_recede);
+        let (left, top, mut right, _) = crate::state::island_edges(
+            state.width as f32,
+            state.height as f32,
+            sidebar_width,
+            state.peek_recede,
+        );
         if state.peek_recede == 0.0
             && let Some((shown_w, gap, _)) = state.extension_side_panel_metrics()
         {
@@ -326,10 +383,15 @@ impl TopBarModel {
         }
         // A split shown with no Peek receding the island: each pane wears its
         // own bar, this one over the shown pane's card.
-        let panes = (bar.page_shown && !facts.draft_open && state.peek_recede == 0.0 && !state.fullscreen_hides_chrome())
-            .then(|| PaneBars::of(state, top))
-            .flatten();
-        let (left, right) = panes.as_ref().map_or((left, right), |panes| panes.spans[panes.active]);
+        let panes = (bar.page_shown
+            && !facts.draft_open
+            && state.peek_recede == 0.0
+            && !state.fullscreen_hides_chrome())
+        .then(|| PaneBars::of(state, top))
+        .flatten();
+        let (left, right) = panes
+            .as_ref()
+            .map_or((left, right), |panes| panes.spans[panes.active]);
         Self {
             left,
             top,
@@ -350,7 +412,12 @@ impl TopBarModel {
             pinned: bar
                 .pinned_actions
                 .into_iter()
-                .map(|action| Pinned { id: action.id, title: action.title, badge: action.badge, icon: action.icon_png })
+                .map(|action| Pinned {
+                    id: action.id,
+                    title: action.title,
+                    badge: action.badge,
+                    icon: action.icon_png,
+                })
                 .collect(),
             // The window's bar's surface: a draft, an empty space, or Tangent's
             // translucent Settings tab wears the frame glass.
@@ -363,7 +430,11 @@ impl TopBarModel {
             },
             is_landing: !facts.draft_open && state.empty_state,
             recede: state.peek_recede,
-            shown: if bar.page.label.is_empty() { super::page_identity::ADDRESS_PLACEHOLDER.to_string() } else { bar.page.label },
+            shown: if bar.page.label.is_empty() {
+                super::page_identity::ADDRESS_PLACEHOLDER.to_string()
+            } else {
+                bar.page.label
+            },
             address: bar.address,
             site_menu_open: facts.site_menu_open,
             copied_ago: facts.copied_ago.filter(|ago| *ago < COPIED_FOR),
@@ -386,10 +457,13 @@ impl TopBarModel {
                         None
                     }
                 }),
-            webkit: state.page_engine == crate::state::PageEngine::WebKit && bar.page_shown && bar.page_actions_visible,
+            webkit: state.page_engine == crate::state::PageEngine::WebKit
+                && bar.page_shown
+                && bar.page_actions_visible,
             page_color: state.url_bar_color,
             active_tab: state.active_tab_id.clone(),
-            split: (bar.page_shown && bar.page_actions_visible && !facts.draft_open).then(|| SplitButton::of(state)),
+            split: (bar.page_shown && bar.page_actions_visible && !facts.draft_open)
+                .then(|| SplitButton::of(state)),
             panes,
         }
     }
@@ -397,7 +471,10 @@ impl TopBarModel {
     /// Active bar's `(right, strip_top)` in window points — the active pane's
     /// card right edge and bar top in a split, or the island's otherwise.
     pub(crate) fn active_anchor(&self) -> (f32, f32) {
-        let strip_top = self.panes.as_ref().map_or(self.top, |panes| panes.tops[panes.active]);
+        let strip_top = self
+            .panes
+            .as_ref()
+            .map_or(self.top, |panes| panes.tops[panes.active]);
         (self.right, strip_top)
     }
 }
@@ -455,9 +532,20 @@ fn page_strip_theme(color: crate::ui_types::Hsla) -> (secant::theme::Theme, f32)
     let tone = crate::oklch::Oklch::from_hsla(color.alpha(1.0));
     let light_lc = crate::oklch::worst_case_lc(tone.l, 1.0, crate::oklch::l_of_srgb_grey(0.95));
     let dark_lc = crate::oklch::worst_case_lc(tone.l, 1.0, crate::oklch::l_of_srgb_grey(0.10));
-    let appearance = if dark_lc >= light_lc { Appearance::Light } else { Appearance::Dark };
-    let seed = Seed::project(secant::color::Oklch { l: tone.l, c: tone.c, h_deg: tone.h_deg });
-    (secant::theme::Theme::resolve(ThemeSpec { seed, appearance }), tone.l)
+    let appearance = if dark_lc >= light_lc {
+        Appearance::Light
+    } else {
+        Appearance::Dark
+    };
+    let seed = Seed::project(secant::color::Oklch {
+        l: tone.l,
+        c: tone.c,
+        h_deg: tone.h_deg,
+    });
+    (
+        secant::theme::Theme::resolve(ThemeSpec { seed, appearance }),
+        tone.l,
+    )
 }
 
 /// How long a same-tab URL bar color transition takes (seconds).
@@ -477,7 +565,11 @@ fn ease_out_cubic(t: f32) -> f32 {
     1.0 - inv * inv * inv
 }
 
-fn lerp_hsla_srgb(a: crate::ui_types::Hsla, b: crate::ui_types::Hsla, t: f32) -> crate::ui_types::Hsla {
+fn lerp_hsla_srgb(
+    a: crate::ui_types::Hsla,
+    b: crate::ui_types::Hsla,
+    t: f32,
+) -> crate::ui_types::Hsla {
     let t = t.clamp(0.0, 1.0);
     let ra = crate::ui_types::Rgba::from(a.alpha(1.0));
     let rb = crate::ui_types::Rgba::from(b.alpha(1.0));
@@ -505,7 +597,9 @@ fn resolve_strip_color(
 ) -> Option<crate::ui_types::Hsla> {
     let now = cx.now();
     let still = cx.reduced_motion() || cx.instant();
-    let cell: Rc<RefCell<StripColorAnim>> = cx.state(key, || Rc::new(RefCell::new(StripColorAnim::default()))).get(cx);
+    let cell: Rc<RefCell<StripColorAnim>> = cx
+        .state(key, || Rc::new(RefCell::new(StripColorAnim::default())))
+        .get(cx);
     let mut anim = cell.borrow_mut();
 
     if surface != StripSurface::Page {
@@ -603,7 +697,11 @@ fn bar_budget(model: &TopBarModel, has_capture_pill: bool) -> BarBudget {
 
     let width = (model.right - model.left).max(0.0);
     let start_count = 2usize + usize::from(model.sidebar_collapsed) + usize::from(model.page_shown);
-    let start_w = if start_count > 0 { start_count as f32 * BTN_STEP - BTN_GAP } else { 0.0 };
+    let start_w = if start_count > 0 {
+        start_count as f32 * BTN_STEP - BTN_GAP
+    } else {
+        0.0
+    };
 
     let has_zoom = model.page_actions_visible && model.zoom != 100;
     let has_site = model.page_actions_visible && model.page_shown;
@@ -658,7 +756,10 @@ fn bar_budget(model: &TopBarModel, has_capture_pill: bool) -> BarBudget {
     let mut max_pinned = 0usize;
     if model.page_actions_visible {
         for candidate in 1..=model.pinned.len() {
-            let needed = OVERHEAD + start_w + cluster_width(candidate, show_zoom, show_split) + MIN_ADDRESS_WITH_PINNED;
+            let needed = OVERHEAD
+                + start_w
+                + cluster_width(candidate, show_zoom, show_split)
+                + MIN_ADDRESS_WITH_PINNED;
             if needed <= width + 0.5 {
                 max_pinned = candidate;
             } else {
@@ -669,24 +770,41 @@ fn bar_budget(model: &TopBarModel, has_capture_pill: bool) -> BarBudget {
 
     // 2. If even with 0 pinned extensions the bar is ultra-cramped, drop zoom
     //    then Split so Close (`×`) and Site settings never clip or overflow.
-    if max_pinned == 0 && show_zoom && OVERHEAD + start_w + cluster_width(0, true, show_split) + MIN_ADDRESS_FLOOR > width + 0.5 {
+    if max_pinned == 0
+        && show_zoom
+        && OVERHEAD + start_w + cluster_width(0, true, show_split) + MIN_ADDRESS_FLOOR > width + 0.5
+    {
         show_zoom = false;
     }
-    if max_pinned == 0 && show_split && OVERHEAD + start_w + cluster_width(0, show_zoom, true) + MIN_ADDRESS_FLOOR > width + 0.5 {
+    if max_pinned == 0
+        && show_split
+        && OVERHEAD + start_w + cluster_width(0, show_zoom, true) + MIN_ADDRESS_FLOOR > width + 0.5
+    {
         show_split = false;
     }
 
     // 3. Drop the inline Copy-link button inside the URL pill when the remaining
     //    address space is tight so the hostname stays readable.
-    let address_room = width - OVERHEAD - start_w - cluster_width(max_pinned, show_zoom, show_split);
+    let address_room =
+        width - OVERHEAD - start_w - cluster_width(max_pinned, show_zoom, show_split);
     let show_copy = address_room >= MIN_ADDRESS_WITH_COPY - 0.5;
 
-    BarBudget { max_pinned, show_copy, show_zoom, show_split }
+    BarBudget {
+        max_pinned,
+        show_copy,
+        show_zoom,
+        show_split,
+    }
 }
 
 pub(crate) const TRANSLATION_BUTTON: &str = "page-translation";
 
-pub(super) fn translation_button(cx: &mut Cx, host: &Rc<Host>, status: &super::translation::ButtonState, compact: bool) -> El {
+pub(super) fn translation_button(
+    cx: &mut Cx,
+    host: &Rc<Host>,
+    status: &super::translation::ButtonState,
+    compact: bool,
+) -> El {
     use super::secant_about::{Mark, mark};
     use secant::motion;
     let host = host.clone();
@@ -705,26 +823,43 @@ pub(super) fn translation_button(cx: &mut Cx, host: &Rc<Host>, status: &super::t
         .active(true)
         .compact(compact)
         .on_press(move |_| {
-            host.request(RootRequest::Translation(super::translation::Action::Toggle(receipt.clone())));
+            host.request(RootRequest::Translation(
+                super::translation::Action::Toggle(receipt.clone()),
+            ));
         });
     // The check belongs to the renderer receipt, never the last progress event.
-    let until = status.completed_at.map(|at| at + 1.15).filter(|end| *end > cx.now());
+    let until = status
+        .completed_at
+        .map(|at| at + 1.15)
+        .filter(|end| *end > cx.now());
     cx.rebuild_at("translation-check", until);
     let badge = if status.working {
         Some(secant_kit::chrome::loader(12.).key("translation-busy"))
     } else if status.failed {
         Some(text("!").font_size(11.).weight(700.).ink(Ink::Primary))
     } else if until.is_some() {
-        Some(mark(Mark::Check, 12., Ink::Accent).key("translation-check")
-            .enter(|s| s.scale(0.45).opacity(0.)).animate_look(motion::BOUNCY))
+        Some(
+            mark(Mark::Check, 12., Ink::Accent)
+                .key("translation-check")
+                .enter(|s| s.scale(0.45).opacity(0.))
+                .animate_look(motion::BOUNCY),
+        )
     } else {
         None
     };
     El::from(button).children(badge.map(|symbol| {
-        row().key("translation-status").size(14., 14.).right(-1.).bottom(-1.)
-            .radius(7.).fill(Paint::Raw(cx.theme().surface, 1.)).pass_through()
-            .align(Align::Center).justify(Justify::Center)
-            .exit(|s| s.opacity(0.)).animate_look(motion::SNAPPY)
+        row()
+            .key("translation-status")
+            .size(14., 14.)
+            .right(-1.)
+            .bottom(-1.)
+            .radius(7.)
+            .fill(Paint::Raw(cx.theme().surface, 1.))
+            .pass_through()
+            .align(Align::Center)
+            .justify(Justify::Center)
+            .exit(|s| s.opacity(0.))
+            .animate_look(motion::SNAPPY)
             .child(symbol)
     }))
 }
@@ -732,8 +867,13 @@ pub(super) fn translation_button(cx: &mut Cx, host: &Rc<Host>, status: &super::t
 /// The bar for `model`, its presses acting through `host`: the gutter and
 /// the strip across the island's top, over the page's own fill.
 pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
-    let resolved_color =
-        resolve_strip_color(cx, "top-bar-strip-color", model.surface, model.active_tab.as_ref(), model.page_color);
+    let resolved_color = resolve_strip_color(
+        cx,
+        "top-bar-strip-color",
+        model.surface,
+        model.active_tab.as_ref(),
+        model.page_color,
+    );
     let page_strip = resolved_color.map(|opaque| {
         let (theme, l) = page_strip_theme(opaque);
         (opaque, theme, l)
@@ -766,21 +906,35 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     };
     if model.sidebar_collapsed {
         let toggle = with_strip_theme(cx, &|cx| {
-            El::from(toolbar_button(cx, Glyph::Sidebar, "Show sidebar").shortcut(&["⌘", "S"]).on_press(ask(host, RootRequest::Command(Command::ToggleSidebar))))
-                .key(probe_keys::NAV_CLUSTER)
+            El::from(
+                toolbar_button(cx, Glyph::Sidebar, "Show sidebar")
+                    .shortcut(&["⌘", "S"])
+                    .on_press(ask(host, RootRequest::Command(Command::ToggleSidebar))),
+            )
+            .key(probe_keys::NAV_CLUSTER)
         });
         bar = bar.leading(toggle);
     }
     if model.back {
         bar = bar.on_back(nav(host, NavVerb::Back));
         if let Some(target) = model.active_tab.clone().filter(|_| !model.webkit) {
-            bar = bar.on_back_hold(super::secant_back_history::hold(host, target, false, cx.theme().dark));
+            bar = bar.on_back_hold(super::secant_back_history::hold(
+                host,
+                target,
+                false,
+                cx.theme().dark,
+            ));
         }
     }
     if model.forward {
         bar = bar.on_forward(nav(host, NavVerb::Forward));
         if let Some(target) = model.active_tab.clone().filter(|_| !model.webkit) {
-            bar = bar.on_forward_hold(super::secant_back_history::hold(host, target, true, cx.theme().dark));
+            bar = bar.on_forward_hold(super::secant_back_history::hold(
+                host,
+                target,
+                true,
+                cx.theme().dark,
+            ));
         }
     }
     bar = bar.surface(model.surface).recede(model.recede);
@@ -796,10 +950,13 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     if model.page_shown {
         let pill = with_strip_theme(cx, &|cx| {
             let at = model.copied_ago.map(|ago| cx.now() - ago);
-            let mut pill = url_pill(cx, model.shown.clone()).marker(model.marker).copied(cx, at);
+            let mut pill = url_pill(cx, model.shown.clone())
+                .marker(model.marker)
+                .copied(cx, at);
             if model.marker_interactive {
                 let host = host.clone();
-                pill = pill.on_page_info(move |_, _| host.request(RootRequest::ToggleSiteMenuFromLock));
+                pill = pill
+                    .on_page_info(move |_, _| host.request(RootRequest::ToggleSiteMenuFromLock));
             }
             if model.url_interactive {
                 pill = pill.on_press(ask(host, RootRequest::OpenPalette));
@@ -809,7 +966,11 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
             }
             // The pill shows the short label; VoiceOver reads the whole URL.
             let pill = El::from(pill);
-            let pill = if model.address.is_empty() { pill } else { pill.value(model.address.clone()) };
+            let pill = if model.address.is_empty() {
+                pill
+            } else {
+                pill.value(model.address.clone())
+            };
             pill.key(probe_keys::URL_PILL)
         });
         bar = bar.address(pill);
@@ -826,7 +987,9 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         }
     }
     if let Some(receipt) = &model.translation {
-        bar = bar.trailing(with_strip_theme(cx, &|cx| translation_button(cx, host, receipt, false)));
+        bar = bar.trailing(with_strip_theme(cx, &|cx| {
+            translation_button(cx, host, receipt, false)
+        }));
     }
     if model.webkit {
         bar = bar.trailing(with_strip_theme(cx, &|_| webkit_chip(host)));
@@ -838,14 +1001,23 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         && let (Some(audio), Some(target)) = (model.audio, model.active_tab.clone())
     {
         let muted = audio == Audio::Muted;
-        let glyph = if muted { Glyph::SpeakerMuted } else { Glyph::Speaker };
+        let glyph = if muted {
+            Glyph::SpeakerMuted
+        } else {
+            Glyph::Speaker
+        };
         let label = if muted { "Unmute tab" } else { "Mute tab" };
         let mute_btn = with_strip_theme(cx, &|cx| {
             El::from(
                 toolbar_button(cx, glyph, label)
                     .active(muted)
                     .focus_stop(false)
-                    .on_press(emit(host, HostEvent::TabMuteToggled { target: target.clone() })),
+                    .on_press(emit(
+                        host,
+                        HostEvent::TabMuteToggled {
+                            target: target.clone(),
+                        },
+                    )),
             )
             .key("top-bar-audio")
         });
@@ -856,33 +1028,51 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
         bar = bar.trailing(pill);
     }
     // After the page's own chips.
-    let active_target = model.panes.as_ref().map(|panes| panes.active_target.clone());
+    let active_target = model
+        .panes
+        .as_ref()
+        .map(|panes| panes.active_target.clone());
     if budget.show_split
         && let Some(split) = model.split
     {
         let button = with_strip_theme(cx, &|cx| {
             let enabled = !matches!(split, SplitButton::Add { enabled: false });
-            El::from(toolbar_button(cx, Glyph::Split, split.label()).active(split == SplitButton::Menu)
+            El::from(
+                toolbar_button(cx, Glyph::Split, split.label())
+                    .active(split == SplitButton::Menu)
                     .enabled(enabled)
                     // Out of the Tab walk: ⌃⇧= and ⌃⇧− and the palette's
                     // split commands are the keyboard's way.
                     .focus_stop(false)
-                    .on_press(split_press(host, split, active_target.clone())))
-                .key(SPLIT_BUTTON)
+                    .on_press(split_press(host, split, active_target.clone())),
+            )
+            .key(SPLIT_BUTTON)
         });
         bar = bar.trailing(button);
     }
     // A split pane's bar closes its own tab.
     if let Some(target) = &active_target {
         let close = with_strip_theme(cx, &|cx| {
-            El::from(toolbar_button(cx, Glyph::Close, "Close Tab").focus_stop(false).on_press(emit(host, HostEvent::TabClosed { target: target.clone() })))
-                .key(PANE_CLOSE)
+            El::from(
+                toolbar_button(cx, Glyph::Close, "Close Tab")
+                    .focus_stop(false)
+                    .on_press(emit(
+                        host,
+                        HostEvent::TabClosed {
+                            target: target.clone(),
+                        },
+                    )),
+            )
+            .key(PANE_CLOSE)
         });
         bar = bar.trailing(close);
     }
     // A stacked split's lower card wears its bar under the gap: the whole
     // bar shifts down, and its gutter (the divider's row) takes no input.
-    let shift = model.panes.as_ref().map_or(0.0, |panes| panes.tops[panes.active] - model.top);
+    let shift = model
+        .panes
+        .as_ref()
+        .map_or(0.0, |panes| panes.tops[panes.active] - model.top);
     let bar = if shift > 0.0 { bar.inert_gutter() } else { bar };
     let bar = bar.motion(cx);
     let width = model.right - model.left;
@@ -892,7 +1082,9 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
     // top corners rounded like the island's, riding a Peek's recede as the
     // bar's row does.
     let cap_fill = match model.surface {
-        StripSurface::Landing if model.is_landing => Some(Paint::white(if cx.theme().dark { 0.05 } else { 0.10 })),
+        StripSurface::Landing if model.is_landing => {
+            Some(Paint::white(if cx.theme().dark { 0.05 } else { 0.10 }))
+        }
         StripSurface::Landing => Some(page_plate(cx)),
         StripSurface::Page => Some(match &page_strip {
             Some((color, _, _)) => super::secant_host::paint(*color),
@@ -912,31 +1104,75 @@ pub(crate) fn element(cx: &mut Cx, model: &TopBarModel, host: &Rc<Host>) -> El {
             .decorative()
             .pass_through()
     });
-    let shown = El::from(bar).key(probe_keys::TOP_BAR).left(model.left).top(shift).width(width);
+    let shown = El::from(bar)
+        .key(probe_keys::TOP_BAR)
+        .left(model.left)
+        .top(shift)
+        .width(width);
     let Some(panes) = &model.panes else {
-        return stack().fill_width().fill_height().children(cap).child(shown);
+        return stack()
+            .fill_width()
+            .fill_height()
+            .children(cap)
+            .child(shown);
     };
     // A split: each card's bar under its own tab's key, in card order, so a
     // pane shown in turn keeps its bar's place; then each card's ring.
     let mut bars: Vec<Option<El>> = (0..panes.spans.len()).map(|_| None).collect();
-    bars[panes.active] = Some(stack().key(pane_bar_key(&panes.active_target)).inset(0.0).children(cap).child(shown));
+    bars[panes.active] = Some(
+        stack()
+            .key(pane_bar_key(&panes.active_target))
+            .inset(0.0)
+            .children(cap)
+            .child(shown),
+    );
     for (index, bar) in &panes.inactive {
         let key = pane_bar_key(&bar.target);
-        bars[*index] = Some(cx.scope(key.clone(), |cx| inactive_bar(cx, bar, panes.spans[*index], panes.tops[*index], model.top, host)).key(key));
+        bars[*index] = Some(
+            cx.scope(key.clone(), |cx| {
+                inactive_bar(
+                    cx,
+                    bar,
+                    panes.spans[*index],
+                    panes.tops[*index],
+                    model.top,
+                    host,
+                )
+            })
+            .key(key),
+        );
     }
-    let rings = (0..panes.spans.len()).map(|i| ring(cx, panes, i)).collect::<Vec<_>>();
-    stack().fill_width().fill_height().children(bars.into_iter().flatten()).children(rings)
+    let rings = (0..panes.spans.len())
+        .map(|i| ring(cx, panes, i))
+        .collect::<Vec<_>>();
+    stack()
+        .fill_width()
+        .fill_height()
+        .children(bars.into_iter().flatten())
+        .children(rings)
 }
 
 /// The other pane's bar over its own card: back, forward, reload, its quiet
 /// address, and close; the split menu shows on hover. Its navigation names
 /// its own tab, so the shown pane never moves.
-fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), strip_top: f32, top: f32, host: &Rc<Host>) -> El {
+fn inactive_bar(
+    cx: &mut Cx,
+    model: &InactiveBar,
+    (left, right): (f32, f32),
+    strip_top: f32,
+    top: f32,
+    host: &Rc<Host>,
+) -> El {
     // Stacked, the other card may be the lower one: its bar stands at its
     // own strip top and its gutter (the divider's row) takes no input.
     let lower = strip_top > top;
-    let resolved_color =
-        resolve_strip_color(cx, "inactive-bar-strip-color", StripSurface::Page, Some(&model.target), model.page_color);
+    let resolved_color = resolve_strip_color(
+        cx,
+        "inactive-bar-strip-color",
+        StripSurface::Page,
+        Some(&model.target),
+        model.page_color,
+    );
     let page_strip = resolved_color.map(|opaque| {
         let (theme, l) = page_strip_theme(opaque);
         (opaque, theme, l)
@@ -959,31 +1195,63 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
         bar = bar.strip_theme(strip_theme, strip_l);
     }
     if model.back {
-        bar = bar.on_back(pane_nav(NavVerb::Back))
-            .on_back_hold(super::secant_back_history::hold(host, model.target.clone(), false, cx.theme().dark));
+        bar = bar
+            .on_back(pane_nav(NavVerb::Back))
+            .on_back_hold(super::secant_back_history::hold(
+                host,
+                model.target.clone(),
+                false,
+                cx.theme().dark,
+            ));
     }
     if model.forward {
-        bar = bar.on_forward(pane_nav(NavVerb::Forward))
-            .on_forward_hold(super::secant_back_history::hold(host, model.target.clone(), true, cx.theme().dark));
+        bar = bar.on_forward(pane_nav(NavVerb::Forward)).on_forward_hold(
+            super::secant_back_history::hold(host, model.target.clone(), true, cx.theme().dark),
+        );
     }
     // Reload (Stop while it loads) where the shown bar has it: one button,
     // live, never a dead one beside a second on hover.
-    bar = bar.on_reload(pane_nav(NavVerb::Reload)).on_stop(pane_nav(NavVerb::Stop));
+    bar = bar
+        .on_reload(pane_nav(NavVerb::Reload))
+        .on_stop(pane_nav(NavVerb::Stop));
     let pill = with_strip_theme(cx, &|cx| {
         // A press on the quiet address makes this pane the shown one.
-        let pill = url_pill(cx, model.shown.clone()).marker(model.marker).on_press(emit(host, HostEvent::TabSelected { target: model.target.clone() }));
+        let pill = url_pill(cx, model.shown.clone())
+            .marker(model.marker)
+            .on_press(emit(
+                host,
+                HostEvent::TabSelected {
+                    target: model.target.clone(),
+                },
+            ));
         let pill = El::from(pill);
-        if model.address.is_empty() { pill } else { pill.value(model.address.clone()) }
+        if model.address.is_empty() {
+            pill
+        } else {
+            pill.value(model.address.clone())
+        }
     });
     bar = bar.address(pill);
     // The split menu, revealed while the pointer is on this bar.
-    let reveal = |el: El| el.opacity(0.0).group_hover(INACTIVE_BAR, |s| s.opacity(1.0)).animate_look(secant::motion::SNAPPY);
+    let reveal = |el: El| {
+        el.opacity(0.0)
+            .group_hover(INACTIVE_BAR, |s| s.opacity(1.0))
+            .animate_look(secant::motion::SNAPPY)
+    };
     let split = with_strip_theme(cx, &|cx| {
         reveal(
             El::from(
-                toolbar_button(cx, Glyph::Split, format!("{} for {}", SplitButton::Menu.label(), model.title))
-                    .focus_stop(false)
-                    .on_press(split_press(host, SplitButton::Menu, Some(model.target.clone()))),
+                toolbar_button(
+                    cx,
+                    Glyph::Split,
+                    format!("{} for {}", SplitButton::Menu.label(), model.title),
+                )
+                .focus_stop(false)
+                .on_press(split_press(
+                    host,
+                    SplitButton::Menu,
+                    Some(model.target.clone()),
+                )),
             )
             .key("pane-split"),
         )
@@ -992,20 +1260,38 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
         El::from(
             toolbar_button(cx, Glyph::Close, format!("Close {}", model.title))
                 .focus_stop(false)
-                .on_press(emit(host, HostEvent::TabClosed { target: model.target.clone() })),
+                .on_press(emit(
+                    host,
+                    HostEvent::TabClosed {
+                        target: model.target.clone(),
+                    },
+                )),
         )
         .key("pane-close")
     });
     if let Some(audio) = model.audio {
         let muted = audio == Audio::Muted;
-        let glyph = if muted { Glyph::SpeakerMuted } else { Glyph::Speaker };
-        let label = if muted { format!("Unmute {}", model.title) } else { format!("Mute {}", model.title) };
+        let glyph = if muted {
+            Glyph::SpeakerMuted
+        } else {
+            Glyph::Speaker
+        };
+        let label = if muted {
+            format!("Unmute {}", model.title)
+        } else {
+            format!("Mute {}", model.title)
+        };
         let mute_btn = with_strip_theme(cx, &|cx| {
             El::from(
                 toolbar_button(cx, glyph, label.clone())
                     .active(muted)
                     .focus_stop(false)
-                    .on_press(emit(host, HostEvent::TabMuteToggled { target: model.target.clone() })),
+                    .on_press(emit(
+                        host,
+                        HostEvent::TabMuteToggled {
+                            target: model.target.clone(),
+                        },
+                    )),
             )
             .key("pane-audio")
         });
@@ -1027,7 +1313,15 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
     if lower {
         // Only the strip is this bar's box: the gutter above it hangs out
         // over the divider's row, drawn but never hit.
-        let cap = el().left(0.0).top(0.0).size(width, TOOLBAR_HEIGHT).radii([r, r, 0.0, 0.0]).squircle().fill(fill).decorative().pass_through();
+        let cap = el()
+            .left(0.0)
+            .top(0.0)
+            .size(width, TOOLBAR_HEIGHT)
+            .radii([r, r, 0.0, 0.0])
+            .squircle()
+            .fill(fill)
+            .decorative()
+            .pass_through();
         return stack()
             .key(INACTIVE_BAR)
             .group(INACTIVE_BAR)
@@ -1037,7 +1331,15 @@ fn inactive_bar(cx: &mut Cx, model: &InactiveBar, (left, right): (f32, f32), str
             .child(cap)
             .child(El::from(bar).left(0.0).top(-top).width(width));
     }
-    let cap = el().left(0.0).top(top).size(width, TOOLBAR_HEIGHT).radii([r, r, 0.0, 0.0]).squircle().fill(fill).decorative().pass_through();
+    let cap = el()
+        .left(0.0)
+        .top(top)
+        .size(width, TOOLBAR_HEIGHT)
+        .radii([r, r, 0.0, 0.0])
+        .squircle()
+        .fill(fill)
+        .decorative()
+        .pass_through();
     stack()
         .key(INACTIVE_BAR)
         .group(INACTIVE_BAR)
@@ -1126,7 +1428,11 @@ mod tests {
             state.page_panes.split_ratio = Some(0.65);
         });
         let place = |cx: &mut SecantDriver| {
-            (all_bounds(cx, Role::Button, "Back"), all_bounds(cx, Role::TextInput, "Address"), cx.rect_of_key(super::PANE_RING))
+            (
+                all_bounds(cx, Role::Button, "Back"),
+                all_bounds(cx, Role::TextInput, "Address"),
+                cx.rect_of_key(super::PANE_RING),
+            )
         };
         let before = place(&mut cx);
         assert_eq!(before.0.len(), 2, "{before:?}");
@@ -1139,7 +1445,10 @@ mod tests {
         assert_eq!(settled.0, before.0, "each card's Back stays where it was");
         let divider = cx.read(|state| state.split_divider()).expect("split");
         let ring = settled.2.expect("the shown pane's ring");
-        assert!(ring[0] >= (divider.0 + divider.2) as f32 - 2.0, "the trailing card's ring is the shown one: {ring:?}");
+        assert!(
+            ring[0] >= (divider.0 + divider.2) as f32 - 2.0,
+            "the trailing card's ring is the shown one: {ring:?}"
+        );
     }
 
     /// The other pane's bar has one reload, live, naming its own tab: not a
@@ -1152,11 +1461,17 @@ mod tests {
         let reloads: Vec<_> = tree
             .nodes
             .iter()
-            .filter(|(_, node)| node.role() == Role::Button && node.label().is_some_and(|l| l.starts_with("Reload")))
+            .filter(|(_, node)| {
+                node.role() == Role::Button && node.label().is_some_and(|l| l.starts_with("Reload"))
+            })
             .filter_map(|(_, node)| node.bounds())
             .filter(|r| r.x0 as f32 >= (divider.0 + divider.2) as f32)
             .collect();
-        assert_eq!(reloads.len(), 1, "one reload on the other pane's bar: {reloads:?}");
+        assert_eq!(
+            reloads.len(),
+            1,
+            "one reload on the other pane's bar: {reloads:?}"
+        );
         let r = reloads[0];
         let (x, y) = (((r.x0 + r.x1) / 2.0) as f32, ((r.y0 + r.y1) / 2.0) as f32);
         take_events();
@@ -1164,8 +1479,14 @@ mod tests {
         cx.mouse(0, x, y, 0, 0, 1);
         cx.mouse(1, x, y, 0, 0, 1);
         let events = take_events();
-        let reload = events.iter().find(|json| json.contains(r#""type":"nav_reload""#)).unwrap_or_else(|| panic!("{events:#?}"));
-        assert!(reload.contains(&key(3).uuid().to_string()), "it names its own tab: {reload}");
+        let reload = events
+            .iter()
+            .find(|json| json.contains(r#""type":"nav_reload""#))
+            .unwrap_or_else(|| panic!("{events:#?}"));
+        assert!(
+            reload.contains(&key(3).uuid().to_string()),
+            "it names its own tab: {reload}"
+        );
     }
 
     /// URL bar color transitions:
@@ -1193,10 +1514,19 @@ mod tests {
         let observed: Rc<RefCell<Option<crate::ui_types::Hsla>>> = Rc::new(RefCell::new(None));
         let obs = observed.clone();
         let mut ui = Ui::new(
-            ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark },
+            ThemeSpec {
+                seed: Seed::new(0.26, 0.7, 265.0),
+                appearance: Appearance::Dark,
+            },
             move |cx| {
                 let StripInput(tab, color) = (*cx.read::<StripInput>()).clone();
-                let shown = super::resolve_strip_color(cx, "test-strip-color", StripSurface::Page, tab.as_ref(), color);
+                let shown = super::resolve_strip_color(
+                    cx,
+                    "test-strip-color",
+                    StripSurface::Page,
+                    tab.as_ref(),
+                    color,
+                );
                 *obs.borrow_mut() = shown;
                 el().size(100.0, 32.0)
             },
@@ -1212,20 +1542,31 @@ mod tests {
         // Same-tab link click: transient None must HOLD white (never flash to default/black).
         ui.provide(StripInput(Some(key(1)), None));
         ui.frame_at(100.0, 32.0, 5.0);
-        assert_eq!(*observed.borrow(), Some(white), "transient None must hold previous color");
+        assert_eq!(
+            *observed.borrow(),
+            Some(white),
+            "transient None must hold previous color"
+        );
         assert!(!ui.animating(), "holding steady color should not animate");
 
         // New page paints navy on Tab 1: starts at white on frame 0 and animates smoothly -> navy.
         ui.provide(StripInput(Some(key(1)), Some(navy)));
         ui.frame_at(100.0, 32.0, 5.05);
-        assert_eq!(*observed.borrow(), Some(white), "frame 0 of same-tab transition starts at old color");
+        assert_eq!(
+            *observed.borrow(),
+            Some(white),
+            "frame 0 of same-tab transition starts at old color"
+        );
         assert!(ui.animating(), "same-tab color change must animate");
 
         // Mid-transition (+80ms): blended cleanly between white and navy (strictly between in RGB).
         ui.frame_at(100.0, 32.0, 5.13);
         let mid_rgb = crate::ui_types::Rgba::from(observed.borrow().expect("mid color"));
         let navy_rgb = crate::ui_types::Rgba::from(navy);
-        assert!(mid_rgb.r < 0.95 && mid_rgb.r > navy_rgb.r + 0.05, "mid red channel blended: {mid_rgb:?}");
+        assert!(
+            mid_rgb.r < 0.95 && mid_rgb.r > navy_rgb.r + 0.05,
+            "mid red channel blended: {mid_rgb:?}"
+        );
         assert!(ui.animating());
 
         // Settled (+280ms): lands on navy.
@@ -1236,7 +1577,11 @@ mod tests {
         // Switch to Tab 2 (crimson): cuts IMMEDIATELY on frame 0 with zero animation!
         ui.provide(StripInput(Some(key(2)), Some(crimson)));
         ui.frame_at(100.0, 32.0, 6.0);
-        assert_eq!(*observed.borrow(), Some(crimson), "tab switch must cut immediately");
+        assert_eq!(
+            *observed.borrow(),
+            Some(crimson),
+            "tab switch must cut immediately"
+        );
         assert!(!ui.animating(), "tab switch must NOT animate");
     }
 
@@ -1255,7 +1600,10 @@ mod tests {
             state.sidebar_url_bar = true;
             state.sidebar_width = 320.0.into();
         }
-        for (seed, name) in [(page as fn(&mut WindowState), "back"), (sidebar, "sidebar-back")] {
+        for (seed, name) in [
+            (page as fn(&mut WindowState), "back"),
+            (sidebar, "sidebar-back"),
+        ] {
             let mut cx = SecantDriver::mount_product(seed);
             let [x, y, w, h] = cx.rect_of_key(name).unwrap();
             let (x, y) = (x + w / 2., y + h / 2.);
@@ -1264,15 +1612,32 @@ mod tests {
             cx.mouse(0, x, y, 0, 0, 1);
             assert!(take_events().iter().all(|e| !e.contains("nav_")));
             cx.mouse(1, x, y, 0, 0, 1);
-            assert_eq!(take_events().iter().filter(|e| e.contains("nav_back")).count(), 1);
+            assert_eq!(
+                take_events()
+                    .iter()
+                    .filter(|e| e.contains("nav_back"))
+                    .count(),
+                1
+            );
             cx.mouse(0, x, y, 0, 0, 1);
             cx.dwell(400);
             let events = take_events();
             assert!(!events.iter().any(|e| e.contains("nav_back")), "{events:?}");
-            assert_eq!(events.iter().filter(|e| e.contains("nav_history") && e.contains(&key(1).uuid().to_string())).count(), 1, "{name}: {events:?}");
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e.contains("nav_history") && e.contains(&key(1).uuid().to_string()))
+                    .count(),
+                1,
+                "{name}: {events:?}"
+            );
             cx.host(|state| {
                 assert!(!state.back_history.receive(99, "[]"));
-                assert!(state.back_history.receive(1, r#"[{"id":100,"title":"Same"},{"id":50,"title":"Same"}]"#));
+                assert!(
+                    state
+                        .back_history
+                        .receive(1, r#"[{"id":100,"title":"Same"},{"id":50,"title":"Same"}]"#)
+                );
             });
             let [left, top, width, height] = cx.rect_of_key("back-history-menu-item-1").unwrap();
             assert!(top > y && left >= 0.);
@@ -1283,8 +1648,15 @@ mod tests {
             cx.mouse(2, px, py, 0, 0, 1);
             cx.mouse(1, px, py, 0, 0, 1);
             let events = take_events();
-            assert_eq!(events.iter().filter(|e| e.contains("nav_")).count(), 1, "{events:?}");
-            assert!(events.iter().any(|e| e.contains(r#""entry_id":50"#)), "{events:?}");
+            assert_eq!(
+                events.iter().filter(|e| e.contains("nav_")).count(),
+                1,
+                "{events:?}"
+            );
+            assert!(
+                events.iter().any(|e| e.contains(r#""entry_id":50"#)),
+                "{events:?}"
+            );
             assert!(cx.rect_of_key("back-history-menu").is_none());
 
             // Release before the host replies. The late response must not reopen it.
@@ -1301,7 +1673,11 @@ mod tests {
                 cx.dwell(400);
                 cx.host(|state| {
                     let request = state.back_history.menu.as_ref().unwrap().request;
-                    assert!(state.back_history.receive(request, r#"[{"id":50,"title":"Earlier"}]"#));
+                    assert!(
+                        state
+                            .back_history
+                            .receive(request, r#"[{"id":50,"title":"Earlier"}]"#)
+                    );
                 });
                 take_events();
                 if escape {
@@ -1347,7 +1723,10 @@ mod tests {
                     let events = take_events();
                     let nav: Vec<_> = events.iter().filter(|s| s.contains("nav_")).collect();
                     assert_eq!(nav.len(), 1, "{prefix}{direction} {button}: {events:?}");
-                    assert!(nav[0].contains("nav_history") && nav[0].contains(&format!(r#""forward":{}"#, direction == "forward")));
+                    assert!(
+                        nav[0].contains("nav_history")
+                            && nav[0].contains(&format!(r#""forward":{}"#, direction == "forward"))
+                    );
                     cx.host(|state| {
                         let history = &mut state.back_history;
                         let request = history.menu.as_ref().unwrap().request;
@@ -1362,7 +1741,14 @@ mod tests {
                     }
                     cx.mouse(1, l + 26., t + 12., 0, 0, 1);
                     let events = take_events();
-                    assert_eq!(events.iter().filter(|s| s.contains(r#""entry_id":11"#)).count(), 1, "{prefix}{direction} {button}: {events:?}");
+                    assert_eq!(
+                        events
+                            .iter()
+                            .filter(|s| s.contains(r#""entry_id":11"#))
+                            .count(),
+                        1,
+                        "{prefix}{direction} {button}: {events:?}"
+                    );
                 }
             }
         }
@@ -1380,14 +1766,21 @@ mod tests {
         }
         for seed in [translated as fn(&mut WindowState), sidebar] {
             let mut cx = SecantDriver::mount_product(seed);
-            let [x, y, w, h] = cx.rect_of_key(TRANSLATION_BUTTON).expect("translated page action");
+            let [x, y, w, h] = cx
+                .rect_of_key(TRANSLATION_BUTTON)
+                .expect("translated page action");
             let (x, y) = (x + w / 2., y + h / 2.);
             take_events();
             cx.mouse(2, x, y, u32::MAX, 0, 0);
             cx.mouse(0, x, y, 0, 0, 1);
             cx.mouse(1, x, y, 0, 0, 1);
             let events = take_events();
-            assert!(events.iter().any(|e| e.contains("translate_page") && e.contains("document-a")), "{events:?}");
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.contains("translate_page") && e.contains("document-a")),
+                "{events:?}"
+            );
         }
         let mut cx = SecantDriver::mount_product(|state: &mut WindowState| {
             state.translation = Some(("peek".into(), true));
@@ -1415,7 +1808,10 @@ mod tests {
         cx.mouse(1, x, y, 0, 0, 1);
         let events = take_events();
         assert!(
-            events.iter().any(|e| e.contains(r#""type":"tab_mute_toggled""#) && e.contains(&key(1).uuid().to_string())),
+            events
+                .iter()
+                .any(|e| e.contains(r#""type":"tab_mute_toggled""#)
+                    && e.contains(&key(1).uuid().to_string())),
             "clicking top bar Unmute must emit tab_mute_toggled: {events:#?}"
         );
     }
@@ -1456,18 +1852,25 @@ mod tests {
             let rects = crate::devtools_dock::split_panes_on(island, ratio, false);
             let pane_left = rects[0].0 as f32;
             let pane_right = (rects[0].0 + rects[0].2) as f32;
-            let close = cx.rect_of_key(super::PANE_CLOSE).unwrap_or_else(|| panic!("{case}: close button missing"));
+            let close = cx
+                .rect_of_key(super::PANE_CLOSE)
+                .unwrap_or_else(|| panic!("{case}: close button missing"));
             assert!(
                 close[0] >= pane_left && close[0] + close[2] <= pane_right - 7.5,
                 "{case}: close button overflowed pane [{pane_left}, {pane_right}]: {close:?}"
             );
-            let bar = cx.rect_of_key(super::probe_keys::TOP_BAR).unwrap_or_else(|| panic!("{case}: top bar missing"));
+            let bar = cx
+                .rect_of_key(super::probe_keys::TOP_BAR)
+                .unwrap_or_else(|| panic!("{case}: top bar missing"));
             assert!(
                 (bar[0] - pane_left).abs() <= 1.0 && (bar[0] + bar[2] - pane_right).abs() <= 1.0,
                 "{case}: top bar box mismatch [{pane_left}, {pane_right}]: {bar:?}"
             );
         };
-        assert_close_inside(&mut cx, "320px split with 2 pinned extensions + zoom + audio");
+        assert_close_inside(
+            &mut cx,
+            "320px split with 2 pinned extensions + zoom + audio",
+        );
 
         // Collapse sidebar too (adds the Show Sidebar button to the left cluster).
         cx.host(|state| state.sidebar_collapsed = true);

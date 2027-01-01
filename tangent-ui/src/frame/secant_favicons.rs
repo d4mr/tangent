@@ -44,7 +44,9 @@ impl Decoded {
     }
 
     fn pixel_bytes(&self) -> usize {
-        self.bitmap.as_ref().map_or(0, |bitmap| bitmap.pixels().len())
+        self.bitmap
+            .as_ref()
+            .map_or(0, |bitmap| bitmap.pixels().len())
     }
 
     fn touch(&mut self, png: &Png, now: u64) -> Option<Bitmap> {
@@ -81,10 +83,12 @@ impl Cache {
         }
         let (slot, bitmap) = self.by_bytes(png);
         if self.by_identity.len() >= self.sweep_at.max(FIRST_SWEEP) {
-            self.by_identity.retain(|_, (held, _)| held.strong_count() > 0);
+            self.by_identity
+                .retain(|_, (held, _)| held.strong_count() > 0);
             self.sweep_at = self.by_identity.len() * 2;
         }
-        self.by_identity.insert(identity, (Arc::downgrade(png), slot));
+        self.by_identity
+            .insert(identity, (Arc::downgrade(png), slot));
         bitmap
     }
 
@@ -110,7 +114,15 @@ impl Cache {
         let slot = self.next_slot;
         self.next_slot += 1;
         self.by_hash.insert(hash, slot);
-        self.decoded.insert(slot, Decoded { png: png.clone(), bitmap: bitmap.clone(), hash, used: self.clock });
+        self.decoded.insert(
+            slot,
+            Decoded {
+                png: png.clone(),
+                bitmap: bitmap.clone(),
+                hash,
+                used: self.clock,
+            },
+        );
         self.evict_retired(RETIRED_KEPT, RETIRED_BYTES);
         (slot, bitmap)
     }
@@ -206,7 +218,11 @@ pub(super) mod tests {
     #[test]
     fn bad_bytes_fall_back_and_are_not_retried() {
         let mut cache = Cache::default();
-        for bytes in [&b"not a png"[..], &VALID[..VALID.len() / 2], &[0x89, b'P', b'N', b'G']] {
+        for bytes in [
+            &b"not a png"[..],
+            &VALID[..VALID.len() / 2],
+            &[0x89, b'P', b'N', b'G'],
+        ] {
             let bad = png(bytes);
             assert!(cache.bitmap(&bad).is_none());
             assert!(cache.bitmap(&bad).is_none());
@@ -224,7 +240,11 @@ pub(super) mod tests {
         }
         // The retired allowance, the live icon, and the last insert, which
         // its caller still held when the sweep ran.
-        assert!(cache.decoded.len() <= RETIRED_KEPT + 2, "{} entries", cache.decoded.len());
+        assert!(
+            cache.decoded.len() <= RETIRED_KEPT + 2,
+            "{} entries",
+            cache.decoded.len()
+        );
         let decodes = cache.decodes;
         assert_eq!(cache.bitmap(&live).expect("still cached").id(), held.id());
         assert_eq!(cache.decodes, decodes, "a live favicon is never evicted");
@@ -236,11 +256,23 @@ pub(super) mod tests {
         for slot in 0..3u64 {
             let bitmap = Bitmap::from_rgba(100, 100, vec![255; 40_000]).expect("a valid bitmap");
             let holder = numbered(slot as u32);
-            cache.decoded.insert(slot, Decoded { png: holder, bitmap: Some(bitmap), hash: slot, used: slot });
+            cache.decoded.insert(
+                slot,
+                Decoded {
+                    png: holder,
+                    bitmap: Some(bitmap),
+                    hash: slot,
+                    used: slot,
+                },
+            );
             cache.by_hash.insert(slot, slot);
         }
         cache.evict_retired(RETIRED_KEPT, 50_000);
-        assert_eq!(cache.decoded.keys().copied().collect::<Vec<_>>(), vec![2], "the newest stays");
+        assert_eq!(
+            cache.decoded.keys().copied().collect::<Vec<_>>(),
+            vec![2],
+            "the newest stays"
+        );
         assert_eq!(cache.by_hash.len(), 1);
     }
 
@@ -265,6 +297,10 @@ pub(super) mod tests {
         for index in 0..(FIRST_SWEEP * 4) as u32 {
             cache.bitmap(&numbered(index));
         }
-        assert!(cache.by_identity.len() <= FIRST_SWEEP + 1, "{} entries", cache.by_identity.len());
+        assert!(
+            cache.by_identity.len() <= FIRST_SWEEP + 1,
+            "{} entries",
+            cache.by_identity.len()
+        );
     }
 }

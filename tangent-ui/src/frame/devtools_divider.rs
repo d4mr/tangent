@@ -11,10 +11,13 @@
 //! drag, and a layout change that invalidates it ends it at the delivery
 //! (`WindowState::deliver_viewport_geometry`).
 
-
 /// What assistive technology calls the dividers' layer, and each divider.
 pub(super) const DIVIDERS_LABEL: &str = "DevTools dividers";
 
 pub(super) fn divider_label(pane: usize) -> &'static str {
-    if pane == 0 { "Resize DevTools" } else { "Resize second pane's DevTools" }
+    if pane == 0 {
+        "Resize DevTools"
+    } else {
+        "Resize second pane's DevTools"
+    }
 }

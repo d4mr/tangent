@@ -28,9 +28,10 @@ pub(crate) fn frame_fill(frame: &crate::theme::FramePaint) -> secant::prelude::F
     frame
         .stops
         .iter()
-        .fold(Gradient::linear(frame.angle_deg).interpolation(Interpolation::Gpui), |gradient, (at, color)| {
-            gradient.stop(*at, paint(*color))
-        })
+        .fold(
+            Gradient::linear(frame.angle_deg).interpolation(Interpolation::Gpui),
+            |gradient, (at, color)| gradient.stop(*at, paint(*color)),
+        )
         .into()
 }
 
@@ -164,7 +165,12 @@ pub(super) fn prewarm() {
 /// One frame of `ui` at `width` x `height` points and `now` on the host
 /// clock: the frame every surface presents. Secant is embed-first, so the
 /// host's time is the only clock its springs, fades and timers run on.
-pub(crate) fn host_frame(ui: &mut secant::Ui, width: f64, height: f64, now: f64) -> &secant::scene::Scene {
+pub(crate) fn host_frame(
+    ui: &mut secant::Ui,
+    width: f64,
+    height: f64,
+    now: f64,
+) -> &secant::scene::Scene {
     ui.frame_at(width as f32, height as f32, now)
 }
 
@@ -222,7 +228,12 @@ pub(crate) struct Schedule<F> {
 
 impl<F> Default for Schedule<F> {
     fn default() -> Self {
-        Self { shown: None, owed: false, wake_at: None, hidden: false }
+        Self {
+            shown: None,
+            owed: false,
+            wake_at: None,
+            hidden: false,
+        }
     }
 }
 
@@ -263,12 +274,19 @@ impl<F: PartialEq> Schedule<F> {
     }
 
     pub(crate) fn wants(&self, facts: &F, now: f64) -> bool {
-        !self.hidden && (self.owed || !self.matches_shown(facts) || self.wake_at.is_some_and(|at| now >= at))
+        !self.hidden
+            && (self.owed || !self.matches_shown(facts) || self.wake_at.is_some_and(|at| now >= at))
     }
 
     /// `wake_in`: the surface's [`secant::Ui::wake_in`] after this frame,
     /// seconds from `now`.
-    pub(crate) fn done(&mut self, facts: F, presented: bool, now: f64, wake_in: Option<f32>) -> Tick {
+    pub(crate) fn done(
+        &mut self,
+        facts: F,
+        presented: bool,
+        now: f64,
+        wake_in: Option<f32>,
+    ) -> Tick {
         self.owed = !presented;
         self.wake_at = wake_in.map(|wait| now + wait as f64);
         if presented {
@@ -293,7 +311,10 @@ impl<F: PartialEq> Schedule<F> {
 /// one does not. A layer marked `presentsWithTransaction` must be presented
 /// from the CPU after its command buffer is scheduled.
 fn pacing_for_host(pacing: Pacing, with_transaction: bool) -> Option<Pacing> {
-    (pacing.transaction != with_transaction).then_some(Pacing { transaction: with_transaction, ..pacing })
+    (pacing.transaction != with_transaction).then_some(Pacing {
+        transaction: with_transaction,
+        ..pacing
+    })
 }
 
 fn pixels(points: f64, scale: f32) -> u32 {
@@ -320,7 +341,13 @@ impl HostLayer {
     /// # Safety
     /// `view` must be the live host NSView; it outlives this layer (the
     /// window's destroy detaches it first).
-    pub(crate) unsafe fn attach(name: &'static str, view: NonNull<c_void>, width: f64, height: f64, scale: f32) -> Result<Self, String> {
+    pub(crate) unsafe fn attach(
+        name: &'static str,
+        view: NonNull<c_void>,
+        width: f64,
+        height: f64,
+        scale: f32,
+    ) -> Result<Self, String> {
         let view = view.as_ptr().cast::<AnyObject>();
         // Safety: `view` is a live NSView per the caller; these are plain
         // NSView/CALayer property calls on the main thread.
@@ -337,8 +364,8 @@ impl HostLayer {
             // kCALayerWidthSizable | kCALayerHeightSizable: follow the view.
             let _: () = msg_send![&*layer, setAutoresizingMask: (1u32 << 1) | (1u32 << 4)];
             let _: () = msg_send![&*layer, setContentsScale: scale as f64];
-            let with_transaction = std::env::var_os("TANGENT_PRESENT_WITH_TRANSACTION")
-                .is_some_and(|v| v != "0");
+            let with_transaction =
+                std::env::var_os("TANGENT_PRESENT_WITH_TRANSACTION").is_some_and(|v| v != "0");
             let _: () = msg_send![&*layer, setPresentsWithTransaction: with_transaction];
             let _: () = msg_send![host_layer, addSublayer: &*layer];
             (layer, with_transaction)
@@ -356,7 +383,11 @@ impl HostLayer {
                 Retained::as_ptr(&layer).cast_mut().cast(),
                 pixels(width, scale),
                 pixels(height, scale),
-                Pacing { acquire_late: true, transaction: with_transaction, ..Pacing::default() },
+                Pacing {
+                    acquire_late: true,
+                    transaction: with_transaction,
+                    ..Pacing::default()
+                },
             )
         }?;
         let trace_frames = trace::on();
@@ -397,7 +428,8 @@ impl HostLayer {
                 setDrawableSize: NSSize::new(pixels(width, scale) as f64, pixels(height, scale) as f64)
             ];
         }
-        self.surface.resize(pixels(width, scale), pixels(height, scale));
+        self.surface
+            .resize(pixels(width, scale), pixels(height, scale));
         true
     }
 
@@ -409,7 +441,9 @@ impl HostLayer {
         if !self.surface.ready_to_present() {
             return false; // Schedule keeps the latest frame owed.
         }
-        let started = self.trace_frames.then(|| (std::time::Instant::now(), ui.stats()));
+        let started = self
+            .trace_frames
+            .then(|| (std::time::Instant::now(), ui.stats()));
         let scene = host_frame(ui, width, height, now);
         let presented = self.surface.present(scene, scale);
         if presented && let Some((start, before)) = started {
@@ -497,7 +531,11 @@ mod tests {
         let mut schedule = Schedule::default();
         let mut log = Vec::new();
         let mut tick = |schedule: &mut Schedule<u32>, now: f64, wake_in: Option<f32>| {
-            let tick = if schedule.wants(&0, now) { schedule.done(0, true, now, wake_in) } else { Tick::Clean };
+            let tick = if schedule.wants(&0, now) {
+                schedule.done(0, true, now, wake_in)
+            } else {
+                Tick::Clean
+            };
             log.push(tick);
         };
         tick(&mut schedule, 0.0, Some(0.5)); // first frame; a timer in 0.5 s
@@ -507,7 +545,10 @@ mod tests {
         tick(&mut schedule, 0.52, None); // settled
         tick(&mut schedule, 9.0, None); // still
         use Tick::*;
-        assert_eq!(log, [Presented, Clean, Presented, Presented, Presented, Clean]);
+        assert_eq!(
+            log,
+            [Presented, Clean, Presented, Presented, Presented, Clean]
+        );
     }
 
     /// The clock sleeps exactly when nothing is owed: an idle surface asks
@@ -519,12 +560,20 @@ mod tests {
         assert_eq!(schedule.demand(10.0), Demand::Idle);
         schedule.done(0, true, 10.0, Some(0.25));
         assert_eq!(schedule.demand(10.0), Demand::After(250));
-        assert_eq!(schedule.demand(10.2499), Demand::After(1), "never a zero-length wait");
+        assert_eq!(
+            schedule.demand(10.2499),
+            Demand::After(1),
+            "never a zero-length wait"
+        );
         assert_eq!(schedule.demand(10.25), Demand::NextVsync, "due");
         schedule.done(0, true, 10.0, Some(0.0));
         assert_eq!(schedule.demand(10.0), Demand::NextVsync, "animating");
         schedule.done(0, false, 10.0, None);
-        assert_eq!(schedule.demand(10.0), Demand::NextVsync, "a skipped present is owed");
+        assert_eq!(
+            schedule.demand(10.0),
+            Demand::NextVsync,
+            "a skipped present is owed"
+        );
     }
 
     /// A hidden window draws nothing and asks for nothing, and owes one
@@ -537,7 +586,10 @@ mod tests {
         assert!(!schedule.wants(&1, 1.0), "changed, but hidden");
         assert_eq!(schedule.demand(1.0), Demand::Idle);
         schedule.set_visible(true);
-        assert!(schedule.wants(&0, 2.0), "shown: a frame is owed even for the same facts");
+        assert!(
+            schedule.wants(&0, 2.0),
+            "shown: a frame is owed even for the same facts"
+        );
         assert_eq!(schedule.demand(2.0), Demand::NextVsync);
     }
 
@@ -550,7 +602,11 @@ mod tests {
         assert!(bound.transaction);
         assert_eq!(bound.drawables, direct.drawables, "only the mode changes");
         assert!(pacing_for_host(bound, true).is_none());
-        assert!(!pacing_for_host(bound, false).expect("the host opted out").transaction);
+        assert!(
+            !pacing_for_host(bound, false)
+                .expect("the host opted out")
+                .transaction
+        );
         assert!(pacing_for_host(direct, false).is_none());
     }
 
@@ -559,11 +615,21 @@ mod tests {
     #[test]
     fn an_idle_tick_reports_no_mutation_and_no_vsync() {
         let idle = report(Tick::Clean, Demand::Idle);
-        assert_eq!((idle.drew, idle.next_vsync, idle.wake_in_ms), (false, false, 0));
+        assert_eq!(
+            (idle.drew, idle.next_vsync, idle.wake_in_ms),
+            (false, false, 0)
+        );
         let timed = report(Tick::Clean, Demand::After(40));
-        assert_eq!((timed.drew, timed.next_vsync, timed.wake_in_ms), (false, false, 40));
+        assert_eq!(
+            (timed.drew, timed.next_vsync, timed.wake_in_ms),
+            (false, false, 40)
+        );
         let drawn = report(Tick::Presented, Demand::Idle);
-        assert_eq!((drawn.drew, drawn.next_vsync), (true, true), "one more tick to see it settled");
+        assert_eq!(
+            (drawn.drew, drawn.next_vsync),
+            (true, true),
+            "one more tick to see it settled"
+        );
         let skipped = report(Tick::Skipped, Demand::NextVsync);
         assert_eq!((skipped.drew, skipped.next_vsync), (false, true));
     }

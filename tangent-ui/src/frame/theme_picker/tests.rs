@@ -330,7 +330,12 @@ fn picked(theme: SpaceTheme, presses: &[ThemePress]) -> Working {
 
 /// A pick on the disc, whose rect is a 200 point square at the origin.
 fn pick(x: f32, y: f32) -> ThemePress {
-    ThemePress::Begin { control: ThemeControl::Field(None), rect: (0., 0., 200., 200.), x, y }
+    ThemePress::Begin {
+        control: ThemeControl::Field(None),
+        rect: (0., 0., 200., 200.),
+        x,
+        y,
+    }
 }
 
 #[test]
@@ -343,18 +348,30 @@ fn a_picked_colour_is_as_strong_as_the_disc_shows_it() {
         };
         let quiet = start(&[]);
         let rim = start(&[pick(20., 190.)]);
-        assert!(rim.color().c > oklch::c_max(quiet.l, rim.h_deg) * 1.15, "{appearance:?} {rim:?}");
+        assert!(
+            rim.color().c > oklch::c_max(quiet.l, rim.h_deg) * 1.15,
+            "{appearance:?} {rim:?}"
+        );
         if !appearance.is_dark() {
             // In the light the disc is the colour itself.
             let shown = disc_tint(1.0, rim.h_deg.to_radians(), disc_lightness(appearance));
-            assert_eq!(crate::theme::hsla_to_rgb_hex(rim.color().to_hsla()), crate::theme::hsla_to_rgb_hex(shown));
+            assert_eq!(
+                crate::theme::hsla_to_rgb_hex(rim.color().to_hsla()),
+                crate::theme::hsla_to_rgb_hex(shown)
+            );
         }
         // The middle keeps the theme's quiet depth, and the way there is even.
         let centre = start(&[pick(20., 190.), ThemePress::Move { x: 100., y: 100. }]);
         close(centre.s, 0.0);
-        assert!((centre.l - quiet.l).abs() < 0.01, "{appearance:?} {centre:?} {quiet:?}");
+        assert!(
+            (centre.l - quiet.l).abs() < 0.01,
+            "{appearance:?} {centre:?} {quiet:?}"
+        );
         // Coming and going gives the same colour.
-        assert_eq!(start(&[pick(180., 100.), ThemePress::Move { x: 20., y: 190. }]), rim);
+        assert_eq!(
+            start(&[pick(180., 100.), ThemePress::Move { x: 20., y: 190. }]),
+            rim
+        );
     }
 }
 
@@ -370,13 +387,39 @@ fn every_saved_colour_opens_and_edits() {
     for appearance in [Appearance::Light, Appearance::Dark] {
         for (i, &colour) in colours.iter().enumerate() {
             for count in 1..=UI_MAX_SEEDS {
-                let seed_colors = (0..count).map(|n| if n == 0 { colour } else { colours[(i + n * 23) % 64] }).collect();
-                let theme = SpaceTheme { seed_colors, appearance, ..Default::default() };
-                let other = if appearance.is_dark() { Appearance::Light } else { Appearance::Dark };
+                let seed_colors = (0..count)
+                    .map(|n| {
+                        if n == 0 {
+                            colour
+                        } else {
+                            colours[(i + n * 23) % 64]
+                        }
+                    })
+                    .collect();
+                let theme = SpaceTheme {
+                    seed_colors,
+                    appearance,
+                    ..Default::default()
+                };
+                let other = if appearance.is_dark() {
+                    Appearance::Light
+                } else {
+                    Appearance::Dark
+                };
                 for presses in [
                     vec![ThemePress::Nudge(ThemeControl::Depth, 1., 0.)],
-                    vec![pick(20., 190.), ThemePress::End, ThemePress::Appearance(other), pick(180., 100.)],
-                    vec![ThemePress::ToggleLink, pick(180., 100.), ThemePress::End, ThemePress::AddSeed],
+                    vec![
+                        pick(20., 190.),
+                        ThemePress::End,
+                        ThemePress::Appearance(other),
+                        pick(180., 100.),
+                    ],
+                    vec![
+                        ThemePress::ToggleLink,
+                        pick(180., 100.),
+                        ThemePress::End,
+                        ThemePress::AddSeed,
+                    ],
                 ] {
                     assert!(!picked(theme.clone(), &presses).seeds.is_empty());
                 }
@@ -425,8 +468,16 @@ fn a_pick_stays_at_its_place_on_the_disc_in_the_other_appearance() {
         (seed.s / full_strength(appearance), seed.h_deg)
     };
     let dark = [pick(20., 190.), ThemePress::End];
-    let light = [dark.as_slice(), &[ThemePress::Appearance(Appearance::Light)]].concat();
-    let back = [light.as_slice(), &[ThemePress::Appearance(Appearance::Dark)]].concat();
+    let light = [
+        dark.as_slice(),
+        &[ThemePress::Appearance(Appearance::Light)],
+    ]
+    .concat();
+    let back = [
+        light.as_slice(),
+        &[ThemePress::Appearance(Appearance::Dark)],
+    ]
+    .concat();
     let picked_at = place(&dark, Appearance::Dark);
     for (presses, appearance) in [(light, Appearance::Light), (back, Appearance::Dark)] {
         let now = place(&presses, appearance);
@@ -457,13 +508,20 @@ fn a_depth_set_on_the_wave_stays_through_every_pick() {
     assert!((again.l - 0.30).abs() < 0.01, "{again:?}");
     // A theme from before, with a colour at the depth every space starts from,
     // never had its depth set: a pick makes it strong.
-    let dull = picked(stored(starting_l(Appearance::Dark), 0.9), &[pick(180., 100.)]).active_pos();
+    let dull = picked(
+        stored(starting_l(Appearance::Dark), 0.9),
+        &[pick(180., 100.)],
+    )
+    .active_pos();
     assert!(dull.l > 0.36, "{dull:?}");
 }
 
 #[test]
 fn a_picked_colour_opens_again_as_picked() {
     let rim = picked(PRESETS[0].space_theme(), &[pick(20., 190.)]);
-    let theme = SpaceTheme { seed_colors: vec![rim.active_pos().color().to_hsla()], ..PRESETS[0].space_theme() };
+    let theme = SpaceTheme {
+        seed_colors: vec![rim.active_pos().color().to_hsla()],
+        ..PRESETS[0].space_theme()
+    };
     assert!(!picked(theme, &[]).own_depth);
 }

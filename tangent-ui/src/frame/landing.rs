@@ -43,7 +43,16 @@ const LANDING_TABS: usize = 2;
 
 impl LandingState {
     pub(super) fn new(state: Rc<RefCell<WindowState>>, bridge: HostBridge) -> Self {
-        Self { state, bridge, input: String::new(), focused: false, fresh: 0, selection: 0, querying: false, events: Vec::new() }
+        Self {
+            state,
+            bridge,
+            input: String::new(),
+            focused: false,
+            fresh: 0,
+            selection: 0,
+            querying: false,
+            events: Vec::new(),
+        }
     }
 
     pub(super) fn is_focused(&self) -> bool {
@@ -76,7 +85,10 @@ impl LandingState {
     fn query(&mut self) {
         let generation = self.state.borrow_mut().next_palette_query();
         self.querying = !self.input.trim().is_empty();
-        self.bridge.emit(HostEvent::PaletteQuery { input: self.input.clone(), generation });
+        self.bridge.emit(HostEvent::PaletteQuery {
+            input: self.input.clone(),
+            generation,
+        });
     }
 
     /// This field's autocomplete is over: its rows are dropped, a late push
@@ -96,7 +108,10 @@ impl LandingState {
     fn completions(&self) -> Arranged<Completion> {
         let query = self.input.trim().to_lowercase();
         if !self.focused || query.is_empty() {
-            return Arranged { rows: Vec::new(), leads: false };
+            return Arranged {
+                rows: Vec::new(),
+                leads: false,
+            };
         }
         let state = self.state.borrow();
         let mut ranked = palette::found_commands(&state, &query);
@@ -104,9 +119,19 @@ impl LandingState {
         ranked.near.retain(|command| !command.needs_page());
         ranked.far.clear();
         let spaces = state.presented_spaces();
-        let tabs = palette::tabs_matching(spaces.iter().flat_map(|space| state.today_tabs(space.id)), &query, LANDING_TABS);
-        let pages = palette::pages(tabs, state.palette_suggestions.clone(), &query,
-            |tab| palette::tab_fit(tab, &query) < palette::TabFit::Inside, Completion::Tab, Completion::Suggestion);
+        let tabs = palette::tabs_matching(
+            spaces.iter().flat_map(|space| state.today_tabs(space.id)),
+            &query,
+            LANDING_TABS,
+        );
+        let pages = palette::pages(
+            tabs,
+            state.palette_suggestions.clone(),
+            &query,
+            |tab| palette::tab_fit(tab, &query) < palette::TabFit::Inside,
+            Completion::Tab,
+            Completion::Suggestion,
+        );
         let mut found = crate::commands::arrange(pages, ranked, Completion::Command);
         found.rows.truncate(LANDING_ROWS);
         found
@@ -116,23 +141,37 @@ impl LandingState {
     /// picks another. With none, Enter takes the words as typed.
     fn armed(&self) -> usize {
         let found = self.completions();
-        if self.selection == 0 { usize::from(found.leads) } else { self.selection.min(found.rows.len()) }
+        if self.selection == 0 {
+            usize::from(found.leads)
+        } else {
+            self.selection.min(found.rows.len())
+        }
     }
 
     fn activate(&mut self, arm: usize) -> bool {
-        let Some(ix) = arm.checked_sub(1) else { return false };
+        let Some(ix) = arm.checked_sub(1) else {
+            return false;
+        };
         match self.completions().rows.into_iter().nth(ix) {
-            Some(Completion::Command(command)) => self.events.push(palette::PaletteEvent::RunCommand(command)),
+            Some(Completion::Command(command)) => {
+                self.events.push(palette::PaletteEvent::RunCommand(command))
+            }
             Some(Completion::Tab(tab)) => {
                 let target = tab.key;
                 if self.state.borrow().active_space_id == Some(tab.space_id) {
                     self.bridge.emit(HostEvent::TabSelected { target });
                 } else {
-                    self.events.push(palette::PaletteEvent::SwitchToTab { space: tab.space_id, target });
+                    self.events.push(palette::PaletteEvent::SwitchToTab {
+                        space: tab.space_id,
+                        target,
+                    });
                 }
             }
             Some(Completion::Suggestion(suggestion)) => {
-                self.bridge.emit(HostEvent::PaletteSuggestionChosen { url: suggestion.url, target: "new_tab" });
+                self.bridge.emit(HostEvent::PaletteSuggestionChosen {
+                    url: suggestion.url,
+                    target: "new_tab",
+                });
             }
             None => return false,
         }
@@ -207,18 +246,25 @@ impl LandingState {
             let state = self.state.borrow();
             (state.presented_spaces(), state.active_space_id)
         };
-        self.completions().rows.into_iter().map(|row| match row {
-            Completion::Command(command) => palette::command_row(command, false),
-            Completion::Tab(tab) => palette::tab_row(tab, &spaces, active_space),
-            Completion::Suggestion(suggestion) => palette::suggestion_row(&suggestion),
-        }).collect()
+        self.completions()
+            .rows
+            .into_iter()
+            .map(|row| match row {
+                Completion::Command(command) => palette::command_row(command, false),
+                Completion::Tab(tab) => palette::tab_row(tab, &spaces, active_space),
+                Completion::Suggestion(suggestion) => palette::suggestion_row(&suggestion),
+            })
+            .collect()
     }
 }
 
 /// What Landing offers under its field, each with its own keys: places an
 /// empty space still leads to. Only those this window offers show.
-const LANDING_ACTIONS: [crate::commands::Command; 3] =
-    [crate::commands::Command::History, crate::commands::Command::Downloads, crate::commands::Command::Settings];
+const LANDING_ACTIONS: [crate::commands::Command; 3] = [
+    crate::commands::Command::History,
+    crate::commands::Command::Downloads,
+    crate::commands::Command::Settings,
+];
 
 impl BrowserFrame {
     /// The existing empty-state FFI setter calls this when Landing disappears,
@@ -253,7 +299,11 @@ impl BrowserFrame {
     pub(crate) fn landing_projection(&self) -> Option<LandingProjection> {
         let (empty, hour, sealed) = {
             let state = self.state.borrow();
-            (state.empty_state, state.local_hour, state.seal.refuses_durable())
+            (
+                state.empty_state,
+                state.local_hour,
+                state.seal.refuses_durable(),
+            )
         };
         if !empty || self.space_draft.borrow().is_presented() {
             return None;
@@ -268,7 +318,10 @@ impl BrowserFrame {
             focused: input.is_focused(),
             rows: input.rows(),
             armed: input.armed(),
-            actions: LANDING_ACTIONS.into_iter().filter(|action| offered.contains(action)).collect(),
+            actions: LANDING_ACTIONS
+                .into_iter()
+                .filter(|action| offered.contains(action))
+                .collect(),
         })
     }
 
@@ -296,7 +349,6 @@ impl BrowserFrame {
     pub(crate) fn landing_activate_from_chrome(&mut self, arm: usize) {
         self.landing_input.activate_from_chrome(arm);
     }
-
 }
 
 /// Landing as a chrome draws it ([`BrowserFrame::landing_projection`]).
@@ -350,8 +402,20 @@ mod tests {
             .iter()
             .map(|json| {
                 let event: serde_json::Value = serde_json::from_str(json).unwrap();
-                let field = |name: &str| event.get(name).map(|value| format!(" {name}={value}")).unwrap_or_default();
-                format!("{}{}{}{}{}", event["type"].as_str().unwrap(), field("input"), field("generation"), field("url"), field("target"))
+                let field = |name: &str| {
+                    event
+                        .get(name)
+                        .map(|value| format!(" {name}={value}"))
+                        .unwrap_or_default()
+                };
+                format!(
+                    "{}{}{}{}{}",
+                    event["type"].as_str().unwrap(),
+                    field("input"),
+                    field("generation"),
+                    field("url"),
+                    field("target")
+                )
             })
             .filter(|event| !event.starts_with("keyboard_claim_changed"))
             .collect()
@@ -360,8 +424,14 @@ mod tests {
     /// The host answers the live query, as `window_set_palette_suggestions`
     /// does for the generation it was asked.
     fn answer(state: &Rc<RefCell<WindowState>>, rows: &[(&str, &str, PaletteSuggestionKind)]) {
-        state.borrow_mut().palette_suggestions =
-            rows.iter().map(|(title, url, kind)| PaletteSuggestion { title: (*title).into(), url: (*url).into(), kind: *kind }).collect();
+        state.borrow_mut().palette_suggestions = rows
+            .iter()
+            .map(|(title, url, kind)| PaletteSuggestion {
+                title: (*title).into(),
+                url: (*url).into(),
+                kind: *kind,
+            })
+            .collect();
     }
 
     /// Landing with its field holding the keyboard, as Cmd+T leaves it.
@@ -375,7 +445,13 @@ mod tests {
     }
 
     fn titles(frame: &BrowserFrame) -> Vec<String> {
-        frame.landing_projection().unwrap().rows.into_iter().map(|row| row.title).collect()
+        frame
+            .landing_projection()
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|row| row.title)
+            .collect()
     }
 
     /// Each edit asks the host to autocomplete, under a new generation, and
@@ -385,11 +461,41 @@ mod tests {
         let (mut frame, state) = focused();
         frame.landing_input_from_chrome("r".into());
         frame.landing_input_from_chrome("ru".into());
-        assert_eq!(sent(), ["palette_query input=\"r\" generation=1", "palette_query input=\"ru\" generation=2"]);
+        assert_eq!(
+            sent(),
+            [
+                "palette_query input=\"r\" generation=1",
+                "palette_query input=\"ru\" generation=2"
+            ]
+        );
         assert!(titles(&frame).is_empty());
-        answer(&state, &[("rust", "https://www.google.com/search?q=rust", PaletteSuggestionKind::Search), ("Rust", "https://www.rust-lang.org/", PaletteSuggestionKind::History)]);
+        answer(
+            &state,
+            &[
+                (
+                    "rust",
+                    "https://www.google.com/search?q=rust",
+                    PaletteSuggestionKind::Search,
+                ),
+                (
+                    "Rust",
+                    "https://www.rust-lang.org/",
+                    PaletteSuggestionKind::History,
+                ),
+            ],
+        );
         let landing = frame.landing_projection().unwrap();
-        assert_eq!(landing.rows.iter().map(|row| (row.kind, row.title.as_str())).collect::<Vec<_>>(), [(palette::PaletteRowKind::Search, "rust"), (palette::PaletteRowKind::History, "Rust")]);
+        assert_eq!(
+            landing
+                .rows
+                .iter()
+                .map(|row| (row.kind, row.title.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (palette::PaletteRowKind::Search, "rust"),
+                (palette::PaletteRowKind::History, "Rust")
+            ]
+        );
         assert_eq!(landing.rows[1].detail.as_deref(), Some("rust-lang.org"));
         assert_eq!(landing.armed, 1);
     }
@@ -399,16 +505,54 @@ mod tests {
         let (mut frame, state) = focused();
         // On its way to the command, the word is still a search on Enter.
         frame.landing_input_from_chrome("bug".into());
-        assert_eq!((titles(&frame), frame.landing_projection().unwrap().armed), (vec!["Report a Bug".to_string()], 0));
-        answer(&state, &[("bug", "https://search.example/b", PaletteSuggestionKind::Search), ("Bug Tracker", "https://bugs.example/", PaletteSuggestionKind::History)]);
-        assert_eq!((titles(&frame), frame.landing_projection().unwrap().armed), (["bug", "Report a Bug", "Bug Tracker"].map(String::from).to_vec(), 1));
+        assert_eq!(
+            (titles(&frame), frame.landing_projection().unwrap().armed),
+            (vec!["Report a Bug".to_string()], 0)
+        );
+        answer(
+            &state,
+            &[
+                (
+                    "bug",
+                    "https://search.example/b",
+                    PaletteSuggestionKind::Search,
+                ),
+                (
+                    "Bug Tracker",
+                    "https://bugs.example/",
+                    PaletteSuggestionKind::History,
+                ),
+            ],
+        );
+        assert_eq!(
+            (titles(&frame), frame.landing_projection().unwrap().armed),
+            (
+                ["bug", "Report a Bug", "Bug Tracker"]
+                    .map(String::from)
+                    .to_vec(),
+                1
+            )
+        );
         frame.landing_input_from_chrome("bug report".into());
-        answer(&state, &[("Search for bug report", "https://search.example/bug", PaletteSuggestionKind::Search)]);
+        answer(
+            &state,
+            &[(
+                "Search for bug report",
+                "https://search.example/bug",
+                PaletteSuggestionKind::Search,
+            )],
+        );
         assert_eq!(titles(&frame), ["Report a Bug", "Search for bug report"]);
         frame.landing_arm_from_chrome(2);
         sent();
         frame.landing_submit_from_chrome("bug report".into());
-        assert_eq!(sent(), [r#"palette_suggestion_chosen url="https://search.example/bug" target="new_tab""#, "palette_closed"]);
+        assert_eq!(
+            sent(),
+            [
+                r#"palette_suggestion_chosen url="https://search.example/bug" target="new_tab""#,
+                "palette_closed"
+            ]
+        );
     }
 
     /// Cmd+T in an empty space reaches this field, so the places the command
@@ -416,18 +560,39 @@ mod tests {
     #[test]
     fn an_empty_space_finds_commands_but_none_for_a_page() {
         let (mut frame, state) = focused();
-        for (typed, title) in [("about", "About Tangent"), ("passwords", "Saved Passwords"), ("addresses", "Saved Addresses"), ("payments", "Payment Methods"), ("settings", "Settings")] {
+        for (typed, title) in [
+            ("about", "About Tangent"),
+            ("passwords", "Saved Passwords"),
+            ("addresses", "Saved Addresses"),
+            ("payments", "Payment Methods"),
+            ("settings", "Settings"),
+        ] {
             frame.landing_input_from_chrome(typed.into());
-            answer(&state, &[(typed, "https://search.example/", PaletteSuggestionKind::Search)]);
+            answer(
+                &state,
+                &[(
+                    typed,
+                    "https://search.example/",
+                    PaletteSuggestionKind::Search,
+                )],
+            );
             assert_eq!(titles(&frame)[..2], [title, typed]);
             assert_eq!(frame.landing_projection().unwrap().armed, 1);
         }
-        for typed in ["find in page", "reload", "close tab", "print", "developer tools"] {
+        for typed in [
+            "find in page",
+            "reload",
+            "close tab",
+            "print",
+            "developer tools",
+        ] {
             frame.landing_input_from_chrome(typed.into());
             assert!(titles(&frame).is_empty(), "{typed:?}: {:?}", titles(&frame));
         }
         frame.landing_input_from_chrome("about".into());
-        frame.run_root_requests(vec![secant_sidebar::RootRequest::LandingSubmit("about".into())]);
+        frame.run_root_requests(vec![secant_sidebar::RootRequest::LandingSubmit(
+            "about".into(),
+        )]);
         assert!(state.borrow().about_open);
     }
 
@@ -437,12 +602,32 @@ mod tests {
     fn enter_opens_the_armed_row() {
         let (mut frame, state) = focused();
         frame.landing_input_from_chrome("ru".into());
-        answer(&state, &[("rust", "https://www.google.com/search?q=rust", PaletteSuggestionKind::Search), ("Rust", "https://www.rust-lang.org/", PaletteSuggestionKind::History)]);
+        answer(
+            &state,
+            &[
+                (
+                    "rust",
+                    "https://www.google.com/search?q=rust",
+                    PaletteSuggestionKind::Search,
+                ),
+                (
+                    "Rust",
+                    "https://www.rust-lang.org/",
+                    PaletteSuggestionKind::History,
+                ),
+            ],
+        );
         frame.landing_arm_from_chrome(2);
         assert_eq!(frame.landing_projection().unwrap().armed, 2);
         sent();
         frame.landing_submit_from_chrome("ru".into());
-        assert_eq!(sent(), ["palette_suggestion_chosen url=\"https://www.rust-lang.org/\" target=\"new_tab\"", "palette_closed"]);
+        assert_eq!(
+            sent(),
+            [
+                "palette_suggestion_chosen url=\"https://www.rust-lang.org/\" target=\"new_tab\"",
+                "palette_closed"
+            ]
+        );
         assert!(!frame.landing_input.is_focused());
         assert!(state.borrow().palette_suggestions.is_empty());
     }
@@ -455,7 +640,13 @@ mod tests {
         frame.landing_input_from_chrome("tangent browser".into());
         sent();
         frame.landing_submit_from_chrome("tangent browser".into());
-        assert_eq!(sent(), ["navigate input=\"tangent browser\" target=\"new_tab\"", "palette_closed"]);
+        assert_eq!(
+            sent(),
+            [
+                "navigate input=\"tangent browser\" target=\"new_tab\"",
+                "palette_closed"
+            ]
+        );
     }
 
     /// A pressed row acts on that row, whichever is armed.
@@ -463,10 +654,30 @@ mod tests {
     fn a_pressed_row_opens_that_row() {
         let (mut frame, state) = focused();
         frame.landing_input_from_chrome("ru".into());
-        answer(&state, &[("rust", "https://www.google.com/search?q=rust", PaletteSuggestionKind::Search), ("Rust", "https://www.rust-lang.org/", PaletteSuggestionKind::History)]);
+        answer(
+            &state,
+            &[
+                (
+                    "rust",
+                    "https://www.google.com/search?q=rust",
+                    PaletteSuggestionKind::Search,
+                ),
+                (
+                    "Rust",
+                    "https://www.rust-lang.org/",
+                    PaletteSuggestionKind::History,
+                ),
+            ],
+        );
         sent();
         frame.landing_activate_from_chrome(1);
-        assert_eq!(sent(), ["palette_suggestion_chosen url=\"https://www.google.com/search?q=rust\" target=\"new_tab\"", "palette_closed"]);
+        assert_eq!(
+            sent(),
+            [
+                "palette_suggestion_chosen url=\"https://www.google.com/search?q=rust\" target=\"new_tab\"",
+                "palette_closed"
+            ]
+        );
         // A row that is not there does nothing.
         frame.landing_activate_from_chrome(9);
         assert!(sent().is_empty());
@@ -478,7 +689,14 @@ mod tests {
     fn blur_ends_the_query_and_focus_brings_it_back() {
         let (mut frame, state) = focused();
         frame.landing_input_from_chrome("ru".into());
-        answer(&state, &[("rust", "https://www.google.com/search?q=rust", PaletteSuggestionKind::Search)]);
+        answer(
+            &state,
+            &[(
+                "rust",
+                "https://www.google.com/search?q=rust",
+                PaletteSuggestionKind::Search,
+            )],
+        );
         sent();
         frame.landing_focused_in_chrome(false);
         assert_eq!(sent(), ["palette_closed"]);
@@ -498,7 +716,13 @@ mod tests {
         let (mut frame, _state) = focused();
         frame.landing_input_from_chrome("r".into());
         frame.landing_input_from_chrome(String::new());
-        assert_eq!(sent(), ["palette_query input=\"r\" generation=1", "palette_query input=\"\" generation=2"]);
+        assert_eq!(
+            sent(),
+            [
+                "palette_query input=\"r\" generation=1",
+                "palette_query input=\"\" generation=2"
+            ]
+        );
         frame.landing_focused_in_chrome(false);
         assert!(sent().is_empty());
     }
@@ -521,23 +745,50 @@ mod tests {
     fn an_open_tab_in_another_space_is_a_row() {
         let (mut frame, state) = focused();
         BROWSER.with(|browser| {
-            browser.borrow_mut().spaces.push(Space { host_bound: true, id: OTHER, name: "Home".into(), icon: String::new(), profile_id: "Default".into(), theme: SpaceTheme::default_dark() });
+            browser.borrow_mut().spaces.push(Space {
+                host_bound: true,
+                id: OTHER,
+                name: "Home".into(),
+                icon: String::new(),
+                profile_id: "Default".into(),
+                theme: SpaceTheme::default_dark(),
+            });
         });
         let mut tab = test_frame::tab(1);
         tab.title = "Rust Book".into();
         tab.space_id = OTHER;
         state.borrow_mut().tabs.push(tab);
         frame.landing_input_from_chrome("rust".into());
-        answer(&state, &[("rust", "https://www.google.com/search?q=rust", PaletteSuggestionKind::Search)]);
+        answer(
+            &state,
+            &[(
+                "rust",
+                "https://www.google.com/search?q=rust",
+                PaletteSuggestionKind::Search,
+            )],
+        );
         let landing = frame.landing_projection().unwrap();
-        assert_eq!(landing.rows.iter().map(|row| (row.kind, row.title.as_str(), row.detail.as_deref())).collect::<Vec<_>>(), [
-            (palette::PaletteRowKind::Tab, "Rust Book", Some("Home")),
-            (palette::PaletteRowKind::Search, "rust", None),
-        ]);
+        assert_eq!(
+            landing
+                .rows
+                .iter()
+                .map(|row| (row.kind, row.title.as_str(), row.detail.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                (palette::PaletteRowKind::Tab, "Rust Book", Some("Home")),
+                (palette::PaletteRowKind::Search, "rust", None),
+            ]
+        );
         sent();
-        frame.run_root_requests(vec![secant_sidebar::RootRequest::LandingSubmit("rust".into())]);
+        frame.run_root_requests(vec![secant_sidebar::RootRequest::LandingSubmit(
+            "rust".into(),
+        )]);
         let events = test_frame::take_events();
-        assert!(events.iter().any(|json| json.contains("\"tab_selected\"") && json.contains("00000000-0000-0000-0000-000000000002")), "{events:?}");
+        assert!(
+            events.iter().any(|json| json.contains("\"tab_selected\"")
+                && json.contains("00000000-0000-0000-0000-000000000002")),
+            "{events:?}"
+        );
         assert!(events.iter().any(|json| json.contains("palette_closed")));
     }
 
@@ -547,25 +798,75 @@ mod tests {
     fn rows_follow_how_well_they_fit() {
         let (mut frame, state) = focused();
         let mut loose = test_frame::tab(1);
-        (loose.title, loose.url) = ("Cloud storage plans".into(), "https://one.example/about/plans".into());
+        (loose.title, loose.url) = (
+            "Cloud storage plans".into(),
+            "https://one.example/about/plans".into(),
+        );
         state.borrow_mut().tabs.push(loose);
         frame.landing_input_from_chrome("abou".into());
-        assert_eq!(frame.landing_projection().unwrap().armed, 0, "nothing fits yet: Enter takes the words");
+        assert_eq!(
+            frame.landing_projection().unwrap().armed,
+            0,
+            "nothing fits yet: Enter takes the words"
+        );
         for (typed, expected) in [
-            ("abou", ["abou", "About Tangent", "Cloud storage plans", "chrome://flags"]),
-            ("about", ["About Tangent", "about", "Cloud storage plans", "chrome://flags"]),
+            (
+                "abou",
+                [
+                    "abou",
+                    "About Tangent",
+                    "Cloud storage plans",
+                    "chrome://flags",
+                ],
+            ),
+            (
+                "about",
+                [
+                    "About Tangent",
+                    "about",
+                    "Cloud storage plans",
+                    "chrome://flags",
+                ],
+            ),
         ] {
             frame.landing_input_from_chrome(typed.into());
-            answer(&state, &[(typed, "https://search.example/", PaletteSuggestionKind::Search), ("chrome://flags", "chrome://flags/", PaletteSuggestionKind::Url)]);
+            answer(
+                &state,
+                &[
+                    (
+                        typed,
+                        "https://search.example/",
+                        PaletteSuggestionKind::Search,
+                    ),
+                    (
+                        "chrome://flags",
+                        "chrome://flags/",
+                        PaletteSuggestionKind::Url,
+                    ),
+                ],
+            );
             assert_eq!(titles(&frame), expected);
             assert_eq!(frame.landing_projection().unwrap().armed, 1);
         }
         state.borrow_mut().tabs[0].title = "About us".into();
-        assert_eq!(titles(&frame), ["About Tangent", "About us", "about", "chrome://flags"]);
+        assert_eq!(
+            titles(&frame),
+            ["About Tangent", "About us", "about", "chrome://flags"]
+        );
         // Typing the address itself makes the internal page the answer.
         frame.landing_input_from_chrome("chrome://fl".into());
-        answer(&state, &[("chrome://flags", "chrome://flags/", PaletteSuggestionKind::Url)]);
-        assert_eq!((titles(&frame), frame.landing_projection().unwrap().armed), (vec!["chrome://flags".to_string()], 1));
+        answer(
+            &state,
+            &[(
+                "chrome://flags",
+                "chrome://flags/",
+                PaletteSuggestionKind::Url,
+            )],
+        );
+        assert_eq!(
+            (titles(&frame), frame.landing_projection().unwrap().armed),
+            (vec!["chrome://flags".to_string()], 1)
+        );
     }
 
     /// The field shows at most [`LANDING_ROWS`] rows, so its list never
@@ -574,8 +875,16 @@ mod tests {
     fn rows_are_capped_and_need_the_keyboard() {
         let (mut frame, state) = focused();
         frame.landing_input_from_chrome("a".into());
-        let many: Vec<(String, String)> = (0..12).map(|n| (format!("a{n}"), format!("https://a{n}.example/"))).collect();
-        answer(&state, &many.iter().map(|(title, url)| (title.as_str(), url.as_str(), PaletteSuggestionKind::Url)).collect::<Vec<_>>());
+        let many: Vec<(String, String)> = (0..12)
+            .map(|n| (format!("a{n}"), format!("https://a{n}.example/")))
+            .collect();
+        answer(
+            &state,
+            &many
+                .iter()
+                .map(|(title, url)| (title.as_str(), url.as_str(), PaletteSuggestionKind::Url))
+                .collect::<Vec<_>>(),
+        );
         assert_eq!(titles(&frame).len(), LANDING_ROWS);
         // Arming past the last row holds at the last.
         frame.landing_arm_from_chrome(40);

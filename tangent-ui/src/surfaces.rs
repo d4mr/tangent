@@ -302,10 +302,13 @@ pub struct InfoBar {
 impl InfoBar {
     /// The buttons this infobar offers, OK first, with Chromium's labels.
     pub fn buttons(&self) -> Vec<(SurfaceAction, String)> {
-        [(SurfaceAction::Allow, &self.ok_label), (SurfaceAction::Deny, &self.cancel_label)]
-            .into_iter()
-            .filter_map(|(action, label)| label.clone().map(|label| (action, label)))
-            .collect()
+        [
+            (SurfaceAction::Allow, &self.ok_label),
+            (SurfaceAction::Deny, &self.cancel_label),
+        ]
+        .into_iter()
+        .filter_map(|(action, label)| label.clone().map(|label| (action, label)))
+        .collect()
     }
 }
 
@@ -534,7 +537,11 @@ impl SignIn {
 
     /// Its answers in the order the card shows them.
     pub fn keys(&self) -> Vec<u64> {
-        let accounts = self.accounts.iter().map(|account| account.key).filter(|key| *key != 0);
+        let accounts = self
+            .accounts
+            .iter()
+            .map(|account| account.key)
+            .filter(|key| *key != 0);
         let named = |list: &[(u64, String)]| list.iter().map(|(key, _)| *key).collect::<Vec<_>>();
         accounts
             .chain(self.privacy)
@@ -636,15 +643,24 @@ mod tests {
     fn unknown_permission_kind_is_other() {
         assert_eq!(PermissionKind::from_wire(0), PermissionKind::Other);
         assert_eq!(PermissionKind::from_wire(1), PermissionKind::Camera);
-        assert_eq!(PermissionKind::from_wire(24), PermissionKind::IdentityProvider);
-        assert_eq!(PermissionKind::from_wire(28), PermissionKind::AutoPictureInPicture);
+        assert_eq!(
+            PermissionKind::from_wire(24),
+            PermissionKind::IdentityProvider
+        );
+        assert_eq!(
+            PermissionKind::from_wire(28),
+            PermissionKind::AutoPictureInPicture
+        );
         assert_eq!(PermissionKind::from_wire(29), PermissionKind::Other);
         assert_eq!(PermissionKind::from_wire(u32::MAX), PermissionKind::Other);
     }
 
     #[test]
     fn credentials_never_print_their_password() {
-        let credentials = Credentials { username: "ada".into(), password: "hunter2".into() };
+        let credentials = Credentials {
+            username: "ada".into(),
+            password: "hunter2".into(),
+        };
         let printed = format!("{credentials:?}");
         assert!(printed.contains("ada"));
         assert!(!printed.contains("hunter2"), "{printed}");
@@ -660,7 +676,10 @@ mod tests {
             cancel_label: None,
             closeable: true,
         };
-        assert_eq!(infobar.buttons(), [(SurfaceAction::Allow, "Restore".to_string())]);
+        assert_eq!(
+            infobar.buttons(),
+            [(SurfaceAction::Allow, "Restore".to_string())]
+        );
         infobar.cancel_label = Some("Not now".into());
         assert_eq!(
             infobar.buttons(),
@@ -684,11 +703,17 @@ mod tests {
             final_update: false,
         };
         assert!(!find.no_match());
-        find.result = Some(FindResult { matches: 0, active: 0 });
+        find.result = Some(FindResult {
+            matches: 0,
+            active: 0,
+        });
         assert!(!find.no_match(), "still scoping");
         find.final_update = true;
         assert!(find.no_match());
-        find.result = Some(FindResult { matches: 3, active: 1 });
+        find.result = Some(FindResult {
+            matches: 3,
+            active: 1,
+        });
         assert!(!find.no_match());
     }
 
@@ -701,11 +726,18 @@ mod tests {
             allow_once_available: false,
             quiet: false,
         };
-        assert_eq!(prompt.actions(), [SurfaceAction::Allow, SurfaceAction::Deny]);
+        assert_eq!(
+            prompt.actions(),
+            [SurfaceAction::Allow, SurfaceAction::Deny]
+        );
         prompt.allow_once_available = true;
         assert_eq!(
             prompt.actions(),
-            [SurfaceAction::Allow, SurfaceAction::AllowOnce, SurfaceAction::Deny]
+            [
+                SurfaceAction::Allow,
+                SurfaceAction::AllowOnce,
+                SurfaceAction::Deny
+            ]
         );
     }
 }

@@ -33,7 +33,11 @@ impl Rect {
     /// The bounding box of a CDP quad (`[x1,y1,…,x4,y4]`), or `None` for
     /// anything else.
     pub fn of_quad(quad: &Value) -> Option<Rect> {
-        let points: Vec<f64> = quad.as_array()?.iter().map(Value::as_f64).collect::<Option<_>>()?;
+        let points: Vec<f64> = quad
+            .as_array()?
+            .iter()
+            .map(Value::as_f64)
+            .collect::<Option<_>>()?;
         if points.len() != 8 {
             return None;
         }
@@ -41,7 +45,12 @@ impl Rect {
         let ys = points.iter().skip(1).step_by(2);
         let (min_x, max_x) = xs.fold((f64::MAX, f64::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
         let (min_y, max_y) = ys.fold((f64::MAX, f64::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-        Some(Rect { x: min_x, y: min_y, width: max_x - min_x, height: max_y - min_y })
+        Some(Rect {
+            x: min_x,
+            y: min_y,
+            width: max_x - min_x,
+            height: max_y - min_y,
+        })
     }
 }
 
@@ -56,19 +65,30 @@ pub struct Mapping {
 
 impl Default for Mapping {
     fn default() -> Self {
-        Self { zoom: 1.0, emulation_scale: 1.0 }
+        Self {
+            zoom: 1.0,
+            emulation_scale: 1.0,
+        }
     }
 }
 
 impl Mapping {
     pub fn point(&self, css: Point) -> Point {
         let f = self.zoom * self.emulation_scale;
-        Point { x: css.x * f, y: css.y * f }
+        Point {
+            x: css.x * f,
+            y: css.y * f,
+        }
     }
 
     pub fn rect(&self, css: Rect) -> Rect {
         let f = self.zoom * self.emulation_scale;
-        Rect { x: css.x * f, y: css.y * f, width: css.width * f, height: css.height * f }
+        Rect {
+            x: css.x * f,
+            y: css.y * f,
+            width: css.width * f,
+            height: css.height * f,
+        }
     }
 
     /// The zoom from a `Page.getLayoutMetrics` result, when it has one.
@@ -105,10 +125,16 @@ pub struct TabIndicators {
 /// The CSS point a root-session input command names, if it is one the
 /// cursor follows.
 pub fn input_point(method: &str, params: &serde_json::Map<String, Value>) -> Option<Point> {
-    if !matches!(method, "Input.dispatchMouseEvent" | "Input.dispatchDragEvent") {
+    if !matches!(
+        method,
+        "Input.dispatchMouseEvent" | "Input.dispatchDragEvent"
+    ) {
         return None;
     }
-    Some(Point { x: params.get("x")?.as_f64()?, y: params.get("y")?.as_f64()? })
+    Some(Point {
+        x: params.get("x")?.as_f64()?,
+        y: params.get("y")?.as_f64()?,
+    })
 }
 
 /// Whether the command picks an element at its point: the press of a click,
@@ -117,7 +143,8 @@ pub fn targets_point(method: &str, params: &serde_json::Map<String, Value>) -> b
     let kind = params.get("type").and_then(Value::as_str);
     matches!(
         (method, kind),
-        ("Input.dispatchMouseEvent", Some("mousePressed")) | ("Input.dispatchDragEvent", Some("drop"))
+        ("Input.dispatchMouseEvent", Some("mousePressed"))
+            | ("Input.dispatchDragEvent", Some("drop"))
     )
 }
 
@@ -147,39 +174,87 @@ mod tests {
 
     #[test]
     fn css_maps_to_view_dips_through_page_zoom() {
-        let m = Mapping { zoom: 1.5, emulation_scale: 1.0 };
-        assert_eq!(m.point(Point { x: 100.0, y: 40.0 }), Point { x: 150.0, y: 60.0 });
+        let m = Mapping {
+            zoom: 1.5,
+            emulation_scale: 1.0,
+        };
         assert_eq!(
-            m.rect(Rect { x: 10.0, y: 20.0, width: 30.0, height: 40.0 }),
-            Rect { x: 15.0, y: 30.0, width: 45.0, height: 60.0 }
+            m.point(Point { x: 100.0, y: 40.0 }),
+            Point { x: 150.0, y: 60.0 }
+        );
+        assert_eq!(
+            m.rect(Rect {
+                x: 10.0,
+                y: 20.0,
+                width: 30.0,
+                height: 40.0
+            }),
+            Rect {
+                x: 15.0,
+                y: 30.0,
+                width: 45.0,
+                height: 60.0
+            }
         );
     }
 
     #[test]
     fn a_device_metrics_override_scale_composes_with_zoom() {
-        let scale = Mapping::emulation_scale_of(&map(json!({"width": 800, "height": 600, "scale": 0.5})));
-        let m = Mapping { zoom: 2.0, emulation_scale: scale };
-        assert_eq!(m.point(Point { x: 100.0, y: 100.0 }), Point { x: 100.0, y: 100.0 });
+        let scale =
+            Mapping::emulation_scale_of(&map(json!({"width": 800, "height": 600, "scale": 0.5})));
+        let m = Mapping {
+            zoom: 2.0,
+            emulation_scale: scale,
+        };
+        assert_eq!(
+            m.point(Point { x: 100.0, y: 100.0 }),
+            Point { x: 100.0, y: 100.0 }
+        );
         // No scale, or a nonsensical one, is no scaling.
-        assert_eq!(Mapping::emulation_scale_of(&map(json!({"width": 800}))), 1.0);
+        assert_eq!(
+            Mapping::emulation_scale_of(&map(json!({"width": 800}))),
+            1.0
+        );
         assert_eq!(Mapping::emulation_scale_of(&map(json!({"scale": 0}))), 1.0);
         assert_eq!(Mapping::emulation_scale_of(&map(json!({"scale": -2}))), 1.0);
     }
 
     #[test]
     fn zoom_is_read_from_layout_metrics() {
-        assert_eq!(Mapping::zoom_of(&json!({"cssVisualViewport": {"zoom": 1.25}})), Some(1.25));
+        assert_eq!(
+            Mapping::zoom_of(&json!({"cssVisualViewport": {"zoom": 1.25}})),
+            Some(1.25)
+        );
         assert_eq!(Mapping::zoom_of(&json!({"cssVisualViewport": {}})), None);
-        assert_eq!(Mapping::zoom_of(&json!({"cssVisualViewport": {"zoom": 0}})), None);
+        assert_eq!(
+            Mapping::zoom_of(&json!({"cssVisualViewport": {"zoom": 0}})),
+            None
+        );
     }
 
     #[test]
     fn a_quad_becomes_its_bounding_box() {
         let r = Rect::of_quad(&json!([10, 20, 110, 20, 110, 70, 10, 70])).unwrap();
-        assert_eq!(r, Rect { x: 10.0, y: 20.0, width: 100.0, height: 50.0 });
+        assert_eq!(
+            r,
+            Rect {
+                x: 10.0,
+                y: 20.0,
+                width: 100.0,
+                height: 50.0
+            }
+        );
         // Rotated quads are boxed too.
         let r = Rect::of_quad(&json!([50, 0, 100, 50, 50, 100, 0, 50])).unwrap();
-        assert_eq!(r, Rect { x: 0.0, y: 0.0, width: 100.0, height: 100.0 });
+        assert_eq!(
+            r,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0
+            }
+        );
         assert_eq!(Rect::of_quad(&json!([1, 2, 3])), None);
         assert_eq!(Rect::of_quad(&json!("nope")), None);
     }
@@ -187,11 +262,20 @@ mod tests {
     #[test]
     fn only_mouse_and_drag_input_move_the_cursor() {
         let p = map(json!({"type": "mouseMoved", "x": 5, "y": 6.5}));
-        assert_eq!(input_point("Input.dispatchMouseEvent", &p), Some(Point { x: 5.0, y: 6.5 }));
-        assert_eq!(input_point("Input.dispatchDragEvent", &p), Some(Point { x: 5.0, y: 6.5 }));
+        assert_eq!(
+            input_point("Input.dispatchMouseEvent", &p),
+            Some(Point { x: 5.0, y: 6.5 })
+        );
+        assert_eq!(
+            input_point("Input.dispatchDragEvent", &p),
+            Some(Point { x: 5.0, y: 6.5 })
+        );
         assert_eq!(input_point("Input.dispatchKeyEvent", &p), None);
         assert_eq!(input_point("Input.dispatchTouchEvent", &p), None);
-        assert_eq!(input_point("Input.dispatchMouseEvent", &map(json!({"x": 1}))), None);
+        assert_eq!(
+            input_point("Input.dispatchMouseEvent", &map(json!({"x": 1}))),
+            None
+        );
     }
 
     #[test]

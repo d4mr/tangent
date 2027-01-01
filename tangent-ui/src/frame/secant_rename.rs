@@ -36,7 +36,13 @@ pub(crate) struct RenameModel {
 
 impl RenameModel {
     pub(crate) fn capture(rename: Rename, theme: &Theme) -> Self {
-        Self { rename, serial: 0, plate: theme.input_bg, radius: theme.radius.sm.into(), text: theme.text.sidebar_row.into() }
+        Self {
+            rename,
+            serial: 0,
+            plate: theme.input_bg,
+            radius: theme.radius.sm.into(),
+            text: theme.text.sidebar_row.into(),
+        }
     }
 }
 
@@ -61,7 +67,9 @@ fn editor(cx: &mut Cx, model: &RenameModel, on_enter: Option<HostEvent>, host: &
         .fill(paint(model.plate))
         .hairline(Ink::Focus)
         .border_place(secant::paint::BorderPlace::Inside)
-        .on_edit(move |_, text| edit.request(RootRequest::Rename(RenamePress::Edit(text.to_string()))))
+        .on_edit(move |_, text| {
+            edit.request(RootRequest::Rename(RenamePress::Edit(text.to_string())))
+        })
         .on_submit(move |act| {
             if let Some(event) = &on_enter {
                 commit.emit(event.clone());
@@ -79,12 +87,29 @@ fn editor(cx: &mut Cx, model: &RenameModel, on_enter: Option<HostEvent>, host: &
 /// `row` with the field over its title, `depth` levels in. `on_enter` is what
 /// Enter also tells the host first: a Today row is a focusable tab, and Enter
 /// activates it on the way to the commit.
-pub(crate) fn over_row(cx: &mut Cx, row: El, depth: u8, model: &RenameModel, on_enter: Option<HostEvent>, host: &Rc<Host>) -> El {
+pub(crate) fn over_row(
+    cx: &mut Cx,
+    row: El,
+    depth: u8,
+    model: &RenameModel,
+    on_enter: Option<HostEvent>,
+    host: &Rc<Host>,
+) -> El {
     let left = ROW_LEAD + f32::from(depth) * INDENT + ICON + ICON_GAP;
-    row.child(editor(cx, model, on_enter, host).left(left).right(ROW_TRAIL).top(4.0).height(ROW_HEIGHT - 8.0))
+    row.child(
+        editor(cx, model, on_enter, host)
+            .left(left)
+            .right(ROW_TRAIL)
+            .top(4.0)
+            .height(ROW_HEIGHT - 8.0),
+    )
 }
 
 /// The space's name being edited, over its place in the space header.
 pub(crate) fn over_header(cx: &mut Cx, model: &RenameModel, host: &Rc<Host>) -> El {
-    editor(cx, model, None, host).left(ROW_LEAD + ICON + ICON_GAP).right(ROW_TRAIL).top(4.0).height(ROW_HEIGHT - 8.0)
+    editor(cx, model, None, host)
+        .left(ROW_LEAD + ICON + ICON_GAP)
+        .right(ROW_TRAIL)
+        .top(4.0)
+        .height(ROW_HEIGHT - 8.0)
 }

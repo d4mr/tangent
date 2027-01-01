@@ -158,7 +158,6 @@ fn the_top_bar_is_a_toolbar_of_labelled_controls() {
     // Unavailable navigation says so instead of looking clickable.
     assert!(!node(&tree, labelled(&tree, Role::Button, "Back")).is_disabled());
     assert!(node(&tree, labelled(&tree, Role::Button, "Forward")).is_disabled());
-
 }
 
 /// The address reads as the whole URL, not the trimmed host the pill shows.
@@ -360,7 +359,12 @@ fn the_host_keyboard_leaving_takes_focus_off_the_chrome() {
     let after = tree(&mut cx);
     assert_eq!(node(&after, after.focus).role(), Role::Window);
     let events = take_events();
-    assert!(!events.iter().any(|event| event.contains("chrome_focus_released")), "{events:?}");
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.contains("chrome_focus_released")),
+        "{events:?}"
+    );
 
     // Entering again starts at the first control.
     focus_chrome(&mut cx);
@@ -426,10 +430,18 @@ fn enter_on_the_untouched_address_goes_to_it() {
         let home = Uuid::from_u128(0x40e);
         BROWSER.with(|browser| {
             let mut browser = browser.borrow_mut();
-            let space = Space { id: home, name: "Home".into(), ..browser.spaces[0].clone() };
+            let space = Space {
+                id: home,
+                name: "Home".into(),
+                ..browser.spaces[0].clone()
+            };
             browser.spaces.push(space);
         });
-        let elsewhere = Tab { key: tab_key(9), space_id: home, ..state.tabs[0].clone() };
+        let elsewhere = Tab {
+            key: tab_key(9),
+            space_id: home,
+            ..state.tabs[0].clone()
+        };
         state.tabs.push(elsewhere);
     }
     let mut cx = SecantDriver::mount_product(with_a_tab_elsewhere);
@@ -437,8 +449,16 @@ fn enter_on_the_untouched_address_goes_to_it() {
     take_events();
     keys(&mut cx, "enter");
     let events = take_events();
-    assert!(events.iter().any(|event| event.contains("\"type\":\"navigate\"") && event.contains(URL)), "{events:?}");
-    assert!(!events.iter().any(|event| event.contains("tab_selected")), "{events:?}");
+    assert!(
+        events
+            .iter()
+            .any(|event| event.contains("\"type\":\"navigate\"") && event.contains(URL)),
+        "{events:?}"
+    );
+    assert!(
+        !events.iter().any(|event| event.contains("tab_selected")),
+        "{events:?}"
+    );
 }
 
 /// Settings is chrome like the bars around it: Tab reaches its rows, and an
@@ -505,7 +525,11 @@ fn settings_seed(state: &mut WindowState) {
 
 fn show_section(state: &mut WindowState, section: SettingsSection) {
     let serial = state.settings_visit.map_or(0, |visit| visit.serial) + 1;
-    state.settings_visit = Some(crate::state::SettingsVisit { serial, section, archive_row: false });
+    state.settings_visit = Some(crate::state::SettingsVisit {
+        serial,
+        section,
+        archive_row: false,
+    });
 }
 
 /// Settings opened, and nobody pressed anything in it yet.
@@ -524,7 +548,11 @@ fn the_keyboard_on_a_page_tangent_draws_starts_before_its_first_control() {
     let start = cx.drawn();
     keys(&mut cx, "tab");
     assert_eq!(focused_label(&mut cx), "General");
-    assert_ne!(cx.drawn(), start, "Tab shows where it went, the start doesn't show");
+    assert_ne!(
+        cx.drawn(),
+        start,
+        "Tab shows where it went, the start doesn't show"
+    );
     // Every section is a stop, and Space or Return shows it.
     keys(&mut cx, "tab space");
     assert!(cx.rect_of_key("settings-scroll-search").is_some());
@@ -533,7 +561,11 @@ fn the_keyboard_on_a_page_tangent_draws_starts_before_its_first_control() {
     assert!(cx.rect_of_key("settings-scroll-spaces").is_some());
     // The page keeps the keyboard: there is no chrome to leave.
     keys(&mut cx, "escape");
-    assert!(!take_events().iter().any(|event| event.contains("chrome_focus_released")));
+    assert!(
+        !take_events()
+            .iter()
+            .any(|event| event.contains("chrome_focus_released"))
+    );
 }
 
 #[test]
@@ -598,7 +630,10 @@ fn lost_at_other_widths(cx: &mut SecantDriver, page: &str, lost: &mut Vec<String
 /// as a split takes half of it: the keyboard stays on its control.
 #[test]
 fn settings_keeps_the_keyboard_at_every_width() {
-    let sections = SettingsSection::GROUPS.into_iter().flat_map(|(_, sections)| sections).copied();
+    let sections = SettingsSection::GROUPS
+        .into_iter()
+        .flat_map(|(_, sections)| sections)
+        .copied();
     let (mut lost, mut stops) = (Vec::new(), 0);
     for section in sections {
         let mut cx = on_settings();
@@ -667,7 +702,11 @@ fn the_active_pane_of_a_split_has_the_keyboard() {
         for tab in &mut state.tabs[..2] {
             tab.split_group = 1;
         }
-        state.page_panes = crate::devtools_dock::PaneFacts { split_ratio: Some(0.5), pane_count: 2, ..Default::default() };
+        state.page_panes = crate::devtools_dock::PaneFacts {
+            split_ratio: Some(0.5),
+            pane_count: 2,
+            ..Default::default()
+        };
     });
     cx.host(|_| {});
     assert!(cx.read(|state| state.split_panes().is_some()));
@@ -687,7 +726,11 @@ fn beside_settings() -> SecantDriver {
             tab.split_group = 1;
         }
         state.active_tab_id = Some(tab_key(1));
-        state.page_panes = crate::devtools_dock::PaneFacts { split_ratio: Some(0.5), pane_count: 2, ..Default::default() };
+        state.page_panes = crate::devtools_dock::PaneFacts {
+            split_ratio: Some(0.5),
+            pane_count: 2,
+            ..Default::default()
+        };
     });
     cx.host(|_| {});
     take_events();
@@ -698,7 +741,10 @@ fn press_at(cx: &mut SecantDriver, kinds: &[u32], x: f32, y: f32, button: u32) -
     for &kind in kinds {
         cx.mouse(kind, x, y, button, 0, 1);
     }
-    take_events().iter().filter(|event| event.contains("\"tab_selected\"")).count()
+    take_events()
+        .iter()
+        .filter(|event| event.contains("\"tab_selected\""))
+        .count()
 }
 
 fn middle(cx: &mut SecantDriver, key: &str) -> (f32, f32) {
@@ -713,17 +759,33 @@ fn a_press_in_the_inactive_half_acts_and_selects_its_tab() {
     let mut cx = beside_settings();
     let (x, y) = middle(&mut cx, "settings-nav-search");
     cx.mouse(2, x, y, 0, 0, 0);
-    assert_eq!(take_events().iter().filter(|event| event.contains("tab_selected")).count(), 0, "the pointer over it selects nothing");
+    assert_eq!(
+        take_events()
+            .iter()
+            .filter(|event| event.contains("tab_selected"))
+            .count(),
+        0,
+        "the pointer over it selects nothing"
+    );
     cx.mouse(0, x, y, 0, 0, 1);
     let events = take_events();
-    let selected: Vec<_> = events.iter().filter(|event| event.contains("\"tab_selected\"")).collect();
+    let selected: Vec<_> = events
+        .iter()
+        .filter(|event| event.contains("\"tab_selected\""))
+        .collect();
     assert_eq!(selected.len(), 1, "{events:?}");
-    assert!(selected[0].contains(&Uuid::from_u128(2).to_string()), "{selected:?}");
+    assert!(
+        selected[0].contains(&Uuid::from_u128(2).to_string()),
+        "{selected:?}"
+    );
     // The host selects the tab while the button is still down.
     cx.host(|state| state.active_tab_id = Some(tab_key(2)));
     cx.page_keyboard(true);
     assert_eq!(press_at(&mut cx, &[1], x, y, 0), 0);
-    assert!(cx.rect_of_key("settings-scroll-search").is_some(), "the press did what it says");
+    assert!(
+        cx.rect_of_key("settings-scroll-search").is_some(),
+        "the press did what it says"
+    );
     assert_eq!(focused_label(&mut cx), "Search");
     // The active half has nothing to select.
     let (x, y) = middle(&mut cx, "settings-nav-spaces");
@@ -738,22 +800,45 @@ fn only_a_press_on_the_inactive_half_itself_selects_it() {
     let mut cx = beside_settings();
     let page = |cx: &mut SecantDriver| cx.rect_of_key(super::secant_settings::PANEL).unwrap();
     for button in [0, 1, 2] {
-        for (across, down) in [(0.02, 0.98), (0.5, 0.5), (0.98, 0.5), (0.5, 0.98), (0.98, 0.02), (0.02, 0.02)] {
+        for (across, down) in [
+            (0.02, 0.98),
+            (0.5, 0.5),
+            (0.98, 0.5),
+            (0.5, 0.98),
+            (0.98, 0.02),
+            (0.02, 0.02),
+        ] {
             // A press can land on a setting that moves the page.
             let [x, y, w, h] = page(&mut cx);
-            assert_eq!(press_at(&mut cx, &[2, 0, 1], x + w * across, y + h * down, button), 1, "button {button} at {across}, {down}");
+            assert_eq!(
+                press_at(&mut cx, &[2, 0, 1], x + w * across, y + h * down, button),
+                1,
+                "button {button} at {across}, {down}"
+            );
         }
     }
     let [x, y, w, h] = page(&mut cx);
     for (kind, dy) in [(5, 0.), (3, -40.), (6, 0.)] {
         cx.scroll(kind, x + w / 2., y + h / 2., 0., dy);
     }
-    assert_eq!(press_at(&mut cx, &[2, 4], x + w / 2., y + h / 2., 0), 0, "the wheel and the pointer");
-    assert_eq!(press_at(&mut cx, &[2, 0, 1], x - w / 2., y + h / 2., 0), 0, "the web page's half");
+    assert_eq!(
+        press_at(&mut cx, &[2, 4], x + w / 2., y + h / 2., 0),
+        0,
+        "the wheel and the pointer"
+    );
+    assert_eq!(
+        press_at(&mut cx, &[2, 0, 1], x - w / 2., y + h / 2., 0),
+        0,
+        "the web page's half"
+    );
     cx.push_frame(|frame| frame.open_palette(PaletteMode::Navigate));
     let (px, py) = middle(&mut cx, "palette");
     assert!(px > x - w, "the command bar is over the pages");
-    assert_eq!(press_at(&mut cx, &[2, 0, 1], px.max(x + 4.), py, 0), 0, "the command bar over it");
+    assert_eq!(
+        press_at(&mut cx, &[2, 0, 1], px.max(x + 4.), py, 0),
+        0,
+        "the command bar over it"
+    );
 }
 
 /// Each window's press is its own: the other's split stays as it is.
@@ -768,7 +853,11 @@ fn a_press_in_one_windows_half_leaves_the_other_window() {
     assert!(one.rect_of_key("settings-scroll-search").is_some());
     assert!(two.rect_of_key("settings-scroll-search").is_none());
     assert!(two.read(|state| state.active_tab_id == Some(tab_key(1))));
-    assert_eq!(press_at(&mut two, &[2, 0, 1], x, y, 0), 1, "it still has its own inactive half");
+    assert_eq!(
+        press_at(&mut two, &[2, 0, 1], x, y, 0),
+        1,
+        "it still has its own inactive half"
+    );
     assert_eq!(press_at(&mut one, &[2, 0, 1], x, y, 0), 0);
 }
 
@@ -779,11 +868,27 @@ fn settings_asks_for_the_filter_lists_as_it_shows_them() {
     let mut cx = SecantDriver::mount_product(settings_seed);
     let asked = |cx: &mut SecantDriver, push: fn(&mut WindowState)| {
         cx.host(push);
-        take_events().iter().filter(|event| event.contains("adblock_refresh")).count()
+        take_events()
+            .iter()
+            .filter(|event| event.contains("adblock_refresh"))
+            .count()
     };
     assert_eq!(asked(&mut cx, |_| {}), 0, "another section shows");
-    assert_eq!(asked(&mut cx, |state| show_section(state, SettingsSection::AdBlocker)), 1);
+    assert_eq!(
+        asked(&mut cx, |state| show_section(
+            state,
+            SettingsSection::AdBlocker
+        )),
+        1
+    );
     assert_eq!(asked(&mut cx, |_| {}), 0, "they still show");
-    assert_eq!(asked(&mut cx, |state| state.active_tab_id = Some(tab_key(1))), 0);
-    assert_eq!(asked(&mut cx, |state| state.active_tab_id = Some(tab_key(2))), 1, "back on the tab");
+    assert_eq!(
+        asked(&mut cx, |state| state.active_tab_id = Some(tab_key(1))),
+        0
+    );
+    assert_eq!(
+        asked(&mut cx, |state| state.active_tab_id = Some(tab_key(2))),
+        1,
+        "back on the tab"
+    );
 }

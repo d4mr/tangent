@@ -163,7 +163,11 @@ impl RefusalAlert {
     pub fn notice(&self) -> crate::alerts::Alert {
         crate::alerts::Alert {
             style: crate::alerts::AlertStyle::Informational,
-            title: format!("{} tried to {}", self.refusal.extension_name, self.refusal.kind.attempt()),
+            title: format!(
+                "{} tried to {}",
+                self.refusal.extension_name,
+                self.refusal.kind.attempt()
+            ),
             message: "Tangent doesn't support that yet.".into(),
             buttons: vec!["OK".into(), "Send Feedback…".into()],
             destructive: None,
@@ -195,11 +199,19 @@ impl ExtensionRefusals {
         if self.settled.contains(&key) {
             return None;
         }
-        if self.alerts.iter().any(|alert| alert.refusal.extension_id == key.0 && alert.refusal.api == key.1) {
+        if self
+            .alerts
+            .iter()
+            .any(|alert| alert.refusal.extension_id == key.0 && alert.refusal.api == key.1)
+        {
             return None;
         }
         self.next_id += 1;
-        self.alerts.push(RefusalAlert { id: self.next_id, refusal, phase: AlertPhase::Notice });
+        self.alerts.push(RefusalAlert {
+            id: self.next_id,
+            refusal,
+            phase: AlertPhase::Notice,
+        });
         Some(self.next_id)
     }
 
@@ -219,7 +231,8 @@ impl ExtensionRefusals {
             return;
         };
         let alert = self.alerts.remove(at);
-        self.settled.insert((alert.refusal.extension_id, alert.refusal.api));
+        self.settled
+            .insert((alert.refusal.extension_id, alert.refusal.api));
     }
 
     /// The notice could not be shown (no window to attach it to): it goes
@@ -240,8 +253,14 @@ impl ExtensionRefusals {
 
     /// The report the form would save for these answers: exactly what
     /// [`submit`] writes.
-    pub fn report_for(&self, id: AlertId, trying_to_do: &str, expected: &str) -> Option<FeedbackReport> {
-        self.alert(id).map(|alert| FeedbackReport::new(&alert.refusal, trying_to_do, expected))
+    pub fn report_for(
+        &self,
+        id: AlertId,
+        trying_to_do: &str,
+        expected: &str,
+    ) -> Option<FeedbackReport> {
+        self.alert(id)
+            .map(|alert| FeedbackReport::new(&alert.refusal, trying_to_do, expected))
     }
 
     /// The user's click on [Save Report], the only place a report is
@@ -258,7 +277,10 @@ impl ExtensionRefusals {
         let report = FeedbackReport::new(&alert.refusal, trying_to_do, expected);
         alert.phase = match write_report(&report, &alert.refusal.user_data_dir, now_ms) {
             Ok(path) => {
-                self.settled.insert((alert.refusal.extension_id.clone(), alert.refusal.api.clone()));
+                self.settled.insert((
+                    alert.refusal.extension_id.clone(),
+                    alert.refusal.api.clone(),
+                ));
                 AlertPhase::Saved(path)
             }
             Err(error) => AlertPhase::SaveFailed(error),
@@ -339,7 +361,12 @@ fn reduced(value: serde_json::Value) -> serde_json::Value {
     match value {
         Value::String(text) => Value::String(reduced_string(&text)),
         Value::Array(items) => Value::Array(items.into_iter().map(reduced).collect()),
-        Value::Object(fields) => Value::Object(fields.into_iter().map(|(key, item)| (key, reduced(item))).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, item)| (key, reduced(item)))
+                .collect(),
+        ),
         other => other,
     }
 }
@@ -362,7 +389,11 @@ fn reduced_string(text: &str) -> String {
 
 /// Writes `report` for [`ExtensionRefusals::save`]: the only I/O this module
 /// does.
-fn write_report(report: &FeedbackReport, user_data_dir: &Path, now_ms: u128) -> Result<PathBuf, String> {
+fn write_report(
+    report: &FeedbackReport,
+    user_data_dir: &Path,
+    now_ms: u128,
+) -> Result<PathBuf, String> {
     // A report with both answers blank is not saved.
     if report.trying_to_do.is_empty() && report.expected.is_empty() {
         return Err("Write what you were trying to do or what you expected.".to_string());
@@ -370,7 +401,8 @@ fn write_report(report: &FeedbackReport, user_data_dir: &Path, now_ms: u128) -> 
     let dir = user_data_dir.join("Tangent").join("Feedback");
     std::fs::create_dir_all(&dir).map_err(|error| format!("Couldn't save the report: {error}"))?;
     let path = dir.join(format!("feedback-{now_ms}-{}.json", report.extension.id));
-    std::fs::write(&path, report.to_json()).map_err(|error| format!("Couldn't save the report: {error}"))?;
+    std::fs::write(&path, report.to_json())
+        .map_err(|error| format!("Couldn't save the report: {error}"))?;
     Ok(path)
 }
 
@@ -435,14 +467,21 @@ mod tests {
             RefusalKind::Move,
             RefusalKind::Unresolved,
         ] {
-            assert_eq!(refusals.report(refusal(kind, EXT, "tabs.x")), None, "{kind:?}");
+            assert_eq!(
+                refusals.report(refusal(kind, EXT, "tabs.x")),
+                None,
+                "{kind:?}"
+            );
         }
         assert!(refusals.alerts().is_empty());
     }
 
     #[test]
     fn the_shown_kinds_are_the_noticed_ones() {
-        let shown: Vec<RefusalKind> = (0..=255).filter_map(RefusalKind::from_wire).filter(|k| k.shown()).collect();
+        let shown: Vec<RefusalKind> = (0..=255)
+            .filter_map(RefusalKind::from_wire)
+            .filter(|k| k.shown())
+            .collect();
         assert_eq!(
             shown,
             vec![
@@ -466,7 +505,10 @@ mod tests {
     fn repeats_coalesce_into_the_alert_that_is_up() {
         let mut refusals = ExtensionRefusals::default();
         let id = new_id(refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")));
-        assert_eq!(refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")), None);
+        assert_eq!(
+            refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")),
+            None
+        );
         assert_eq!(
             refusals.report(refusal(RefusalKind::IncognitoWindow, EXT, "windows.create")),
             None,
@@ -474,9 +516,16 @@ mod tests {
         );
         // The form is the same alert: repeats still coalesce into it.
         refusals.open_form(id);
-        assert_eq!(refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")), None);
+        assert_eq!(
+            refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")),
+            None
+        );
         assert_eq!(refusals.alerts().len(), 1);
-        assert_eq!(refusals.alert(id).unwrap().refusal.kind, RefusalKind::NewWindow, "the first refusal is described");
+        assert_eq!(
+            refusals.alert(id).unwrap().refusal.kind,
+            RefusalKind::NewWindow,
+            "the first refusal is described"
+        );
     }
 
     #[test]
@@ -484,7 +533,8 @@ mod tests {
         let mut refusals = ExtensionRefusals::default();
         let a = new_id(refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")));
         let b = new_id(refusals.report(refusal(RefusalKind::NewWindow, OTHER, "windows.create")));
-        let c = new_id(refusals.report(refusal(RefusalKind::MultiSelection, EXT, "tabs.highlight")));
+        let c =
+            new_id(refusals.report(refusal(RefusalKind::MultiSelection, EXT, "tabs.highlight")));
         assert_ne!(a, b);
         assert_ne!(a, c);
         assert_eq!(refusals.alerts().len(), 3);
@@ -496,7 +546,10 @@ mod tests {
         let id = new_id(refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")));
         refusals.dismiss(id);
         assert!(refusals.alerts().is_empty());
-        assert_eq!(refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")), None);
+        assert_eq!(
+            refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")),
+            None
+        );
         assert!(refusals.alerts().is_empty());
         new_id(refusals.report(refusal(RefusalKind::NewWindow, OTHER, "windows.create")));
         new_id(refusals.report(refusal(RefusalKind::Split, EXT, "tabs.split")));
@@ -527,7 +580,9 @@ mod tests {
     fn the_report_holds_exactly_the_shown_fields() {
         let mut refusals = ExtensionRefusals::default();
         let id = new_id(refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")));
-        let report = refusals.report_for(id, "  restore my session ", "a new window\n").unwrap();
+        let report = refusals
+            .report_for(id, "  restore my session ", "a new window\n")
+            .unwrap();
         let value: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
         assert_eq!(
             value,
@@ -572,7 +627,9 @@ mod tests {
             "type":"popup","focused":true,"tabId":7,"state":null}]"#
             .into();
         let id = new_id(refusals.report(sent));
-        let report = refusals.report_for(id, "keep my notes", "a window").unwrap();
+        let report = refusals
+            .report_for(id, "keep my notes", "a window")
+            .unwrap();
         let arguments: serde_json::Value = serde_json::from_str(&report.arguments).unwrap();
         assert_eq!(
             arguments,
@@ -622,7 +679,9 @@ mod tests {
         refusals.save(id, "restore my session", "a new window", 1);
         assert_eq!(refusals.alert(id).unwrap().phase, AlertPhase::Notice);
         refusals.open_form(id);
-        refusals.report_for(id, "restore my session", "a new window").unwrap();
+        refusals
+            .report_for(id, "restore my session", "a new window")
+            .unwrap();
         refusals.dismiss(id);
         refusals.save(id, "restore my session", "a new window", 1);
         assert!(!dir.exists());
@@ -639,18 +698,30 @@ mod tests {
         let report = refusals.report_for(id, "restore my session", "").unwrap();
         refusals.save(id, "restore my session", "", 1_793_000_000_000);
         let AlertPhase::Saved(path) = refusals.alert(id).unwrap().phase.clone() else {
-            panic!("expected a saved report, got {:?}", refusals.alert(id).unwrap().phase);
+            panic!(
+                "expected a saved report, got {:?}",
+                refusals.alert(id).unwrap().phase
+            );
         };
         assert!(path.starts_with(dir.join("Tangent").join("Feedback")));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), report.to_json());
         // A saved report is not saved again.
         refusals.save(id, "something else", "", 1_793_000_000_001);
-        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            1
+        );
         // Answered: the extension and API stay quiet for the rest of the
         // session, and [Done] keeps them quiet.
-        assert_eq!(refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")), None);
+        assert_eq!(
+            refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")),
+            None
+        );
         refusals.dismiss(id);
-        assert_eq!(refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")), None);
+        assert_eq!(
+            refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")),
+            None
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -663,7 +734,10 @@ mod tests {
         let id = new_id(refusals.report(with_dir));
         refusals.open_form(id);
         refusals.save(id, "  ", "\n", 1);
-        assert!(matches!(refusals.alert(id).unwrap().phase, AlertPhase::SaveFailed(_)));
+        assert!(matches!(
+            refusals.alert(id).unwrap().phase,
+            AlertPhase::SaveFailed(_)
+        ));
         assert!(!dir.exists());
     }
 
@@ -683,10 +757,16 @@ mod tests {
         };
         assert!(error.starts_with("Couldn't save the report"), "{error}");
         // Not answered yet: the call still coalesces into the open form.
-        assert_eq!(refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")), None);
+        assert_eq!(
+            refusals.report(refusal(RefusalKind::NewWindow, EXT, "windows.create")),
+            None
+        );
         std::fs::remove_file(&blocker).unwrap();
         refusals.save(id, "restore my session", "", 2);
-        assert!(matches!(refusals.alert(id).unwrap().phase, AlertPhase::Saved(_)));
+        assert!(matches!(
+            refusals.alert(id).unwrap().phase,
+            AlertPhase::Saved(_)
+        ));
         std::fs::remove_dir_all(&blocker).unwrap();
     }
 }

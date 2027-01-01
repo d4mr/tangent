@@ -21,7 +21,9 @@ use super::secant_top_bar::kit_marker;
 use super::top_bar::{NavVerb, TopBarSource, nav_event, project_top_bar, url_run_padding};
 use super::{PEEK_CONTROL_SIZE, PEEK_PILL_INSET, PEEK_SNAPSHOT_DIM, PageCardSurface};
 use crate::host_event::HostEvent;
-use crate::state::{PEEK_BAR_HEIGHT, PEEK_FIND_ROW_HEIGHT, PEEK_NOTICE_HEIGHT, PeekSnapshot, Png, WindowState};
+use crate::state::{
+    PEEK_BAR_HEIGHT, PEEK_FIND_ROW_HEIGHT, PEEK_NOTICE_HEIGHT, PeekSnapshot, Png, WindowState,
+};
 use crate::surfaces::{Find, InfoBar, SurfaceId};
 use crate::theme::Theme as WindowTheme;
 
@@ -71,7 +73,14 @@ fn shadows(shadows: Vec<crate::ui_types::BoxShadow>) -> Vec<CardShadow> {
 
 fn painted(list: &[CardShadow]) -> impl Iterator<Item = Shadow> + '_ {
     // `blur` is the deviation; Secant's blur is twice it.
-    list.iter().map(|s| Shadow::drop(s.y, s.blur * 2.0).x(s.x).spread(s.spread).paint(paint(s.color)).falloff(Falloff::Gpui).show_under())
+    list.iter().map(|s| {
+        Shadow::drop(s.y, s.blur * 2.0)
+            .x(s.x)
+            .spread(s.spread)
+            .paint(paint(s.color))
+            .falloff(Falloff::Gpui)
+            .show_under()
+    })
 }
 
 /// The live bar's facts, once the card has settled.
@@ -110,7 +119,10 @@ struct LinkSnapshot {
 
 impl PartialEq for LinkSnapshot {
     fn eq(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.png, &other.png) && self.alpha == other.alpha && self.width == other.width && self.height == other.height
+        std::sync::Arc::ptr_eq(&self.png, &other.png)
+            && self.alpha == other.alpha
+            && self.width == other.width
+            && self.height == other.height
     }
 }
 
@@ -143,22 +155,35 @@ pub(crate) struct PeekModel {
 }
 
 impl PeekModel {
-    pub(crate) fn capture(state: &WindowState, theme: &WindowTheme, frame: &PeekFrame) -> Option<Self> {
+    pub(crate) fn capture(
+        state: &WindowState,
+        theme: &WindowTheme,
+        frame: &PeekFrame,
+    ) -> Option<Self> {
         let peek = state.peek.as_ref()?;
         if state.fullscreen_hides_chrome() || !frame.card_visible {
             return None;
         }
         let settled = state.peek_card_rect();
         let (_, _, settled_w, settled_h, _) = settled;
-        let (x, y, width, height, radius) = super::peek_growth_rect(peek.origin, settled, frame.progress);
+        let (x, y, width, height, radius) =
+            super::peek_growth_rect(peek.origin, settled, frame.progress);
         let card_settled = (width, height) == (settled_w, settled_h);
         let chrome = super::peek_chrome_box(width, settled_w, state.peek_chrome_height());
-        let bar_height = if card_settled { PEEK_BAR_HEIGHT } else { chrome as f32 };
+        let bar_height = if card_settled {
+            PEEK_BAR_HEIGHT
+        } else {
+            chrome as f32
+        };
         let strip = super::page_card_surface(theme, PageCardSurface::Web(peek.strip_color));
         let ink = theme.strip_ink(strip);
         let light_ink = crate::oklch::Oklch::from_hsla(ink.text).l > 0.5;
         let mut bar_theme = super::secant_overlay::theme_spec(theme);
-        bar_theme.appearance = if light_ink { Appearance::Dark } else { Appearance::Light };
+        bar_theme.appearance = if light_ink {
+            Appearance::Dark
+        } else {
+            Appearance::Light
+        };
         let bar = card_settled.then(|| {
             let bar = project_top_bar(state, false, TopBarSource::Peek);
             BarFacts {
@@ -170,10 +195,16 @@ impl PeekModel {
                 marker: bar.page.marker.map(kit_marker),
                 zoom: bar.zoom,
                 translation: state.translation_button(true),
-                copied_ago: frame.copied_ago.filter(|ago| *ago < super::secant_top_bar::COPIED_FOR),
+                copied_ago: frame
+                    .copied_ago
+                    .filter(|ago| *ago < super::secant_top_bar::COPIED_FOR),
             }
         });
-        let scale = if settled_w > 0 { (width.max(0) as f32 / settled_w as f32).clamp(0.0, 1.0) } else { 1.0 };
+        let scale = if settled_w > 0 {
+            (width.max(0) as f32 / settled_w as f32).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let identity = project_page_identity(&peek.url, peek.security_level);
         let (lead, trail) = url_run_padding(!peek.url.is_empty(), identity.marker.is_some());
         let motion_bar = MotionBar {
@@ -194,12 +225,22 @@ impl PeekModel {
             let page_h = (height.max(0) as f32 - chrome as f32).max(0.0);
             let snap_w = super::peek_snapshot_width(width.max(0) as f32, link_w as f32);
             let snap_h = (snap_w * link_h as f32 / link_w as f32).min(page_h);
-            (alpha > 0.0).then_some(LinkSnapshot { png, alpha, width: snap_w, height: snap_h })
+            (alpha > 0.0).then_some(LinkSnapshot {
+                png,
+                alpha,
+                width: snap_w,
+                height: snap_h,
+            })
         });
         // The favicon marks the placeholder only with no link image to show.
         let has_link_image = growing.is_some() && peek.origin_snapshot.is_some();
         Some(Self {
-            rect: [x as f32, y as f32, width.max(0) as f32, height.max(0) as f32],
+            rect: [
+                x as f32,
+                y as f32,
+                width.max(0) as f32,
+                height.max(0) as f32,
+            ],
             radius: radius as f32,
             bar_height,
             chrome_height: chrome as f32,
@@ -207,11 +248,20 @@ impl PeekModel {
             bar_theme,
             bar,
             motion_bar,
-            find: state.peek_find().filter(|_| card_settled).map(|(id, find)| (id, find.clone())),
-            notice: state.peek_notice().filter(|_| card_settled).map(|(id, info)| (id, info.clone())),
+            find: state
+                .peek_find()
+                .filter(|_| card_settled)
+                .map(|(id, find)| (id, find.clone())),
+            notice: state
+                .peek_notice()
+                .filter(|_| card_settled)
+                .map(|(id, info)| (id, info.clone())),
             find_fill: theme.palette_bg,
             placeholder: peek.is_opening.then_some(frame.plate),
-            favicon: peek.favicon_png.clone().filter(|_| peek.is_opening && !has_link_image),
+            favicon: peek
+                .favicon_png
+                .clone()
+                .filter(|_| peek.is_opening && !has_link_image),
             favicon_radius: theme.radius.xs.into(),
             snapshot,
             shadows: shadows(theme.peek_card_shadow()),
@@ -228,7 +278,9 @@ impl PeekModel {
 
     /// The find field's focus requests so far.
     pub(crate) fn find_focus(&self) -> Option<(SurfaceId, u64)> {
-        self.find.as_ref().map(|(id, find)| (*id, find.focus_serial))
+        self.find
+            .as_ref()
+            .map(|(id, find)| (*id, find.focus_serial))
     }
 }
 
@@ -245,7 +297,9 @@ fn snapshot_bitmap(png: &Png) -> Option<Bitmap> {
         {
             return bitmap.clone();
         }
-        let bitmap = Bitmap::from_png(png.bytes()).map_err(|error| log::warn!("peek link snapshot did not decode: {error}")).ok();
+        let bitmap = Bitmap::from_png(png.bytes())
+            .map_err(|error| log::warn!("peek link snapshot did not decode: {error}"))
+            .ok();
         *slot = Some((png.clone(), bitmap.clone()));
         bitmap
     })
@@ -280,45 +334,94 @@ fn acts_on_down(el: El, key: &str, action: impl Fn(&mut Act) + 'static) -> El {
 
 /// The settled bar: Back, Forward, Reload or Stop, the address, the zoom.
 fn live_bar(cx: &mut Cx, model: &PeekModel, facts: &BarFacts, host: &Rc<Host>) -> El {
-    let button = |cx: &mut Cx, which: Glyph, label: &str, key: &str, enabled: bool, verb: NavVerb| {
-        let base = El::from(toolbar_button(cx, which, label).enabled(enabled).key(key.to_string()));
-        if enabled { acts_on_down(base, key, nav(host, &model.peek, verb)) } else { base.pass_through() }
-    };
-    let back = button(cx, Glyph::Back, "Back", "peek-back", facts.back, NavVerb::Back);
-    let forward = button(cx, Glyph::Forward, "Forward", "peek-forward", facts.forward, NavVerb::Forward);
+    let button =
+        |cx: &mut Cx, which: Glyph, label: &str, key: &str, enabled: bool, verb: NavVerb| {
+            let base = El::from(
+                toolbar_button(cx, which, label)
+                    .enabled(enabled)
+                    .key(key.to_string()),
+            );
+            if enabled {
+                acts_on_down(base, key, nav(host, &model.peek, verb))
+            } else {
+                base.pass_through()
+            }
+        };
+    let back = button(
+        cx,
+        Glyph::Back,
+        "Back",
+        "peek-back",
+        facts.back,
+        NavVerb::Back,
+    );
+    let forward = button(
+        cx,
+        Glyph::Forward,
+        "Forward",
+        "peek-forward",
+        facts.forward,
+        NavVerb::Forward,
+    );
     let reload = if facts.loading {
         button(cx, Glyph::Close, "Stop", "peek-reload", true, NavVerb::Stop)
     } else {
-        button(cx, Glyph::Reload, "Reload", "peek-reload", true, NavVerb::Reload)
+        button(
+            cx,
+            Glyph::Reload,
+            "Reload",
+            "peek-reload",
+            true,
+            NavVerb::Reload,
+        )
     };
     let at = facts.copied_ago.map(|ago| cx.now() - ago);
-    let mut pill = url_pill(cx, facts.shown.clone()).marker(facts.marker).copied(cx, at);
+    let mut pill = url_pill(cx, facts.shown.clone())
+        .marker(facts.marker)
+        .copied(cx, at);
     if !facts.address.is_empty() {
         let host = host.clone();
         pill = pill.on_copy(move |_| host.request(RootRequest::CopyPeekUrl));
     }
     let zoom = (facts.zoom != 100).then(|| {
         let reset = host.clone();
-        acts_on_down(row()
-            .key("peek-zoom")
-            .pressed(|s| s.fill(Tok::Press))
-            .press_scale(0.96)
-            .height(24.0)
-            .padding_xy(6.0, 0.0)
-            .radius(4.0)
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .role(Role::Button)
-            .label(format!("Zoom {}%, reset", facts.zoom))
-            .cursor(Cursor::Pointer)
-            .child(text(format!("{}%", facts.zoom)).font_size(12.0).ink(Ink::Quiet).decorative()),
+        acts_on_down(
+            row()
+                .key("peek-zoom")
+                .pressed(|s| s.fill(Tok::Press))
+                .press_scale(0.96)
+                .height(24.0)
+                .padding_xy(6.0, 0.0)
+                .radius(4.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .role(Role::Button)
+                .label(format!("Zoom {}%, reset", facts.zoom))
+                .cursor(Cursor::Pointer)
+                .child(
+                    text(format!("{}%", facts.zoom))
+                        .font_size(12.0)
+                        .ink(Ink::Quiet)
+                        .decorative(),
+                ),
             "peek-zoom",
-            move |_| reset.emit(HostEvent::ZoomReset))
+            move |_| reset.emit(HostEvent::ZoomReset),
+        )
     });
     // With no right cluster, a mirror of the nav cluster keeps the address
     // centred; the zoom chip sits at its trailing edge, inside its width.
-    let translation = facts.translation.as_ref().map(|id| super::secant_top_bar::translation_button(cx, host, id, false));
-    let mirror = row().key("peek-mirror").width(92.0).height(28.0).align(Align::Center).justify(Justify::End).children(translation).children(zoom);
+    let translation = facts
+        .translation
+        .as_ref()
+        .map(|id| super::secant_top_bar::translation_button(cx, host, id, false));
+    let mirror = row()
+        .key("peek-mirror")
+        .width(92.0)
+        .height(28.0)
+        .align(Align::Center)
+        .justify(Justify::End)
+        .children(translation)
+        .children(zoom);
     row()
         .key("peek-toolbar")
         .fill_width()
@@ -328,8 +431,24 @@ fn live_bar(cx: &mut Cx, model: &PeekModel, facts: &BarFacts, host: &Rc<Host>) -
         .align(Align::Center)
         .role(Role::Toolbar)
         .label("Peek navigation")
-        .child(row().key("peek-nav").width(92.0).gap(4.0).align(Align::Center).child(back).child(forward).child(reload))
-        .child(row().key("peek-middle").grow().shrink(1.0).justify(Justify::Center).child(El::from(pill)))
+        .child(
+            row()
+                .key("peek-nav")
+                .width(92.0)
+                .gap(4.0)
+                .align(Align::Center)
+                .child(back)
+                .child(forward)
+                .child(reload),
+        )
+        .child(
+            row()
+                .key("peek-middle")
+                .grow()
+                .shrink(1.0)
+                .justify(Justify::Center)
+                .child(El::from(pill)),
+        )
         .child(mirror)
 }
 
@@ -344,11 +463,21 @@ fn motion_bar(motion: &MotionBar) -> El {
         .clip()
         .decorative()
         .child(el().width(motion.lead).height(1.0))
-        .child(text(motion.label.clone()).font_size(motion.size).ink(paint(motion.ink)))
+        .child(
+            text(motion.label.clone())
+                .font_size(motion.size)
+                .ink(paint(motion.ink)),
+        )
         .child(el().width(motion.trail).height(1.0))
 }
 
-fn control(name: &'static str, which: Glyph, hover: Hsla, ink: Hsla, press: impl Fn(&mut Act) + 'static) -> El {
+fn control(
+    name: &'static str,
+    which: Glyph,
+    hover: Hsla,
+    ink: Hsla,
+    press: impl Fn(&mut Act) + 'static,
+) -> El {
     let hover = paint(hover);
     row()
         .key(name)
@@ -363,7 +492,12 @@ fn control(name: &'static str, which: Glyph, hover: Hsla, ink: Hsla, press: impl
         .hover(move |s| s.fill(hover))
         .pressed(|s| s.fill(Tok::Press))
         .press_scale(0.94)
-        .child(icon(&glyph(which)).size(14.0, 14.0).ink(paint(ink)).decorative())
+        .child(
+            icon(&glyph(which))
+                .size(14.0, 14.0)
+                .ink(paint(ink))
+                .decorative(),
+        )
         .on_press_down(press)
 }
 
@@ -371,7 +505,11 @@ fn control(name: &'static str, which: Glyph, hover: Hsla, ink: Hsla, press: impl
 /// sibling under the controls, never their parent: a parent that keeps focus
 /// would keep it from them too.
 fn press_catcher(key: &'static str) -> El {
-    el().key(key).fill_width().fill_height().press_keeps_focus().on_press_down(|_| {})
+    el().key(key)
+        .fill_width()
+        .fill_height()
+        .press_keeps_focus()
+        .on_press_down(|_| {})
 }
 
 /// The card and its margin controls.
@@ -391,14 +529,40 @@ pub(crate) fn element(cx: &mut Cx, model: &PeekModel, host: &Rc<Host>) -> El {
         .top(y)
         .width(width)
         .height(model.bar_height)
-        .child(press_catcher("peek-bar-plate").radii([r, r, 0.0, 0.0]).fill(paint(model.strip)))
+        .child(
+            press_catcher("peek-bar-plate")
+                .radii([r, r, 0.0, 0.0])
+                .fill(paint(model.strip)),
+        )
         .child(bar_content);
-    let plate = el().key(CARD).left(x).top(y).size(width, height).radius(r).shadows(painted(&model.shadows)).decorative().pass_through();
-    let mut page = stack().key("peek-page").left(x).top(y).size(width, height).clip().decorative().pass_through();
+    let plate = el()
+        .key(CARD)
+        .left(x)
+        .top(y)
+        .size(width, height)
+        .radius(r)
+        .shadows(painted(&model.shadows))
+        .decorative()
+        .pass_through();
+    let mut page = stack()
+        .key("peek-page")
+        .left(x)
+        .top(y)
+        .size(width, height)
+        .clip()
+        .decorative()
+        .pass_through();
     if let Some(plate) = model.placeholder {
-        let mark = model.favicon.as_ref().and_then(super::secant_favicons::bitmap).map(|bitmap| {
-            image(&bitmap).size(28.0, 28.0).radius(model.favicon_radius).decorative()
-        });
+        let mark = model
+            .favicon
+            .as_ref()
+            .and_then(super::secant_favicons::bitmap)
+            .map(|bitmap| {
+                image(&bitmap)
+                    .size(28.0, 28.0)
+                    .radius(model.favicon_radius)
+                    .decorative()
+            });
         page = page.child(
             row()
                 .key("peek-placeholder")
@@ -424,10 +588,21 @@ pub(crate) fn element(cx: &mut Cx, model: &PeekModel, host: &Rc<Host>) -> El {
                 .clip()
                 .opacity(snapshot.alpha)
                 .child(image(&bitmap).fill_width().fill_height())
-                .child(el().fill_width().fill_height().fill(Paint::hsla(0.0, 0.0, 0.0, PEEK_SNAPSHOT_DIM))),
+                .child(el().fill_width().fill_height().fill(Paint::hsla(
+                    0.0,
+                    0.0,
+                    0.0,
+                    PEEK_SNAPSHOT_DIM,
+                ))),
         );
     }
-    let mut layer = stack().key(format!("peek-{}", model.peek.generation)).fill_width().fill_height().child(plate).child(page).child(bar);
+    let mut layer = stack()
+        .key(format!("peek-{}", model.peek.generation))
+        .fill_width()
+        .fill_height()
+        .child(plate)
+        .child(page)
+        .child(bar);
     if let Some((id, find)) = &model.find {
         let controls = super::secant_surfaces::find_controls(cx, host, *id, find);
         layer = layer.child(
@@ -438,7 +613,15 @@ pub(crate) fn element(cx: &mut Cx, model: &PeekModel, host: &Rc<Host>) -> El {
                 .width(width)
                 .height(PEEK_FIND_ROW_HEIGHT)
                 .child(press_catcher("peek-find-plate").fill(paint(model.find_fill)))
-                .child(row().key("peek-find-controls").fill_width().fill_height().padding_xy(8.0, 0.0).align(Align::Center).child(controls)),
+                .child(
+                    row()
+                        .key("peek-find-controls")
+                        .fill_width()
+                        .fill_height()
+                        .padding_xy(8.0, 0.0)
+                        .align(Align::Center)
+                        .child(controls),
+                ),
         );
     }
     if let Some((id, notice)) = &model.notice {
@@ -450,17 +633,32 @@ pub(crate) fn element(cx: &mut Cx, model: &PeekModel, host: &Rc<Host>) -> El {
                 .top(y + model.chrome_height - PEEK_NOTICE_HEIGHT)
                 .size(width, PEEK_NOTICE_HEIGHT)
                 .child(press_catcher("peek-notice-plate").fill(paint(model.find_fill)))
-                .child(row().fill_width().fill_height().align(Align::Center).child(card)),
+                .child(
+                    row()
+                        .fill_width()
+                        .fill_height()
+                        .align(Align::Center)
+                        .child(card),
+                ),
         );
     }
     if let Some((pill, hover, ink)) = model.pill {
         let press = |promote: bool| {
             let (host, peek) = (host.clone(), model.peek.clone());
-            move |_: &mut Act| host.request(RootRequest::ClosePeek { peek: Box::new(peek.clone()), promote })
+            move |_: &mut Act| {
+                host.request(RootRequest::ClosePeek {
+                    peek: Box::new(peek.clone()),
+                    promote,
+                })
+            }
         };
         let split = {
             let (host, peek) = (host.clone(), model.peek.clone());
-            move |_: &mut Act| host.request(RootRequest::SplitPeek { peek: Box::new(peek.clone()) })
+            move |_: &mut Act| {
+                host.request(RootRequest::SplitPeek {
+                    peek: Box::new(peek.clone()),
+                })
+            }
         };
         layer = layer.child(
             column()
@@ -473,7 +671,13 @@ pub(crate) fn element(cx: &mut Cx, model: &PeekModel, host: &Rc<Host>) -> El {
                 .border(1.0, Paint::hsla(0.0, 0.0, 1.0, 0.08))
                 .shadows(painted(&model.pill_shadows))
                 .child(control(CLOSE_LABEL, Glyph::Close, hover, ink, press(false)))
-                .child(control(PROMOTE_LABEL, Glyph::Expand, hover, ink, press(true)))
+                .child(control(
+                    PROMOTE_LABEL,
+                    Glyph::Expand,
+                    hover,
+                    ink,
+                    press(true),
+                ))
                 .child(control(SPLIT_LABEL, Glyph::Split, hover, ink, split)),
         );
     }
@@ -493,7 +697,14 @@ mod tests {
     }
 
     fn frame(progress: f32) -> PeekFrame {
-        PeekFrame { progress, card_visible: true, opening: Some(progress), plate: crate::ui_types::black(), closing: false, copied_ago: None }
+        PeekFrame {
+            progress,
+            card_visible: true,
+            opening: Some(progress),
+            plate: crate::ui_types::black(),
+            closing: false,
+            copied_ago: None,
+        }
     }
 
     /// Between the link and its settled place the card is the growth's
@@ -505,12 +716,19 @@ mod tests {
         let theme = WindowTheme::default_dark();
         let peek = state.peek.as_ref().expect("a Peek");
         let moving = PeekModel::capture(&state, &theme, &frame(0.5)).expect("a card");
-        let (x, y, w, h, radius) = super::super::peek_growth_rect(peek.origin, state.peek_card_rect(), 0.5);
+        let (x, y, w, h, radius) =
+            super::super::peek_growth_rect(peek.origin, state.peek_card_rect(), 0.5);
         assert_eq!(moving.rect, [x as f32, y as f32, w as f32, h as f32]);
         assert_eq!(moving.radius, radius as f32);
         assert!(moving.bar.is_none(), "no live controls while it moves");
-        assert!(moving.placeholder.is_some(), "the page's plate until the page attaches");
-        assert!(moving.motion_bar.size < f32::from(theme.text.url_text), "the facsimile's text scales with the card");
+        assert!(
+            moving.placeholder.is_some(),
+            "the page's plate until the page attaches"
+        );
+        assert!(
+            moving.motion_bar.size < f32::from(theme.text.url_text),
+            "the facsimile's text scales with the card"
+        );
 
         let landed = PeekModel::capture(&state, &theme, &frame(1.0)).expect("a card");
         assert!(landed.bar.is_some(), "the live bar once it has landed");
@@ -519,7 +737,10 @@ mod tests {
     #[test]
     fn a_hidden_card_is_not_drawn() {
         let state = state();
-        let hidden = PeekFrame { card_visible: false, ..frame(1.0) };
+        let hidden = PeekFrame {
+            card_visible: false,
+            ..frame(1.0)
+        };
         assert!(PeekModel::capture(&state, &WindowTheme::default_dark(), &hidden).is_none());
     }
 }

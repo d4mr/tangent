@@ -56,7 +56,11 @@ impl RemoteActiveModel {
         has_top_bar: bool,
     ) -> Self {
         let edge: f32 = theme.metrics.edge_padding.into();
-        let bar: f32 = if has_top_bar { theme.metrics.top_bar_height.into() } else { 0.0 };
+        let bar: f32 = if has_top_bar {
+            theme.metrics.top_bar_height.into()
+        } else {
+            0.0
+        };
         Self {
             target: overlay.target.clone(),
             title: overlay.title.clone(),
@@ -79,7 +83,11 @@ pub(crate) fn element(cx: &mut Cx, model: &RemoteActiveModel, host: &Rc<Host>) -
     let dark = model.dark;
     let craft = Craft::of(cx.theme());
     let r = model.radius;
-    let island_radii = if model.has_top_bar { [0.0, 0.0, r, r] } else { [r, r, r, r] };
+    let island_radii = if model.has_top_bar {
+        [0.0, 0.0, r, r]
+    } else {
+        [r, r, r, r]
+    };
 
     let mut island = stack()
         .key(PANEL)
@@ -94,7 +102,11 @@ pub(crate) fn element(cx: &mut Cx, model: &RemoteActiveModel, host: &Rc<Host>) -
 
     // Background of the tab's captured contents, softly frosted on the GPU so
     // the actual page stays recognizable beneath the Secant card.
-    if let Some(snapshot) = model.snapshot.as_ref().and_then(super::secant_favicons::bitmap) {
+    if let Some(snapshot) = model
+        .snapshot
+        .as_ref()
+        .and_then(super::secant_favicons::bitmap)
+    {
         island = island
             .child(
                 image(&snapshot)
@@ -104,27 +116,51 @@ pub(crate) fn element(cx: &mut Cx, model: &RemoteActiveModel, host: &Rc<Host>) -
                     .decorative(),
             )
             .child(
-                el()
-                    .key("remote-active-veil")
+                el().key("remote-active-veil")
                     .inset(0.0)
-                    .backdrop(
-                        Backdrop::blur(8.0)
-                            .saturate(0.84)
-                            .tint(if dark { Paint::black(0.46) } else { Paint::white(0.42) }),
-                    )
+                    .backdrop(Backdrop::blur(8.0).saturate(0.84).tint(if dark {
+                        Paint::black(0.46)
+                    } else {
+                        Paint::white(0.42)
+                    }))
                     .fill(
                         Gradient::linear(180.0)
-                            .stop(0.0, if dark { Paint::black(0.14) } else { Paint::white(0.12) })
-                            .stop(1.0, if dark { Paint::black(0.28) } else { Paint::white(0.24) }),
+                            .stop(
+                                0.0,
+                                if dark {
+                                    Paint::black(0.14)
+                                } else {
+                                    Paint::white(0.12)
+                                },
+                            )
+                            .stop(
+                                1.0,
+                                if dark {
+                                    Paint::black(0.28)
+                                } else {
+                                    Paint::white(0.24)
+                                },
+                            ),
                     )
                     .decorative(),
             );
     }
 
     // Emblem: the tab's favicon in a squircle well + an overlapping-window corner badge.
-    let favicon_face = match model.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
-        Some(bitmap) => image(&bitmap).size(24.0, 24.0).radius(6.0).squircle().decorative(),
-        None => icon(&glyph(Glyph::Globe)).size(22.0, 22.0).ink(Ink::Quiet).decorative(),
+    let favicon_face = match model
+        .favicon
+        .as_ref()
+        .and_then(super::secant_favicons::bitmap)
+    {
+        Some(bitmap) => image(&bitmap)
+            .size(24.0, 24.0)
+            .radius(6.0)
+            .squircle()
+            .decorative(),
+        None => icon(&glyph(Glyph::Globe))
+            .size(22.0, 22.0)
+            .ink(Ink::Quiet)
+            .decorative(),
     };
     let well = row()
         .size(50.0, 50.0)
@@ -132,8 +168,16 @@ pub(crate) fn element(cx: &mut Cx, model: &RemoteActiveModel, host: &Rc<Host>) -
         .squircle()
         .align(Align::Center)
         .justify(Justify::Center)
-        .fill(if dark { Paint::white(0.07) } else { Paint::black(0.05) })
-        .hairline(if dark { Paint::white(0.14) } else { Paint::black(0.10) })
+        .fill(if dark {
+            Paint::white(0.07)
+        } else {
+            Paint::black(0.05)
+        })
+        .hairline(if dark {
+            Paint::white(0.14)
+        } else {
+            Paint::black(0.10)
+        })
         .border_place(BorderPlace::Inside)
         .child(favicon_face);
 
@@ -146,7 +190,11 @@ pub(crate) fn element(cx: &mut Cx, model: &RemoteActiveModel, host: &Rc<Host>) -
         .align(Align::Center)
         .justify(Justify::Center)
         .fill(Paint::Ink(Ink::Accent))
-        .hairline(if dark { Paint::black(0.35) } else { Paint::white(0.85) })
+        .hairline(if dark {
+            Paint::black(0.35)
+        } else {
+            Paint::white(0.85)
+        })
         .border_place(BorderPlace::Inside)
         .child(
             icon(&glyph(Glyph::OtherWindow))
@@ -158,19 +206,15 @@ pub(crate) fn element(cx: &mut Cx, model: &RemoteActiveModel, host: &Rc<Host>) -
     let emblem = stack().size(50.0, 50.0).child(well).child(corner_badge);
 
     let show_tab_title = !model.title.trim().is_empty() && model.title != "This tab";
-    let mut copy = column()
-        .fill_width()
-        .gap(5.0)
-        .align(Align::Center)
-        .child(
-            text("Open in another window")
-                .fill_width()
-                .font_size(15.5)
-                .weight(600.0)
-                .ink(Ink::Primary)
-                .wrap()
-                .text_align(TextAlign::Center),
-        );
+    let mut copy = column().fill_width().gap(5.0).align(Align::Center).child(
+        text("Open in another window")
+            .fill_width()
+            .font_size(15.5)
+            .weight(600.0)
+            .ink(Ink::Primary)
+            .wrap()
+            .text_align(TextAlign::Center),
+    );
     if show_tab_title {
         copy = copy.child(
             text(model.title.clone())
@@ -204,8 +248,18 @@ pub(crate) fn element(cx: &mut Cx, model: &RemoteActiveModel, host: &Rc<Host>) -
             .gap(7.0)
             .align(Align::Center)
             .justify(Justify::Center)
-            .child(icon(&glyph(Glyph::OtherWindow)).size(14.0, 14.0).ink(Ink::Primary).decorative())
-            .child(text("Take Over Here").font_size(13.0).weight(600.0).ink(Ink::Primary)),
+            .child(
+                icon(&glyph(Glyph::OtherWindow))
+                    .size(14.0, 14.0)
+                    .ink(Ink::Primary)
+                    .decorative(),
+            )
+            .child(
+                text("Take Over Here")
+                    .font_size(13.0)
+                    .weight(600.0)
+                    .ink(Ink::Primary),
+            ),
     )
     .key(TAKE_OVER_BUTTON)
     .fill_width()
@@ -220,7 +274,11 @@ pub(crate) fn element(cx: &mut Cx, model: &RemoteActiveModel, host: &Rc<Host>) -
 
     // Crisp all-around bezel + elevation so the card stays sharply separated
     // even over dark page snapshots.
-    let card_bezel = if dark { Paint::white(0.16) } else { Paint::black(0.10) };
+    let card_bezel = if dark {
+        Paint::white(0.16)
+    } else {
+        Paint::black(0.10)
+    };
     let card = column()
         .key(CARD)
         .fill_width()
@@ -253,8 +311,8 @@ pub(crate) fn element(cx: &mut Cx, model: &RemoteActiveModel, host: &Rc<Host>) -
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::secant_about::tests::themes;
+    use super::*;
     use crate::state::{ProfileKey, TabTarget, WindowState};
     use std::cell::RefCell;
     use std::ffi::{CStr, c_char, c_void};
@@ -262,7 +320,9 @@ mod tests {
 
     extern "C" fn record_event(user_data: *mut c_void, json: *const c_char) {
         let log = unsafe { &*(user_data as *const RefCell<Vec<String>>) };
-        let text = unsafe { CStr::from_ptr(json) }.to_string_lossy().into_owned();
+        let text = unsafe { CStr::from_ptr(json) }
+            .to_string_lossy()
+            .into_owned();
         log.borrow_mut().push(text);
     }
 
@@ -279,23 +339,48 @@ mod tests {
         let model = RemoteActiveModel::capture(&overlay, &theme, 260.0, true);
         let events = Box::new(RefCell::new(Vec::<String>::new()));
         let user_data = (&*events as *const RefCell<Vec<String>>) as *mut c_void;
-        let state = Rc::new(RefCell::new(WindowState::new(1200.0, 800.0, user_data, Some(record_event), None)));
+        let state = Rc::new(RefCell::new(WindowState::new(
+            1200.0,
+            800.0,
+            user_data,
+            Some(record_event),
+            None,
+        )));
         let host = Host::new(state.clone(), super::super::HostBridge::for_window(state));
         let (_, spec) = themes().next().expect("at least one theme");
         let mut ui = secant::Ui::new(spec, {
             let model = model.clone();
             let host = host.clone();
-            move |cx| stack().fill_width().fill_height().child(element(cx, &model, &host))
+            move |cx| {
+                stack()
+                    .fill_width()
+                    .fill_height()
+                    .child(element(cx, &model, &host))
+            }
         });
         ui.frame_at(1200.0, 800.0, 1.0);
-        assert!(ui.diagnostics().is_empty(), "diagnostics: {:?}", ui.diagnostics());
+        assert!(
+            ui.diagnostics().is_empty(),
+            "diagnostics: {:?}",
+            ui.diagnostics()
+        );
         assert!(ui.rect_of_key(PANEL).is_some(), "island panel exists");
         assert!(ui.rect_of_key(CARD).is_some(), "glass card exists");
-        let [x, y, w, h] = ui.rect_of_key(TAKE_OVER_BUTTON).expect("take over button exists");
+        let [x, y, w, h] = ui
+            .rect_of_key(TAKE_OVER_BUTTON)
+            .expect("take over button exists");
         let card = ui.rect_of_key(CARD).expect("card rect");
-        let body = ui.rect_of_key("remote-active-body").expect("body text rect");
-        assert!(body[0] >= card[0] && body[0] + body[2] <= card[0] + card[2] + 0.5, "body overflows card: body={body:?} card={card:?}");
-        assert!(body[3] > 20.0, "body text should wrap onto multiple lines inside the card: {body:?}");
+        let body = ui
+            .rect_of_key("remote-active-body")
+            .expect("body text rect");
+        assert!(
+            body[0] >= card[0] && body[0] + body[2] <= card[0] + card[2] + 0.5,
+            "body overflows card: body={body:?} card={card:?}"
+        );
+        assert!(
+            body[3] > 20.0,
+            "body text should wrap onto multiple lines inside the card: {body:?}"
+        );
         let (cx, cy) = (x + w * 0.5, y + h * 0.5);
         ui.input(Input::PointerMove { x: cx, y: cy });
         ui.input(Input::PointerDown { x: cx, y: cy });
@@ -303,8 +388,16 @@ mod tests {
         ui.frame_at(1200.0, 800.0, 1.016);
         let sent = events.borrow();
         assert_eq!(sent.len(), 1, "expected 1 host event, got {sent:?}");
-        assert!(sent[0].contains("\"tab_selected\""), "unexpected event: {}", sent[0]);
-        assert!(sent[0].contains(&target.uuid().to_string()), "missing tab id: {}", sent[0]);
+        assert!(
+            sent[0].contains("\"tab_selected\""),
+            "unexpected event: {}",
+            sent[0]
+        );
+        assert!(
+            sent[0].contains(&target.uuid().to_string()),
+            "missing tab id: {}",
+            sent[0]
+        );
     }
 
     #[test]
@@ -318,13 +411,27 @@ mod tests {
         };
         let theme = Theme::default_dark();
         let model = RemoteActiveModel::capture(&overlay, &theme, 240.0, true);
-        let state = Rc::new(RefCell::new(WindowState::new(560.0, 700.0, std::ptr::null_mut(), None, None)));
+        let state = Rc::new(RefCell::new(WindowState::new(
+            560.0,
+            700.0,
+            std::ptr::null_mut(),
+            None,
+            None,
+        )));
         let host = Host::new(state.clone(), super::super::HostBridge::for_window(state));
         let (_, spec) = themes().next().expect("at least one theme");
-        let mut ui = secant::Ui::new(spec, move |cx| stack().fill_width().fill_height().child(element(cx, &model, &host)));
+        let mut ui = secant::Ui::new(spec, move |cx| {
+            stack()
+                .fill_width()
+                .fill_height()
+                .child(element(cx, &model, &host))
+        });
         ui.frame_at(560.0, 700.0, 1.0);
         let island = ui.rect_of_key(PANEL).expect("island");
         let card = ui.rect_of_key(CARD).expect("card");
-        assert!(card[0] >= island[0] && card[0] + card[2] <= island[0] + island[2] + 0.5, "card overflowed narrow island: card={card:?} island={island:?}");
+        assert!(
+            card[0] >= island[0] && card[0] + card[2] <= island[0] + island[2] + 0.5,
+            "card overflowed narrow island: card={card:?} island={island:?}"
+        );
     }
 }

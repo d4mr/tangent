@@ -172,7 +172,8 @@ impl ProfileSheetState {
     /// stays; each opening has its own.
     pub(crate) fn generation(&self) -> Option<u64> {
         match self.state.as_ref()? {
-            ProfileCreationState::Editing { generation, .. } | ProfileCreationState::Creating { generation, .. } => Some(*generation),
+            ProfileCreationState::Editing { generation, .. }
+            | ProfileCreationState::Creating { generation, .. } => Some(*generation),
         }
     }
 
@@ -566,14 +567,10 @@ impl SidebarState {
     pub(super) fn set_draft_profile_menu(&mut self, open: bool) {
         self.draft_profile_menu.set(open);
     }
-
 }
 
 impl BrowserFrame {
-    pub(crate) fn open_profile_creation(
-        &mut self,
-        target: ProfileCreationTarget,
-    ) {
+    pub(crate) fn open_profile_creation(&mut self, target: ProfileCreationTarget) {
         if self.profile_creation.borrow().is_open() {
             return;
         }
@@ -762,19 +759,14 @@ impl BrowserFrame {
         self.emit(submitted_space_event(generation, draft));
     }
 
-    pub(crate) fn finish_space_draft(
-        &mut self,
-        generation: u64,
-        error: Option<String>,
-    ) {
+    pub(crate) fn finish_space_draft(&mut self, generation: u64, error: Option<String>) {
         let success = error.is_none();
-        if self.space_draft.borrow_mut().finish(generation, error)
-            && success {
-                // The committed active-space push owns the exit direction and
-                // starts the one Draft→destination slide. Keep the immutable
-                // submitted snapshot presented if that push is still queued.
-                self.emit(crate::host_event::HostEvent::SpaceDraftClosed);
-            }
+        if self.space_draft.borrow_mut().finish(generation, error) && success {
+            // The committed active-space push owns the exit direction and
+            // starts the one Draft→destination slide. Keep the immutable
+            // submitted snapshot presented if that push is still queued.
+            self.emit(crate::host_event::HostEvent::SpaceDraftClosed);
+        }
     }
 
     pub(crate) fn on_active_space_pushed(
@@ -964,7 +956,11 @@ impl BrowserFrame {
     pub(crate) fn space_draft_projection(&self) -> Option<DraftProjection> {
         let (presentation, interactive, generation) = {
             let controller = self.space_draft.borrow();
-            (controller.presentation()?, controller.is_open(), controller.generation().unwrap_or(0))
+            (
+                controller.presentation()?,
+                controller.is_open(),
+                controller.generation().unwrap_or(0),
+            )
         };
         let profiles = BROWSER.with(|browser| browser.borrow().profiles.clone());
         let menu = &self.sidebar.draft_profile_menu;
@@ -976,9 +972,16 @@ impl BrowserFrame {
             profile: profile_display_name(&profiles, &draft.profile_key),
             profiles: profiles
                 .iter()
-                .map(|profile| (profile.key.clone(), profile.name.clone(), profile.key == draft.profile_key))
+                .map(|profile| {
+                    (
+                        profile.key.clone(),
+                        profile.name.clone(),
+                        profile.key == draft.profile_key,
+                    )
+                })
                 .collect(),
-            menu: (interactive && menu.is_mounted() && !presentation.submitting).then(|| (menu.is_open(), menu.progress())),
+            menu: (interactive && menu.is_mounted() && !presentation.submitting)
+                .then(|| (menu.is_open(), menu.progress())),
             interactive,
             submitting: presentation.submitting,
             can_submit: presentation.can_submit,
@@ -996,7 +999,9 @@ impl BrowserFrame {
         };
         match press {
             DraftPress::Name(name) => {
-                self.space_draft.borrow_mut().edit(|draft| draft.name = name);
+                self.space_draft
+                    .borrow_mut()
+                    .edit(|draft| draft.name = name);
             }
             DraftPress::Submit => self.submit_space_draft(),
             DraftPress::Cancel => {
@@ -1006,7 +1011,9 @@ impl BrowserFrame {
                 self.sidebar.set_draft_profile_menu(open);
             }
             DraftPress::PickProfile(key) if editable => {
-                self.space_draft.borrow_mut().edit(|draft| draft.profile_key = key);
+                self.space_draft
+                    .borrow_mut()
+                    .edit(|draft| draft.profile_key = key);
                 self.sidebar.set_draft_profile_menu(false);
             }
             DraftPress::NewProfile if editable => {
@@ -1016,9 +1023,15 @@ impl BrowserFrame {
                     self.open_profile_creation(ProfileCreationTarget::Draft { draft_generation });
                 }
             }
-            DraftPress::IconPicker if editable => self.open_icon_picker(crate::state::IconPickerTarget::Draft),
+            DraftPress::IconPicker if editable => {
+                self.open_icon_picker(crate::state::IconPickerTarget::Draft)
+            }
             DraftPress::ThemePicker if editable => self.open_theme_picker_for_draft(),
-            DraftPress::ProfileMenu(_) | DraftPress::PickProfile(_) | DraftPress::NewProfile | DraftPress::IconPicker | DraftPress::ThemePicker => {}
+            DraftPress::ProfileMenu(_)
+            | DraftPress::PickProfile(_)
+            | DraftPress::NewProfile
+            | DraftPress::IconPicker
+            | DraftPress::ThemePicker => {}
         }
     }
 }

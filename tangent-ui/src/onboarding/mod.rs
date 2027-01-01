@@ -92,9 +92,13 @@ impl BrowserKind {
 pub enum AccessState {
     Readable,
     /// macOS App Data Protection / TCC returned `PermissionDenied`.
-    NeedsPermission { path: PathBuf },
+    NeedsPermission {
+        path: PathBuf,
+    },
     /// Metadata file existed but could not be parsed cleanly.
-    Corrupt { reason: String },
+    Corrupt {
+        reason: String,
+    },
 }
 
 /// A browser whose Application Support root exists on disk, but macOS blocked
@@ -507,9 +511,10 @@ impl MigrationPlan {
                 .filter(|s| s.categories.has_sessions)
                 .collect();
 
-            let current_valid = target.primary_session_source.as_deref().is_some_and(|id| {
-                candidates.iter().any(|candidate| candidate.id == id)
-            });
+            let current_valid = target
+                .primary_session_source
+                .as_deref()
+                .is_some_and(|id| candidates.iter().any(|candidate| candidate.id == id));
 
             if !current_valid {
                 target.primary_session_source = candidates
@@ -638,9 +643,7 @@ impl MigrationPlan {
                     .routings
                     .iter()
                     .filter(|r| {
-                        r.enabled
-                            && r.target_profile_id == target.id
-                            && r.categories.any_enabled()
+                        r.enabled && r.target_profile_id == target.id && r.categories.any_enabled()
                     })
                     .filter_map(|r| {
                         let source = source_map.get(r.source_id.as_str()).copied()?;
@@ -709,8 +712,13 @@ pub enum AudioStemCue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiscoveryState {
     Idle,
-    Scanning { generation: u64 },
-    Ready { generation: u64, snapshot: DiscoverySnapshot },
+    Scanning {
+        generation: u64,
+    },
+    Ready {
+        generation: u64,
+        snapshot: DiscoverySnapshot,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -733,9 +741,18 @@ pub struct ImportRunReceipt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImportRunState {
     Idle,
-    Running { generation: u64, progress: ImportProgress },
-    Finished { generation: u64, receipt: ImportRunReceipt },
-    Failed { generation: u64, message: String },
+    Running {
+        generation: u64,
+        progress: ImportProgress,
+    },
+    Finished {
+        generation: u64,
+        receipt: ImportRunReceipt,
+    },
+    Failed {
+        generation: u64,
+        message: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -763,18 +780,41 @@ pub struct OnboardingController {
 
 impl OnboardingController {
     pub fn new(first_run: bool, started_at: f64) -> Self {
-        Self { started_at, paused_at: None, beat: OnboardingBeat::Arrival, storage_item: String::new(), prompt: None, sound_muted: false, preset: None, search_engine: None, suggest: false, can_sign_in: false, first_run, import_only: false, transfer: Default::default() }
+        Self {
+            started_at,
+            paused_at: None,
+            beat: OnboardingBeat::Arrival,
+            storage_item: String::new(),
+            prompt: None,
+            sound_muted: false,
+            preset: None,
+            search_engine: None,
+            suggest: false,
+            can_sign_in: false,
+            first_run,
+            import_only: false,
+            transfer: Default::default(),
+        }
     }
 
     pub fn import_only(started_at: f64) -> Self {
-        Self { beat: OnboardingBeat::Import, sound_muted: true, import_only: true, ..Self::new(false, started_at) }
+        Self {
+            beat: OnboardingBeat::Import,
+            sound_muted: true,
+            import_only: true,
+            ..Self::new(false, started_at)
+        }
     }
 
     pub fn advance(&mut self) {
         self.beat = match self.beat {
-            OnboardingBeat::Arrival if self.first_run => OnboardingBeat::CheckingStorage { skip: false },
+            OnboardingBeat::Arrival if self.first_run => {
+                OnboardingBeat::CheckingStorage { skip: false }
+            }
             OnboardingBeat::Arrival => OnboardingBeat::Import,
-            OnboardingBeat::CheckingStorage { .. } | OnboardingBeat::Storage { .. } | OnboardingBeat::OpeningStorage { .. }
+            OnboardingBeat::CheckingStorage { .. }
+            | OnboardingBeat::Storage { .. }
+            | OnboardingBeat::OpeningStorage { .. }
             | OnboardingBeat::WaitingForStorage { .. } => return,
             OnboardingBeat::Import => OnboardingBeat::Search,
             OnboardingBeat::Search => OnboardingBeat::Tone,
@@ -798,9 +838,15 @@ impl OnboardingController {
     pub fn audio_cue(&self) -> AudioStemCue {
         match self.beat {
             OnboardingBeat::Arrival => AudioStemCue::Hero,
-            OnboardingBeat::CheckingStorage { .. } | OnboardingBeat::Storage { .. } | OnboardingBeat::OpeningStorage { .. }
+            OnboardingBeat::CheckingStorage { .. }
+            | OnboardingBeat::Storage { .. }
+            | OnboardingBeat::OpeningStorage { .. }
             | OnboardingBeat::WaitingForStorage { .. }
-            | OnboardingBeat::Import | OnboardingBeat::Search | OnboardingBeat::Tone | OnboardingBeat::Sync | OnboardingBeat::Home => AudioStemCue::Loop,
+            | OnboardingBeat::Import
+            | OnboardingBeat::Search
+            | OnboardingBeat::Tone
+            | OnboardingBeat::Sync
+            | OnboardingBeat::Home => AudioStemCue::Loop,
             OnboardingBeat::Completed if self.sound_muted => AudioStemCue::Silent,
             OnboardingBeat::Completed => AudioStemCue::Handoff,
         }
@@ -992,10 +1038,38 @@ mod tests {
     fn groups_matching_names_and_builds_mini_browser_badges() {
         let snapshot = DiscoverySnapshot {
             sources: vec![
-                sample_source("arc:Default", BrowserKind::Arc, "Personal", vec!["Home", "Reading"], 12, true),
-                sample_source("chrome:Default", BrowserKind::Chrome, "Default", vec![], 84, true),
-                sample_source("chrome:Profile 1", BrowserKind::Chrome, "Work", vec![], 41, true),
-                sample_source("chrome:Profile 2", BrowserKind::Chrome, "Client", vec![], 19, true),
+                sample_source(
+                    "arc:Default",
+                    BrowserKind::Arc,
+                    "Personal",
+                    vec!["Home", "Reading"],
+                    12,
+                    true,
+                ),
+                sample_source(
+                    "chrome:Default",
+                    BrowserKind::Chrome,
+                    "Default",
+                    vec![],
+                    84,
+                    true,
+                ),
+                sample_source(
+                    "chrome:Profile 1",
+                    BrowserKind::Chrome,
+                    "Work",
+                    vec![],
+                    41,
+                    true,
+                ),
+                sample_source(
+                    "chrome:Profile 2",
+                    BrowserKind::Chrome,
+                    "Client",
+                    vec![],
+                    19,
+                    true,
+                ),
             ],
             permission_gated: vec![],
         };
@@ -1012,8 +1086,14 @@ mod tests {
         assert_eq!(
             personal.browser_badges,
             vec![
-                BrowserProfileCount { browser: BrowserKind::Arc, profile_count: 1 },
-                BrowserProfileCount { browser: BrowserKind::Chrome, profile_count: 2 },
+                BrowserProfileCount {
+                    browser: BrowserKind::Arc,
+                    profile_count: 1
+                },
+                BrowserProfileCount {
+                    browser: BrowserKind::Chrome,
+                    profile_count: 2
+                },
             ]
         );
         assert_eq!(personal.bookmarks_count, 12 + 84 + 19);
@@ -1030,8 +1110,22 @@ mod tests {
     fn primary_session_fails_over_when_arc_toggled_off() {
         let snapshot = DiscoverySnapshot {
             sources: vec![
-                sample_source("arc:Default", BrowserKind::Arc, "Default", vec!["Home"], 10, true),
-                sample_source("chrome:Default", BrowserKind::Chrome, "Default", vec![], 20, true),
+                sample_source(
+                    "arc:Default",
+                    BrowserKind::Arc,
+                    "Default",
+                    vec!["Home"],
+                    10,
+                    true,
+                ),
+                sample_source(
+                    "chrome:Default",
+                    BrowserKind::Chrome,
+                    "Default",
+                    vec![],
+                    20,
+                    true,
+                ),
             ],
             permission_gated: vec![],
         };
@@ -1062,7 +1156,14 @@ mod tests {
         let gen1 = ctrl.begin_discovery();
         let gen2 = ctrl.begin_discovery();
         let snapshot = DiscoverySnapshot {
-            sources: vec![sample_source("arc:Default", BrowserKind::Arc, "Personal", vec!["Home"], 5, true)],
+            sources: vec![sample_source(
+                "arc:Default",
+                BrowserKind::Arc,
+                "Personal",
+                vec!["Home"],
+                5,
+                true,
+            )],
             permission_gated: vec![],
         };
 
@@ -1076,12 +1177,15 @@ mod tests {
         assert!(matches!(ctrl.import_run, ImportRunState::Running { .. }));
 
         // Only the matching generation can complete this run.
-        assert!(ctrl.finish_import(imp_gen, Ok(ImportRunReceipt {
-            profiles_created: 1,
-            spaces_created: 1,
-            bookmarks_imported: 5,
-            ..Default::default()
-        })));
+        assert!(ctrl.finish_import(
+            imp_gen,
+            Ok(ImportRunReceipt {
+                profiles_created: 1,
+                spaces_created: 1,
+                bookmarks_imported: 5,
+                ..Default::default()
+            })
+        ));
         assert!(matches!(ctrl.import_run, ImportRunState::Finished { .. }));
     }
 

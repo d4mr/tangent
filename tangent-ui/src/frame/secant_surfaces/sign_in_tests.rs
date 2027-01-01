@@ -341,8 +341,20 @@ fn sign_in_beside_a_prompt_pngs() {
                 .fill_width()
                 .fill_height()
                 .fill(Paint::Raw(Oklch::new(l, 0.0, 0.0), 1.0))
-                .child(column().left(20.0).top(20.0).width(GALLERY_CARD).child(prompt))
-                .child(column().left(360.0).top(20.0).width(GALLERY_CARD).child(card))
+                .child(
+                    column()
+                        .left(20.0)
+                        .top(20.0)
+                        .width(GALLERY_CARD)
+                        .child(prompt),
+                )
+                .child(
+                    column()
+                        .left(360.0)
+                        .top(20.0)
+                        .width(GALLERY_CARD)
+                        .child(card),
+                )
         });
         ui.settle(700.0, 280.0, 1.0 / 60.0, 90);
         snapshot(&mut gpu, &ui, (700.0, 280.0), &format!("beside-{page}"));

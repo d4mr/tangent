@@ -25,7 +25,11 @@ use crate::host_event::HostEvent;
 pub(crate) enum Question {
     /// Remove extension `name`; `by` is the extension that asked to remove
     /// it, and `report` whether the Chrome Web Store can take a report.
-    RemoveExtension { name: String, by: Option<String>, report: bool },
+    RemoveExtension {
+        name: String,
+        by: Option<String>,
+        report: bool,
+    },
     /// Reload the page so `names`' blocked scripts run.
     ReloadForExtensions { names: Vec<String> },
     /// Close the window, cancelling `count` downloads.
@@ -33,7 +37,12 @@ pub(crate) enum Question {
     /// A page's alert(), confirm() (`cancel`) or prompt() (`cancel` and a
     /// field starting with `field`): Chromium's `title` for the alerting
     /// frame and the page's `message`.
-    Page { title: String, message: String, cancel: bool, field: Option<String> },
+    Page {
+        title: String,
+        message: String,
+        cancel: bool,
+        field: Option<String>,
+    },
     /// Delete space `name`, as another device did, closing its `count` open
     /// tabs.
     DeleteSpace { name: String, count: u32 },
@@ -48,17 +57,35 @@ impl Question {
             KIND_REMOVE_EXTENSION => {
                 let name = words.next()?;
                 let by = words.next().filter(|by| !by.is_empty());
-                Some(Self::RemoveExtension { name, by, report: flags & FLAG_REPORT != 0 })
+                Some(Self::RemoveExtension {
+                    name,
+                    by,
+                    report: flags & FLAG_REPORT != 0,
+                })
             }
-            KIND_RELOAD_FOR_EXTENSIONS => Some(Self::ReloadForExtensions { names: words.collect() }),
+            KIND_RELOAD_FOR_EXTENSIONS => Some(Self::ReloadForExtensions {
+                names: words.collect(),
+            }),
             KIND_CLOSE_WITH_DOWNLOADS if count > 0 => Some(Self::CloseWithDownloads { count }),
             KIND_PAGE_ALERT | KIND_PAGE_CONFIRM | KIND_PAGE_PROMPT => {
                 let (title, message) = (words.next()?, words.next()?);
-                let field = if kind == KIND_PAGE_PROMPT { Some(words.next()?) } else { None };
+                let field = if kind == KIND_PAGE_PROMPT {
+                    Some(words.next()?)
+                } else {
+                    None
+                };
                 let cancel = kind != KIND_PAGE_ALERT;
-                words.next().is_none().then_some(Self::Page { title, message, cancel, field })
+                words.next().is_none().then_some(Self::Page {
+                    title,
+                    message,
+                    cancel,
+                    field,
+                })
             }
-            KIND_DELETE_SPACE if count > 0 => Some(Self::DeleteSpace { name: words.next()?, count }),
+            KIND_DELETE_SPACE if count > 0 => Some(Self::DeleteSpace {
+                name: words.next()?,
+                count,
+            }),
             _ => None,
         }
     }
@@ -66,18 +93,25 @@ impl Question {
     /// Its alert, and the button that goes ahead.
     fn alert(&self) -> (Alert, usize) {
         match self {
-            Self::RemoveExtension { name, by, report } => {
-                (alerts::remove_extension(name, by.as_deref(), *report), alerts::REMOVE)
-            }
+            Self::RemoveExtension { name, by, report } => (
+                alerts::remove_extension(name, by.as_deref(), *report),
+                alerts::REMOVE,
+            ),
             Self::ReloadForExtensions { names } => {
                 (alerts::reload_for_extensions(names), alerts::RELOAD)
             }
             Self::CloseWithDownloads { count } => {
                 (alerts::close_with_downloads(*count), alerts::CLOSE_WINDOW)
             }
-            Self::Page { title, message, cancel, field } => {
-                (alerts::page_dialog(title, message, *cancel, field.as_deref()), alerts::OK)
-            }
+            Self::Page {
+                title,
+                message,
+                cancel,
+                field,
+            } => (
+                alerts::page_dialog(title, message, *cancel, field.as_deref()),
+                alerts::OK,
+            ),
             Self::DeleteSpace { name, count } => {
                 (alerts::delete_space(name, *count), alerts::DELETE_SPACE)
             }
@@ -104,7 +138,9 @@ pub(crate) fn ask(handle: u64, entry: &WindowEntry, id: u32, question: &Question
     let (alert, go_ahead) = question.alert();
     // SAFETY: the entry is live, so its host view is.
     let sheet = unsafe {
-        alerts::begin_sheet(entry.window.ns_view(), &alert, move |reply| answered(handle, id, go_ahead, reply))
+        alerts::begin_sheet(entry.window.ns_view(), &alert, move |reply| {
+            answered(handle, id, go_ahead, reply)
+        })
     };
     let Some(sheet) = sheet else {
         return false;
@@ -124,7 +160,10 @@ pub(crate) fn withdraw(id: u32) {
 /// Sheet `id` closed, outside every borrow. A withdrawn sheet, or one that
 /// ended without a button, answers nothing.
 fn answered(handle: u64, id: u32, go_ahead: usize, reply: Option<alerts::Reply>) {
-    if SHEETS.with(|sheets| sheets.borrow_mut().remove(&id)).is_none() {
+    if SHEETS
+        .with(|sheets| sheets.borrow_mut().remove(&id))
+        .is_none()
+    {
         return;
     }
     let (Some(reply), Some(entry)) = (reply, frame::window_entry(handle)) else {
@@ -148,7 +187,11 @@ mod tests {
         let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         assert_eq!(
             Question::from_host(0, names(&["Vault", ""]), 0, 1),
-            Some(Question::RemoveExtension { name: "Vault".into(), by: None, report: true })
+            Some(Question::RemoveExtension {
+                name: "Vault".into(),
+                by: None,
+                report: true
+            })
         );
         assert_eq!(
             Question::from_host(0, names(&["Vault", "Cleaner"]), 0, 0),
@@ -161,7 +204,9 @@ mod tests {
         assert_eq!(Question::from_host(0, vec![], 0, 0), None);
         assert_eq!(
             Question::from_host(1, names(&["A", "B"]), 0, 0),
-            Some(Question::ReloadForExtensions { names: names(&["A", "B"]) })
+            Some(Question::ReloadForExtensions {
+                names: names(&["A", "B"])
+            })
         );
         assert_eq!(
             Question::from_host(2, vec![], 3, 0),
@@ -170,7 +215,12 @@ mod tests {
         assert_eq!(Question::from_host(2, vec![], 0, 0), None);
         assert_eq!(
             Question::from_host(3, names(&["a.test says", "Hi"]), 0, 0),
-            Some(Question::Page { title: "a.test says".into(), message: "Hi".into(), cancel: false, field: None })
+            Some(Question::Page {
+                title: "a.test says".into(),
+                message: "Hi".into(),
+                cancel: false,
+                field: None
+            })
         );
         assert_eq!(
             Question::from_host(5, names(&["a.test says", "Name?", "Ada"]), 0, 0),
@@ -187,7 +237,10 @@ mod tests {
         assert_eq!(Question::from_host(9, vec![], 1, 0), None);
         assert_eq!(
             Question::from_host(6, names(&["School"]), 2, 0),
-            Some(Question::DeleteSpace { name: "School".into(), count: 2 })
+            Some(Question::DeleteSpace {
+                name: "School".into(),
+                count: 2
+            })
         );
         assert_eq!(Question::from_host(6, names(&["School"]), 0, 0), None);
     }
@@ -195,11 +248,37 @@ mod tests {
     #[test]
     fn each_question_goes_ahead_on_its_own_button() {
         for (question, button) in [
-            (Question::RemoveExtension { name: "V".into(), by: None, report: false }, "Remove"),
-            (Question::ReloadForExtensions { names: vec!["V".into()] }, "Reload"),
+            (
+                Question::RemoveExtension {
+                    name: "V".into(),
+                    by: None,
+                    report: false,
+                },
+                "Remove",
+            ),
+            (
+                Question::ReloadForExtensions {
+                    names: vec!["V".into()],
+                },
+                "Reload",
+            ),
             (Question::CloseWithDownloads { count: 1 }, "Close Window"),
-            (Question::Page { title: "t".into(), message: "m".into(), cancel: true, field: None }, "OK"),
-            (Question::DeleteSpace { name: "S".into(), count: 1 }, "Delete Space"),
+            (
+                Question::Page {
+                    title: "t".into(),
+                    message: "m".into(),
+                    cancel: true,
+                    field: None,
+                },
+                "OK",
+            ),
+            (
+                Question::DeleteSpace {
+                    name: "S".into(),
+                    count: 1,
+                },
+                "Delete Space",
+            ),
         ] {
             let (alert, go_ahead) = question.alert();
             assert_eq!(alert.buttons[go_ahead], button);

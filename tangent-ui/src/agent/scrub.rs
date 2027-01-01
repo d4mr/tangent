@@ -66,8 +66,7 @@ use Field::{Drop as X, HeaderEntries, Headers, Keep as K, Reviewed as R, Typed};
 const CUSTOM_PREVIEW: &str =
     "customPreview.header is the page's own formatter JSON: script-visible, not a credential";
 const REFUSED_DOMAIN: &str = "its domain's commands are refused, so the event is never expected";
-const VIRTUAL_WEBAUTHN: &str =
-    "virtual authenticator credentials are created by the client itself";
+const VIRTUAL_WEBAUTHN: &str = "virtual authenticator credentials are created by the client itself";
 
 macro_rules! events {
     ($( $domain:literal => $class:expr => [ $($ev:ident),* $(,)? ] ; )*) => {
@@ -95,7 +94,10 @@ const RESPONSE: Fields = &[
     ("fromEarlyHints", K),
     ("serviceWorkerRouterInfo", K),
     ("encodedDataLength", K),
-    ("timing", R("ResourceTiming's *HeadersStart/End are timestamps")),
+    (
+        "timing",
+        R("ResourceTiming's *HeadersStart/End are timestamps"),
+    ),
     ("serviceWorkerResponseSource", K),
     ("responseTime", K),
     ("cacheStorageCacheName", K),
@@ -160,7 +162,10 @@ pub static TYPES: &[(&str, Fields)] = &[
             ("responseCode", K),
             ("responseHeaders", Headers),
             ("signatures", K),
-            ("headerIntegrity", R("a digest of the exchange's headers, not their values")),
+            (
+                "headerIntegrity",
+                R("a digest of the exchange's headers, not their values"),
+            ),
         ],
     ),
     (
@@ -238,7 +243,10 @@ pub static TYPES: &[(&str, Fields)] = &[
     (
         "Audits.CookieIssueDetails",
         &[
-            ("cookie", R("AffectedCookie is a name, path and domain; no value")),
+            (
+                "cookie",
+                R("AffectedCookie is a name, path and domain; no value"),
+            ),
             ("rawCookieLine", X),
             ("cookieWarningReasons", R("an enum of warning reasons")),
             ("cookieExclusionReasons", R("an enum of exclusion reasons")),
@@ -246,12 +254,19 @@ pub static TYPES: &[(&str, Fields)] = &[
             ("siteForCookies", R("a site URL")),
             ("cookieUrl", R("the request URL the cookie was for")),
             ("request", K),
-            ("insight", R("an insight type enum and the public table URL it cites")),
+            (
+                "insight",
+                R("an insight type enum and the public table URL it cites"),
+            ),
         ],
     ),
     (
         "Preload.PrerenderMismatchedHeaders",
-        &[("headerName", R("a header name, not its value")), ("initialValue", X), ("activationValue", X)],
+        &[
+            ("headerName", R("a header name, not its value")),
+            ("initialValue", X),
+            ("activationValue", X),
+        ],
     ),
 ];
 
@@ -264,10 +279,19 @@ pub static RESULTS: &[(&str, EventClass)] = &[
     ),
     (
         "CacheStorage.requestEntries",
-        Policy(&[("cacheDataEntries", Typed("CacheStorage.DataEntry")), ("returnCount", K)]),
+        Policy(&[
+            ("cacheDataEntries", Typed("CacheStorage.DataEntry")),
+            ("returnCount", K),
+        ]),
     ),
-    ("Page.getOriginTrials", Rev("origin trial tokens are public: the site ships them in its HTML")),
-    ("Storage.getTrustTokens", Rev("issuer origins and token counts; no token")),
+    (
+        "Page.getOriginTrials",
+        Rev("origin trial tokens are public: the site ships them in its HTML"),
+    ),
+    (
+        "Storage.getTrustTokens",
+        Rev("issuer origins and token counts; no token"),
+    ),
     ("Storage.clearTrustTokens", Rev("a boolean")),
     ("WebAuthn.getCredential", Rev(VIRTUAL_WEBAUTHN)),
     ("WebAuthn.getCredentials", Rev(VIRTUAL_WEBAUTHN)),
@@ -477,7 +501,9 @@ const CREDENTIAL_HEADER_PARTS: &[&str] = &[
 pub fn is_credential_header(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     CREDENTIAL_HEADER_NAMES.contains(&lower.as_str())
-        || CREDENTIAL_HEADER_PARTS.iter().any(|part| lower.contains(part))
+        || CREDENTIAL_HEADER_PARTS
+            .iter()
+            .any(|part| lower.contains(part))
 }
 
 /// The scrubber for one endpoint. It remembers scrubbed values so they can
@@ -546,7 +572,10 @@ impl Scrubber {
                 let fields = type_policy(name).expect("Typed names a policy in TYPES");
                 Some(match value {
                     Value::Array(items) => Value::Array(
-                        items.into_iter().map(|item| self.apply(fields, item)).collect(),
+                        items
+                            .into_iter()
+                            .map(|item| self.apply(fields, item))
+                            .collect(),
                     ),
                     other => self.apply(fields, other),
                 })
@@ -644,8 +673,11 @@ impl Scrubber {
             Value::String(s) => {
                 // Longest first, so a whole `Bearer x` line is replaced
                 // before its `x` part would split it.
-                let mut hits: Vec<&String> =
-                    self.remembered.iter().filter(|r| s.contains(r.as_str())).collect();
+                let mut hits: Vec<&String> = self
+                    .remembered
+                    .iter()
+                    .filter(|r| s.contains(r.as_str()))
+                    .collect();
                 if hits.is_empty() {
                     return;
                 }
@@ -764,7 +796,10 @@ mod tests {
             assert!(real.contains(*name), "{name} is not in the pinned protocol");
         }
         let missing: Vec<_> = real.iter().filter(|n| !seen.contains(n.as_str())).collect();
-        assert!(missing.is_empty(), "classify these events in agent/scrub.rs: {missing:?}");
+        assert!(
+            missing.is_empty(),
+            "classify these events in agent/scrub.rs: {missing:?}"
+        );
     }
 
     #[test]
@@ -781,9 +816,14 @@ mod tests {
                 Some(EventClass::Pass) if !reach.is_empty() => {
                     problems.push(format!("{name} is Pass but reaches {reach:?}"))
                 }
-                Some(EventClass::Policy(fields)) => {
-                    check_policy(&protocol, &name, domain, &event.params, fields, &mut problems)
-                }
+                Some(EventClass::Policy(fields)) => check_policy(
+                    &protocol,
+                    &name,
+                    domain,
+                    &event.params,
+                    fields,
+                    &mut problems,
+                ),
                 _ => {}
             }
         }
@@ -813,9 +853,14 @@ mod tests {
                 None if !reach.is_empty() => {
                     problems.push(format!("{name}'s result reaches {reach:?} with no policy"))
                 }
-                Some(EventClass::Policy(fields)) => {
-                    check_policy(&protocol, &name, domain, &command.returns, fields, &mut problems)
-                }
+                Some(EventClass::Policy(fields)) => check_policy(
+                    &protocol,
+                    &name,
+                    domain,
+                    &command.returns,
+                    fields,
+                    &mut problems,
+                ),
                 _ => {}
             }
         }
@@ -902,7 +947,11 @@ mod tests {
                     Some("integer") | Some("number") => json!(1),
                     _ => json!({}),
                 };
-                return if f.items.is_some() { Value::Array(vec![leaf]) } else { leaf };
+                return if f.items.is_some() {
+                    Value::Array(vec![leaf])
+                } else {
+                    leaf
+                };
             };
             if depth > 6 {
                 return Value::Null;
@@ -932,7 +981,11 @@ mod tests {
                 (None, Some("boolean")) => Value::Bool(true),
                 _ => json!({}),
             };
-            if f.items.is_some() { Value::Array(vec![inner]) } else { inner }
+            if f.items.is_some() {
+                Value::Array(vec![inner])
+            } else {
+                inner
+            }
         }
     }
 
@@ -962,10 +1015,16 @@ mod tests {
             let Some(EventClass::Policy(_)) = event_class(&name) else {
                 continue;
             };
-            let mut planter = Planter { protocol: &protocol, next: 0, secret: Vec::new() };
+            let mut planter = Planter {
+                protocol: &protocol,
+                next: 0,
+                secret: Vec::new(),
+            };
             let params = planter.fields(domain, &event.params, &name, 0);
             planted += planter.secret.len();
-            let out = Scrubber::new().event(&name, params).expect("policy events forward");
+            let out = Scrubber::new()
+                .event(&name, params)
+                .expect("policy events forward");
             let text = out.to_string();
             for (canary, path) in &planter.secret {
                 if text.contains(canary) {
@@ -985,7 +1044,11 @@ mod tests {
             let Some(EventClass::Policy(_)) = result_class(&name) else {
                 continue;
             };
-            let mut planter = Planter { protocol: &protocol, next: 0, secret: Vec::new() };
+            let mut planter = Planter {
+                protocol: &protocol,
+                next: 0,
+                secret: Vec::new(),
+            };
             let result = planter.fields(domain, &command.returns, &name, 0);
             assert!(!planter.secret.is_empty(), "{name} planted nothing");
             let text = Scrubber::new().result(&name, result).to_string();
@@ -1027,7 +1090,14 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert_clean(&out, &["CANARY-cookie-value", "CANARY-authorization", "CANARY-associated"]);
+        assert_clean(
+            &out,
+            &[
+                "CANARY-cookie-value",
+                "CANARY-authorization",
+                "CANARY-associated",
+            ],
+        );
         assert_eq!(out["headers"]["accept"], "*/*");
         assert_eq!(out["headers"]["cookie"], REDACTED);
         assert!(out.get("associatedCookies").is_none());
@@ -1049,7 +1119,12 @@ mod tests {
             .unwrap();
         assert_clean(
             &out,
-            &["CANARY-set-cookie", "CANARY-headers-text", "CANARY-cookie-line", "CANARY-exempted"],
+            &[
+                "CANARY-set-cookie",
+                "CANARY-headers-text",
+                "CANARY-cookie-line",
+                "CANARY-exempted",
+            ],
         );
         assert_eq!(out["statusCode"], 200);
     }
@@ -1119,7 +1194,12 @@ mod tests {
             .unwrap();
         assert_clean(
             &out,
-            &["CANARY-ws-set", "CANARY-ws-headers-text", "CANARY-ws-basic", "CANARY-ws-request-h"],
+            &[
+                "CANARY-ws-set",
+                "CANARY-ws-headers-text",
+                "CANARY-ws-basic",
+                "CANARY-ws-request-h",
+            ],
         );
         assert_eq!(out["response"]["headers"]["Sec-WebSocket-Accept"], "abc");
     }
@@ -1137,7 +1217,10 @@ mod tests {
             )
             .unwrap();
         assert_clean(&out, &["CANARY-raw-cookie-line"]);
-        assert_eq!(out["issue"]["details"]["cookieIssueDetails"]["cookie"]["name"], "sid");
+        assert_eq!(
+            out["issue"]["details"]["cookieIssueDetails"]["cookie"]["name"],
+            "sid"
+        );
     }
 
     #[test]
@@ -1167,7 +1250,10 @@ mod tests {
                     "payloadData": "{\"auth\":\"CANARY-remembered-bearer\",\"s\":\"CANARY-remembered-cookie\"}"}}),
             )
             .unwrap();
-        assert_clean(&echoed, &["CANARY-remembered-bearer", "CANARY-remembered-cookie"]);
+        assert_clean(
+            &echoed,
+            &["CANARY-remembered-bearer", "CANARY-remembered-cookie"],
+        );
         let url = s
             .event(
                 "Network.webSocketCreated",
@@ -1198,7 +1284,10 @@ mod tests {
     fn unknown_and_dropped_events_are_not_forwarded() {
         let mut s = Scrubber::new();
         assert!(s.event("Network.somethingNew", json!({"x": 1})).is_none());
-        assert!(s.event("Fetch.requestPaused", json!({"request": {}})).is_none());
+        assert!(
+            s.event("Fetch.requestPaused", json!({"request": {}}))
+                .is_none()
+        );
         assert!(
             s.event("Network.deviceBoundSessionsAdded", json!({"sessions": []}))
                 .is_none()
@@ -1209,11 +1298,17 @@ mod tests {
     fn malformed_policy_input_forwards_nothing_of_it() {
         let mut s = Scrubber::new();
         let out = s
-            .event("Network.requestWillBeSent", json!({"request": "Cookie: a=CANARY-string-request"}))
+            .event(
+                "Network.requestWillBeSent",
+                json!({"request": "Cookie: a=CANARY-string-request"}),
+            )
             .unwrap();
         assert_clean(&out, &["CANARY-string-request"]);
         let out = s
-            .event("Network.responseReceivedEarlyHints", json!({"headers": ["Cookie: CANARY-x"]}))
+            .event(
+                "Network.responseReceivedEarlyHints",
+                json!({"headers": ["Cookie: CANARY-x"]}),
+            )
             .unwrap();
         assert_clean(&out, &["CANARY-x"]);
     }
@@ -1233,7 +1328,13 @@ mod tests {
         ] {
             assert!(is_credential_header(name), "{name}");
         }
-        for name in ["Content-Type", "Accept", "User-Agent", "Cache-Control", "Location"] {
+        for name in [
+            "Content-Type",
+            "Accept",
+            "User-Agent",
+            "Cache-Control",
+            "Location",
+        ] {
             assert!(!is_credential_header(name), "{name}");
         }
     }

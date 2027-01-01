@@ -12,8 +12,8 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -44,7 +44,9 @@ const SOCKET_NAME: &str = "endpoint.sock";
 /// link's target, or `path` itself when it is not a link.
 pub fn socket_target(path: &Path) -> PathBuf {
     match std::fs::read_link(path) {
-        Ok(target) => path.parent().map_or(target.clone(), |dir| dir.join(&target)),
+        Ok(target) => path
+            .parent()
+            .map_or(target.clone(), |dir| dir.join(&target)),
         Err(_) => path.to_path_buf(),
     }
 }
@@ -139,7 +141,8 @@ pub fn start(
     host: Box<dyn Host>,
     is_ours: Arc<dyn Fn(&HostIdentity) -> bool + Send + Sync>,
 ) -> Result<Server, StartError> {
-    let store = PairingStore::load(paths.store.clone()).map_err(|e| StartError::Store(e.to_string()))?;
+    let store =
+        PairingStore::load(paths.store.clone()).map_err(|e| StartError::Store(e.to_string()))?;
     let listener = bind(&paths.socket)?;
     let (tx, rx) = mpsc::channel();
     let ui = Arc::new(Mutex::new(UiState {
@@ -154,7 +157,17 @@ pub fn start(
         let conns = conns.clone();
         let store_path = paths.store.clone();
         let reset_config = config.clone();
-        move || core_loop(rx, Endpoint::new(config, store), reset_config, store_path, host, ui, conns)
+        move || {
+            core_loop(
+                rx,
+                Endpoint::new(config, store),
+                reset_config,
+                store_path,
+                host,
+                ui,
+                conns,
+            )
+        }
     };
     thread::Builder::new()
         .name("tangent-agent-core".into())
@@ -280,10 +293,13 @@ fn accept_loop(
         else {
             continue;
         };
-        conns.lock().unwrap_or_else(|p| p.into_inner()).insert(conn, Conn {
-            writer: writer_tx,
-            stream: control,
-        });
+        conns.lock().unwrap_or_else(|p| p.into_inner()).insert(
+            conn,
+            Conn {
+                writer: writer_tx,
+                stream: control,
+            },
+        );
         let _ = thread::Builder::new()
             .name(format!("tangent-agent-write-{conn}"))
             .spawn(move || write_loop(write_half, writer_rx));
@@ -338,7 +354,8 @@ fn core_loop(
     conns: Conns,
 ) {
     while let Ok(input) = rx.recv() {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| endpoint.handle(input)));
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| endpoint.handle(input)));
         let outputs = match result {
             Ok(outputs) => outputs,
             Err(_) => {
@@ -388,7 +405,11 @@ fn route(output: Output, endpoint: &Endpoint, host: &dyn Host, ui: &Mutex<UiStat
             }
         }
         Output::Close { conn } => {
-            if let Some(c) = conns.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn) {
+            if let Some(c) = conns
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&conn)
+            {
                 // Dropping the writer lets queued bytes (the error that
                 // explains the close) drain before the writer shuts down.
                 drop(c.writer);
@@ -397,7 +418,10 @@ fn route(output: Output, endpoint: &Endpoint, host: &dyn Host, ui: &Mutex<UiStat
         }
         Output::Host(effect) => host.effect(effect),
         Output::Prompt(prompt) => {
-            ui.lock().unwrap_or_else(|p| p.into_inner()).prompts.push(prompt);
+            ui.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .prompts
+                .push(prompt);
             changed();
         }
         Output::PromptDone(id) => {
@@ -417,7 +441,10 @@ fn route(output: Output, endpoint: &Endpoint, host: &dyn Host, ui: &Mutex<UiStat
 }
 
 fn remove_prompt(ui: &Mutex<UiState>, id: PromptId) {
-    ui.lock().unwrap_or_else(|p| p.into_inner()).prompts.retain(|p| p.prompt != id);
+    ui.lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .prompts
+        .retain(|p| p.prompt != id);
 }
 
 #[cfg(test)]
@@ -453,7 +480,10 @@ mod tests {
     fn short_temp_dir() -> PathBuf {
         // Socket paths must stay under 104 bytes; the default temp dir on
         // macOS is long.
-        let dir = PathBuf::from(format!("/tmp/tga-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
+        let dir = PathBuf::from(format!(
+            "/tmp/tga-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -491,11 +521,18 @@ mod tests {
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
 
         let mut client = UnixStream::connect(socket_target(&socket)).unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        client.write_all(b"{\"id\":1,\"method\":\"Browser.getVersion\"}\0").unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client
+            .write_all(b"{\"id\":1,\"method\":\"Browser.getVersion\"}\0")
+            .unwrap();
         let ui = server.ui();
         let prompt = (0..500)
             .find_map(|_| {
@@ -503,9 +540,19 @@ mod tests {
                 ui.lock().unwrap().prompts.first().cloned()
             })
             .expect("a prompt appears");
-        server.input(Input::PairingDecision { prompt: prompt.prompt, profile: None, sealed: false });
+        server.input(Input::PairingDecision {
+            prompt: prompt.prompt,
+            profile: None,
+            sealed: false,
+        });
         let refusal = read_message(&mut client);
-        assert!(refusal["error"]["message"].as_str().unwrap().contains("declined"), "{refusal}");
+        assert!(
+            refusal["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("declined"),
+            "{refusal}"
+        );
         assert!(ui.lock().unwrap().prompts.is_empty());
         remove_endpoint(&dir, &socket);
     }
@@ -524,7 +571,9 @@ mod tests {
         )
         .unwrap();
         let mut client = UnixStream::connect(socket_target(&socket)).unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         let ui = server.ui();
         let prompt = (0..500)
             .find_map(|_| {
@@ -532,10 +581,19 @@ mod tests {
                 ui.lock().unwrap().prompts.first().cloned()
             })
             .expect("a prompt appears");
-        server.input(Input::PairingDecision { prompt: prompt.prompt, profile: Some("p".into()), sealed: false });
+        server.input(Input::PairingDecision {
+            prompt: prompt.prompt,
+            profile: Some("p".into()),
+            sealed: false,
+        });
         client.write_all(b"\xff\xfe not json\0").unwrap();
-        assert_eq!(read_message(&mut client)["error"]["code"], json!(wire::PARSE_ERROR));
-        client.write_all(b"{\"id\":2,\"method\":\"Browser.getVersion\"}\0").unwrap();
+        assert_eq!(
+            read_message(&mut client)["error"]["code"],
+            json!(wire::PARSE_ERROR)
+        );
+        client
+            .write_all(b"{\"id\":2,\"method\":\"Browser.getVersion\"}\0")
+            .unwrap();
         assert_eq!(read_message(&mut client)["result"]["product"], "Tangent");
         assert_eq!(ui.lock().unwrap().grants.len(), 1);
         remove_endpoint(&dir, &socket);
@@ -561,7 +619,11 @@ mod tests {
 
         let socket = socket_target(&link);
         assert_ne!(socket, link, "the published path is a link to the socket");
-        assert!(socket.as_os_str().len() <= MAX_SOCKET_PATH, "{}", socket.display());
+        assert!(
+            socket.as_os_str().len() <= MAX_SOCKET_PATH,
+            "{}",
+            socket.display()
+        );
         use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
         let meta = std::fs::symlink_metadata(&socket).unwrap();
         assert!(meta.file_type().is_socket());
@@ -571,7 +633,9 @@ mod tests {
         assert_eq!(socket_dir.uid(), unsafe { libc::getuid() });
 
         let mut client = UnixStream::connect(&socket).unwrap();
-        client.write_all(b"{\"id\":1,\"method\":\"Browser.getVersion\"}\0").unwrap();
+        client
+            .write_all(b"{\"id\":1,\"method\":\"Browser.getVersion\"}\0")
+            .unwrap();
         let ui = server.ui();
         let prompted = (0..500).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
@@ -593,7 +657,10 @@ mod tests {
         let _second = bind(&link).unwrap();
         let new = socket_target(&link);
         assert_ne!(old, new);
-        assert!(!old.parent().unwrap().exists(), "the last run's directory is removed");
+        assert!(
+            !old.parent().unwrap().exists(),
+            "the last run's directory is removed"
+        );
         assert!(UnixStream::connect(&new).is_ok());
         std::fs::remove_file(&new).unwrap();
         std::fs::remove_dir(new.parent().unwrap()).unwrap();

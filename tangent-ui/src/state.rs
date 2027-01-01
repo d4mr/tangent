@@ -814,7 +814,11 @@ impl Default for AdblockSettingsSnapshot {
             ready: cfg!(test),
             bundled_available: true,
             extension_id: "fkgkibajhfbepljeaefdnfnegdcjomkh".into(),
-            version: if cfg!(test) { "1.77.4".into() } else { String::new() },
+            version: if cfg!(test) {
+                "1.77.4".into()
+            } else {
+                String::new()
+            },
             incognito_enabled: true,
             pinned_to_toolbar: true,
             collapse_blocked: true,
@@ -899,7 +903,10 @@ impl Default for AdblockSettingsSnapshot {
                 Vec::new()
             },
             trusted_sites: if cfg!(test) {
-                vec!["chrome-extension-scheme".into(), "moz-extension-scheme".into()]
+                vec![
+                    "chrome-extension-scheme".into(),
+                    "moz-extension-scheme".into(),
+                ]
             } else {
                 Vec::new()
             },
@@ -1010,11 +1017,22 @@ impl Default for BrowserSettingsSnapshot {
                 ("startpage", "Startpage", "startpage.com"),
                 ("qwant", "Qwant", "qwant.com"),
                 ("yahoo", "Yahoo", "yahoo.com"),
-            ].into_iter().map(|(slug, name, domain)| SearchEngineOption {
-                id: format!("curated:{slug}"), name: name.into(), keyword: domain.into(),
-                url_hint: domain.into(), is_default: slug == "google", is_custom: false,
-            }).collect(),
-            default_search_engine_id: if cfg!(test) { "curated:google".into() } else { String::new() },
+            ]
+            .into_iter()
+            .map(|(slug, name, domain)| SearchEngineOption {
+                id: format!("curated:{slug}"),
+                name: name.into(),
+                keyword: domain.into(),
+                url_hint: domain.into(),
+                is_default: slug == "google",
+                is_custom: false,
+            })
+            .collect(),
+            default_search_engine_id: if cfg!(test) {
+                "curated:google".into()
+            } else {
+                String::new()
+            },
             search_suggest_enabled: false,
             search_suggest_available: cfg!(test),
             is_default_browser: false,
@@ -1095,7 +1113,11 @@ impl PageEngine {
 
     /// Host input is hostile: an unknown value is the ordinary engine.
     pub fn from_host(value: u8) -> Self {
-        if value == PageEngine::WebKit.wire() { PageEngine::WebKit } else { PageEngine::Chromium }
+        if value == PageEngine::WebKit.wire() {
+            PageEngine::WebKit
+        } else {
+            PageEngine::Chromium
+        }
     }
 }
 
@@ -1588,7 +1610,14 @@ impl DownloadKind {
 
     /// Chip order: the order people look for things in.
     pub const ALL: [DownloadKind; 8] = [
-        Self::Pdf, Self::Image, Self::Document, Self::Video, Self::Audio, Self::Archive, Self::App, Self::Other,
+        Self::Pdf,
+        Self::Image,
+        Self::Document,
+        Self::Video,
+        Self::Audio,
+        Self::Archive,
+        Self::App,
+        Self::Other,
     ];
 }
 
@@ -1721,7 +1750,9 @@ pub struct DownloadArrival {
 
 impl WindowState {
     fn was_held(&self, id: u32) -> bool {
-        self.active_downloads.iter().any(|old| old.id == id && old.state == DownloadState::Held)
+        self.active_downloads
+            .iter()
+            .any(|old| old.id == id && old.state == DownloadState::Held)
     }
 
     /// A validated file can still have bytes to receive. Start the flight
@@ -1731,12 +1762,15 @@ impl WindowState {
             return false;
         }
         if self.library.is_none()
-            && let Some(released) = rows.iter().find(|row| {
-                row.state == DownloadState::InProgress && self.was_held(row.id)
-            })
+            && let Some(released) = rows
+                .iter()
+                .find(|row| row.state == DownloadState::InProgress && self.was_held(row.id))
         {
             self.download_arrival = Some(DownloadArrival {
-                id: released.id, started: now, after_hold: true, completed: None,
+                id: released.id,
+                started: now,
+                after_hold: true,
+                completed: None,
             });
         }
         self.active_downloads = rows;
@@ -1744,16 +1778,29 @@ impl WindowState {
     }
 
     pub fn set_recent_downloads(&mut self, rows: Vec<DownloadRow>, completed_id: u32, now: f64) {
-        if completed_id != 0 && self.library.is_none() && rows.iter().any(|r| r.id == completed_id) {
+        if completed_id != 0 && self.library.is_none() && rows.iter().any(|r| r.id == completed_id)
+        {
             // Don't launch a second flight if Keep already started one.
-            if let Some(arrival) = self.download_arrival.as_mut().filter(|a| a.id == completed_id) {
+            if let Some(arrival) = self
+                .download_arrival
+                .as_mut()
+                .filter(|a| a.id == completed_id)
+            {
                 arrival.completed = Some(now);
             } else {
                 self.download_arrival = Some(DownloadArrival {
-                    id: completed_id, started: now, after_hold: self.was_held(completed_id), completed: Some(now),
+                    id: completed_id,
+                    started: now,
+                    after_hold: self.was_held(completed_id),
+                    completed: Some(now),
                 });
             }
-        } else if self.download_arrival.is_some_and(|a| !rows.iter().chain(&self.active_downloads).any(|r| r.id == a.id)) {
+        } else if self.download_arrival.is_some_and(|a| {
+            !rows
+                .iter()
+                .chain(&self.active_downloads)
+                .any(|r| r.id == a.id)
+        }) {
             self.download_arrival = None;
         }
         self.recent_downloads = rows;
@@ -1762,7 +1809,8 @@ impl WindowState {
     /// The two pushes can cross at completion. Never give one file two
     /// slots or open a partial file from the tray.
     pub fn tray_downloads(&self) -> Vec<DownloadRow> {
-        self.active_downloads.iter()
+        self.active_downloads
+            .iter()
             .filter(|live| !self.recent_downloads.iter().any(|done| done.id == live.id))
             .chain(&self.recent_downloads)
             .cloned()
@@ -2566,7 +2614,9 @@ impl WindowState {
     /// collapsed folder hides it here; `None` for any other row.
     pub fn saved_split(&self, id: Uuid, key: &SavedKey) -> Option<SavedSplitRows> {
         let flat: Vec<_> = space_saved_rows(&self.saved_tabs, id).collect();
-        let at = flat.iter().position(|(_, row)| row.target.matches_key(key))?;
+        let at = flat
+            .iter()
+            .position(|(_, row)| row.target.matches_key(key))?;
         saved_split_rows(&flat, at)
     }
 
@@ -2576,12 +2626,12 @@ impl WindowState {
         if !folder.title.is_empty() {
             return folder.title.clone();
         }
-        default_split_title(
-            split
-                .panes
-                .iter()
-                .map(|&index| (self.saved_tabs[index].title.as_str(), self.saved_tabs[index].url.as_str())),
-        )
+        default_split_title(split.panes.iter().map(|&index| {
+            (
+                self.saved_tabs[index].title.as_str(),
+                self.saved_tabs[index].url.as_str(),
+            )
+        }))
     }
 
     /// The tab this window presents: either its live displayed tab or, while
@@ -2589,7 +2639,9 @@ impl WindowState {
     /// behind the "Open in another window" overlay so it stays highlighted in
     /// the sidebar.
     pub fn presented_tab_key(&self) -> Option<&TabKey> {
-        self.active_tab_id.as_ref().or_else(|| self.ghost.as_ref().map(|g| &g.target))
+        self.active_tab_id
+            .as_ref()
+            .or_else(|| self.ghost.as_ref().map(|g| &g.target))
     }
 
     pub fn saved_is_active(&self, row: &SavedTab) -> bool {
@@ -2621,7 +2673,9 @@ impl WindowState {
     /// folders on the way to them. The sidebar, the keyboard's order and the
     /// drag machine all read this list.
     pub fn visible_saved_rows(&self, id: Uuid) -> Vec<VisibleSavedRow> {
-        visible_saved_rows(&self.saved_tabs, id, self.saved_section_collapsed, |row| self.saved_is_loaded(row))
+        visible_saved_rows(&self.saved_tabs, id, self.saved_section_collapsed, |row| {
+            self.saved_is_loaded(row)
+        })
     }
 
     /// The same rows with the section itself taken as open: what the Library
@@ -2632,7 +2686,8 @@ impl WindowState {
 
     /// Only an on-screen header or standalone URL can host an inline editor.
     pub(crate) fn visible_saved_row(&self, key: &SavedKey) -> Option<&SavedTab> {
-        self.shown_saved_row(key).map(|row| &self.saved_tabs[row.index])
+        self.shown_saved_row(key)
+            .map(|row| &self.saved_tabs[row.index])
     }
 
     fn shown_saved_row(&self, key: &SavedKey) -> Option<VisibleSavedRow> {
@@ -2640,7 +2695,9 @@ impl WindowState {
         if self.seal.refuses_durable() {
             return None;
         }
-        self.visible_saved_rows(space).into_iter().find(|row| self.saved_tabs[row.index].target.matches_key(key))
+        self.visible_saved_rows(space)
+            .into_iter()
+            .find(|row| self.saved_tabs[row.index].target.matches_key(key))
     }
 
     /// What a press on folder row `key` asks for: its target, and whether to
@@ -2650,7 +2707,10 @@ impl WindowState {
     /// has a disclosure of its own that shows everywhere.
     pub(crate) fn saved_folder_press(&self, key: &SavedKey) -> Option<(SavedTarget, bool)> {
         let row = self.shown_saved_row(key).filter(|row| row.is_folder)?;
-        Some((self.saved_tabs[row.index].target(), row.in_closed && row.split.is_none()))
+        Some((
+            self.saved_tabs[row.index].target(),
+            row.in_closed && row.split.is_none(),
+        ))
     }
 
     /// A new folder can arrive while the whole section is folded. Reveal
@@ -2661,22 +2721,35 @@ impl WindowState {
             return false;
         }
         let find = |rows: Vec<VisibleSavedRow>| {
-            rows.into_iter().map(|row| &self.saved_tabs[row.index]).find(|row| row.target == target && row.is_folder == is_folder)
+            rows.into_iter()
+                .map(|row| &self.saved_tabs[row.index])
+                .find(|row| row.target == target && row.is_folder == is_folder)
         };
         let shown = find(self.visible_saved_rows(target.space_uuid()));
         let reveal = shown.is_none();
-        let Some(row) = shown.or_else(|| find(self.unfolded_saved_rows(target.space_uuid()))) else { return false };
+        let Some(row) = shown.or_else(|| find(self.unfolded_saved_rows(target.space_uuid())))
+        else {
+            return false;
+        };
         let seed = row.title.clone();
         if reveal {
             self.saved_section_collapsed = false;
         }
-        self.begin_rename(Rename { target: RenameTarget::Saved { target, is_folder }, seed });
+        self.begin_rename(Rename {
+            target: RenameTarget::Saved { target, is_folder },
+            seed,
+        });
         true
     }
 
     pub(crate) fn prune_saved_rename(&mut self) {
-        if let Some(Rename { target: RenameTarget::Saved { target, is_folder }, .. }) = self.rename()
-            && !self.visible_saved_row(&target.key()).is_some_and(|row| row.target == *target && row.is_folder == *is_folder)
+        if let Some(Rename {
+            target: RenameTarget::Saved { target, is_folder },
+            ..
+        }) = self.rename()
+            && !self
+                .visible_saved_row(&target.key())
+                .is_some_and(|row| row.target == *target && row.is_folder == *is_folder)
         {
             self.take_rename();
         }
@@ -2696,10 +2769,16 @@ impl WindowState {
         Some((folder.title.clone(), items))
     }
 
-    fn saved_subtree<'a>(&'a self, folder: &'a SavedTab, index: usize) -> impl Iterator<Item = &'a SavedTab> {
+    fn saved_subtree<'a>(
+        &'a self,
+        folder: &'a SavedTab,
+        index: usize,
+    ) -> impl Iterator<Item = &'a SavedTab> {
         self.saved_tabs[index + 1..].iter().take_while(move |row| {
-            row.space_id() == folder.space_id() && row.target.profile == folder.target.profile
-                && !row.is_favorite && row.depth > folder.depth
+            row.space_id() == folder.space_id()
+                && row.target.profile == folder.target.profile
+                && !row.is_favorite
+                && row.depth > folder.depth
         })
     }
 
@@ -2709,7 +2788,10 @@ impl WindowState {
         let (index, folder) = self.saved_tabs.iter().enumerate().find(|(_, row)| {
             row.is_folder && row.space_id() == space && row.target.matches_key(key)
         })?;
-        Some(self.saved_subtree(folder, index).filter(|row| !row.is_folder))
+        Some(
+            self.saved_subtree(folder, index)
+                .filter(|row| !row.is_folder),
+        )
     }
 
     /// Resolve a place between the Saved rows to its BookmarkModel drop
@@ -2785,7 +2867,12 @@ impl WindowState {
             for row in self.visible_saved_rows(space) {
                 if let Some(split) = row.split {
                     if !row.collapsed {
-                        rows.extend(split.panes.into_iter().map(|index| VisibleTab::Saved(self.saved_tabs[index].key())));
+                        rows.extend(
+                            split
+                                .panes
+                                .into_iter()
+                                .map(|index| VisibleTab::Saved(self.saved_tabs[index].key())),
+                        );
                     }
                 } else if !row.is_folder {
                     rows.push(VisibleTab::Saved(self.saved_tabs[row.index].key()));
@@ -2798,11 +2885,19 @@ impl WindowState {
     /// Selectable rows, in sidebar order. Split headers and folders are controls;
     /// only their visible tab rows participate in a range.
     fn selection_sections(&self, space: Uuid) -> [Vec<VisibleTab>; 3] {
-        let favorites = self.favorite_tiles(space).into_iter().map(VisibleTab::from).collect();
+        let favorites = self
+            .favorite_tiles(space)
+            .into_iter()
+            .map(VisibleTab::from)
+            .collect();
         let rows = self.visible_saved_tabs(space);
-        let today = self.today_tabs(space).filter(|tab| {
-            tab.split_group == 0 || !self.collapsed_today_splits.contains(&tab.split_group)
-        }).map(|tab| VisibleTab::Live(tab.key.clone())).collect();
+        let today = self
+            .today_tabs(space)
+            .filter(|tab| {
+                tab.split_group == 0 || !self.collapsed_today_splits.contains(&tab.split_group)
+            })
+            .map(|tab| VisibleTab::Live(tab.key.clone()))
+            .collect();
         [favorites, rows, today]
     }
 
@@ -2833,7 +2928,10 @@ impl WindowState {
         };
         let rows: std::collections::HashSet<_> = self.selectable_tabs(space).collect();
         self.selected_tabs.retain(|tab| rows.contains(tab));
-        if self.selection_anchor.as_ref().is_some_and(|tab| !rows.contains(tab))
+        if self
+            .selection_anchor
+            .as_ref()
+            .is_some_and(|tab| !rows.contains(tab))
             || self.selected_tabs.is_empty()
         {
             self.selection_anchor = None;
@@ -2842,51 +2940,86 @@ impl WindowState {
 
     pub(crate) fn change_tab_selection(&mut self, clicked: &VisibleTab, toggle: bool) {
         self.prune_tab_selection();
-        let Some(space) = self.active_space_id else { return };
+        let Some(space) = self.active_space_id else {
+            return;
+        };
         // Favorites and Saved share a target type, but each has its own range.
-        let Some((section, index)) = self.selection_sections(space).into_iter().find_map(|section| {
-            let index = section.iter().position(|row| row == clicked)?;
-            Some((section, index))
-        }) else { return };
-        let active = self.active_tab_id.as_ref().and_then(|active| match clicked {
-            VisibleTab::Live(_) => Some(VisibleTab::Live(active.clone())),
-            VisibleTab::Saved(_) => self.saved_tabs.iter()
-                .find(|row| row.space_id() == space && row.tab_key.as_ref() == Some(active))
-                .map(|row| VisibleTab::Saved(row.key())),
-        }).filter(|active| section.contains(active));
+        let Some((section, index)) =
+            self.selection_sections(space)
+                .into_iter()
+                .find_map(|section| {
+                    let index = section.iter().position(|row| row == clicked)?;
+                    Some((section, index))
+                })
+        else {
+            return;
+        };
+        let active = self
+            .active_tab_id
+            .as_ref()
+            .and_then(|active| match clicked {
+                VisibleTab::Live(_) => Some(VisibleTab::Live(active.clone())),
+                VisibleTab::Saved(_) => self
+                    .saved_tabs
+                    .iter()
+                    .find(|row| row.space_id() == space && row.tab_key.as_ref() == Some(active))
+                    .map(|row| VisibleTab::Saved(row.key())),
+            })
+            .filter(|active| section.contains(active));
 
         if toggle {
             if self.selected_tabs.is_empty()
-                && let Some(active) = active.as_ref().filter(|active| *active != clicked) {
-                    self.selected_tabs.insert(active.clone());
-                }
+                && let Some(active) = active.as_ref().filter(|active| *active != clicked)
+            {
+                self.selected_tabs.insert(active.clone());
+            }
             if !self.selected_tabs.remove(clicked) {
                 self.selected_tabs.insert(clicked.clone());
             }
             self.selection_anchor = (!self.selected_tabs.is_empty()).then(|| clicked.clone());
         } else {
-            let anchor = self.selection_anchor.as_ref()
+            let anchor = self
+                .selection_anchor
+                .as_ref()
                 .filter(|anchor| section.contains(anchor))
                 .or(active.as_ref())
                 .unwrap_or(clicked);
-            let start = section.iter().position(|row| row == anchor).unwrap_or(index);
+            let start = section
+                .iter()
+                .position(|row| row == anchor)
+                .unwrap_or(index);
             self.selection_anchor = Some(anchor.clone());
-            self.selected_tabs = section[start.min(index)..=start.max(index)].iter().cloned().collect();
+            self.selected_tabs = section[start.min(index)..=start.max(index)]
+                .iter()
+                .cloned()
+                .collect();
         }
     }
 
-    pub(crate) fn sidebar_target(&self, row: &VisibleTab) -> Option<crate::host_event::TabMenuTarget> {
+    pub(crate) fn sidebar_target(
+        &self,
+        row: &VisibleTab,
+    ) -> Option<crate::host_event::TabMenuTarget> {
         use crate::host_event::TabMenuTarget;
         let space = self.active_space_id?;
         match row {
-            VisibleTab::Live(target) => Some(TabMenuTarget::Live { target: target.clone() }),
-            VisibleTab::Saved(key) => self.saved_tabs.iter()
+            VisibleTab::Live(target) => Some(TabMenuTarget::Live {
+                target: target.clone(),
+            }),
+            VisibleTab::Saved(key) => self
+                .saved_tabs
+                .iter()
                 .find(|row| row.space_id() == space && row.key() == *key && !row.is_folder)
-                .map(|row| TabMenuTarget::Saved { target: row.target() }),
+                .map(|row| TabMenuTarget::Saved {
+                    target: row.target(),
+                }),
         }
     }
 
-    pub(crate) fn tab_selection_context(&mut self, clicked: &VisibleTab) -> Option<crate::host_event::HostEvent> {
+    pub(crate) fn tab_selection_context(
+        &mut self,
+        clicked: &VisibleTab,
+    ) -> Option<crate::host_event::HostEvent> {
         use crate::host_event::{HostEvent, TabMenuTarget};
 
         self.prune_tab_selection();
@@ -2897,14 +3030,27 @@ impl WindowState {
             return None;
         }
         let space = self.active_space_id?;
-        let targets: Vec<_> = self.selectable_tabs(space)
+        let targets: Vec<_> = self
+            .selectable_tabs(space)
             .filter(|row| self.selected_tabs.contains(row))
             .filter_map(|row| self.sidebar_target(&row))
             .collect();
         let today: Vec<_> = self.today_tabs(space).map(|tab| tab.key.clone()).collect();
-        let below = today.iter().rposition(|key| self.selected_tabs.contains(&VisibleTab::Live(key.clone())))
-            .map_or_else(Vec::new, |bottom| today[bottom + 1..].iter().cloned().map(|target| TabMenuTarget::Live { target }).collect());
-        Some(HostEvent::MultiTabContextRequested { space_id: space.to_string(), targets, below })
+        let below = today
+            .iter()
+            .rposition(|key| self.selected_tabs.contains(&VisibleTab::Live(key.clone())))
+            .map_or_else(Vec::new, |bottom| {
+                today[bottom + 1..]
+                    .iter()
+                    .cloned()
+                    .map(|target| TabMenuTarget::Live { target })
+                    .collect()
+            });
+        Some(HostEvent::MultiTabContextRequested {
+            space_id: space.to_string(),
+            targets,
+            below,
+        })
     }
 
     /// Resolve one Cmd+N ordinal against [`Self::visible_tabs`]. `index` is
@@ -2944,16 +3090,25 @@ impl WindowState {
     /// live instance is owned by the profile's Favorites host.
     pub fn split_anchor(&self) -> Option<&Tab> {
         let (space, active) = (self.active_space_id?, self.active_tab_id.as_ref()?);
-        let tab = self.tabs.iter().find(|tab| &tab.key == active && tab.split_group == 0)?;
-        (tab.space_id == space || self.saved_tabs.iter().any(|row| {
-            row.space_id() == space && row.tab_key.as_ref() == Some(active)
-        })).then_some(tab)
+        let tab = self
+            .tabs
+            .iter()
+            .find(|tab| &tab.key == active && tab.split_group == 0)?;
+        (tab.space_id == space
+            || self
+                .saved_tabs
+                .iter()
+                .any(|row| row.space_id() == space && row.tab_key.as_ref() == Some(active)))
+        .then_some(tab)
     }
 
     pub(crate) fn split_anchor_entry(&self) -> Option<VisibleTab> {
         let tab = self.split_anchor()?;
         let space = self.active_space_id?;
-        let saved = self.saved_tabs.iter().find(|row| row.space_id() == space && row.tab_key.as_ref() == Some(&tab.key));
+        let saved = self
+            .saved_tabs
+            .iter()
+            .find(|row| row.space_id() == space && row.tab_key.as_ref() == Some(&tab.key));
         Some(match saved {
             Some(row) => VisibleTab::Saved(row.key()),
             None => VisibleTab::Live(tab.key.clone()),
@@ -2962,31 +3117,46 @@ impl WindowState {
 
     /// Folders and panes of existing splits are never standalone partners.
     pub(crate) fn saved_split_partners(&self) -> Vec<&SavedTab> {
-        let Some(space) = self.active_space_id else { return Vec::new() };
+        let Some(space) = self.active_space_id else {
+            return Vec::new();
+        };
         if self.seal.refuses_durable() || self.split_anchor().is_none() {
             return Vec::new();
         }
-        let mut rows: Vec<_> = self.saved_tabs.iter()
+        let mut rows: Vec<_> = self
+            .saved_tabs
+            .iter()
             .filter(|row| row.space_id() == space && row.is_favorite)
             .collect();
         rows.sort_by_key(|row| row.favorite_index);
-        rows.extend(self.visible_saved_rows(space).into_iter()
-            .filter(|row| !row.is_folder && row.split.is_none())
-            .map(|row| &self.saved_tabs[row.index]));
+        rows.extend(
+            self.visible_saved_rows(space)
+                .into_iter()
+                .filter(|row| !row.is_folder && row.split.is_none())
+                .map(|row| &self.saved_tabs[row.index]),
+        );
         rows.retain(|row| !self.saved_is_active(row));
         rows
     }
 
     pub fn split_partners(&self) -> Vec<&Tab> {
-        let (Some(space), Some(anchor)) = (self.active_space_id, self.split_anchor()) else { return Vec::new() };
-        self.today_tabs(space).filter(|tab| tab.key != anchor.key && tab.split_group == 0).collect()
+        let (Some(space), Some(anchor)) = (self.active_space_id, self.split_anchor()) else {
+            return Vec::new();
+        };
+        self.today_tabs(space)
+            .filter(|tab| tab.key != anchor.key && tab.split_group == 0)
+            .collect()
     }
 
     pub(crate) fn can_add_split(&self) -> bool {
         !self.split_partners().is_empty() || !self.saved_split_partners().is_empty()
     }
 
-    pub(crate) fn sidebar_split_event(&self, left: &VisibleTab, right: &VisibleTab) -> Option<crate::host_event::HostEvent> {
+    pub(crate) fn sidebar_split_event(
+        &self,
+        left: &VisibleTab,
+        right: &VisibleTab,
+    ) -> Option<crate::host_event::HostEvent> {
         if left == right {
             return None;
         }
@@ -2999,13 +3169,17 @@ impl WindowState {
     /// The shown tab, when it is a pane of a split.
     pub fn split_shown(&self) -> Option<&Tab> {
         let active = self.active_tab_id.as_ref()?;
-        self.tabs.iter().find(|tab| &tab.key == active && tab.split_group != 0)
+        self.tabs
+            .iter()
+            .find(|tab| &tab.key == active && tab.split_group != 0)
     }
 
     /// Focus advances through the ordered split, wrapping back to the first.
     pub fn split_other_pane(&self) -> Option<&Tab> {
         let panes = self.split_panes()?;
-        let active = panes.iter().position(|tab| Some(&tab.key) == self.active_tab_id.as_ref())?;
+        let active = panes
+            .iter()
+            .position(|tab| Some(&tab.key) == self.active_tab_id.as_ref())?;
         Some(panes[(active + 1) % panes.len()])
     }
 
@@ -3013,7 +3187,11 @@ impl WindowState {
     /// or `None` when the shown tab is in no split.
     pub fn split_panes(&self) -> Option<Vec<&Tab>> {
         let shown = self.split_shown()?;
-        let panes: Vec<_> = self.tabs.iter().filter(|tab| tab.split_group == shown.split_group).collect();
+        let panes: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.split_group == shown.split_group)
+            .collect();
         (panes.len() == self.page_panes.count().max(2)).then_some(panes)
     }
 
@@ -3150,11 +3328,23 @@ impl WindowState {
     /// follows the displayed space's stored theme, which an unsaved picker
     /// preview or draft has not reached; with no space it stays dark.
     pub fn host_backdrop_is_dark(&self) -> bool {
-        let Some(id) = self.active_space_id else { return true };
+        let Some(id) = self.active_space_id else {
+            return true;
+        };
         let appearance = if self.seal.refuses_durable() {
-            self.seal.space().filter(|space| space.id == id).map(|space| space.theme.appearance)
+            self.seal
+                .space()
+                .filter(|space| space.id == id)
+                .map(|space| space.theme.appearance)
         } else {
-            BROWSER.with(|browser| browser.borrow().spaces.iter().find(|space| space.id == id).map(|space| space.theme.appearance))
+            BROWSER.with(|browser| {
+                browser
+                    .borrow()
+                    .spaces
+                    .iter()
+                    .find(|space| space.id == id)
+                    .map(|space| space.theme.appearance)
+            })
         };
         appearance.is_none_or(crate::theme::Appearance::is_dark)
     }
@@ -3202,7 +3392,11 @@ impl WindowState {
         if self.fullscreen_hides_chrome() {
             (0, 0, self.width as i32, self.height as i32)
         } else {
-            let bar_h = if self.has_top_bar() { TOP_BAR_HEIGHT } else { 0.0 };
+            let bar_h = if self.has_top_bar() {
+                TOP_BAR_HEIGHT
+            } else {
+                0.0
+            };
             content_hole_rect_with_bar(
                 self.width as f32,
                 self.height as f32,
@@ -3261,7 +3455,9 @@ impl WindowState {
 
     /// Active (open or mid-close) extension side panel metadata.
     pub fn active_extension_side_panel(&self) -> Option<&ExtensionSidePanelState> {
-        self.extension_side_panel.as_ref().or(self.extension_side_panel_closing.as_ref())
+        self.extension_side_panel
+            .as_ref()
+            .or(self.extension_side_panel_closing.as_ref())
     }
 
     /// The native panel accepts whole points from 280 through 900. Keep
@@ -3277,12 +3473,16 @@ impl WindowState {
     pub(crate) fn resize_extension_side_panel(state: &Rc<RefCell<Self>>, width: f32) {
         let width = {
             let mut state = state.borrow_mut();
-            let Some((_, _, shown)) = state.extension_side_panel_metrics() else { return };
+            let Some((_, _, shown)) = state.extension_side_panel_metrics() else {
+                return;
+            };
             let width = state.panel_width_for(width);
             if width == shown || state.extension_side_panel_anim.is_some() {
                 return;
             }
-            let Some(panel) = &mut state.extension_side_panel else { return };
+            let Some(panel) = &mut state.extension_side_panel else {
+                return;
+            };
             panel.width = width as f32;
             panel.width
         };
@@ -3349,7 +3549,10 @@ impl WindowState {
             // gone) drops its ratio; nothing commits.
             let mut state = state.borrow_mut();
             let (island, panes) = (state.page_rect(), state.page_panes);
-            if state.split_drag.is_some_and(|drag| !drag.fits(island, panes)) {
+            if state
+                .split_drag
+                .is_some_and(|drag| !drag.fits(island, panes))
+            {
                 state.split_drag = None;
             }
         }
@@ -3360,7 +3563,11 @@ impl WindowState {
     /// Each pane's page | divider | DevTools placement: a function of the
     /// page rect, the host's pane facts and the split fact.
     pub fn page_layout(&self) -> [crate::devtools_dock::PaneLayout; 4] {
-        crate::devtools_dock::page_layout(self.page_rect(), self.shown_pane_facts(), self.devtools_dock)
+        crate::devtools_dock::page_layout(
+            self.page_rect(),
+            self.shown_pane_facts(),
+            self.devtools_dock,
+        )
     }
 
     /// The pane facts the layout shows: the host's, with the split
@@ -3368,7 +3575,10 @@ impl WindowState {
     pub fn shown_pane_facts(&self) -> crate::devtools_dock::PaneFacts {
         match self.split_drag {
             Some(drag) if drag.fits(self.page_rect(), self.page_panes) => {
-                crate::devtools_dock::PaneFacts { split_ratio: Some(drag.ratio), ..self.page_panes }
+                crate::devtools_dock::PaneFacts {
+                    split_ratio: Some(drag.ratio),
+                    ..self.page_panes
+                }
             }
             _ => self.page_panes,
         }
@@ -3378,7 +3588,11 @@ impl WindowState {
     /// `None` without a split.
     pub fn shown_split_ratio(&self) -> Option<f32> {
         let facts = self.shown_pane_facts();
-        Some(crate::devtools_dock::shown_ratio_on(facts.split_ratio?, self.page_rect(), facts.stacked))
+        Some(crate::devtools_dock::shown_ratio_on(
+            facts.split_ratio?,
+            self.page_rect(),
+            facts.stacked,
+        ))
     }
 
     /// Whether the shown split stacks its panes (the host model's layout);
@@ -3389,8 +3603,14 @@ impl WindowState {
 
     /// The split divider's rect, `None` without a split.
     pub fn split_divider(&self) -> Option<crate::devtools_dock::Rect> {
-        if self.page_panes.count() > 2 { return None; }
-        Some(crate::devtools_dock::split_divider_on(self.page_rect(), self.shown_split_ratio()?, self.split_stacked()))
+        if self.page_panes.count() > 2 {
+            return None;
+        }
+        Some(crate::devtools_dock::split_divider_on(
+            self.page_rect(),
+            self.shown_split_ratio()?,
+            self.split_stacked(),
+        ))
     }
 
     /// If a visible pane is displaying Tangent's live Surface Gallery tab
@@ -3410,15 +3630,26 @@ impl WindowState {
             return None;
         }
         let panes = self.split_panes()?;
-        let active_idx = panes.iter().position(|pane| Some(&pane.key) == self.active_tab_id.as_ref())?;
+        let active_idx = panes
+            .iter()
+            .position(|pane| Some(&pane.key) == self.active_tab_id.as_ref())?;
         let layouts = self.page_layout();
-        std::iter::once(active_idx).chain((0..panes.len()).filter(|&i| i != active_idx)).find_map(|idx| {
-            let layout = layouts[idx];
-            (matches_url(&panes[idx].url) && layout.page_w > 0 && layout.page_h > 0).then_some((
-                panes[idx],
-                [layout.page_x as f32, layout.page_y as f32, layout.page_w as f32, layout.page_h as f32],
-            ))
-        })
+        std::iter::once(active_idx)
+            .chain((0..panes.len()).filter(|&i| i != active_idx))
+            .find_map(|idx| {
+                let layout = layouts[idx];
+                (matches_url(&panes[idx].url) && layout.page_w > 0 && layout.page_h > 0).then_some(
+                    (
+                        panes[idx],
+                        [
+                            layout.page_x as f32,
+                            layout.page_y as f32,
+                            layout.page_w as f32,
+                            layout.page_h as f32,
+                        ],
+                    ),
+                )
+            })
     }
 
     /// The tab a press on such a page selects: its pane's, when another pane
@@ -3433,7 +3664,9 @@ impl WindowState {
             return None;
         }
         if self.split_panes().is_some() {
-            return self.secant_native_half(matches_url).map(|(_, rect)| (rect, true));
+            return self
+                .secant_native_half(matches_url)
+                .map(|(_, rect)| (rect, true));
         }
         let active_matches = self
             .active_tab_id
@@ -3444,9 +3677,16 @@ impl WindowState {
             return None;
         }
         let sidebar_w: f32 = self.effective_sidebar_width().into();
-        let (left, top, right, bottom) =
-            island_edges(self.width as f32, self.height as f32, sidebar_w, self.peek_recede);
-        Some(([left, top, (right - left).max(0.0), (bottom - top).max(0.0)], false))
+        let (left, top, right, bottom) = island_edges(
+            self.width as f32,
+            self.height as f32,
+            sidebar_w,
+            self.peek_recede,
+        );
+        Some((
+            [left, top, (right - left).max(0.0), (bottom - top).max(0.0)],
+            false,
+        ))
     }
 
     /// If a visible pane is displaying Tangent's own Secant-rendered
@@ -3490,21 +3730,35 @@ impl WindowState {
     /// stacked lower pane's bar); otherwise the island's right and top edges.
     pub fn active_pane_bar_anchor(&self) -> (f32, f32) {
         let sidebar_width: f32 = self.effective_sidebar_width().into();
-        let (_, top, right, _) = island_edges(self.width as f32, self.height as f32, sidebar_width, self.peek_recede);
+        let (_, top, right, _) = island_edges(
+            self.width as f32,
+            self.height as f32,
+            sidebar_width,
+            self.peek_recede,
+        );
         if self.peek_recede == 0.0
             && !self.fullscreen_hides_chrome()
             && let Some(panes) = self.split_panes()
             && self.shown_split_ratio().is_some()
-            && let Some(active) = panes.iter().position(|pane| Some(&pane.key) == self.active_tab_id.as_ref())
+            && let Some(active) = panes
+                .iter()
+                .position(|pane| Some(&pane.key) == self.active_tab_id.as_ref())
         {
             let (x, y, w, _) = self.shown_pane_facts().rects(self.page_rect())[active];
-            let strip_top = if self.split_stacked() && active > 0 { y as f32 - TOP_BAR_HEIGHT } else { top };
+            let strip_top = if self.split_stacked() && active > 0 {
+                y as f32 - TOP_BAR_HEIGHT
+            } else {
+                top
+            };
             return ((x + w) as f32, strip_top);
         }
         if !self.has_top_bar() {
             let w: f32 = self.sidebar_width.into();
             let bottom = crate::frame::secant_sidebar::SIDEBAR_URL_BAR_BOTTOM;
-            return ((w - EDGE_PADDING).max(EDGE_PADDING), bottom - TOP_BAR_HEIGHT);
+            return (
+                (w - EDGE_PADDING).max(EDGE_PADDING),
+                bottom - TOP_BAR_HEIGHT,
+            );
         }
         (right, top)
     }
@@ -3513,7 +3767,9 @@ impl WindowState {
     /// not): a released split ratio was awaiting exactly that, and a live
     /// drag the facts changed under no longer belongs. Whether one dropped.
     pub fn answer_split_drag(&mut self, facts: crate::devtools_dock::PaneFacts) -> bool {
-        let drop = self.split_drag.is_some_and(|drag| drag.released || !drag.fits(self.page_rect(), facts));
+        let drop = self
+            .split_drag
+            .is_some_and(|drag| drag.released || !drag.fits(self.page_rect(), facts));
         if drop {
             self.split_drag = None;
         }
@@ -3524,7 +3780,9 @@ impl WindowState {
     /// drag from the ratio shown, on the split's axis (y when stacked).
     /// Whether it began.
     pub fn begin_split_drag(&mut self, x: f32, y: f32) -> bool {
-        let Some(ratio) = self.shown_split_ratio() else { return false };
+        let Some(ratio) = self.shown_split_ratio() else {
+            return false;
+        };
         if self.split_drag.is_some_and(|drag| !drag.released) {
             return false;
         }
@@ -3548,7 +3806,11 @@ impl WindowState {
             let mut state = state.borrow_mut();
             let island = state.page_rect();
             let panes = state.page_panes;
-            let Some(drag) = state.split_drag.as_mut().filter(|drag| !drag.released && drag.fits(island, panes)) else {
+            let Some(drag) = state
+                .split_drag
+                .as_mut()
+                .filter(|drag| !drag.released && drag.fits(island, panes))
+            else {
                 return false;
             };
             let (ratio, detent) = drag.ratio_at(if drag.facts.stacked { y } else { x }, snap);
@@ -3563,8 +3825,11 @@ impl WindowState {
         // Layout reports at once: no spring, no borrow across the host.
         Self::report_viewport_geometry(state);
         if tap {
-            crate::frame::HostBridge::for_window(state.clone())
-                .emit(crate::host_event::HostEvent::Haptic { pattern: crate::host_event::HapticPattern::Alignment });
+            crate::frame::HostBridge::for_window(state.clone()).emit(
+                crate::host_event::HostEvent::Haptic {
+                    pattern: crate::host_event::HapticPattern::Alignment,
+                },
+            );
         }
         true
     }
@@ -3596,7 +3861,10 @@ impl WindowState {
         let request = {
             let mut state = state.borrow_mut();
             let island = state.page_rect();
-            let (Some(_), Some(target)) = (state.page_panes.split_ratio, state.split_shown().map(|tab| tab.key.clone())) else {
+            let (Some(_), Some(target)) = (
+                state.page_panes.split_ratio,
+                state.split_shown().map(|tab| tab.key.clone()),
+            ) else {
                 return false;
             };
             if state.page_panes.count() != 2 || !ratio.is_finite() {
@@ -3618,7 +3886,8 @@ impl WindowState {
         };
         Self::report_viewport_geometry(state);
         let (target, ratio) = request;
-        crate::frame::HostBridge::for_window(state.clone()).emit(crate::host_event::HostEvent::SplitRatioCommitted { target, ratio });
+        crate::frame::HostBridge::for_window(state.clone())
+            .emit(crate::host_event::HostEvent::SplitRatioCommitted { target, ratio });
         true
     }
 
@@ -3626,7 +3895,8 @@ impl WindowState {
     /// (`DividerDrag::fits`); false without one.
     fn divider_drag_fits(&self) -> bool {
         self.divider_drag.is_some_and(|drag| {
-            drag.pane < self.page_panes.count() && drag.fits(&self.page_layout()[drag.pane], self.devtools_dock.side)
+            drag.pane < self.page_panes.count()
+                && drag.fits(&self.page_layout()[drag.pane], self.devtools_dock.side)
         })
     }
 
@@ -3641,7 +3911,11 @@ impl WindowState {
         if self.divider_drag.is_some() || layout.divider().is_none() {
             return false;
         }
-        let (origin, shown) = if layout.is_column() { (x, layout.devtools_w) } else { (y, layout.devtools_h) };
+        let (origin, shown) = if layout.is_column() {
+            (x, layout.devtools_w)
+        } else {
+            (y, layout.devtools_h)
+        };
         self.divider_drag = Some(crate::devtools_dock::DividerDrag {
             pane,
             side: self.devtools_dock.side,
@@ -3678,7 +3952,8 @@ impl WindowState {
     fn end_stale_divider_drag(state: &Rc<RefCell<Self>>) {
         let stale = {
             let state = state.borrow();
-            (state.divider_drag.is_some() && !state.divider_drag_fits()).then_some(state.devtools_dock)
+            (state.divider_drag.is_some() && !state.divider_drag_fits())
+                .then_some(state.devtools_dock)
         };
         if let Some(dock) = stale {
             Self::commit_devtools_dock(state, crate::devtools_dock::DockCause::DragEnd, dock);
@@ -3692,7 +3967,11 @@ impl WindowState {
             island_y,
             island_w,
             island_h,
-            corner_radius: if self.fullscreen_hides_chrome() { 0 } else { ISLAND_RADIUS as i32 },
+            corner_radius: if self.fullscreen_hides_chrome() {
+                0
+            } else {
+                ISLAND_RADIUS as i32
+            },
             panes: self.page_layout(),
         }
     }
@@ -3715,7 +3994,9 @@ impl WindowState {
     fn report_page_layout(state: &Rc<RefCell<Self>>) {
         let (callback, user_data, layout) = {
             let mut s = state.borrow_mut();
-            let Some(callback) = s.page_layout_callback else { return };
+            let Some(callback) = s.page_layout_callback else {
+                return;
+            };
             let layout = s.page_layout_info();
             // Record before calling out. A reentrant delivery takes precedence.
             s.delivered_layout = Some(layout);
@@ -3746,7 +4027,9 @@ impl WindowState {
                 DockCause::DragEnd if state.divider_drag.is_none() => return false,
                 DockCause::DragStep => {}
                 // A release, a side change or a restore ends any drag.
-                DockCause::DragEnd | DockCause::Side | DockCause::Restore => state.divider_drag = None,
+                DockCause::DragEnd | DockCause::Side | DockCause::Restore => {
+                    state.divider_drag = None
+                }
             }
             // An unchanged value is no change; only a release persists it,
             // being the value its last step already committed.
@@ -3897,8 +4180,16 @@ impl WindowState {
     /// can lie over it; a surface of the Peek's renders in this chrome and the
     /// page starts below it.
     pub fn peek_chrome_height(&self) -> i32 {
-        let find_row = if self.peek_find().is_some() { PEEK_FIND_ROW_HEIGHT } else { 0.0 };
-        let notice = if self.peek_notice().is_some() { PEEK_NOTICE_HEIGHT } else { 0.0 };
+        let find_row = if self.peek_find().is_some() {
+            PEEK_FIND_ROW_HEIGHT
+        } else {
+            0.0
+        };
+        let notice = if self.peek_notice().is_some() {
+            PEEK_NOTICE_HEIGHT
+        } else {
+            0.0
+        };
         (PEEK_BAR_HEIGHT + find_row + notice) as i32
     }
 
@@ -3919,26 +4210,36 @@ impl WindowState {
     /// while this holds, and has ended (dismissed, promoted, retired) once it
     /// doesn't. The host clears both in one publication.
     pub(crate) fn anchor_has_peek(&self, anchor: &TabKey) -> bool {
-        self.saved_tabs.iter().any(|row| row.has_peek && row.tab_key.as_ref() == Some(anchor))
+        self.saved_tabs
+            .iter()
+            .any(|row| row.has_peek && row.tab_key.as_ref() == Some(anchor))
     }
 
     pub fn peek_notice(&self) -> Option<(crate::surfaces::SurfaceId, &crate::surfaces::InfoBar)> {
-        self.surfaces.iter().find_map(|surface| match &surface.facts {
-            crate::surfaces::SurfaceFacts::InfoBar(info) if surface.pane == crate::surfaces::Pane::Peek => Some((surface.id, info)),
-            _ => None,
-        })
+        self.surfaces
+            .iter()
+            .find_map(|surface| match &surface.facts {
+                crate::surfaces::SurfaceFacts::InfoBar(info)
+                    if surface.pane == crate::surfaces::Pane::Peek =>
+                {
+                    Some((surface.id, info))
+                }
+                _ => None,
+            })
     }
 
     /// The attached Peek page's find surface, while it has one.
     pub fn peek_find(&self) -> Option<(crate::surfaces::SurfaceId, &crate::surfaces::Find)> {
-        self.surfaces.iter().find_map(|surface| match &surface.facts {
-            crate::surfaces::SurfaceFacts::Find(find)
-                if surface.pane == crate::surfaces::Pane::Peek =>
-            {
-                Some((surface.id, find))
-            }
-            _ => None,
-        })
+        self.surfaces
+            .iter()
+            .find_map(|surface| match &surface.facts {
+                crate::surfaces::SurfaceFacts::Find(find)
+                    if surface.pane == crate::surfaces::Pane::Peek =>
+                {
+                    Some((surface.id, find))
+                }
+                _ => None,
+            })
     }
 
     /// True when a window-space point falls inside this viewport's Peek
@@ -4231,7 +4532,10 @@ fn leads_to_open(flat: &[(usize, &SavedTab)], is_open: impl Fn(&SavedTab) -> boo
     // The folders around the current row, outermost first.
     let mut around: Vec<usize> = Vec::new();
     for (at, (_, row)) in flat.iter().enumerate() {
-        while around.last().is_some_and(|&folder| flat[folder].1.depth >= row.depth) {
+        while around
+            .last()
+            .is_some_and(|&folder| flat[folder].1.depth >= row.depth)
+        {
             around.pop();
         }
         if row.is_folder {
@@ -4255,8 +4559,12 @@ fn saved_split_rows(flat: &[(usize, &SavedTab)], at: usize) -> Option<SavedSplit
     let (_, folder) = flat[at];
     let layout = folder.split_layout.filter(|_| folder.is_folder)?;
     let mut panes = Vec::new();
-    for &(index, row) in flat[at + 1..].iter().take_while(|(_, row)| row.depth > folder.depth) {
-        if panes.len() == 4 || row.depth != folder.depth + 1 || row.is_folder || row.url.is_empty() {
+    for &(index, row) in flat[at + 1..]
+        .iter()
+        .take_while(|(_, row)| row.depth > folder.depth)
+    {
+        if panes.len() == 4 || row.depth != folder.depth + 1 || row.is_folder || row.url.is_empty()
+        {
             return None;
         }
         panes.push(index);
@@ -4305,14 +4613,20 @@ fn saved_slot_target(saved: &[SavedTab], id: Uuid, slot: &SavedSlot) -> SavedDro
     let find = |key: &SavedKey| positions.iter().find(|(row, _, _)| row == key);
     match slot {
         SavedSlot::End => append,
-        SavedSlot::Top => SavedDropTarget { before: positions.first().map(|(row, _, _)| row.clone()), ..append },
+        SavedSlot::Top => SavedDropTarget {
+            before: positions.first().map(|(row, _, _)| row.clone()),
+            ..append
+        },
         SavedSlot::Before(key) => find(key).map_or(append, |(row, parent, _)| SavedDropTarget {
             parent_folder: parent.clone(),
             before: Some(row.clone()),
         }),
         SavedSlot::After(key) => find(key).map_or(append, |(_, parent, ix)| SavedDropTarget {
             parent_folder: parent.clone(),
-            before: positions.iter().find(|(_, other, at)| other == parent && *at == ix + 1).map(|(row, _, _)| row.clone()),
+            before: positions
+                .iter()
+                .find(|(_, other, at)| other == parent && *at == ix + 1)
+                .map(|(row, _, _)| row.clone()),
         }),
     }
 }
@@ -4433,32 +4747,70 @@ mod saved_tree_tests {
         };
         assert_eq!(target(SavedSlot::Top), (None, Some(1)));
         assert_eq!(target(SavedSlot::Before(key(1))), (None, Some(1)));
-        assert_eq!(target(SavedSlot::Before(key(3))), (Some(2), Some(3)), "directly under folder 2's header");
-        assert_eq!(target(SavedSlot::Before(key(6))), (None, Some(6)), "after folder 2, at the root");
+        assert_eq!(
+            target(SavedSlot::Before(key(3))),
+            (Some(2), Some(3)),
+            "directly under folder 2's header"
+        );
+        assert_eq!(
+            target(SavedSlot::Before(key(6))),
+            (None, Some(6)),
+            "after folder 2, at the root"
+        );
         // Behind url 3 is in front of folder 4, which need not be on screen.
         assert_eq!(target(SavedSlot::After(key(3))), (Some(2), Some(4)));
-        assert_eq!(target(SavedSlot::After(key(5))), (Some(4), None), "the last in its folder");
+        assert_eq!(
+            target(SavedSlot::After(key(5))),
+            (Some(4), None),
+            "the last in its folder"
+        );
         assert_eq!(target(SavedSlot::After(key(6))), (None, None));
         assert_eq!(target(SavedSlot::End), (None, None));
-        assert_eq!(target(SavedSlot::Before(key(77))), (None, None), "a row that is gone");
+        assert_eq!(
+            target(SavedSlot::Before(key(77))),
+            (None, None),
+            "a row that is gone"
+        );
     }
 
     /// The rows on screen, as (id, reads closed, stands in something closed).
     fn shown(saved: &[SavedTab], section_closed: bool, open: &[u128]) -> Vec<(u128, bool, bool)> {
         let id = |row: &SavedTab| row.key().uuid().as_u128();
-        visible_saved_rows(saved, Uuid::from_u128(99), section_closed, |row| open.contains(&id(row)))
-            .into_iter()
-            .map(|row| (id(&saved[row.index]), row.collapsed, row.in_closed))
-            .collect()
+        visible_saved_rows(saved, Uuid::from_u128(99), section_closed, |row| {
+            open.contains(&id(row))
+        })
+        .into_iter()
+        .map(|row| (id(&saved[row.index]), row.collapsed, row.in_closed))
+        .collect()
     }
 
     #[test]
     fn a_closed_folder_shows_its_open_tab_in_its_place() {
         let saved = fixture(Uuid::from_u128(99));
-        assert_eq!(shown(&saved, false, &[]), [(1, false, false), (2, true, false), (6, false, false)]);
-        assert_eq!(shown(&saved, false, &[3]), [(1, false, false), (2, true, false), (3, false, true), (6, false, false)]);
+        assert_eq!(
+            shown(&saved, false, &[]),
+            [(1, false, false), (2, true, false), (6, false, false)]
+        );
+        assert_eq!(
+            shown(&saved, false, &[3]),
+            [
+                (1, false, false),
+                (2, true, false),
+                (3, false, true),
+                (6, false, false)
+            ]
+        );
         // Three levels: every folder on the way, no sibling.
-        assert_eq!(shown(&saved, false, &[5]), [(1, false, false), (2, true, false), (4, true, true), (5, false, true), (6, false, false)]);
+        assert_eq!(
+            shown(&saved, false, &[5]),
+            [
+                (1, false, false),
+                (2, true, false),
+                (4, true, true),
+                (5, false, true),
+                (6, false, false)
+            ]
+        );
     }
 
     #[test]
@@ -4467,21 +4819,56 @@ mod saved_tree_tests {
         let mut saved = fixture(space);
         saved.insert(5, row(7, space, false, 2));
         saved[3].folder_open = true;
-        assert_eq!(shown(&saved, false, &[5]), [(1, false, false), (2, true, false), (4, true, true), (5, false, true), (6, false, false)]);
+        assert_eq!(
+            shown(&saved, false, &[5]),
+            [
+                (1, false, false),
+                (2, true, false),
+                (4, true, true),
+                (5, false, true),
+                (6, false, false)
+            ]
+        );
         // Its parent open, it is an ordinary open folder.
         saved[1].folder_open = true;
-        assert_eq!(shown(&saved, false, &[5]).iter().map(|row| row.0).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 7, 6]);
-        assert!(shown(&saved, false, &[5]).iter().all(|row| !row.1 && !row.2));
+        assert_eq!(
+            shown(&saved, false, &[5])
+                .iter()
+                .map(|row| row.0)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5, 7, 6]
+        );
+        assert!(
+            shown(&saved, false, &[5])
+                .iter()
+                .all(|row| !row.1 && !row.2)
+        );
     }
 
     #[test]
     fn open_tabs_in_different_branches_each_bring_their_folders() {
         let space = Uuid::from_u128(99);
         // 1 folder { 2 folder { 3, 4 }, 5 folder { 6 }, 7 folder { 8 folder { 9 } } }, 10
-        let saved: Vec<_> = [(1, true, 0), (2, true, 1), (3, false, 2), (4, false, 2), (5, true, 1), (6, false, 2), (7, true, 1), (8, true, 2), (9, false, 3), (10, false, 0)]
-            .map(|(id, folder, depth)| row(id, space, folder, depth))
-            .into();
-        let ids = |open: &[u128]| shown(&saved, false, open).iter().map(|row| row.0).collect::<Vec<_>>();
+        let saved: Vec<_> = [
+            (1, true, 0),
+            (2, true, 1),
+            (3, false, 2),
+            (4, false, 2),
+            (5, true, 1),
+            (6, false, 2),
+            (7, true, 1),
+            (8, true, 2),
+            (9, false, 3),
+            (10, false, 0),
+        ]
+        .map(|(id, folder, depth)| row(id, space, folder, depth))
+        .into();
+        let ids = |open: &[u128]| {
+            shown(&saved, false, open)
+                .iter()
+                .map(|row| row.0)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(ids(&[4, 9]), [1, 2, 4, 7, 8, 9, 10]);
         assert_eq!(ids(&[9]), [1, 7, 8, 9, 10], "the other one closed");
         assert_eq!(ids(&[]), [1, 10]);
@@ -4494,7 +4881,15 @@ mod saved_tree_tests {
             row.folder_open = row.is_folder;
         }
         assert_eq!(shown(&saved, true, &[]), []);
-        assert_eq!(shown(&saved, true, &[5, 6]), [(2, true, true), (4, true, true), (5, false, true), (6, false, true)]);
+        assert_eq!(
+            shown(&saved, true, &[5, 6]),
+            [
+                (2, true, true),
+                (4, true, true),
+                (5, false, true),
+                (6, false, true)
+            ]
+        );
     }
 
     #[test]
@@ -4506,10 +4901,16 @@ mod saved_tree_tests {
             pane.url = "https://pane.example/".into();
         }
         let rows = shown(&saved, false, &[7]);
-        assert_eq!(rows.iter().map(|row| row.0).collect::<Vec<_>>(), [1, 2, 4, 6]);
+        assert_eq!(
+            rows.iter().map(|row| row.0).collect::<Vec<_>>(),
+            [1, 2, 4, 6]
+        );
         assert!(rows[2].1, "its own disclosure is closed");
         saved[3].folder_open = true;
-        assert!(!shown(&saved, false, &[7])[2].1, "and shows open where its folder is closed");
+        assert!(
+            !shown(&saved, false, &[7])[2].1,
+            "and shows open where its folder is closed"
+        );
         assert_eq!(shown(&saved, false, &[]).len(), 3);
     }
 
@@ -5136,10 +5537,18 @@ mod today_section_tests {
     #[test]
     fn the_command_bar_offers_the_other_spaces_tabs_in_rail_order() {
         let state = window(
-            vec![tab(1, space()), tab(2, other_space()), tab(3, third_space())],
+            vec![
+                tab(1, space()),
+                tab(2, other_space()),
+                tab(3, third_space()),
+            ],
             Vec::new(),
         );
-        let ids: Vec<Uuid> = state.other_spaces_tabs(5).iter().map(|tab| tab.key.uuid()).collect();
+        let ids: Vec<Uuid> = state
+            .other_spaces_tabs(5)
+            .iter()
+            .map(|tab| tab.key.uuid())
+            .collect();
         assert_eq!(ids, vec![Uuid::from_u128(3), Uuid::from_u128(2)]);
         assert_eq!(state.other_spaces_tabs(1).len(), 1);
     }
@@ -5457,8 +5866,7 @@ mod today_section_tests {
         let mut state = window(vec![tab(1, space())], vec![row(9, space(), Some(1), true)]);
         assert_eq!(state.saved_favicon(&state.saved_tabs[0]), None);
 
-        let icon = Arc::new(crate::ui_types::PngImage::from_bytes(vec![1u8, 2, 3],
-        ));
+        let icon = Arc::new(crate::ui_types::PngImage::from_bytes(vec![1u8, 2, 3]));
         state.tabs[0].favicon_png = Some(icon.clone());
         assert_eq!(state.saved_favicon(&state.saved_tabs[0]), Some(icon));
     }
@@ -5552,10 +5960,12 @@ mod today_section_tests {
         let profiles = [profile_a(), profile_b(), profile_c()];
         for (row_ix, row_profile) in profiles.iter().enumerate() {
             for (live_ix, live_profile) in profiles.iter().enumerate() {
-                let cached = Arc::new(crate::ui_types::PngImage::from_bytes(vec![0xA0 + row_ix as u8],
-                ));
-                let live = Arc::new(crate::ui_types::PngImage::from_bytes(vec![0xB0 + live_ix as u8],
-                ));
+                let cached = Arc::new(crate::ui_types::PngImage::from_bytes(vec![
+                    0xA0 + row_ix as u8,
+                ]));
+                let live = Arc::new(crate::ui_types::PngImage::from_bytes(vec![
+                    0xB0 + live_ix as u8,
+                ]));
                 let mut live_tab = tab_in_profile(1, Uuid::nil(), live_profile.clone());
                 live_tab.favicon_png = Some(live.clone());
                 let mut state = window(
@@ -5698,14 +6108,27 @@ mod today_section_tests {
         elsewhere.depth = 1;
         let state = window(Vec::new(), vec![outer, inner, leaf, sibling, elsewhere]);
 
-        let target = |id: u128, space_id| SavedTarget::new(profile_a(), space_id, Uuid::from_u128(id));
-        assert_eq!(state.saved_folder_contents(&target(1, space())), Some(("Outer".into(), 2)));
-        assert_eq!(state.saved_folder_contents(&target(2, space())).map(|c| c.1), Some(1));
+        let target =
+            |id: u128, space_id| SavedTarget::new(profile_a(), space_id, Uuid::from_u128(id));
+        assert_eq!(
+            state.saved_folder_contents(&target(1, space())),
+            Some(("Outer".into(), 2))
+        );
+        assert_eq!(
+            state
+                .saved_folder_contents(&target(2, space()))
+                .map(|c| c.1),
+            Some(1)
+        );
         // Not a folder, not this space, not this profile: nothing to confirm.
         assert_eq!(state.saved_folder_contents(&target(3, space())), None);
         assert_eq!(state.saved_folder_contents(&target(1, other_space())), None);
         assert_eq!(
-            state.saved_folder_contents(&SavedTarget::new(profile_b(), space(), Uuid::from_u128(1))),
+            state.saved_folder_contents(&SavedTarget::new(
+                profile_b(),
+                space(),
+                Uuid::from_u128(1)
+            )),
             None
         );
     }
@@ -5727,8 +6150,9 @@ mod incognito_seal_tests {
             key: TabKey::new(ProfileKey::new("sealed-profile"), Uuid::from_u128(id)),
             title: "secret".into(),
             url: "https://private.example/".into(),
-            favicon_png: Some(Arc::new(crate::ui_types::PngImage::from_bytes(vec![1, 2, 3],
-            ))),
+            favicon_png: Some(Arc::new(crate::ui_types::PngImage::from_bytes(vec![
+                1, 2, 3,
+            ]))),
             is_loading: false,
             is_audible: false,
             is_muted: false,
@@ -5919,10 +6343,16 @@ pub(crate) mod peek_geometry_tests {
 
         state.surfaces = vec![peek_find_surface()];
         let (_, page_y, _, page_h, _) = state.peek_overlay_rect();
-        assert_eq!(page_y - card_y, (PEEK_BAR_HEIGHT + PEEK_FIND_ROW_HEIGHT) as i32);
+        assert_eq!(
+            page_y - card_y,
+            (PEEK_BAR_HEIGHT + PEEK_FIND_ROW_HEIGHT) as i32
+        );
         assert_eq!(page_y + page_h, card_y + card_h);
         assert_eq!(bare_h - page_h, PEEK_FIND_ROW_HEIGHT as i32);
-        assert_eq!(state.peek_find().map(|(id, _)| id), Some(crate::surfaces::SurfaceId(7)));
+        assert_eq!(
+            state.peek_find().map(|(id, _)| id),
+            Some(crate::surfaces::SurfaceId(7))
+        );
     }
 
     #[test]
@@ -6249,7 +6679,12 @@ mod divider_drag_tests {
             None,
         )));
         let mut window = state.borrow_mut();
-        window.page_panes = PaneFacts { split_ratio: None, pane_count: 1, devtools: [true, false, false, false], stacked: false };
+        window.page_panes = PaneFacts {
+            split_ratio: None,
+            pane_count: 1,
+            devtools: [true, false, false, false],
+            stacked: false,
+        };
         let layout = window.page_layout()[0];
         window.divider_drag = Some(DividerDrag {
             pane: 0,
@@ -6269,16 +6704,28 @@ mod divider_drag_tests {
     fn a_layout_change_ends_the_divider_drag_it_invalidates() {
         let state = dragging();
         let dock = state.borrow().devtools_dock;
-        assert!(WindowState::commit_devtools_dock(&state, DockCause::DragStep, dock.with_extent(500.0)));
+        assert!(WindowState::commit_devtools_dock(
+            &state,
+            DockCause::DragStep,
+            dock.with_extent(500.0)
+        ));
 
         state.borrow_mut().page_panes = PaneFacts::default();
         WindowState::deliver_viewport_geometry(&state);
         assert_eq!(state.borrow().divider_drag, None);
-        assert!(!WindowState::commit_devtools_dock(&state, DockCause::DragStep, dock.with_extent(520.0)));
+        assert!(!WindowState::commit_devtools_dock(
+            &state,
+            DockCause::DragStep,
+            dock.with_extent(520.0)
+        ));
 
         let state = dragging();
         state.borrow_mut().width = 1200.0;
-        assert!(!WindowState::commit_devtools_dock(&state, DockCause::DragStep, dock.with_extent(500.0)));
+        assert!(!WindowState::commit_devtools_dock(
+            &state,
+            DockCause::DragStep,
+            dock.with_extent(500.0)
+        ));
         WindowState::deliver_viewport_geometry(&state);
         assert_eq!(state.borrow().divider_drag, None);
     }
@@ -6307,15 +6754,25 @@ mod divider_drag_tests {
             Some(count_commits),
             None,
         )));
-        let undocked = DevToolsDock { side: DockSide::Undocked, ..state.borrow().devtools_dock };
-        assert!(WindowState::commit_devtools_dock(&state, DockCause::Side, undocked));
+        let undocked = DevToolsDock {
+            side: DockSide::Undocked,
+            ..state.borrow().devtools_dock
+        };
+        assert!(WindowState::commit_devtools_dock(
+            &state,
+            DockCause::Side,
+            undocked
+        ));
         assert_eq!(COMMITTED.with(|count| count.get()), 1);
-        assert!(WindowState::commit_devtools_dock(&state, DockCause::Side, undocked));
+        assert!(WindowState::commit_devtools_dock(
+            &state,
+            DockCause::Side,
+            undocked
+        ));
         assert_eq!(COMMITTED.with(|count| count.get()), 1);
         assert_eq!(state.borrow().devtools_dock.side, DockSide::Undocked);
     }
 }
-
 
 /// A projection of the app's update driver. Only the driver can act on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

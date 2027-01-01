@@ -20,14 +20,20 @@ pub(super) const ARM: f64 = 0.5;
 pub(super) fn asked(cx: &mut Cx, id: u32, reason: &str, shown: bool) -> Option<f64> {
     let now = cx.now();
     let state = cx.component("held-question", |cx| {
-        cx.state("asked", || Rc::new(RefCell::new(None::<(u32, String, f64)>))).get(cx)
+        cx.state("asked", || {
+            Rc::new(RefCell::new(None::<(u32, String, f64)>))
+        })
+        .get(cx)
     });
     let mut state = state.borrow_mut();
     if !shown {
         *state = None;
         return None;
     }
-    if state.as_ref().is_none_or(|(was, why, _)| *was != id || why != reason) {
+    if state
+        .as_ref()
+        .is_none_or(|(was, why, _)| *was != id || why != reason)
+    {
         *state = Some((id, reason.to_owned(), now));
     }
     state.as_ref().map(|(_, _, since)| *since)
@@ -47,7 +53,11 @@ pub(super) fn answers(
         let command = *command;
         let answer = answer.clone();
         let verb = download_verb(command);
-        let look = if index == 0 { Look::Filled } else { Look::Ghost };
+        let look = if index == 0 {
+            Look::Filled
+        } else {
+            Look::Ghost
+        };
         // On release, so dragging off a button takes the press back.
         let el = answer_face(cx.theme(), verb, look)
             .key(format!("held-{verb}"))
@@ -57,12 +67,19 @@ pub(super) fn answers(
                     answer(act, command);
                 }
             });
-        Answer { letters: verb.chars().count(), el }
+        Answer {
+            letters: verb.chars().count(),
+            el,
+        }
     });
     answer_stack(pair.collect(), Vec::new())
 }
 
 /// Chromium's reason, in the size of the line it sits under.
 pub(super) fn reason(words: &str, size: f32) -> El {
-    text(words.to_owned()).font_size(size).line_height(1.35).ink(Ink::Quiet).wrap()
+    text(words.to_owned())
+        .font_size(size)
+        .line_height(1.35)
+        .ink(Ink::Quiet)
+        .wrap()
 }

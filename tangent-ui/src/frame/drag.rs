@@ -27,7 +27,9 @@ pub(super) fn favorite_drop_anchor(
     use crate::state::FavoriteTile;
 
     let index = if let Some(key) = lifted {
-        let from = tiles.iter().position(|tile| matches!(tile, FavoriteTile::Saved(id) if id == key))?;
+        let from = tiles
+            .iter()
+            .position(|tile| matches!(tile, FavoriteTile::Saved(id) if id == key))?;
         let to = slot.min(tiles.len() - 1);
         if from == to {
             return None;
@@ -58,13 +60,32 @@ mod tests {
     #[test]
     fn a_favorite_dropped_past_the_end_appends() {
         use crate::state::{FavoriteTile, SavedTarget};
-        let key = |id| SavedTarget::new(ProfileKey::new("Profile 1"), uuid::Uuid::from_u128(9), uuid::Uuid::from_u128(id)).key();
+        let key = |id| {
+            SavedTarget::new(
+                ProfileKey::new("Profile 1"),
+                uuid::Uuid::from_u128(9),
+                uuid::Uuid::from_u128(id),
+            )
+            .key()
+        };
         let tiles: Vec<_> = (1..=3).map(|id| FavoriteTile::Saved(key(id))).collect();
-        assert_eq!(favorite_drop_anchor(&tiles, None, 1), Some(InsertBefore::saved(Some(&key(2)))));
-        assert_eq!(favorite_drop_anchor(&tiles, Some(&key(1)), 1), Some(InsertBefore::saved(Some(&key(3)))));
-        assert_eq!(favorite_drop_anchor(&tiles, Some(&key(1)), 3), Some(InsertBefore::APPEND));
+        assert_eq!(
+            favorite_drop_anchor(&tiles, None, 1),
+            Some(InsertBefore::saved(Some(&key(2))))
+        );
+        assert_eq!(
+            favorite_drop_anchor(&tiles, Some(&key(1)), 1),
+            Some(InsertBefore::saved(Some(&key(3))))
+        );
+        assert_eq!(
+            favorite_drop_anchor(&tiles, Some(&key(1)), 3),
+            Some(InsertBefore::APPEND)
+        );
         assert_eq!(favorite_drop_anchor(&tiles, Some(&key(3)), 3), None);
-        assert_eq!(favorite_drop_anchor(&tiles, Some(&key(3)), 0), Some(InsertBefore::saved(Some(&key(1)))));
+        assert_eq!(
+            favorite_drop_anchor(&tiles, Some(&key(3)), 0),
+            Some(InsertBefore::saved(Some(&key(1))))
+        );
         assert_eq!(favorite_drop_anchor(&tiles, Some(&key(2)), 1), None);
     }
 
@@ -93,8 +114,4 @@ mod tests {
         assert_eq!(today_reorder_anchor(&rows, 1, 1), None);
         assert_eq!(today_reorder_anchor(&rows, 1, 2), None);
     }
-
-    
-    
-
 }

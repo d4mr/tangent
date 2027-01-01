@@ -43,7 +43,11 @@ pub(crate) fn row(cx: &Cx, fact: &PaletteRowFact) -> CommandRow {
     if let Some(glyph) = fact.glyph {
         line = line.glyph(glyph);
     }
-    if let Some(bitmap) = fact.favicon.as_ref().and_then(super::secant_favicons::bitmap) {
+    if let Some(bitmap) = fact
+        .favicon
+        .as_ref()
+        .and_then(super::secant_favicons::bitmap)
+    {
         line = line.icon(&bitmap);
     }
     if let Some(detail) = &fact.detail {
@@ -57,10 +61,21 @@ pub(crate) fn row(cx: &Cx, fact: &PaletteRowFact) -> CommandRow {
 
 /// The open bar over a scrim across the window, for `palette`, acting
 /// through `host`.
-pub(crate) fn element(cx: &mut Cx, palette: &PaletteProjection, host: &Rc<Host>, window_width: f32) -> El {
+pub(crate) fn element(
+    cx: &mut Cx,
+    palette: &PaletteProjection,
+    host: &Rc<Host>,
+    window_width: f32,
+) -> El {
     // The field's query, born with this opening from the palette's.
-    let query = cx.state(&format!("command-query-{}", palette.opened), || palette.input.clone());
-    let rows = palette.rows.iter().enumerate().map(|(i, fact)| row(cx, fact).key(format!("result-{i}")));
+    let query = cx.state(&format!("command-query-{}", palette.opened), || {
+        palette.input.clone()
+    });
+    let rows = palette
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(i, fact)| row(cx, fact).key(format!("result-{i}")));
     let (arm, edit, pick, dismiss) = (host.clone(), host.clone(), host.clone(), host.clone());
     let mut bar = command_bar(cx, query);
     if palette.mode == crate::state::PaletteMode::SplitWith {
@@ -77,7 +92,9 @@ pub(crate) fn element(cx: &mut Cx, palette: &PaletteProjection, host: &Rc<Host>,
         .on_pick(move |act, index| match index {
             // A row's press acts on that row; Enter acts as the palette's
             // own Enter does (on its armed row, else the query).
-            Some(index) if act.by_pointer() => pick.request(RootRequest::PaletteActivate(index + 1)),
+            Some(index) if act.by_pointer() => {
+                pick.request(RootRequest::PaletteActivate(index + 1))
+            }
             _ => pick.request(RootRequest::PaletteSubmit),
         })
         .on_dismiss(move |_| dismiss.request(RootRequest::ClosePalette))
@@ -89,9 +106,11 @@ pub(crate) fn element(cx: &mut Cx, palette: &PaletteProjection, host: &Rc<Host>,
         .fill_height()
         .fill(bar.scrim())
         .on_press_through(move |_| close.request(RootRequest::ClosePalette));
-    stack()
-        .fill_width()
-        .fill_height()
-        .child(scrim)
-        .child(column().fill_width().padding_sides([0.0, TOP, 0.0, 0.0]).align(Align::Center).child(bar))
+    stack().fill_width().fill_height().child(scrim).child(
+        column()
+            .fill_width()
+            .padding_sides([0.0, TOP, 0.0, 0.0])
+            .align(Align::Center)
+            .child(bar),
+    )
 }

@@ -9,7 +9,9 @@ use std::cmp::Ordering;
 use std::fmt::{self, Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::iter::Sum;
-use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, RemAssign, Sub, SubAssign};
+use std::ops::{
+    Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, RemAssign, Sub, SubAssign,
+};
 
 // --- Colors -------------------------------------------------------------------
 
@@ -57,11 +59,17 @@ impl Rgba {
     }
 
     pub fn alpha(&self, a: f32) -> Self {
-        Rgba { a: a.clamp(0., 1.), ..*self }
+        Rgba {
+            a: a.clamp(0., 1.),
+            ..*self
+        }
     }
 
     pub fn opacity(&self, factor: f32) -> Self {
-        Rgba { a: self.a * factor.clamp(0., 1.), ..*self }
+        Rgba {
+            a: self.a * factor.clamp(0., 1.),
+            ..*self
+        }
     }
 }
 
@@ -94,7 +102,12 @@ impl From<Hsla> for Rgba {
             _ => (cm, m, xm),
         };
 
-        Rgba { r: r.clamp(0., 1.), g: g.clamp(0., 1.), b: b.clamp(0., 1.), a }
+        Rgba {
+            r: r.clamp(0., 1.),
+            g: g.clamp(0., 1.),
+            b: b.clamp(0., 1.),
+            a,
+        }
     }
 }
 
@@ -158,19 +171,39 @@ impl Display for Hsla {
 
 /// An [`Hsla`] from plain values, each clamped to `0..=1`.
 pub const fn hsla(h: f32, s: f32, l: f32, a: f32) -> Hsla {
-    Hsla { h: h.clamp(0., 1.), s: s.clamp(0., 1.), l: l.clamp(0., 1.), a: a.clamp(0., 1.) }
+    Hsla {
+        h: h.clamp(0., 1.),
+        s: s.clamp(0., 1.),
+        l: l.clamp(0., 1.),
+        a: a.clamp(0., 1.),
+    }
 }
 
 pub const fn black() -> Hsla {
-    Hsla { h: 0., s: 0., l: 0., a: 1. }
+    Hsla {
+        h: 0.,
+        s: 0.,
+        l: 0.,
+        a: 1.,
+    }
 }
 
 pub const fn white() -> Hsla {
-    Hsla { h: 0., s: 0., l: 1., a: 1. }
+    Hsla {
+        h: 0.,
+        s: 0.,
+        l: 1.,
+        a: 1.,
+    }
 }
 
 pub const fn transparent_black() -> Hsla {
-    Hsla { h: 0., s: 0., l: 0., a: 0. }
+    Hsla {
+        h: 0.,
+        s: 0.,
+        l: 0.,
+        a: 0.,
+    }
 }
 
 impl Hsla {
@@ -220,11 +253,17 @@ impl Hsla {
     }
 
     pub fn opacity(&self, factor: f32) -> Self {
-        Hsla { a: self.a * factor.clamp(0., 1.), ..*self }
+        Hsla {
+            a: self.a * factor.clamp(0., 1.),
+            ..*self
+        }
     }
 
     pub fn alpha(&self, a: f32) -> Self {
-        Hsla { a: a.clamp(0., 1.), ..*self }
+        Hsla {
+            a: a.clamp(0., 1.),
+            ..*self
+        }
     }
 }
 
@@ -533,14 +572,20 @@ impl<T: Display> Display for Point<T> {
 impl<T: Add<Output = T>> Add for Point<T> {
     type Output = Self;
     fn add(self, rhs: Self) -> Self {
-        Point { x: self.x + rhs.x, y: self.y + rhs.y }
+        Point {
+            x: self.x + rhs.x,
+            y: self.y + rhs.y,
+        }
     }
 }
 
 impl<T: Sub<Output = T>> Sub for Point<T> {
     type Output = Self;
     fn sub(self, rhs: Self) -> Self {
-        Point { x: self.x - rhs.x, y: self.y - rhs.y }
+        Point {
+            x: self.x - rhs.x,
+            y: self.y - rhs.y,
+        }
     }
 }
 
@@ -570,14 +615,20 @@ impl<T: Display> Display for Size<T> {
 impl<T: Add<Output = T>> Add for Size<T> {
     type Output = Self;
     fn add(self, rhs: Self) -> Self {
-        Size { width: self.width + rhs.width, height: self.height + rhs.height }
+        Size {
+            width: self.width + rhs.width,
+            height: self.height + rhs.height,
+        }
     }
 }
 
 impl<T: Sub<Output = T>> Sub for Size<T> {
     type Output = Self;
     fn sub(self, rhs: Self) -> Self {
-        Size { width: self.width - rhs.width, height: self.height - rhs.height }
+        Size {
+            width: self.width - rhs.width,
+            height: self.height - rhs.height,
+        }
     }
 }
 
@@ -613,7 +664,10 @@ impl<T: Clone + Add<Output = T>> Bounds<T> {
 
 impl Bounds<Pixels> {
     pub fn center(&self) -> Point<Pixels> {
-        point(self.origin.x + self.size.width / 2.0, self.origin.y + self.size.height / 2.0)
+        point(
+            self.origin.x + self.size.width / 2.0,
+            self.origin.y + self.size.height / 2.0,
+        )
     }
 }
 

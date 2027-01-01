@@ -91,7 +91,12 @@ impl BrowserFrame {
     /// Carry out what the palette (and Landing's field, which picks the same
     /// rows) asked of the root, in the order it asked.
     pub(super) fn run_palette_events(&mut self) {
-        let events: Vec<PaletteEvent> = self.palette.take_events().into_iter().chain(self.landing_input.take_events()).collect();
+        let events: Vec<PaletteEvent> = self
+            .palette
+            .take_events()
+            .into_iter()
+            .chain(self.landing_input.take_events())
+            .collect();
         for event in events {
             match event {
                 // The palette, the menu bar and the keyboard share one executor.
@@ -137,7 +142,10 @@ impl PaletteState {
         // AutocompleteController and pushes back suggestions
         // (WindowState.palette_suggestions).
         let generation = self.state.borrow_mut().next_palette_query();
-        self.bridge.emit(HostEvent::PaletteQuery { input: value, generation });
+        self.bridge.emit(HostEvent::PaletteQuery {
+            input: value,
+            generation,
+        });
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -188,15 +196,27 @@ impl PaletteState {
         };
         if self.mode == PaletteMode::SplitWith {
             let matches = |title: &str, url: &str| {
-                query.is_empty() || title.to_lowercase().contains(&query) || url.to_lowercase().contains(&query)
+                query.is_empty()
+                    || title.to_lowercase().contains(&query)
+                    || url.to_lowercase().contains(&query)
             };
-            let open = state.split_partners().into_iter()
-                .filter(|tab| matches(&tab.title, &tab.url)).cloned().map(TabSuggestion::Open);
-            let saved = state.saved_split_partners().into_iter()
-                .filter(|row| matches(&row.title, &row.url)).cloned().map(TabSuggestion::Saved);
+            let open = state
+                .split_partners()
+                .into_iter()
+                .filter(|tab| matches(&tab.title, &tab.url))
+                .cloned()
+                .map(TabSuggestion::Open);
+            let saved = state
+                .saved_split_partners()
+                .into_iter()
+                .filter(|row| matches(&row.title, &row.url))
+                .cloned()
+                .map(TabSuggestion::Saved);
             return open.chain(saved).collect();
         }
-        let tabs = if query.is_empty() || (self.mode == PaletteMode::Navigate && input == state.url_text) {
+        let tabs = if query.is_empty()
+            || (self.mode == PaletteMode::Navigate && input == state.url_text)
+        {
             state.other_spaces_tabs(MAX_SUGGESTIONS)
         } else {
             tabs_matching(state.today_tabs(active_space_id), &query, MAX_SUGGESTIONS)
@@ -213,9 +233,13 @@ impl PaletteState {
             let state = self.state.borrow();
             if let Some(anchor) = state.split_anchor_entry() {
                 let event = match (&anchor, &partner) {
-                    (VisibleTab::Live(_), VisibleTab::Live(target)) => Some(HostEvent::SplitCreate {
-                        target: target.clone(), side: Some(SplitSide::Right), place_at_target: false,
-                    }),
+                    (VisibleTab::Live(_), VisibleTab::Live(target)) => {
+                        Some(HostEvent::SplitCreate {
+                            target: target.clone(),
+                            side: Some(SplitSide::Right),
+                            place_at_target: false,
+                        })
+                    }
                     _ => state.sidebar_split_event(&anchor, &partner),
                 };
                 if let Some(event) = event {
@@ -227,7 +251,10 @@ impl PaletteState {
             if self.state.borrow().active_space_id == Some(tab.space_id) {
                 self.bridge.emit(HostEvent::TabSelected { target });
             } else {
-                self.events.push(PaletteEvent::SwitchToTab { space: tab.space_id, target });
+                self.events.push(PaletteEvent::SwitchToTab {
+                    space: tab.space_id,
+                    target,
+                });
             }
         }
         self.close();
@@ -263,10 +290,19 @@ impl PaletteState {
     fn activate(&mut self, arm: usize) -> bool {
         match self.found().rows.into_iter().nth(arm - 1) {
             Some(Found::Tab(tab)) => self.choose_tab(&tab),
-            Some(Found::Suggestion(sug)) if self.mode == PaletteMode::SplitWith => self.split_open(sug.url),
+            Some(Found::Suggestion(sug)) if self.mode == PaletteMode::SplitWith => {
+                self.split_open(sug.url)
+            }
             Some(Found::Suggestion(sug)) => {
-                let target = if self.mode == PaletteMode::NewTab { "new_tab" } else { "current" };
-                self.bridge.emit(HostEvent::PaletteSuggestionChosen { url: sug.url, target });
+                let target = if self.mode == PaletteMode::NewTab {
+                    "new_tab"
+                } else {
+                    "current"
+                };
+                self.bridge.emit(HostEvent::PaletteSuggestionChosen {
+                    url: sug.url,
+                    target,
+                });
                 self.close();
             }
             Some(Found::Command(command)) => self.run_command(command),
@@ -280,10 +316,19 @@ impl PaletteState {
     fn found(&self) -> crate::commands::Arranged<Found> {
         let query = self.input.trim().to_lowercase();
         let tabs = self.palette_tab_suggestions(&self.input);
-        let mut pages = pages(tabs, self.host_suggestions(), &query, |tab| match tab {
-            TabSuggestion::Open(tab) => self.mode == PaletteMode::SplitWith || tab_fit(tab, &query) < TabFit::Inside,
-            TabSuggestion::Saved(_) => true,
-        }, Found::Tab, Found::Suggestion);
+        let mut pages = pages(
+            tabs,
+            self.host_suggestions(),
+            &query,
+            |tab| match tab {
+                TabSuggestion::Open(tab) => {
+                    self.mode == PaletteMode::SplitWith || tab_fit(tab, &query) < TabFit::Inside
+                }
+                TabSuggestion::Saved(_) => true,
+            },
+            Found::Tab,
+            Found::Suggestion,
+        );
         // An untouched address asks nothing yet: its rows keep their order.
         if self.input == self.state.borrow().url_text {
             pages.fitting.append(&mut pages.loose);
@@ -309,9 +354,17 @@ impl PaletteState {
     /// new tab as the trailing pane of a split with the shown tab, in one
     /// host transaction. With no tab that can anchor a split, nothing opens.
     fn split_open(&mut self, input: String) {
-        let anchor = self.state.borrow().split_anchor().map(|tab| tab.key.clone());
+        let anchor = self
+            .state
+            .borrow()
+            .split_anchor()
+            .map(|tab| tab.key.clone());
         if let (Some(target), false) = (anchor, input.trim().is_empty()) {
-            self.bridge.emit(HostEvent::SplitOpenUrl { target, input, side: SplitSide::Right });
+            self.bridge.emit(HostEvent::SplitOpenUrl {
+                target,
+                input,
+                side: SplitSide::Right,
+            });
         }
         self.close();
     }
@@ -323,7 +376,12 @@ impl PaletteState {
     /// command: Enter then takes the words as typed.
     fn armed(&self) -> usize {
         match self.selection {
-            0 if self.mode == PaletteMode::Navigate && !self.input.is_empty() && self.input == self.state.borrow().url_text => 0,
+            0 if self.mode == PaletteMode::Navigate
+                && !self.input.is_empty()
+                && self.input == self.state.borrow().url_text =>
+            {
+                0
+            }
             0 => usize::from(self.found().leads),
             picked => picked,
         }
@@ -337,7 +395,6 @@ impl PaletteState {
         self.close();
         self.events.push(PaletteEvent::RunCommand(command));
     }
-
 }
 
 /// One thing the command bar's query found.
@@ -384,14 +441,19 @@ pub(super) enum TabFit {
 pub(super) fn tab_fit(tab: &crate::state::Tab, query: &str) -> TabFit {
     let (title, url) = (tab.title.to_lowercase(), tab.url.to_lowercase());
     // Strip the scheme and "www." so "you" finds "https://www.youtube.com".
-    let address = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(&url);
+    let address = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(&url);
     let address = address.strip_prefix("www.").unwrap_or(address);
     let host = address.split(['/', '?', '#']).next().unwrap_or(address);
     // Without its ending: "com" is no part of a site's name.
     let host = host.rsplit_once('.').map_or(host, |(name, _)| name);
     if title.starts_with(query) || address.starts_with(query) {
         TabFit::Starts
-    } else if crate::commands::begins_a_word(&title, query) || crate::commands::begins_a_word(host, query) {
+    } else if crate::commands::begins_a_word(&title, query)
+        || crate::commands::begins_a_word(host, query)
+    {
         TabFit::Word
     } else if title.contains(query) || address.contains(query) {
         TabFit::Inside
@@ -402,10 +464,21 @@ pub(super) fn tab_fit(tab: &crate::state::Tab, query: &str) -> TabFit {
 
 /// The tabs among `tabs` that `query` (trimmed, lowercase) finds, best
 /// first: the command bar's and Landing's one search.
-pub(super) fn tabs_matching<'a>(tabs: impl Iterator<Item = &'a crate::state::Tab>, query: &str, limit: usize) -> Vec<crate::state::Tab> {
-    let mut found: Vec<_> = tabs.map(|tab| (tab_fit(tab, query), tab)).filter(|(fit, _)| *fit != TabFit::None).collect();
+pub(super) fn tabs_matching<'a>(
+    tabs: impl Iterator<Item = &'a crate::state::Tab>,
+    query: &str,
+    limit: usize,
+) -> Vec<crate::state::Tab> {
+    let mut found: Vec<_> = tabs
+        .map(|tab| (tab_fit(tab, query), tab))
+        .filter(|(fit, _)| *fit != TabFit::None)
+        .collect();
     found.sort_by_key(|(fit, _)| *fit);
-    found.into_iter().map(|(_, tab)| tab.clone()).take(limit).collect()
+    found
+        .into_iter()
+        .map(|(_, tab)| tab.clone())
+        .take(limit)
+        .collect()
 }
 
 /// Tabs, then the host's answers, sorted by whether `query` (trimmed,
@@ -421,20 +494,38 @@ pub(super) fn pages<Tab, T>(
 ) -> crate::commands::Pages<T> {
     let (fitting, loose): (Vec<_>, Vec<_>) = tabs.into_iter().partition(fits);
     let (answers, internal): (Vec<_>, Vec<_>) = suggestions.into_iter().partition(|sug| {
-        sug.kind != crate::state::PaletteSuggestionKind::Url || !sug.url.starts_with("chrome://") || sug.url.starts_with(query) || query.contains(':')
+        sug.kind != crate::state::PaletteSuggestionKind::Url
+            || !sug.url.starts_with("chrome://")
+            || sug.url.starts_with(query)
+            || query.contains(':')
     });
     crate::commands::Pages {
-        fitting: fitting.into_iter().map(&tab).chain(answers.into_iter().map(&suggestion)).collect(),
-        loose: loose.into_iter().map(&tab).chain(internal.into_iter().map(&suggestion)).collect(),
+        fitting: fitting
+            .into_iter()
+            .map(&tab)
+            .chain(answers.into_iter().map(&suggestion))
+            .collect(),
+        loose: loose
+            .into_iter()
+            .map(&tab)
+            .chain(internal.into_iter().map(&suggestion))
+            .collect(),
     }
 }
 
 /// An open tab's row: its title and favicon, and the space it lives in
 /// when that is not the shown one.
-pub(super) fn tab_row(tab: crate::state::Tab, spaces: &[crate::state::Space], active_space: Option<uuid::Uuid>) -> PaletteRowFact {
+pub(super) fn tab_row(
+    tab: crate::state::Tab,
+    spaces: &[crate::state::Space],
+    active_space: Option<uuid::Uuid>,
+) -> PaletteRowFact {
     PaletteRowFact {
         kind: PaletteRowKind::Tab,
-        detail: spaces.iter().find(|space| Some(tab.space_id) != active_space && space.id == tab.space_id).map(|space| space.name.clone()),
+        detail: spaces
+            .iter()
+            .find(|space| Some(tab.space_id) != active_space && space.id == tab.space_id)
+            .map(|space| space.name.clone()),
         title: tab.title,
         shortcut: None,
         favicon: tab.favicon_png,
@@ -451,7 +542,14 @@ pub(super) fn suggestion_row(sug: &crate::state::PaletteSuggestion) -> PaletteRo
         History => (PaletteRowKind::History, Some(format_url(&sug.url))),
         Url => (PaletteRowKind::Url, Some(format_url(&sug.url))),
     };
-    PaletteRowFact { kind, title: sug.title.clone(), detail, shortcut: None, favicon: None, glyph: None }
+    PaletteRowFact {
+        kind,
+        title: sug.title.clone(),
+        detail,
+        shortcut: None,
+        favicon: None,
+        glyph: None,
+    }
 }
 
 /// What a palette row is, for a chrome drawing it.
@@ -566,20 +664,39 @@ impl PaletteState {
             (state.presented_spaces(), state.active_space_id)
         };
         let webkit_active = self.state.borrow().page_engine == crate::state::PageEngine::WebKit;
-        let rows = self.found().rows.into_iter().map(|found| match found {
-            Found::Suggestion(sug) => suggestion_row(&sug),
-            Found::Command(command) => command_row(command, webkit_active),
-            Found::Tab(TabSuggestion::Open(tab)) => tab_row(tab, &spaces, active_space),
-            Found::Tab(TabSuggestion::Saved(row)) => PaletteRowFact {
-                kind: PaletteRowKind::Tab,
-                detail: Some(if row.is_favorite { "Favorites" } else { "Saved" }.into()),
-                favicon: self.state.borrow().saved_favicon(&row),
-                title: row.title,
-                shortcut: None,
-                glyph: None,
-            },
-        }).collect();
-        Some(PaletteProjection { opened: self.opened, mode: self.mode, input, rows, armed: self.armed(), arrival: self.presence.progress() })
+        let rows = self
+            .found()
+            .rows
+            .into_iter()
+            .map(|found| match found {
+                Found::Suggestion(sug) => suggestion_row(&sug),
+                Found::Command(command) => command_row(command, webkit_active),
+                Found::Tab(TabSuggestion::Open(tab)) => tab_row(tab, &spaces, active_space),
+                Found::Tab(TabSuggestion::Saved(row)) => PaletteRowFact {
+                    kind: PaletteRowKind::Tab,
+                    detail: Some(
+                        if row.is_favorite {
+                            "Favorites"
+                        } else {
+                            "Saved"
+                        }
+                        .into(),
+                    ),
+                    favicon: self.state.borrow().saved_favicon(&row),
+                    title: row.title,
+                    shortcut: None,
+                    glyph: None,
+                },
+            })
+            .collect();
+        Some(PaletteProjection {
+            opened: self.opened,
+            mode: self.mode,
+            input,
+            rows,
+            armed: self.armed(),
+            arrival: self.presence.progress(),
+        })
     }
 
     /// The chrome's query is now `value`.
@@ -626,9 +743,26 @@ mod tests {
                 assert_eq!(command.acts_in(&state.borrow()), acts, "{command:?}");
             }
         };
-        let page = [Command::CopyCurrentUrl, Command::FindInPage, Command::CloseTab, Command::SaveTab, Command::Print];
-        let tabs = [Command::SelectTab(Ordinal::Nth(0)), Command::NextTab, Command::AddSplitView];
-        let always = [Command::NewTab, Command::OpenLocation, Command::History, Command::Settings, Command::ToggleSidebar, Command::ReopenClosedTab];
+        let page = [
+            Command::CopyCurrentUrl,
+            Command::FindInPage,
+            Command::CloseTab,
+            Command::SaveTab,
+            Command::Print,
+        ];
+        let tabs = [
+            Command::SelectTab(Ordinal::Nth(0)),
+            Command::NextTab,
+            Command::AddSplitView,
+        ];
+        let always = [
+            Command::NewTab,
+            Command::OpenLocation,
+            Command::History,
+            Command::Settings,
+            Command::ToggleSidebar,
+            Command::ReopenClosedTab,
+        ];
         state.borrow_mut().empty_state = false;
         check(&page, true);
         check(&tabs, true);
@@ -640,7 +774,10 @@ mod tests {
         check(&page, false);
         check(&tabs, false);
         for forward in [true, false] {
-            assert!(state.borrow().tab_cycle_selection(forward).is_none(), "Control-Tab without a tab");
+            assert!(
+                state.borrow().tab_cycle_selection(forward).is_none(),
+                "Control-Tab without a tab"
+            );
         }
         check(&always, true);
     }

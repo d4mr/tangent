@@ -6,10 +6,12 @@ fn drag(tabs: usize) -> (Window, Vec<Work>, Vec<u64>) {
     let mut window = Window::new();
     window.push(|state| {
         let mut left = tabs;
-        state.tabs.retain(|tab| tab.space_id == HOME || {
-            let keep = left > 0;
-            left = left.saturating_sub(1);
-            keep
+        state.tabs.retain(|tab| {
+            tab.space_id == HOME || {
+                let keep = left > 0;
+                left = left.saturating_sub(1);
+                keep
+            }
         });
     });
     window.driver.frame.begin_sidebar_resize(200.0);
@@ -17,9 +19,16 @@ fn drag(tabs: usize) -> (Window, Vec<Work>, Vec<u64>) {
     let mut frames = Vec::new();
     let mut whole = Vec::new();
     for step in 0..240 {
-        let away = if step % 160 < 80 { step % 160 } else { 160 - step % 160 };
+        let away = if step % 160 < 80 {
+            step % 160
+        } else {
+            160 - step % 160
+        };
         let started = std::time::Instant::now();
-        window.driver.frame.update_sidebar_resize(px(240.0 + away as f32));
+        window
+            .driver
+            .frame
+            .update_sidebar_resize(px(240.0 + away as f32));
         let now = window.driver.now();
         let (work, _) = window.tick(now);
         whole.push(started.elapsed().as_micros() as u64);
@@ -61,6 +70,9 @@ fn what_a_sidebar_drag_costs() {
 fn a_sidebar_drag_builds_no_rows() {
     let most = |tabs| drag(tabs).1.iter().skip(20).map(|work| work.built).max();
     let few = most(5);
-    assert!(few.is_some_and(|built| built > 0), "the drag built nothing: {few:?}");
+    assert!(
+        few.is_some_and(|built| built > 0),
+        "the drag built nothing: {few:?}"
+    );
     assert_eq!(few, most(60));
 }

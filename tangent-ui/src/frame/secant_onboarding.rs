@@ -165,8 +165,11 @@ fn primary(label: &str, sink: &ActionSink) -> El {
 }
 
 fn main_button(label: &str, action: OnboardingAction, sink: &ActionSink) -> El {
-    white_button("onboarding-next", label, action, sink)
-        .child(control_icon(Glyph::Forward, 20., INK))
+    white_button("onboarding-next", label, action, sink).child(control_icon(
+        Glyph::Forward,
+        20.,
+        INK,
+    ))
 }
 
 /// The one filled button of a page.
@@ -226,7 +229,13 @@ fn utility(model: &OnboardingViewModel, sink: &ActionSink) -> El {
         .child(control_icon(glyph, 18., WHITE)),
     );
     if model.transfer.page == Page::Committing
-        || matches!(model.beat, Beat::CheckingStorage { .. } | Beat::Storage { .. } | Beat::OpeningStorage { .. } | Beat::WaitingForStorage { .. })
+        || matches!(
+            model.beat,
+            Beat::CheckingStorage { .. }
+                | Beat::Storage { .. }
+                | Beat::OpeningStorage { .. }
+                | Beat::WaitingForStorage { .. }
+        )
     {
         return sound;
     }
@@ -342,35 +351,76 @@ fn search(model: &OnboardingViewModel, w: f32, h: f32, sink: &ActionSink) -> El 
     let pad = if compact || width < 480. { 12. } else { 17. };
     let gap = 12.;
     let cell_width = (width - 2. * inset - gap * (columns - 1) as f32) / columns as f32;
-    let engines: Vec<_> = model.engines.iter().enumerate()
+    let engines: Vec<_> = model
+        .engines
+        .iter()
+        .enumerate()
         .filter(|(_, engine)| engine.id.starts_with("curated:") || engine.is_default)
         .collect();
-    let selected = engines.iter().find(|(_, engine)| {
-        model.selected_engine.as_ref().map_or(engine.is_default, |id| *id == engine.id)
-    }).map(|(_, engine)| *engine);
+    let selected = engines
+        .iter()
+        .find(|(_, engine)| {
+            model
+                .selected_engine
+                .as_ref()
+                .map_or(engine.is_default, |id| *id == engine.id)
+        })
+        .map(|(_, engine)| *engine);
 
-    let mut list = column().key("search-options").fill_width().min_height(0.)
-        .shrink(1.).scroll().gap(if compact { 2. } else { 4. }).padding(inset);
+    let mut list = column()
+        .key("search-options")
+        .fill_width()
+        .min_height(0.)
+        .shrink(1.)
+        .scroll()
+        .gap(if compact { 2. } else { 4. })
+        .padding(inset);
     for group in engines.chunks(columns) {
         let mut line = row().gap(gap).shrink(0.);
         for &(index, engine) in group {
             let active = selected.is_some_and(|e| e.id == engine.id);
-            let mut cell = button(&format!("engine-{}", engine.id), &engine.name, OnboardingAction::SelectEngine(index), sink)
-                .role(Role::Radio).selected(active).press_scale(0.98)
-                .width(cell_width).height(if compact { 46. } else { 54. })
-                .padding_xy(pad, 0.).gap(if compact { 11. } else { 14. })
-                .radius(14.).squircle()
-                .fill(Paint::white(if active { 0.13 } else { 0. }))
-                .hover(move |s| s.fill(Paint::white(if active { 0.17 } else { 0.075 })))
-                .pressed(|s| s.fill(Paint::white(0.19)))
-                .child(super::secant_settings::engine_icon(engine))
-                .child(text(&engine.name).grow().min_width(0.).truncate()
-                    .font_size(if compact { 14. } else { 15. }).weight(if active { 590. } else { 500. }).ink(WHITE));
+            let mut cell = button(
+                &format!("engine-{}", engine.id),
+                &engine.name,
+                OnboardingAction::SelectEngine(index),
+                sink,
+            )
+            .role(Role::Radio)
+            .selected(active)
+            .press_scale(0.98)
+            .width(cell_width)
+            .height(if compact { 46. } else { 54. })
+            .padding_xy(pad, 0.)
+            .gap(if compact { 11. } else { 14. })
+            .radius(14.)
+            .squircle()
+            .fill(Paint::white(if active { 0.13 } else { 0. }))
+            .hover(move |s| s.fill(Paint::white(if active { 0.17 } else { 0.075 })))
+            .pressed(|s| s.fill(Paint::white(0.19)))
+            .child(super::secant_settings::engine_icon(engine))
+            .child(
+                text(&engine.name)
+                    .grow()
+                    .min_width(0.)
+                    .truncate()
+                    .font_size(if compact { 14. } else { 15. })
+                    .weight(if active { 590. } else { 500. })
+                    .ink(WHITE),
+            );
             if active {
-                cell = cell.hairline(Paint::white(0.26)).border_place(BorderPlace::Inside)
-                    .child(row().size(19., 19.).shrink(0.).radius(10.).fill(WHITE)
-                        .align(Align::Center).justify(Justify::Center)
-                        .child(control_icon(Glyph::Check, 13., INK)));
+                cell = cell
+                    .hairline(Paint::white(0.26))
+                    .border_place(BorderPlace::Inside)
+                    .child(
+                        row()
+                            .size(19., 19.)
+                            .shrink(0.)
+                            .radius(10.)
+                            .fill(WHITE)
+                            .align(Align::Center)
+                            .justify(Justify::Center)
+                            .child(control_icon(Glyph::Check, 13., INK)),
+                    );
             }
             line = line.child(cell);
         }
@@ -379,23 +429,68 @@ fn search(model: &OnboardingViewModel, w: f32, h: f32, sink: &ActionSink) -> El 
 
     let available = selected.is_some_and(|e| e.id.starts_with("curated:"));
     let detail = if let Some(engine) = selected.filter(|_| available) {
-        format!("Send what you type to {} for live suggestions.", engine.name)
+        format!(
+            "Send what you type to {} for live suggestions.",
+            engine.name
+        )
     } else {
         "Suggestions stay on this device for this engine.".to_owned()
     };
     let enabled = available && model.suggest;
-    let toggle = button("onboarding-suggestions", "Search suggestions", OnboardingAction::ToggleSuggestions, sink)
-        .role(Role::Switch).selected(enabled).disabled(!available)
-        .fill_width().padding_xy(pad, if compact { 10. } else { 15. }).gap(18.).shrink(0.)
-        .radius(14.).squircle()
-        .hover(|s| s.fill(Paint::white(0.055))).pressed(|s| s.fill(Paint::white(0.09)))
-        .child(column().grow().min_width(0.).gap(5.)
-            .child(text("Search suggestions").font_size(14.).weight(560.).ink(WHITE))
-            .child(brand::copy(&detail).font_size(if compact { 12. } else { 13. }).line_height(1.35).wrap().ink(Paint::white(0.72))))
-        .child(row().size(38., 23.).shrink(0.).radius(12.).padding(3.)
-            .justify(if enabled { Justify::End } else { Justify::Start })
-            .fill(if enabled { Paint::rgb8(103, 92, 213) } else { Paint::white(0.23) })
-            .child(el().size(17., 17.).radius(9.).fill(WHITE)));
+    let toggle = button(
+        "onboarding-suggestions",
+        "Search suggestions",
+        OnboardingAction::ToggleSuggestions,
+        sink,
+    )
+    .role(Role::Switch)
+    .selected(enabled)
+    .disabled(!available)
+    .fill_width()
+    .padding_xy(pad, if compact { 10. } else { 15. })
+    .gap(18.)
+    .shrink(0.)
+    .radius(14.)
+    .squircle()
+    .hover(|s| s.fill(Paint::white(0.055)))
+    .pressed(|s| s.fill(Paint::white(0.09)))
+    .child(
+        column()
+            .grow()
+            .min_width(0.)
+            .gap(5.)
+            .child(
+                text("Search suggestions")
+                    .font_size(14.)
+                    .weight(560.)
+                    .ink(WHITE),
+            )
+            .child(
+                brand::copy(&detail)
+                    .font_size(if compact { 12. } else { 13. })
+                    .line_height(1.35)
+                    .wrap()
+                    .ink(Paint::white(0.72)),
+            ),
+    )
+    .child(
+        row()
+            .size(38., 23.)
+            .shrink(0.)
+            .radius(12.)
+            .padding(3.)
+            .justify(if enabled {
+                Justify::End
+            } else {
+                Justify::Start
+            })
+            .fill(if enabled {
+                Paint::rgb8(103, 92, 213)
+            } else {
+                Paint::white(0.23)
+            })
+            .child(el().size(17., 17.).radius(9.).fill(WHITE)),
+    );
     // Keep the privacy control in view. A short list needs no scroll cue.
     let edge = |before| {
         let (start, end, edge) = if before {
@@ -403,42 +498,100 @@ fn search(model: &OnboardingViewModel, w: f32, h: f32, sink: &ActionSink) -> El 
         } else {
             (Paint::Clear, Paint::black(0.26), ScrollEdge::After)
         };
-        let fade = el().left(0.).right(0.).height(14.)
+        let fade = el()
+            .left(0.)
+            .right(0.)
+            .height(14.)
             .fill(Gradient::vertical().stop(0., start).stop(1., end))
-            .scroll_indicator("search-options", edge).animate_look(motion::SNAPPY);
-        if before { fade.top(0.) } else { fade.bottom(0.) }
+            .scroll_indicator("search-options", edge)
+            .animate_look(motion::SNAPPY);
+        if before {
+            fade.top(0.)
+        } else {
+            fade.bottom(0.)
+        }
     };
-    let options = column().min_height(0.).shrink(1.).clip()
-        .child(list).child(edge(true)).child(edge(false));
-    let panel = column().key("search-glass").width(width).min_height(0.).shrink(1.)
-        .radius(24.).squircle().clip()
+    let options = column()
+        .min_height(0.)
+        .shrink(1.)
+        .clip()
+        .child(list)
+        .child(edge(true))
+        .child(edge(false));
+    let panel = column()
+        .key("search-glass")
+        .width(width)
+        .min_height(0.)
+        .shrink(1.)
+        .radius(24.)
+        .squircle()
+        .clip()
         .backdrop(Backdrop::blur(14.).saturate(1.3).refract(2.))
-        .fill(Gradient::linear(145.).stop(0., Paint::white(0.095))
-            .stop(0.6, Paint::white(0.046)).stop(1., Paint::white(0.06)))
-        .border(1., Gradient::linear(155.).stop(0., Paint::white(0.32))
-            .stop(0.42, Paint::white(0.09)).stop(0.85, Paint::white(0.055)).stop(1., Paint::white(0.15)))
+        .fill(
+            Gradient::linear(145.)
+                .stop(0., Paint::white(0.095))
+                .stop(0.6, Paint::white(0.046))
+                .stop(1., Paint::white(0.06)),
+        )
+        .border(
+            1.,
+            Gradient::linear(155.)
+                .stop(0., Paint::white(0.32))
+                .stop(0.42, Paint::white(0.09))
+                .stop(0.85, Paint::white(0.055))
+                .stop(1., Paint::white(0.15)),
+        )
         .border_place(BorderPlace::Inside)
         .shadow(Shadow::drop(8., 24.).paint(Paint::black(0.18)))
         .child(options)
-        .child(el().height(1.).shrink(0.).margin_sides([inset + pad, 0., inset + pad, 0.])
-            .fill(Paint::white(0.12)).decorative())
-        .child(column().shrink(0.).padding_sides([inset, 6., inset, inset]).child(toggle));
+        .child(
+            el().height(1.)
+                .shrink(0.)
+                .margin_sides([inset + pad, 0., inset + pad, 0.])
+                .fill(Paint::white(0.12))
+                .decorative(),
+        )
+        .child(
+            column()
+                .shrink(0.)
+                .padding_sides([inset, 6., inset, inset])
+                .child(toggle),
+        );
 
     let note = brand::copy("You can add a custom search engine later in Settings.")
         .key("search-custom-note")
-        .width(width).wrap().text_align(TextAlign::Center)
-        .font_size(12.).line_height(1.35).ink(Paint::white(0.68));
+        .width(width)
+        .wrap()
+        .text_align(TextAlign::Center)
+        .font_size(12.)
+        .line_height(1.35)
+        .ink(Paint::white(0.68));
     let next = primary("Continue", sink).shrink(0.);
-    let footer = column().width(width).align(Align::Center).gap(10.).shrink(0.);
+    let footer = column()
+        .width(width)
+        .align(Align::Center)
+        .gap(10.)
+        .shrink(0.);
     // At narrow widths, keep Continue on the same row as Back.
     let footer = if w < 560. {
         footer.child(note).child(next)
     } else {
         footer.child(next).child(note)
     };
-    column().fill_width().fill_height().align(Align::Center).justify(Justify::Center)
-        .padding_sides([0., 56., 0., if compact { 16. } else { 32. }]).gap(if compact { 12. } else { 26. })
-        .child(heading("Choose your search engine", (w * 0.058).min(h * 0.063).clamp(20., 36.)).shrink(0.))
+    column()
+        .fill_width()
+        .fill_height()
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .padding_sides([0., 56., 0., if compact { 16. } else { 32. }])
+        .gap(if compact { 12. } else { 26. })
+        .child(
+            heading(
+                "Choose your search engine",
+                (w * 0.058).min(h * 0.063).clamp(20., 36.),
+            )
+            .shrink(0.),
+        )
         .child(panel)
         .child(footer)
 }
@@ -450,7 +603,15 @@ fn setup(cx: &mut Cx, model: &OnboardingViewModel, w: f32, h: f32, sink: &Action
         return import::storage_explanation(&model.storage_item, w, h, skip, sink);
     }
     if model.beat == Beat::Import {
-        return import::panel(cx, &model.transfer, model.import_only, model.prompt, w, h, sink);
+        return import::panel(
+            cx,
+            &model.transfer,
+            model.import_only,
+            model.prompt,
+            w,
+            h,
+            sink,
+        );
     }
     if model.beat == Beat::Search {
         return search(model, w, h, sink);
@@ -466,18 +627,34 @@ fn setup(cx: &mut Cx, model: &OnboardingViewModel, w: f32, h: f32, sink: &Action
         .gap(gap);
     if model.beat == Beat::Sync {
         let width = ((w - 48.) / 2.).min(164.);
-        let later = glass(button("onboarding-next", "Not now", OnboardingAction::Advance, sink), 14.)
-            .fill(Paint::rgba8(23, 28, 61, 186))
-            .hover(|s| s.fill(Paint::rgba8(55, 62, 101, 230)))
-            .pressed(|s| s.fill(Paint::rgba8(12, 16, 38, 235)))
-            .size(width, 44.)
-            .child(text("Not now").font_size(14.).weight(590.).ink(WHITE));
+        let later = glass(
+            button(
+                "onboarding-next",
+                "Not now",
+                OnboardingAction::Advance,
+                sink,
+            ),
+            14.,
+        )
+        .fill(Paint::rgba8(23, 28, 61, 186))
+        .hover(|s| s.fill(Paint::rgba8(55, 62, 101, 230)))
+        .pressed(|s| s.fill(Paint::rgba8(12, 16, 38, 235)))
+        .size(width, 44.)
+        .child(text("Not now").font_size(14.).weight(590.).ink(WHITE));
         return body
             .child(heading("Sync your devices", size))
             .child(caption(SYNC_COPY).fill_width())
-            .child(row().gap(12.)
-                .child(later)
-                .child(white_button("onboarding-account", "Sign in", OnboardingAction::OpenAccount, sink).width(width)))
+            .child(
+                row().gap(12.).child(later).child(
+                    white_button(
+                        "onboarding-account",
+                        "Sign in",
+                        OnboardingAction::OpenAccount,
+                        sink,
+                    )
+                    .width(width),
+                ),
+            )
             .child(caption("You can always sign in later in Settings.").font_size(13.));
     }
     if model.beat == Beat::Tone {
@@ -609,10 +786,20 @@ pub fn element(
     }
     if welcome {
         root = root.child(arrival(w, h, t, model.eclipse, sink));
-    } else if matches!(model.beat, Beat::OpeningStorage { .. } | Beat::WaitingForStorage { .. }) {
+    } else if matches!(
+        model.beat,
+        Beat::OpeningStorage { .. } | Beat::WaitingForStorage { .. }
+    ) {
         // No fade here. The first submitted frame releases the native request.
-        root = root.child(plane().fill(Paint::black(0.45)))
-            .child(import::keychain_companion_frame(&model.storage_item, false, model.prompt, w, h));
+        root =
+            root.child(plane().fill(Paint::black(0.45)))
+                .child(import::keychain_companion_frame(
+                    &model.storage_item,
+                    false,
+                    model.prompt,
+                    w,
+                    h,
+                ));
     } else {
         // One night sky for the whole of setup. A chosen color belongs to the
         // space. A pale one here would turn the sky grey under white type.
@@ -637,17 +824,19 @@ pub fn element(
                     .enter(|s| s.opacity(0.))
                     .animate_look(motion::SMOOTH),
             );
-        if matches!(model.beat, Beat::Home | Beat::Sync | Beat::Tone | Beat::Search)
-            || (model.beat == Beat::Import
-                && matches!(
-                    model.transfer.page,
-                    Page::Profiles
-                        | Page::Summary
-                        | Page::Review
-                        | Page::Data
-                        | Page::Destination
-                        | Page::Keychain
-                ))
+        if matches!(
+            model.beat,
+            Beat::Home | Beat::Sync | Beat::Tone | Beat::Search
+        ) || (model.beat == Beat::Import
+            && matches!(
+                model.transfer.page,
+                Page::Profiles
+                    | Page::Summary
+                    | Page::Review
+                    | Page::Data
+                    | Page::Destination
+                    | Page::Keychain
+            ))
             || (model.import_only && model.transfer.page == Page::Browsers)
         {
             root = root.child(
@@ -720,13 +909,22 @@ mod tests {
         let dir = std::env::var_os("TANGENT_SECANT_PNG_DIR").map(std::path::PathBuf::from);
         let (w, h) = (1040., 660.);
         let mut first: Option<Vec<u8>> = None;
-        for (name, beat) in [("sync", Beat::Sync), ("tone", Beat::Tone), ("search", Beat::Search), ("home", Beat::Home), ("import", Beat::Import)] {
-            for preset in [0, 2, 8] { // Midnight, Pine, Linen
+        for (name, beat) in [
+            ("sync", Beat::Sync),
+            ("tone", Beat::Tone),
+            ("search", Beat::Search),
+            ("home", Beat::Home),
+            ("import", Beat::Import),
+        ] {
+            for preset in [0, 2, 8] {
+                // Midnight, Pine, Linen
                 let mut model = OnboardingViewModel::from(&OnboardingController::new(false, 0.));
                 model.beat = beat;
                 model.preset = Some(preset);
                 let sink: ActionSink = Rc::new(|_| {});
-                let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &sink, w, h));
+                let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
+                    element(cx, &model, &sink, w, h)
+                });
                 ui.set_reduced_motion(true);
                 ui.frame_at(w, h, 0.);
                 ui.settle(w, h, 1. / 60., 120);
@@ -738,12 +936,18 @@ mod tests {
                     })
                     .collect();
                 match &first {
-                    Some(sky) => assert!(*sky == margin, "{name} with {} changes the sky", PRESETS[preset].name),
+                    Some(sky) => assert!(
+                        *sky == margin,
+                        "{name} with {} changes the sky",
+                        PRESETS[preset].name
+                    ),
                     None => first = Some(margin),
                 }
                 if let Some(dir) = &dir {
                     std::fs::create_dir_all(dir).unwrap();
-                    image.write_png(dir.join(format!("sky-{name}-{preset}.png"))).unwrap();
+                    image
+                        .write_png(dir.join(format!("sky-{name}-{preset}.png")))
+                        .unwrap();
                 }
             }
         }
@@ -757,12 +961,22 @@ mod tests {
             let mut welcome = screen(w, h, Beat::Arrival, Rc::new(|_| {}));
             welcome.set_reduced_motion(true);
             welcome.frame_at(w, h, 0.);
-            super::super::secant_about::tests::snapshot(&mut gpu, &welcome, (w,h), &format!("welcome-{w}"));
+            super::super::secant_about::tests::snapshot(
+                &mut gpu,
+                &welcome,
+                (w, h),
+                &format!("welcome-{w}"),
+            );
             let mut ui = screen(w, h, Beat::Search, Rc::new(|_| {}));
             ui.set_reduced_motion(true);
             ui.frame_at(w, h, 0.);
             ui.settle(w, h, 1. / 60., 120);
-            super::super::secant_about::tests::snapshot(&mut gpu, &ui, (w,h), &format!("search-setup-{w}"));
+            super::super::secant_about::tests::snapshot(
+                &mut gpu,
+                &ui,
+                (w, h),
+                &format!("search-setup-{w}"),
+            );
         }
     }
 
@@ -771,7 +985,12 @@ mod tests {
         for (w, h) in [(1040., 660.), (480., 360.), (360., 640.)] {
             let sent = Rc::new(RefCell::new(Vec::new()));
             let record = sent.clone();
-            let mut ui = screen(w, h, Beat::Search, Rc::new(move |choice| record.borrow_mut().push(choice)));
+            let mut ui = screen(
+                w,
+                h,
+                Beat::Search,
+                Rc::new(move |choice| record.borrow_mut().push(choice)),
+            );
             ui.set_reduced_motion(true);
             ui.frame_at(w, h, 0.);
             ui.settle(w, h, 1. / 60., 120);
@@ -784,16 +1003,34 @@ mod tests {
             assert!(nx >= 0. && nx + nw <= w && ny > y + th && ny + nh <= h);
             for key in ["onboarding-back", "onboarding-next"] {
                 let [bx, by, bw, bh] = ui.rect_of_key(key).unwrap();
-                assert!(ny + nh <= by || by + bh <= ny || bx + bw <= nx || nx + nw <= bx, "{key} at {w}×{h}");
+                assert!(
+                    ny + nh <= by || by + bh <= ny || bx + bw <= nx || nx + nw <= bx,
+                    "{key} at {w}×{h}"
+                );
             }
-            assert_eq!(ui.scroll_state("search-options").unwrap().max > 0., w < 1040.);
+            assert_eq!(
+                ui.scroll_state("search-options").unwrap().max > 0.,
+                w < 1040.
+            );
             for key in ["engine-curated:duckduckgo", "onboarding-suggestions"] {
                 let [x, y, w, h] = ui.rect_of_key(key).unwrap();
-                ui.input(Input::PointerDown { x: x + w / 2., y: y + h / 2. });
-                ui.input(Input::PointerUp { x: x + w / 2., y: y + h / 2. });
+                ui.input(Input::PointerDown {
+                    x: x + w / 2.,
+                    y: y + h / 2.,
+                });
+                ui.input(Input::PointerUp {
+                    x: x + w / 2.,
+                    y: y + h / 2.,
+                });
             }
             ui.frame_at(w, h, 3.);
-            assert_eq!(*sent.borrow(), [OnboardingAction::SelectEngine(1), OnboardingAction::ToggleSuggestions]);
+            assert_eq!(
+                *sent.borrow(),
+                [
+                    OnboardingAction::SelectEngine(1),
+                    OnboardingAction::ToggleSuggestions
+                ]
+            );
         }
     }
 
@@ -818,7 +1055,11 @@ mod tests {
         ui.set_reduced_motion(true);
         ui.settle(1040., 660., 1. / 60., 120);
         let face = |label: &str| {
-            let run = ui.scene().texts().find(|t| t.shaped.shown == label).unwrap_or_else(|| panic!("missing {label}"));
+            let run = ui
+                .scene()
+                .texts()
+                .find(|t| t.shaped.shown == label)
+                .unwrap_or_else(|| panic!("missing {label}"));
             run.shaped.runs[0].font.data.data()
         };
         let display = include_bytes!("../../assets/brand/fraunces.ttf").as_slice();
@@ -832,7 +1073,12 @@ mod tests {
     fn accidental_clicks_do_not_end_the_film() {
         let sent = Rc::new(RefCell::new(Vec::new()));
         let record = sent.clone();
-        let mut ui = screen(1040., 660., Beat::Arrival, Rc::new(move |a| record.borrow_mut().push(a)));
+        let mut ui = screen(
+            1040.,
+            660.,
+            Beat::Arrival,
+            Rc::new(move |a| record.borrow_mut().push(a)),
+        );
         ui.frame_at(1040., 660., 0.);
         for (x, y) in [(520., 330.), (125., 53.)] {
             ui.input(Input::PointerMove { x, y });
@@ -850,8 +1096,16 @@ mod tests {
     }
 
     /// A window with an import opened from Settings, and its real key route.
-    fn import_from_settings() -> (super::super::BrowserFrame, super::super::secant_overlay::OverlayRoot, impl Fn(&mut super::super::secant_overlay::OverlayRoot, &mut super::super::BrowserFrame)) {
-        use super::super::{HostBridge, secant_overlay::{OverlayPaint, OverlayRoot}, secant_sidebar::RootRequest};
+    fn import_from_settings() -> (
+        super::super::BrowserFrame,
+        super::super::secant_overlay::OverlayRoot,
+        impl Fn(&mut super::super::secant_overlay::OverlayRoot, &mut super::super::BrowserFrame),
+    ) {
+        use super::super::{
+            HostBridge,
+            secant_overlay::{OverlayPaint, OverlayRoot},
+            secant_sidebar::RootRequest,
+        };
         let (mut frame, state) = mount(|_| {});
         let mut root = OverlayRoot::new(1.);
         root.attach_sidebar(state.clone(), HostBridge::for_window(state.clone()));
@@ -861,7 +1115,11 @@ mod tests {
             frame.advance_unseen();
             // Long enough for a page to have come in.
             for _ in 0..90 {
-                let paint = OverlayPaint::capture(&state.borrow(), &frame.theme_shared.borrow(), &frame.root_facts());
+                let paint = OverlayPaint::capture(
+                    &state.borrow(),
+                    &frame.theme_shared.borrow(),
+                    &frame.root_facts(),
+                );
                 now.set(now.get() + 1. / 30.);
                 root.layout(paint, 1400., 900., now.get());
             }
@@ -877,11 +1135,20 @@ mod tests {
         use crate::onboarding::transfer::fixtures;
         let (mut frame, mut root, layout) = import_from_settings();
         let events = take_events().join("\n");
-        assert!(events.contains(r#""import_only":true"#) && events.contains("discover"), "{events}");
+        assert!(
+            events.contains(r#""import_only":true"#) && events.contains("discover"),
+            "{events}"
+        );
         assert!(!events.contains("storage"), "{events}");
-        let on_screen = |root: &mut super::super::secant_overlay::OverlayRoot, key: &str| root.ui().rect_of_key(key).is_some();
+        let on_screen = |root: &mut super::super::secant_overlay::OverlayRoot, key: &str| {
+            root.ui().rect_of_key(key).is_some()
+        };
         // No sound, no welcome, no way to skip setup.
-        assert!(on_screen(&mut root, CLOSE) && !on_screen(&mut root, "onboarding-skip") && !on_screen(&mut root, "onboarding-sound"));
+        assert!(
+            on_screen(&mut root, CLOSE)
+                && !on_screen(&mut root, "onboarding-skip")
+                && !on_screen(&mut root, "onboarding-sound")
+        );
         frame.onboarding_import_reply(fixtures::sources());
         layout(&mut root, &mut frame);
         assert!(on_screen(&mut root, "onboarding-back"));
@@ -890,14 +1157,20 @@ mod tests {
         root.handle_key(true, "enter", None, 0);
         root.handle_key(true, "t", None, 8);
         layout(&mut root, &mut frame);
-        assert_eq!(frame.onboarding_projection().unwrap().transfer.page, Page::Browsers);
+        assert_eq!(
+            frame.onboarding_projection().unwrap().transfer.page,
+            Page::Browsers
+        );
         assert!(!frame.palette.is_open());
 
         frame.handle_onboarding_action(OnboardingAction::Transfer(Choice::Browser(1)));
         frame.onboarding_import_reply(fixtures::preview());
         // Back goes up a page, and from the first page to Settings.
         frame.handle_onboarding_action(OnboardingAction::Back);
-        assert_eq!(frame.onboarding_projection().unwrap().transfer.page, Page::Browsers);
+        assert_eq!(
+            frame.onboarding_projection().unwrap().transfer.page,
+            Page::Browsers
+        );
         frame.handle_onboarding_action(OnboardingAction::Transfer(Choice::Browser(1)));
         frame.onboarding_import_reply(fixtures::preview());
         frame.handle_onboarding_action(OnboardingAction::Transfer(Choice::Commit));
@@ -905,15 +1178,23 @@ mod tests {
         // An import that is running isn't ended by a stray key.
         root.handle_key(true, "escape", None, 0);
         layout(&mut root, &mut frame);
-        assert_eq!(frame.onboarding_projection().unwrap().transfer.page, Page::Committing);
+        assert_eq!(
+            frame.onboarding_projection().unwrap().transfer.page,
+            Page::Committing
+        );
         frame.onboarding_import_reply(fixtures::finished());
         layout(&mut root, &mut frame);
-        assert!(root.ui().find_label("Done").is_some() && root.ui().find_label("Continue").is_none());
+        assert!(
+            root.ui().find_label("Done").is_some() && root.ui().find_label("Continue").is_none()
+        );
         take_events();
         frame.handle_onboarding_action(OnboardingAction::Advance);
         assert!(frame.onboarding_projection().is_none());
         let events = take_events().join("\n");
-        assert!(events.contains("onboarding_finished") && events.contains(r#""import_only":true"#), "{events}");
+        assert!(
+            events.contains("onboarding_finished") && events.contains(r#""import_only":true"#),
+            "{events}"
+        );
         // Settings stays in front: no new tab.
         assert!(!frame.palette.is_open());
     }
@@ -921,7 +1202,14 @@ mod tests {
     #[test]
     fn every_way_out_of_an_import_leads_back_to_settings() {
         use crate::onboarding::transfer::{Reply, fixtures};
-        for way in ["escape", "Back", "Close import", "Cancel", "close button", "close button while importing"] {
+        for way in [
+            "escape",
+            "Back",
+            "Close import",
+            "Cancel",
+            "close button",
+            "close button while importing",
+        ] {
             let (mut frame, mut root, layout) = import_from_settings();
             if way != "Cancel" {
                 frame.onboarding_import_reply(fixtures::sources());
@@ -932,7 +1220,10 @@ mod tests {
             }
             if way == "close button while importing" {
                 frame.handle_onboarding_action(OnboardingAction::Transfer(Choice::Commit));
-                assert_eq!(frame.onboarding_projection().unwrap().transfer.page, Page::Committing);
+                assert_eq!(
+                    frame.onboarding_projection().unwrap().transfer.page,
+                    Page::Committing
+                );
             }
             layout(&mut root, &mut frame);
             take_events();
@@ -940,9 +1231,14 @@ mod tests {
                 "escape" => {
                     root.handle_key(true, "escape", None, 0);
                 }
-                "close button" | "close button while importing" => frame.onboarding_import_reply(Reply::Close),
+                "close button" | "close button while importing" => {
+                    frame.onboarding_import_reply(Reply::Close)
+                }
                 label => {
-                    let (x, y) = root.ui().find_label(label).unwrap_or_else(|| panic!("missing {label}"));
+                    let (x, y) = root
+                        .ui()
+                        .find_label(label)
+                        .unwrap_or_else(|| panic!("missing {label}"));
                     for kind in [2, 0, 1] {
                         root.handle_mouse(kind, x.into(), y.into(), 0, 0, 1, 0., 0.);
                     }
@@ -952,7 +1248,11 @@ mod tests {
             assert!(frame.onboarding_projection().is_none(), "{way}");
             assert!(root.ui().rect_of_key(STAGE).is_none(), "{way}");
             let events = take_events().join("\n");
-            assert_eq!(events.matches("onboarding_finished").count(), 1, "{way}: {events}");
+            assert_eq!(
+                events.matches("onboarding_finished").count(),
+                1,
+                "{way}: {events}"
+            );
         }
         // The button of first setup's window never reaches it.
         let (mut frame, _) = mount(|_| {});
@@ -976,14 +1276,26 @@ mod tests {
     #[test]
     fn import_notices_are_on_screen_beside_the_buttons() {
         use crate::onboarding::transfer::{Reply, fixtures};
-        let mut gpu = std::env::var_os("TANGENT_SECANT_PNG_DIR").map(|_| secant::gpu::Headless::new().unwrap());
+        let mut gpu = std::env::var_os("TANGENT_SECANT_PNG_DIR")
+            .map(|_| secant::gpu::Headless::new().unwrap());
         for (w, h) in [(1040., 660.), (480., 360.), (360., 640.)] {
-            for state in ["browsers", "again", "elsewhere", "elsewhere-review", "second-profile", "result"] {
+            for state in [
+                "browsers",
+                "again",
+                "elsewhere",
+                "elsewhere-review",
+                "second-profile",
+                "result",
+            ] {
                 let mut model = OnboardingViewModel::from(&OnboardingController::import_only(0.));
                 let t = &mut model.transfer;
                 t.reply(fixtures::sources());
                 if state != "browsers" {
-                    t.choose(Choice::Browser(if state == "second-profile" { 0 } else { 1 }));
+                    t.choose(Choice::Browser(if state == "second-profile" {
+                        0
+                    } else {
+                        1
+                    }));
                     let mut preview = fixtures::preview();
                     if let Reply::Preview { earlier, .. } = &mut preview
                         && state != "second-profile"
@@ -997,46 +1309,86 @@ mod tests {
                     t.reply(fixtures::preview());
                 }
                 if state.starts_with("elsewhere") {
-                    t.reply(Reply::Elsewhere { active: true, profiles: None, earlier: vec![] });
+                    t.reply(Reply::Elsewhere {
+                        active: true,
+                        profiles: None,
+                        earlier: vec![],
+                    });
                 }
                 if state == "result" {
                     t.choose(Choice::Commit);
-                    t.reply(serde_json::from_str(r#"{"kind":"finished","dropped":42,"sessions_kept":3}"#).unwrap());
+                    t.reply(
+                        serde_json::from_str(
+                            r#"{"kind":"finished","dropped":42,"sessions_kept":3}"#,
+                        )
+                        .unwrap(),
+                    );
                 }
                 let notice = t.notice(true);
-                assert_eq!(notice.is_some(), !matches!(state, "browsers" | "result"), "{state}");
+                assert_eq!(
+                    notice.is_some(),
+                    !matches!(state, "browsers" | "result"),
+                    "{state}"
+                );
                 let sent = Rc::new(RefCell::new(Vec::new()));
                 let record = sent.clone();
                 let sink: ActionSink = Rc::new(move |action| record.borrow_mut().push(action));
-                let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &sink, w, h));
+                let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
+                    element(cx, &model, &sink, w, h)
+                });
                 ui.set_reduced_motion(true);
                 ui.frame_at(w, h, 0.);
                 ui.settle(w, h, 1. / 60., 120);
                 if let Some(gpu) = &mut gpu {
-                    super::super::secant_about::tests::snapshot(gpu, &ui, (w, h), &format!("import-{state}-{w}"));
+                    super::super::secant_about::tests::snapshot(
+                        gpu,
+                        &ui,
+                        (w, h),
+                        &format!("import-{state}-{w}"),
+                    );
                 }
-                let shown = |words: &str| ui.scene().texts().find(|t| t.shaped.shown == words).map(|t| (t.origin, t.shaped.height));
+                let shown = |words: &str| {
+                    ui.scene()
+                        .texts()
+                        .find(|t| t.shaped.shown == words)
+                        .map(|t| (t.origin, t.shaped.height))
+                };
                 if let Some(notice) = notice {
-                    let ([x, y], height) = shown(&notice).unwrap_or_else(|| panic!("{state} at {w}: {notice}"));
+                    let ([x, y], height) =
+                        shown(&notice).unwrap_or_else(|| panic!("{state} at {w}: {notice}"));
                     let button = ui.rect_of_key("onboarding-next").unwrap();
-                    assert!(x >= 0. && y >= 0. && y + height <= button[1], "{state} at {w}");
+                    assert!(
+                        x >= 0. && y >= 0. && y + height <= button[1],
+                        "{state} at {w}"
+                    );
                 }
                 if state == "result" {
                     assert!(shown("Nothing new was imported").is_some());
-                    assert!(shown("3 sites you already use in Tangent kept their sign-in there.").is_some());
+                    assert!(
+                        shown("3 sites you already use in Tangent kept their sign-in there.")
+                            .is_some()
+                    );
                     assert!(ui.find_label("Try again").is_none());
                 }
                 if state.starts_with("elsewhere") {
                     let [x, y, a, b] = ui.rect_of_key("onboarding-next").unwrap();
-                    ui.input(Input::PointerDown { x: x + a / 2., y: y + b / 2. });
-                    ui.input(Input::PointerUp { x: x + a / 2., y: y + b / 2. });
+                    ui.input(Input::PointerDown {
+                        x: x + a / 2.,
+                        y: y + b / 2.,
+                    });
+                    ui.input(Input::PointerUp {
+                        x: x + a / 2.,
+                        y: y + b / 2.,
+                    });
                     assert!(sent.borrow().is_empty(), "{state} at {w}");
                 }
                 for key in [CLOSE, "onboarding-back"] {
                     if key == "onboarding-back" && state == "result" {
                         continue;
                     }
-                    let [x, y, a, b] = ui.rect_of_key(key).unwrap_or_else(|| panic!("{key} in {state}"));
+                    let [x, y, a, b] = ui
+                        .rect_of_key(key)
+                        .unwrap_or_else(|| panic!("{key} in {state}"));
                     assert!(x >= 0. && y >= 0. && x + a <= w && y + b <= h);
                 }
             }
@@ -1056,9 +1408,14 @@ mod tests {
         let events = take_events();
         assert_eq!(events.len(), 1);
         assert!(events[0].contains("check_storage"));
-        frame.onboarding_import_reply(Reply::StorageItem { name: "Tangent Dev Safe Storage".into() });
+        frame.onboarding_import_reply(Reply::StorageItem {
+            name: "Tangent Dev Safe Storage".into(),
+        });
         frame.onboarding_import_reply(Reply::StorageReady);
-        assert_eq!(frame.onboarding_projection().unwrap().beat, Beat::Storage { skip: true });
+        assert_eq!(
+            frame.onboarding_projection().unwrap().beat,
+            Beat::Storage { skip: true }
+        );
         frame.handle_onboarding_action(OnboardingAction::ConfirmStorage);
         assert!(take_events().is_empty());
         frame.handle_onboarding_action(OnboardingAction::StorageShown);
@@ -1081,11 +1438,23 @@ mod tests {
             ctrl.sound_muted = true;
             frame.onboarding = Some(ctrl);
             take_events();
-            frame.handle_onboarding_action(if skip { OnboardingAction::Skip } else { OnboardingAction::Advance });
-            assert_eq!(frame.onboarding_projection().unwrap().beat, Beat::CheckingStorage { skip });
+            frame.handle_onboarding_action(if skip {
+                OnboardingAction::Skip
+            } else {
+                OnboardingAction::Advance
+            });
+            assert_eq!(
+                frame.onboarding_projection().unwrap().beat,
+                Beat::CheckingStorage { skip }
+            );
             frame.onboarding_import_reply(Reply::StorageReady);
-            frame.onboarding_import_reply(Reply::StorageItem { name: "stale".into() });
-            assert_eq!(frame.onboarding_projection().map(|model| model.beat), (!skip).then_some(Beat::Import));
+            frame.onboarding_import_reply(Reply::StorageItem {
+                name: "stale".into(),
+            });
+            assert_eq!(
+                frame.onboarding_projection().map(|model| model.beat),
+                (!skip).then_some(Beat::Import)
+            );
             let events = take_events().join(" ");
             assert!(events.contains("check_storage") && !events.contains("open_storage"));
             assert_eq!(events.contains("discover"), !skip);
@@ -1095,9 +1464,13 @@ mod tests {
 
     #[test]
     fn safe_storage_context_names_the_actual_item() {
-        let mut gpu = std::env::var_os("TANGENT_SECANT_PNG_DIR").map(|_| secant::gpu::Headless::new().unwrap());
+        let mut gpu = std::env::var_os("TANGENT_SECANT_PNG_DIR")
+            .map(|_| secant::gpu::Headless::new().unwrap());
         for (w, h) in [(1040., 660.), (480., 360.), (360., 640.)] {
-            for (beat, name) in [(Beat::Storage { skip: false }, "storage"), (Beat::OpeningStorage { skip: false }, "companion")] {
+            for (beat, name) in [
+                (Beat::Storage { skip: false }, "storage"),
+                (Beat::OpeningStorage { skip: false }, "companion"),
+            ] {
                 let mut ui = screen(w, h, beat, Rc::new(|_| {}));
                 ui.set_reduced_motion(true);
                 ui.frame_at(w, h, 0.);
@@ -1106,10 +1479,19 @@ mod tests {
                 if matches!(beat, Beat::Storage { .. }) {
                     let [_, y, _, height] = ui.rect_of_key("onboarding-next").unwrap();
                     assert!(y + height <= h && height >= 40.);
-                    assert!(ui.tree_json().to_string().contains("Tangent Nightly Safe Storage"));
+                    assert!(
+                        ui.tree_json()
+                            .to_string()
+                            .contains("Tangent Nightly Safe Storage")
+                    );
                 }
                 if let Some(gpu) = &mut gpu {
-                    super::super::secant_about::tests::snapshot(gpu, &ui, (w,h), &format!("{name}-{w}"));
+                    super::super::secant_about::tests::snapshot(
+                        gpu,
+                        &ui,
+                        (w, h),
+                        &format!("{name}-{w}"),
+                    );
                 }
             }
         }
@@ -1140,7 +1522,13 @@ mod tests {
             (360., 640.),
             (480., 360.),
         ] {
-            for beat in [Beat::Arrival, Beat::Search, Beat::Tone, Beat::Sync, Beat::Home] {
+            for beat in [
+                Beat::Arrival,
+                Beat::Search,
+                Beat::Tone,
+                Beat::Sync,
+                Beat::Home,
+            ] {
                 let mut ui = screen(w, h, beat, Rc::new(|_| {}));
                 ui.set_reduced_motion(true);
                 ui.frame_at(w, h, 0.);
@@ -1171,7 +1559,11 @@ mod tests {
             ui.frame_at(w, h, 0.);
             // The page fades in, so its text isn't in the first frame.
             ui.settle(w, h, 1. / 60., 120);
-            let copy = ui.scene().texts().find(|t| t.shaped.shown == SYNC_COPY).unwrap();
+            let copy = ui
+                .scene()
+                .texts()
+                .find(|t| t.shaped.shown == SYNC_COPY)
+                .unwrap();
             assert_eq!(copy.shaped.lines.len(), 3);
             let [x, y] = copy.origin;
             let [left, _, width, _] = copy.clip.as_ref().map_or([0., 0., w, h], |c| c.rect);
@@ -1184,7 +1576,13 @@ mod tests {
 
     #[test]
     fn keyboard_and_reduced_motion() {
-        for beat in [Beat::Arrival, Beat::Search, Beat::Tone, Beat::Sync, Beat::Home] {
+        for beat in [
+            Beat::Arrival,
+            Beat::Search,
+            Beat::Tone,
+            Beat::Sync,
+            Beat::Home,
+        ] {
             let sent = Rc::new(RefCell::new(Vec::new()));
             let record = sent.clone();
             let mut ui = screen(
@@ -1223,7 +1621,10 @@ mod tests {
             take_events();
             frame.handle_onboarding_action(OnboardingAction::Advance);
             if first_run {
-                assert_eq!(frame.onboarding_projection().unwrap().beat, Beat::CheckingStorage { skip: false });
+                assert_eq!(
+                    frame.onboarding_projection().unwrap().beat,
+                    Beat::CheckingStorage { skip: false }
+                );
                 frame.onboarding_import_reply(crate::onboarding::transfer::Reply::StorageReady);
                 assert_eq!(frame.onboarding_projection().unwrap().beat, Beat::Import);
             }
@@ -1231,7 +1632,9 @@ mod tests {
             frame.handle_onboarding_action(OnboardingAction::SelectEngine(2));
             frame.handle_onboarding_action(OnboardingAction::ToggleSuggestions);
             frame.handle_onboarding_action(OnboardingAction::Advance);
-            frame.onboarding_import_reply(crate::onboarding::transfer::Reply::Account { available: true });
+            frame.onboarding_import_reply(crate::onboarding::transfer::Reply::Account {
+                available: true,
+            });
             frame.handle_onboarding_action(OnboardingAction::SelectPreset(2));
             frame.handle_onboarding_action(OnboardingAction::Advance);
             frame.handle_onboarding_action(OnboardingAction::Back);
@@ -1253,8 +1656,16 @@ mod tests {
                 "{events}"
             );
             assert!(events.contains("onboarding_finished"), "{events}");
-            assert_eq!(events.contains("curated:kagi"), first_run && !skip, "{events}");
-            assert_eq!(events.contains(r#""suggest":true"#), first_run && !skip, "{events}");
+            assert_eq!(
+                events.contains("curated:kagi"),
+                first_run && !skip,
+                "{events}"
+            );
+            assert_eq!(
+                events.contains(r#""suggest":true"#),
+                first_run && !skip,
+                "{events}"
+            );
             assert_eq!(frame.palette.is_open(), !skip);
         }
     }
@@ -1280,7 +1691,15 @@ mod tests {
             root.layout(paint, 1400., 900., 20.);
         };
         layout(&mut root, &mut frame);
-        for label in ["Get started", "Continue", "Start fresh", "DuckDuckGo", "Continue", "Pine", "Continue"] {
+        for label in [
+            "Get started",
+            "Continue",
+            "Start fresh",
+            "DuckDuckGo",
+            "Continue",
+            "Pine",
+            "Continue",
+        ] {
             assert!(root.handle_key(true, "escape", None, 0));
             assert!(root.handle_key(false, "escape", None, 0));
             layout(&mut root, &mut frame);
@@ -1292,13 +1711,19 @@ mod tests {
                 assert!(root.handle_mouse(kind, x.into(), y.into(), 0, 0, 1, 0., 0.));
             }
             layout(&mut root, &mut frame);
-            if matches!(frame.onboarding_projection().unwrap().beat, Beat::CheckingStorage { .. }) {
+            if matches!(
+                frame.onboarding_projection().unwrap().beat,
+                Beat::CheckingStorage { .. }
+            ) {
                 frame.onboarding_import_reply(crate::onboarding::transfer::Reply::StorageItem {
                     name: "Tangent Nightly Safe Storage".into(),
                 });
                 layout(&mut root, &mut frame);
             }
-            if matches!(frame.onboarding_projection().unwrap().beat, Beat::OpeningStorage { .. }) {
+            if matches!(
+                frame.onboarding_projection().unwrap().beat,
+                Beat::OpeningStorage { .. }
+            ) {
                 assert!(root.ui().rect_of_key("keychain-companion-top").is_some());
                 frame.handle_onboarding_action(OnboardingAction::StorageShown);
                 frame.onboarding_import_reply(crate::onboarding::transfer::Reply::StorageReady);
@@ -1651,7 +2076,13 @@ mod tests {
         let overlap = |a: [f32; 4], b: [f32; 4]| {
             a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
         };
-        for (w, h) in [(1480., 920.), (1040., 660.), (998., 624.), (624., 480.), (360., 640.)] {
+        for (w, h) in [
+            (1480., 920.),
+            (1040., 660.),
+            (998., 624.),
+            (624., 480.),
+            (360., 640.),
+        ] {
             for importing in [true, false] {
                 let mut model = OnboardingViewModel::from(&OnboardingController::new(true, 0.));
                 if importing {
@@ -1694,9 +2125,16 @@ mod tests {
                         assert!(overlap(guide, near), "{context}");
                     }
                 }
-                assert!(shown > 0 && (w < 700. || hidden == 0), "{w}x{h}: {shown} shown, {hidden} hidden");
+                assert!(
+                    shown > 0 && (w < 700. || hidden == 0),
+                    "{w}x{h}: {shown} shown, {hidden} hidden"
+                );
                 // On another display, or gone: the usual place, pointing at nothing.
-                for prompt in [Some([w + 200., 100., pw, ph]), Some([-pw - 500., 100., pw, ph]), None] {
+                for prompt in [
+                    Some([w + 200., 100., pw, ph]),
+                    Some([-pw - 500., 100., pw, ph]),
+                    None,
+                ] {
                     model.prompt = prompt;
                     ui.provide(Some(model.clone()));
                     ui.frame_at(w, h, at);
@@ -1716,7 +2154,12 @@ mod tests {
         const LONG: &str = "Dr. Wilhelmina Featherstonehaugh-Cholmondeley (research and teaching)";
         let mut states: Vec<(&str, Transfer)> = Vec::new();
         let mut add = |name, t: &Transfer| states.push((name, t.clone()));
-        let part = |item, reason, count| Left { item, reason, count, retry: !matches!(reason, Reason::WrongKey | Reason::Skipped) };
+        let part = |item, reason, count| Left {
+            item,
+            reason,
+            count,
+            retry: !matches!(reason, Reason::WrongKey | Reason::Skipped),
+        };
         let mut t = Transfer::default();
         add("searching", &t);
         let mut none = t.clone();
@@ -1732,7 +2175,12 @@ mod tests {
         firefox.choose(Choice::Commit);
         add("copying", &firefox);
         firefox.reply(Reply::Finished(Receipt {
-            links: 42, favorites: 6, spaces: 2, sessions: 31, dropped: 3, overflow: 12,
+            links: 42,
+            favorites: 6,
+            spaces: 2,
+            sessions: 31,
+            dropped: 3,
+            overflow: 12,
             left: vec![part(Item::Passwords, Reason::PrimaryPassword, 0)],
             ..Receipt::default()
         }));
@@ -1762,7 +2210,9 @@ mod tests {
         add("waiting", &t);
         t.reply(fixtures::denied());
         t.reply(Reply::Finished(Receipt {
-            links: 4, profile: true, warning: "A space kept its default colors. ".into(),
+            links: 4,
+            profile: true,
+            warning: "A space kept its default colors. ".into(),
             left: vec![
                 part(Item::Passwords, Reason::Denied, 0),
                 part(Item::Tabs, Reason::Unreadable, 0),
@@ -1787,7 +2237,11 @@ mod tests {
         add("approval-all", &dia);
         dia.choose(Choice::ConfirmKeychain);
         dia.reply(Reply::Finished(Receipt {
-            left: vec![part(Item::Passwords, Reason::Denied, 0), part(Item::SignIns, Reason::Denied, 0), part(Item::Tabs, Reason::Denied, 0)],
+            left: vec![
+                part(Item::Passwords, Reason::Denied, 0),
+                part(Item::SignIns, Reason::Denied, 0),
+                part(Item::Tabs, Reason::Denied, 0),
+            ],
             ..Receipt::default()
         }));
         add("nothing", &dia);
@@ -1815,7 +2269,10 @@ mod tests {
                 }
                 let context = format!("{name} at {w}x{h}");
                 if let Some([x, y, width, height]) = ui.rect_of_key("transfer-footer") {
-                    assert!(x >= 0. && x + width <= w && y + height <= h, "{context}: footer {x} {width}");
+                    assert!(
+                        x >= 0. && x + width <= w && y + height <= h,
+                        "{context}: footer {x} {width}"
+                    );
                     if let Some(back) = ui.rect_of_key("onboarding-back") {
                         let apart = back[0] + back[2] <= x || back[1] >= y + height;
                         assert!(apart, "{context}: Back {back:?} under the footer at {x}");
@@ -1850,9 +2307,13 @@ mod tests {
         assert_eq!(model.transfer.page, Page::Done);
         let none = "Helium doesn’t save passwords, so there are none to bring.";
         let key = "“Helium Storage Key”";
-        for (view, expected) in
-            [(summary, none), (data, none), (approval, key), (waiting, key), (model, none)]
-        {
+        for (view, expected) in [
+            (summary, none),
+            (data, none),
+            (approval, key),
+            (waiting, key),
+            (model, none),
+        ] {
             for (w, h) in [(1040., 660.), (700., 640.)] {
                 let page = view.transfer.page;
                 let view = view.clone();
@@ -1911,9 +2372,7 @@ mod tests {
             ui.frame_at(w, h, 0.);
             ui.frame_at(w, h, 0.5);
             let confirm = ui.rect_of_key("onboarding-next").unwrap();
-            let skip = ui
-                .rect_of_key("transfer-Transfer(SkipProtected)")
-                .unwrap();
+            let skip = ui.rect_of_key("transfer-Transfer(SkipProtected)").unwrap();
             let list = ui.rect_of_key("transfer-list-Keychain").unwrap();
             assert!(list[1] + list[3] <= confirm[1] + 1.);
             assert!(confirm[1] + confirm[3] <= h);
@@ -1955,7 +2414,11 @@ mod tests {
             ui.set_reduced_motion(!file.is_empty());
             // Start on the opposite side of the compact breakpoint and
             // verify the first frame following a change of display or zoom.
-            let (start_w, start_h) = if h < 600. { (1480., 920.) } else { (480., 360.) };
+            let (start_w, start_h) = if h < 600. {
+                (1480., 920.)
+            } else {
+                (480., 360.)
+            };
             ui.frame_at(start_w, start_h, 0.);
             ui.frame_at(w, h, 0.5);
             assert_eq!(ui.rect_of_key("onboarding-window"), Some([0., 0., w, h]));
@@ -1973,7 +2436,9 @@ mod tests {
                 top[1] >= 48. || (top[0] >= 90. && top[0] + top[2] <= w - 52.),
                 "{context}"
             );
-            if !file.is_empty() && let (Some(gpu), Some(dir)) = (&mut gpu, &dir) {
+            if !file.is_empty()
+                && let (Some(gpu), Some(dir)) = (&mut gpu, &dir)
+            {
                 gpu.render(ui.scene(), w, h, 2.)
                     .unwrap()
                     .write_png(dir.join(file))

@@ -64,32 +64,61 @@ pub(crate) fn capture(state: &WindowState, theme: &crate::theme::Theme) -> Optio
     let island = state.page_rect();
     let mut zones = Vec::new();
     let bar = crate::state::TOP_BAR_HEIGHT;
-    let card = |(x, y, w, h): crate::devtools_dock::Rect| (x as f32, y as f32 - bar, w as f32, h as f32 + bar);
+    let card = |(x, y, w, h): crate::devtools_dock::Rect| {
+        (x as f32, y as f32 - bar, w as f32, h as f32 + bar)
+    };
     if state.split_shown().is_some() {
         let panes = state.split_panes()?;
         let facts = state.shown_pane_facts();
         facts.split_ratio?;
-        if panes.len() != facts.count() || state.saved_tabs.iter().any(|row| row.tab_key.as_ref() == Some(shown)) {
+        if panes.len() != facts.count()
+            || state
+                .saved_tabs
+                .iter()
+                .any(|row| row.tab_key.as_ref() == Some(shown))
+        {
             return None;
         }
         let rects = facts.rects(island);
-        let next = crate::devtools_dock::PaneFacts { pane_count: panes.len() + 1, ..facts }.rects(island);
+        let next = crate::devtools_dock::PaneFacts {
+            pane_count: panes.len() + 1,
+            ..facts
+        }
+        .rects(island);
         let stacked = facts.stacked;
         let (x, y, w, h) = card(island);
-        let band = |a: f32, b: f32| if stacked { (x, a, w, b - a) } else { (a, y, b - a, h) };
+        let band = |a: f32, b: f32| {
+            if stacked {
+                (x, a, w, b - a)
+            } else {
+                (a, y, b - a, h)
+            }
+        };
         let mut cursor = if stacked { y } else { x };
         let mut last = cursor;
         for (i, pane) in panes.iter().enumerate() {
             let rect = card(rects[i]);
-            let (start, span) = if stacked { (rect.1, rect.3) } else { (rect.0, rect.2) };
-            let edge = if panes.len() < 4 { (span * 0.2).min(48.) } else { 0. };
+            let (start, span) = if stacked {
+                (rect.1, rect.3)
+            } else {
+                (rect.0, rect.2)
+            };
+            let edge = if panes.len() < 4 {
+                (span * 0.2).min(48.)
+            } else {
+                0.
+            };
             if edge > 0. {
                 // One continuous hit band across a seam gives one haptic.
                 zones.push(PageDropZone {
                     rect: card(next[i]),
                     hit: band(cursor, start + edge),
                     action: PageDropAction::Insert(pane.key.clone(), SplitSide::Left),
-                    label: if stacked { "Insert above" } else { "Insert to the left" },
+                    label: if stacked {
+                        "Insert above"
+                    } else {
+                        "Insert to the left"
+                    },
                 });
             }
             last = start + span;
@@ -98,7 +127,12 @@ pub(crate) fn capture(state: &WindowState, theme: &crate::theme::Theme) -> Optio
                 rect,
                 hit: band(start + edge, cursor),
                 action: PageDropAction::Replace(pane.key.clone()),
-                label: ["Replace the first pane", "Replace the second pane", "Replace the third pane", "Replace the fourth pane"][i],
+                label: [
+                    "Replace the first pane",
+                    "Replace the second pane",
+                    "Replace the third pane",
+                    "Replace the fourth pane",
+                ][i],
             });
         }
         if panes.len() < 4 {
@@ -106,14 +140,30 @@ pub(crate) fn capture(state: &WindowState, theme: &crate::theme::Theme) -> Optio
                 rect: card(next[panes.len()]),
                 hit: band(cursor, last),
                 action: PageDropAction::Insert(panes.last()?.key.clone(), SplitSide::Right),
-                label: if stacked { "Insert below" } else { "Insert to the right" },
+                label: if stacked {
+                    "Insert below"
+                } else {
+                    "Insert to the right"
+                },
             });
         }
     } else {
         let anchor = state.split_anchor_entry()?;
-        takes.extend(state.saved_split_partners().into_iter().map(|row| EntryId::Saved(row.key())));
-        let (x, y, w, h) = if state.has_top_bar() { card(island) } else {
-            (island.0 as f32, island.1 as f32, island.2 as f32, island.3 as f32)
+        takes.extend(
+            state
+                .saved_split_partners()
+                .into_iter()
+                .map(|row| EntryId::Saved(row.key())),
+        );
+        let (x, y, w, h) = if state.has_top_bar() {
+            card(island)
+        } else {
+            (
+                island.0 as f32,
+                island.1 as f32,
+                island.2 as f32,
+                island.3 as f32,
+            )
         };
         let [left, right] = split_panes_on(island, 0.5, false);
         let edge = w / 4.;
@@ -177,7 +227,10 @@ pub(super) fn preview(cx: &mut Cx, overlay: &super::secant_overlay::OverlayPaint
         (Some(tab), Some(secant_kit::chrome::DropAim::Page { zone }))
             if model.takes.contains(&tab) =>
         {
-            model.zones.get(zone).filter(|z| matches!(z.action, PageDropAction::Create(..)))
+            model
+                .zones
+                .get(zone)
+                .filter(|z| matches!(z.action, PageDropAction::Create(..)))
         }
         _ => None,
     };
@@ -323,24 +376,34 @@ pub(crate) fn element(cx: &mut Cx, model: &PageDropModel, host: &Rc<Host>, previ
 impl Host {
     fn page_dropped(&self, dragged: &EntryId, action: &PageDropAction) {
         let event = match (action, dragged) {
-            (PageDropAction::Create(side, EntryId::Live(_)), EntryId::Live(dragged)) => HostEvent::SplitCreate {
-                target: dragged.clone(),
-                side: Some(*side),
-                place_at_target: false,
-            },
-            (PageDropAction::Create(side, anchor), _) => return self.split_pair(dragged, anchor, *side),
-            (PageDropAction::Select, _) => return self.tab_pressed(dragged, secant::Modifiers::default()),
+            (PageDropAction::Create(side, EntryId::Live(_)), EntryId::Live(dragged)) => {
+                HostEvent::SplitCreate {
+                    target: dragged.clone(),
+                    side: Some(*side),
+                    place_at_target: false,
+                }
+            }
+            (PageDropAction::Create(side, anchor), _) => {
+                return self.split_pair(dragged, anchor, *side);
+            }
+            (PageDropAction::Select, _) => {
+                return self.tab_pressed(dragged, secant::Modifiers::default());
+            }
             (PageDropAction::Replace(_) | PageDropAction::Insert(..), EntryId::Saved(_)) => return,
-            (PageDropAction::Insert(pane, side), EntryId::Live(dragged)) => HostEvent::SplitReplacePane {
-                target: pane.clone(),
-                replacement: dragged.clone(),
-                side: Some(*side),
-            },
-            (PageDropAction::Replace(pane), EntryId::Live(dragged)) => HostEvent::SplitReplacePane {
-                target: pane.clone(),
-                replacement: dragged.clone(),
-                side: None,
-            },
+            (PageDropAction::Insert(pane, side), EntryId::Live(dragged)) => {
+                HostEvent::SplitReplacePane {
+                    target: pane.clone(),
+                    replacement: dragged.clone(),
+                    side: Some(*side),
+                }
+            }
+            (PageDropAction::Replace(pane), EntryId::Live(dragged)) => {
+                HostEvent::SplitReplacePane {
+                    target: pane.clone(),
+                    replacement: dragged.clone(),
+                    side: None,
+                }
+            }
         };
         self.emit(event);
     }

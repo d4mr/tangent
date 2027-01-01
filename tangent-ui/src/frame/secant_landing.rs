@@ -73,9 +73,19 @@ pub(crate) struct LandingModel {
 }
 
 impl LandingModel {
-    pub(crate) fn capture(landing: LandingProjection, theme: &Theme, window_width: f32, sidebar_width: f32, has_top_bar: bool) -> Self {
+    pub(crate) fn capture(
+        landing: LandingProjection,
+        theme: &Theme,
+        window_width: f32,
+        sidebar_width: f32,
+        has_top_bar: bool,
+    ) -> Self {
         let edge: f32 = theme.metrics.edge_padding.into();
-        let bar: f32 = if has_top_bar { theme.metrics.top_bar_height.into() } else { 0.0 };
+        let bar: f32 = if has_top_bar {
+            theme.metrics.top_bar_height.into()
+        } else {
+            0.0
+        };
         let greeting: f32 = theme.text.greeting.into();
         Self {
             landing,
@@ -97,11 +107,14 @@ impl LandingModel {
 /// else the host's standing accelerator for the two it keeps itself (New
 /// Tab and Settings are Chromium's own ⌘T and ⌘,).
 fn keys(command: Command) -> Option<String> {
-    crate::commands::row(command).key.map(crate::commands::Key::glyphs).or_else(|| match command {
-        Command::NewTab => Some("⌘T".into()),
-        Command::Settings => Some("⌘,".into()),
-        _ => None,
-    })
+    crate::commands::row(command)
+        .key
+        .map(crate::commands::Key::glyphs)
+        .or_else(|| match command {
+            Command::NewTab => Some("⌘T".into()),
+            Command::Settings => Some("⌘,".into()),
+            _ => None,
+        })
 }
 
 /// One place under the field: its glyph, its name and its keys, straight on
@@ -109,9 +122,16 @@ fn keys(command: Command) -> Option<String> {
 /// its keys do.
 fn place(cx: &mut Cx, command: Command, field: f32, host: &Rc<Host>) -> El {
     // A place is a noun; the menu's title for this one is not.
-    let name = if command == Command::History { "History" } else { crate::commands::row(command).label_str() };
+    let name = if command == Command::History {
+        "History"
+    } else {
+        crate::commands::row(command).label_str()
+    };
     let run = host.clone();
-    let lit = |el: El| el.group_hover(PLACE, |el| el.ink(Ink::Primary)).animate_look(motion::SNAPPY);
+    let lit = |el: El| {
+        el.group_hover(PLACE, |el| el.ink(Ink::Primary))
+            .animate_look(motion::SNAPPY)
+    };
     let mut place = row()
         .key(format!("landing-place-{name}"))
         .group(PLACE)
@@ -128,13 +148,24 @@ fn place(cx: &mut Cx, command: Command, field: f32, host: &Rc<Host>) -> El {
         .cursor(Cursor::Pointer)
         .on_press(move |_| run.request(RootRequest::Command(command)));
     if field >= GLYPHS_FROM {
-        place = place.child(lit(icon(&glyph(super::palette::command_glyph(command))).size(16.0, 16.0).ink(Ink::Quiet)).decorative());
+        place = place.child(
+            lit(icon(&glyph(super::palette::command_glyph(command)))
+                .size(16.0, 16.0)
+                .ink(Ink::Quiet))
+            .decorative(),
+        );
     }
-    place = place.child(lit(text(name).font_size(13.0).weight(500.0).ink(Ink::Quiet)));
+    place = place.child(lit(text(name)
+        .font_size(13.0)
+        .weight(500.0)
+        .ink(Ink::Quiet)));
     if let Some(keys) = keys(command) {
         place = place.description(keys.clone());
         if field >= KEYS_FROM {
-            let caps = shortcut(cx, &keys, 18.0).opacity(0.7).group_hover(PLACE, |caps| caps.opacity(1.0)).animate_look(motion::SNAPPY);
+            let caps = shortcut(cx, &keys, 18.0)
+                .opacity(0.7)
+                .group_hover(PLACE, |caps| caps.opacity(1.0))
+                .animate_look(motion::SNAPPY);
             place = place.child(caps.decorative());
         }
     }
@@ -151,7 +182,11 @@ pub(crate) fn element(cx: &mut Cx, model: &LandingModel, host: &Rc<Host>) -> El 
     // A fresh field for each Cmd+T: what it holds starts empty.
     let query = cx.state(&format!("landing-query-{}", landing.fresh), String::new);
     let typed = !query.get(cx).is_empty();
-    let rows = landing.rows.iter().enumerate().map(|(i, row)| super::secant_command_bar::row(cx, row).key(format!("result-{i}")));
+    let rows = landing
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| super::secant_command_bar::row(cx, row).key(format!("result-{i}")));
     let (arm, edit, pick, submit) = (host.clone(), host.clone(), host.clone(), query);
     let mut bar = command_bar(cx, query)
         .inline(cx, FIELD, GLASS)
@@ -207,11 +242,22 @@ pub(crate) fn element(cx: &mut Cx, model: &LandingModel, host: &Rc<Host>) -> El 
         .padding_sides([3.0, 0.0, 0.0, 0.0])
         .justify(Justify::Between)
         .animate_look(motion::SMOOTH)
-        .children(landing.actions.iter().map(|&command| place(cx, command, model.field, host)));
+        .children(
+            landing
+                .actions
+                .iter()
+                .map(|&command| place(cx, command, model.field, host)),
+        );
     if typed && landing.focused {
         actions = actions.opacity(0.0).pass_through();
     }
-    let arriving = |el: El, t: f32| if t < 1.0 { el.opacity(t).translate(0.0, model.rise * (1.0 - t)) } else { el };
+    let arriving = |el: El, t: f32| {
+        if t < 1.0 {
+            el.opacity(t).translate(0.0, model.rise * (1.0 - t))
+        } else {
+            el
+        }
+    };
     let greeting = text(landing.greeting)
         .font_size(model.greeting.0)
         .line_height(model.greeting.1 / model.greeting.0)

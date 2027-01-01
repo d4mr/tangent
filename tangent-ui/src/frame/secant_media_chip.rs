@@ -20,7 +20,8 @@ use secant_kit::chrome::{Glyph, glyph, phosphor};
 use super::secant_host::paint;
 use super::secant_sidebar::Host;
 use super::spaces::{
-    MEDIA_NEXT_LABEL, MEDIA_PAUSE_LABEL, MEDIA_PLAY_LABEL, MEDIA_PREVIOUS_LABEL, media_select_label, media_title,
+    MEDIA_NEXT_LABEL, MEDIA_PAUSE_LABEL, MEDIA_PLAY_LABEL, MEDIA_PREVIOUS_LABEL,
+    media_select_label, media_title,
 };
 use crate::host_event::HostEvent;
 use crate::state::{MediaStatus, Png, TabKey, WindowState};
@@ -51,7 +52,12 @@ pub(super) struct ExpandAnim {
 
 impl ExpandAnim {
     pub(super) fn at(value: f32, now: f64) -> Self {
-        Self { from: value, target: value, started_at: now, eased: value }
+        Self {
+            from: value,
+            target: value,
+            started_at: now,
+            eased: value,
+        }
     }
 
     pub(super) fn advance(&mut self, want_target: f32, now: f64, still: bool) -> (f32, bool) {
@@ -69,7 +75,11 @@ impl ExpandAnim {
             self.eased = self.target;
             return (self.target, false);
         }
-        let base_dur = if self.target > self.from { EXPAND_IN_DURATION } else { EXPAND_OUT_DURATION };
+        let base_dur = if self.target > self.from {
+            EXPAND_IN_DURATION
+        } else {
+            EXPAND_OUT_DURATION
+        };
         let dur = (base_dur * span as f64).max(0.01);
         let t = ((now - self.started_at) / dur).clamp(0.0, 1.0) as f32;
         self.eased = self.from + (self.target - self.from) * ease_out_cubic(t);
@@ -176,9 +186,9 @@ fn live_position_ms(model: &MediaChipModel) -> u64 {
     }
     let base = model.position_ms as f64;
     let delta_ms = if model.playing && model.playback_rate > 0.0 {
-        model
-            .position_updated_at
-            .map_or(0.0, |at| at.elapsed().as_secs_f64() * 1000.0 * model.playback_rate)
+        model.position_updated_at.map_or(0.0, |at| {
+            at.elapsed().as_secs_f64() * 1000.0 * model.playback_rate
+        })
     } else {
         0.0
     };
@@ -188,7 +198,11 @@ fn live_position_ms(model: &MediaChipModel) -> u64 {
 /// The seek row's time slots and the track between them, points.
 fn seek_track(card_width: f32) -> (f32, f32) {
     let time_slot = if card_width >= 180.0 { 30.0 } else { 0.0 };
-    let times = if time_slot > 0.0 { time_slot * 2.0 + 12.0 } else { 0.0 };
+    let times = if time_slot > 0.0 {
+        time_slot * 2.0 + 12.0
+    } else {
+        0.0
+    };
     (time_slot, (card_width - 20.0 - times).max(32.0))
 }
 
@@ -224,7 +238,11 @@ fn icon_button(
     let host = host.clone();
     // The muted speaker already has the normal hover wash at rest.
     let hover = if key == "media-mute" && model.player_muted == Some(true) {
-        if model.dark { Paint::white(0.22) } else { Paint::black(0.16) }
+        if model.dark {
+            Paint::white(0.22)
+        } else {
+            Paint::black(0.16)
+        }
     } else {
         paint(model.hover)
     };
@@ -257,7 +275,12 @@ fn icon_button(
     button
 }
 
-fn disabled_icon_slot(key: &'static str, size: f32, icon_size: f32, glyph_icon: Option<secant::vector::Icon>) -> El {
+fn disabled_icon_slot(
+    key: &'static str,
+    size: f32,
+    icon_size: f32,
+    glyph_icon: Option<secant::vector::Icon>,
+) -> El {
     let mut slot = column()
         .key(key)
         .size(size, size)
@@ -266,7 +289,12 @@ fn disabled_icon_slot(key: &'static str, size: f32, icon_size: f32, glyph_icon: 
         .opacity(0.28)
         .decorative();
     if let Some(g) = glyph_icon {
-        slot = slot.child(icon(&g).size(icon_size, icon_size).ink(Ink::Quiet).decorative());
+        slot = slot.child(
+            icon(&g)
+                .size(icon_size, icon_size)
+                .ink(Ink::Quiet)
+                .decorative(),
+        );
     }
     slot
 }
@@ -293,9 +321,14 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
         (
             cx.state("artwork", Artwork::default).get(cx),
             cx.state("hovered", || Rc::new(Cell::new(false))).get(cx),
-            cx.state("left-at", || Rc::new(Cell::new(None::<f64>))).get(cx),
-            cx.state("scrub", || Rc::new(Cell::new(None::<f32>))).get(cx),
-            cx.state("expand", move || Rc::new(Cell::new(ExpandAnim::at(0.0, now)))).get(cx),
+            cx.state("left-at", || Rc::new(Cell::new(None::<f64>)))
+                .get(cx),
+            cx.state("scrub", || Rc::new(Cell::new(None::<f32>)))
+                .get(cx),
+            cx.state("expand", move || {
+                Rc::new(Cell::new(ExpandAnim::at(0.0, now)))
+            })
+            .get(cx),
         )
     });
     let bitmap = model.icon_png.as_ref().and_then(|png| artwork(&cache, png));
@@ -308,7 +341,9 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
     // while keeping the compact bottom transport row anchored at the exact same
     // screen coordinates.
     let still = cx.reduced_motion() || cx.instant();
-    let in_grace = !still && !hovered.get() && scrubbing.get().is_none()
+    let in_grace = !still
+        && !hovered.get()
+        && scrubbing.get().is_none()
         && left_at.get().is_some_and(|t| now - t < HOVER_OUT_GRACE);
     let want_open = hovered.get() || scrubbing.get().is_some() || in_grace;
     let target = if want_open { 1.0_f32 } else { 0.0_f32 };
@@ -322,16 +357,27 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
     let animating_seek = eased > 0.05 && has_seek && model.playing && scrubbing.get().is_none();
     cx.animate_while(in_grace || animating_expand);
     let (time_slot, track_w) = seek_track(card_width);
-    cx.rebuild_at("seek", animating_seek.then(|| now + next_seek_change(model, live_position_ms(model), track_w)));
+    cx.rebuild_at(
+        "seek",
+        animating_seek.then(|| now + next_seek_change(model, live_position_ms(model), track_w)),
+    );
 
-    let event = |control: &'static str| HostEvent::MediaControl { target: model.target.clone(), control };
+    let event = |control: &'static str| HostEvent::MediaControl {
+        target: model.target.clone(),
+        control,
+    };
 
     // --- Fixed bottom transport row (40pt, never moves on hover) ---
     let art = match bitmap {
-        Some(bitmap) => image(&bitmap).size(20.0, 20.0).radius(5.0).squircle().decorative(),
+        Some(bitmap) => image(&bitmap)
+            .size(20.0, 20.0)
+            .radius(5.0)
+            .squircle()
+            .decorative(),
         // Keep the artwork placeholder distinct from the mute button opposite it.
-        None => phosphor("music-notes")
-            .map_or_else(el, |g| icon(&g).size(14.0, 14.0).ink(Ink::Quiet).decorative()),
+        None => phosphor("music-notes").map_or_else(el, |g| {
+            icon(&g).size(14.0, 14.0).ink(Ink::Quiet).decorative()
+        }),
     };
     let art_slot = column()
         .key("media-artwork-slot")
@@ -410,9 +456,17 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
             "media-mute",
             END_SLOT,
             SPEAKER_SIZE,
-            Some(glyph(if muted { Glyph::SpeakerMuted } else { Glyph::Speaker })),
+            Some(glyph(if muted {
+                Glyph::SpeakerMuted
+            } else {
+                Glyph::Speaker
+            })),
             if muted { Ink::Primary } else { Ink::Quiet },
-            if muted { MEDIA_UNMUTE_LABEL } else { MEDIA_MUTE_LABEL },
+            if muted {
+                MEDIA_UNMUTE_LABEL
+            } else {
+                MEDIA_MUTE_LABEL
+            },
             event(if muted { "unmute" } else { "mute" }),
             host,
         );
@@ -422,7 +476,12 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
             btn
         }
     } else {
-        disabled_icon_slot("media-mute", END_SLOT, SPEAKER_SIZE, Some(glyph(Glyph::Speaker)))
+        disabled_icon_slot(
+            "media-mute",
+            END_SLOT,
+            SPEAKER_SIZE,
+            Some(glyph(Glyph::Speaker)),
+        )
     };
 
     let transport = row()
@@ -495,14 +554,22 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
 
         let seek_row = has_seek.then(|| {
             let live_ms = live_position_ms(model);
-            let frac = scrubbing
-                .get()
-                .unwrap_or_else(|| (live_ms as f32 / model.duration_ms.max(1) as f32).clamp(0.0, 1.0));
+            let frac = scrubbing.get().unwrap_or_else(|| {
+                (live_ms as f32 / model.duration_ms.max(1) as f32).clamp(0.0, 1.0)
+            });
             let shown_ms = (frac as f64 * model.duration_ms as f64).round() as u64;
             let show_times = time_slot > 0.0;
             let fill_w = (track_w * frac).clamp(0.0, track_w);
-            let track_bg = if model.dark { Paint::white(0.14) } else { Paint::black(0.12) };
-            let fill_bg = if model.dark { Paint::white(0.82) } else { Paint::black(0.72) };
+            let track_bg = if model.dark {
+                Paint::white(0.14)
+            } else {
+                Paint::black(0.12)
+            };
+            let fill_bg = if model.dark {
+                Paint::white(0.82)
+            } else {
+                Paint::black(0.72)
+            };
             let thumb_size = 8.0_f32;
             let thumb_x = (fill_w - thumb_size * 0.5).clamp(0.0, (track_w - thumb_size).max(0.0));
 
@@ -533,7 +600,10 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
                     let f = (p.local.0 / track_w).clamp(0.0, 1.0);
                     seek_down_scrub.set(Some(f));
                     let position_ms = (f as f64 * dur as f64).round() as u64;
-                    seek_down_host.emit(HostEvent::MediaSeek { target: seek_down_target.clone(), position_ms });
+                    seek_down_host.emit(HostEvent::MediaSeek {
+                        target: seek_down_target.clone(),
+                        position_ms,
+                    });
                     act.request_frame();
                 })
                 .on_pointer_move(move |act, p| {
@@ -547,15 +617,39 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
                     if seek_up_scrub.take().is_some() {
                         let f = (p.local.0 / track_w).clamp(0.0, 1.0);
                         let position_ms = (f as f64 * dur as f64).round() as u64;
-                        seek_up_host.emit(HostEvent::MediaSeek { target: seek_up_target.clone(), position_ms });
+                        seek_up_host.emit(HostEvent::MediaSeek {
+                            target: seek_up_target.clone(),
+                            position_ms,
+                        });
                         act.request_frame();
                     }
                 })
                 .on_context_menu(right_press)
                 .menu_press(MenuPress::Through)
-                .child(el().left(0.0).top(6.5).size(track_w, 3.0).radius(1.5).fill(track_bg).decorative())
-                .child(el().left(0.0).top(6.5).size(fill_w, 3.0).radius(1.5).fill(fill_bg).decorative())
-                .child(el().left(thumb_x).top(4.0).size(thumb_size, thumb_size).radius(thumb_size * 0.5).fill(fill_bg).decorative());
+                .child(
+                    el().left(0.0)
+                        .top(6.5)
+                        .size(track_w, 3.0)
+                        .radius(1.5)
+                        .fill(track_bg)
+                        .decorative(),
+                )
+                .child(
+                    el().left(0.0)
+                        .top(6.5)
+                        .size(fill_w, 3.0)
+                        .radius(1.5)
+                        .fill(fill_bg)
+                        .decorative(),
+                )
+                .child(
+                    el().left(thumb_x)
+                        .top(4.0)
+                        .size(thumb_size, thumb_size)
+                        .radius(thumb_size * 0.5)
+                        .fill(fill_bg)
+                        .decorative(),
+                );
 
             let mut seek_line = row()
                 .key("media-seek-row")
@@ -567,17 +661,21 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
             if show_times {
                 seek_line = seek_line
                     .child(
-                        row()
-                            .width(time_slot)
-                            .justify(Justify::Start)
-                            .child(text(format_ms(shown_ms)).font_size(10.0).ink(Ink::Faint).decorative()),
+                        row().width(time_slot).justify(Justify::Start).child(
+                            text(format_ms(shown_ms))
+                                .font_size(10.0)
+                                .ink(Ink::Faint)
+                                .decorative(),
+                        ),
                     )
                     .child(bar)
                     .child(
-                        row()
-                            .width(time_slot)
-                            .justify(Justify::End)
-                            .child(text(format_ms(model.duration_ms)).font_size(10.0).ink(Ink::Faint).decorative()),
+                        row().width(time_slot).justify(Justify::End).child(
+                            text(format_ms(model.duration_ms))
+                                .font_size(10.0)
+                                .ink(Ink::Faint)
+                                .decorative(),
+                        ),
                     );
             } else {
                 seek_line = seek_line.justify(Justify::Center).child(bar);
@@ -625,7 +723,11 @@ pub(crate) fn element(cx: &mut Cx, model: &MediaChipModel, card_width: f32, host
                 act.request_frame();
             }
         })
-        .on_press_down(move |_| select.emit(HostEvent::MediaTabSelected { target: target.clone() }))
+        .on_press_down(move |_| {
+            select.emit(HostEvent::MediaTabSelected {
+                target: target.clone(),
+            })
+        })
         .on_context_menu(right_press)
         .menu_press(MenuPress::Through)
         .children(upper)
@@ -656,11 +758,19 @@ mod tests {
         let sink = events.clone();
         extern "C" fn cb(ud: *mut std::ffi::c_void, json: *const std::ffi::c_char) {
             let sink = unsafe { &*(ud as *const RefCell<Vec<String>>) };
-            let text = unsafe { std::ffi::CStr::from_ptr(json) }.to_string_lossy().into_owned();
+            let text = unsafe { std::ffi::CStr::from_ptr(json) }
+                .to_string_lossy()
+                .into_owned();
             sink.borrow_mut().push(text);
         }
         let ud = Rc::as_ptr(&sink) as *mut std::ffi::c_void;
-        let state = Rc::new(RefCell::new(WindowState::new(1280.0, 800.0, ud, Some(cb), None)));
+        let state = Rc::new(RefCell::new(WindowState::new(
+            1280.0,
+            800.0,
+            ud,
+            Some(cb),
+            None,
+        )));
         let bridge = crate::frame::HostBridge::for_window(state.clone());
         let host = Host::new(state, bridge);
         // Keep `sink` alive alongside `events` returned to caller.
@@ -698,14 +808,20 @@ mod tests {
         let model = sample_model(180_000);
         let h = host.clone();
         let m = model.clone();
-        let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
-            column()
-                .width(220.0)
-                .height(300.0)
-                .child(el().grow())
-                .child(element(cx, &m, 220.0, &h))
-                .child(el().height(36.0).fill_width())
-        });
+        let mut ui = Ui::new(
+            ThemeSpec {
+                seed: Seed::new(0.26, 0.7, 265.0),
+                appearance: Appearance::Dark,
+            },
+            move |cx| {
+                column()
+                    .width(220.0)
+                    .height(300.0)
+                    .child(el().grow())
+                    .child(element(cx, &m, 220.0, &h))
+                    .child(el().height(36.0).fill_width())
+            },
+        );
         ui.set_reduced_motion(true);
         ui.frame(220.0, 300.0, 0.0);
         ui.frame(220.0, 300.0, 0.016);
@@ -717,45 +833,111 @@ mod tests {
         let compact_next = ui.rect_of_key("media-next").expect("next");
         let compact_mute = ui.rect_of_key("media-mute").expect("mute");
         let center_x = |rect: [f32; 4]| rect[0] + rect[2] * 0.5;
-        assert_eq!(center_x(compact_play), center_x(compact_card), "transport centered on the card");
+        assert_eq!(
+            center_x(compact_play),
+            center_x(compact_card),
+            "transport centered on the card"
+        );
         assert!((compact_card[3] - COMPACT_HEIGHT).abs() < 0.01);
         assert!(ui.rect_of_key("media-pip").is_none(), "PiP hidden at rest");
 
         // Hover the card: expands upwards, bottom row stays pinned to the same coordinates.
-        ui.input(Input::PointerMove { x: compact_card[0] + 50.0, y: compact_card[1] + 20.0 });
+        ui.input(Input::PointerMove {
+            x: compact_card[0] + 50.0,
+            y: compact_card[1] + 20.0,
+        });
         ui.frame(220.0, 300.0, 0.016);
         ui.frame(220.0, 300.0, 0.016);
 
         let expanded_card = ui.rect_of_key("media-card").expect("expanded card");
-        assert!(expanded_card[3] > compact_card[3] + 40.0, "card expanded: {expanded_card:?}");
         assert!(
-            ((expanded_card[1] + expanded_card[3]) - (compact_card[1] + compact_card[3])).abs() < 0.01,
+            expanded_card[3] > compact_card[3] + 40.0,
+            "card expanded: {expanded_card:?}"
+        );
+        assert!(
+            ((expanded_card[1] + expanded_card[3]) - (compact_card[1] + compact_card[3])).abs()
+                < 0.01,
             "bottom edge stayed anchored while expanding upwards"
         );
-        assert_eq!(ui.rect_of_key("media-artwork-slot"), Some(compact_art), "artwork did not move");
-        assert_eq!(ui.rect_of_key("media-prev"), Some(compact_prev), "prev did not move");
-        assert_eq!(ui.rect_of_key("media-play-pause"), Some(compact_play), "play/pause did not move");
-        assert_eq!(ui.rect_of_key("media-next"), Some(compact_next), "next did not move");
-        assert_eq!(ui.rect_of_key("media-mute"), Some(compact_mute), "mute did not move");
+        assert_eq!(
+            ui.rect_of_key("media-artwork-slot"),
+            Some(compact_art),
+            "artwork did not move"
+        );
+        assert_eq!(
+            ui.rect_of_key("media-prev"),
+            Some(compact_prev),
+            "prev did not move"
+        );
+        assert_eq!(
+            ui.rect_of_key("media-play-pause"),
+            Some(compact_play),
+            "play/pause did not move"
+        );
+        assert_eq!(
+            ui.rect_of_key("media-next"),
+            Some(compact_next),
+            "next did not move"
+        );
+        assert_eq!(
+            ui.rect_of_key("media-mute"),
+            Some(compact_mute),
+            "mute did not move"
+        );
 
         // Clicking PiP emits media_control "pip", NOT media_tab_selected.
         let pip = ui.rect_of_key("media-pip").expect("pip button");
-        ui.input(Input::PointerDown { x: pip[0] + pip[2] * 0.5, y: pip[1] + pip[3] * 0.5 });
+        ui.input(Input::PointerDown {
+            x: pip[0] + pip[2] * 0.5,
+            y: pip[1] + pip[3] * 0.5,
+        });
         ui.frame(220.0, 300.0, 0.016);
-        assert!(events.borrow().last().unwrap().contains(r#""control":"pip""#), "events={:?}", events.borrow());
+        assert!(
+            events
+                .borrow()
+                .last()
+                .unwrap()
+                .contains(r#""control":"pip""#),
+            "events={:?}",
+            events.borrow()
+        );
 
         // Clicking seek track at midpoint emits media_seek (~90_000ms), NOT media_tab_selected.
         let seek = ui.rect_of_key("media-seek-track").expect("seek track");
-        ui.input(Input::PointerDown { x: seek[0] + seek[2] * 0.5, y: seek[1] + seek[3] * 0.5 });
-        ui.input(Input::PointerUp { x: seek[0] + seek[2] * 0.5, y: seek[1] + seek[3] * 0.5 });
+        ui.input(Input::PointerDown {
+            x: seek[0] + seek[2] * 0.5,
+            y: seek[1] + seek[3] * 0.5,
+        });
+        ui.input(Input::PointerUp {
+            x: seek[0] + seek[2] * 0.5,
+            y: seek[1] + seek[3] * 0.5,
+        });
         ui.frame(220.0, 300.0, 0.016);
-        assert!(events.borrow().iter().any(|e| e.contains(r#""type":"media_seek""#) && e.contains("90000")), "events={:?}", events.borrow());
+        assert!(
+            events
+                .borrow()
+                .iter()
+                .any(|e| e.contains(r#""type":"media_seek""#) && e.contains("90000")),
+            "events={:?}",
+            events.borrow()
+        );
 
         // Clicking the card header title area jumps straight to that tab.
         let header = ui.rect_of_key("media-header-row").expect("header row");
-        ui.input(Input::PointerDown { x: header[0] + 24.0, y: header[1] + header[3] * 0.5 });
+        ui.input(Input::PointerDown {
+            x: header[0] + 24.0,
+            y: header[1] + header[3] * 0.5,
+        });
         ui.frame(220.0, 300.0, 0.016);
-        assert!(events.borrow().last().unwrap().contains(r#""type":"media_tab_selected""#), "events={:?}", events.borrow());
+        assert!(
+            events
+                .borrow()
+                .last()
+                .unwrap()
+                .contains(r#""type":"media_tab_selected""#),
+            "events={:?}",
+            events.borrow()
+        );
     }
 
     /// An open card builds again when its seek row would look different, not
@@ -768,30 +950,48 @@ mod tests {
             let mut model = sample_model(duration_ms);
             model.playback_rate = 1.0;
             model.position_updated_at = Some(std::time::Instant::now());
-            let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
-                column().width(220.0).height(300.0).child(el().grow()).child(element(cx, &model, 220.0, &host))
-            });
+            let mut ui = Ui::new(
+                ThemeSpec {
+                    seed: Seed::new(0.26, 0.7, 265.0),
+                    appearance: Appearance::Dark,
+                },
+                move |cx| {
+                    column()
+                        .width(220.0)
+                        .height(300.0)
+                        .child(el().grow())
+                        .child(element(cx, &model, 220.0, &host))
+                },
+            );
             ui.frame_at(220.0, 300.0, 0.0);
             let card = ui.rect_of_key("media-card").expect("card");
-            ui.input(Input::PointerMove { x: card[0] + 50.0, y: card[1] + 20.0 });
+            ui.input(Input::PointerMove {
+                x: card[0] + 50.0,
+                y: card[1] + 20.0,
+            });
             for frame in 1..90 {
                 ui.frame_at(220.0, 300.0, frame as f64 / 120.0);
             }
             assert!(ui.rect_of_key("media-seek-track").is_some(), "open");
             // The next second, drawn as the host's clock draws it.
             let mut due = 90.0 / 120.0 + ui.wake_in().expect("playback goes on") as f64;
-            (90..210).filter(|frame| {
-                let now = *frame as f64 / 120.0;
-                let drawn = now >= due;
-                if drawn {
-                    ui.frame_at(220.0, 300.0, now);
-                    due = now + ui.wake_in().expect("playback goes on") as f64;
-                }
-                drawn
-            }).count()
+            (90..210)
+                .filter(|frame| {
+                    let now = *frame as f64 / 120.0;
+                    let drawn = now >= due;
+                    if drawn {
+                        ui.frame_at(220.0, 300.0, now);
+                        due = now + ui.wake_in().expect("playback goes on") as f64;
+                    }
+                    drawn
+                })
+                .count()
         };
         let song = frames(240_000);
-        assert!((5..=20).contains(&song), "a song drew {song} frames in a second");
+        assert!(
+            (5..=20).contains(&song),
+            "a song drew {song} frames in a second"
+        );
         assert!(frames(3_000) > 110, "a clip moves with every frame");
     }
 
@@ -804,14 +1004,20 @@ mod tests {
         let model = sample_model(180_000);
         let h = host.clone();
         let m = model.clone();
-        let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
-            column()
-                .width(220.0)
-                .height(300.0)
-                .child(el().grow())
-                .child(element(cx, &m, 220.0, &h))
-                .child(el().height(36.0).fill_width())
-        });
+        let mut ui = Ui::new(
+            ThemeSpec {
+                seed: Seed::new(0.26, 0.7, 265.0),
+                appearance: Appearance::Dark,
+            },
+            move |cx| {
+                column()
+                    .width(220.0)
+                    .height(300.0)
+                    .child(el().grow())
+                    .child(element(cx, &m, 220.0, &h))
+                    .child(el().height(36.0).fill_width())
+            },
+        );
         // Settle at rest, then sit idle for 5 seconds before hovering.
         ui.frame_at(220.0, 300.0, 0.0);
         ui.frame_at(220.0, 300.0, 0.016);
@@ -819,7 +1025,10 @@ mod tests {
         let compact_play = ui.rect_of_key("media-play-pause").expect("play");
 
         // Hover in after 5s of idle: frame 0 starts at compact height and asks to animate.
-        ui.input(Input::PointerMove { x: compact_card[0] + 50.0, y: compact_card[1] + 20.0 });
+        ui.input(Input::PointerMove {
+            x: compact_card[0] + 50.0,
+            y: compact_card[1] + 20.0,
+        });
         ui.frame_at(220.0, 300.0, 5.0);
         let frame0 = ui.rect_of_key("media-card").expect("frame0");
         assert!(
@@ -832,31 +1041,64 @@ mod tests {
         ui.frame_at(220.0, 300.0, 5.055);
         let mid = ui.rect_of_key("media-card").expect("mid");
         let full_h = COMPACT_HEIGHT + EXPANDED_HEADER_HEIGHT + SEEK_ROW_HEIGHT;
-        assert!(mid[3] > COMPACT_HEIGHT + 5.0 && mid[3] < full_h - 5.0, "mid-open height: {mid:?}");
-        assert_eq!(ui.rect_of_key("media-play-pause"), Some(compact_play), "play button stationary mid-open");
+        assert!(
+            mid[3] > COMPACT_HEIGHT + 5.0 && mid[3] < full_h - 5.0,
+            "mid-open height: {mid:?}"
+        );
+        assert_eq!(
+            ui.rect_of_key("media-play-pause"),
+            Some(compact_play),
+            "play button stationary mid-open"
+        );
 
         // Fully settled (+250ms): reaches full expanded height, button still stationary.
         ui.frame_at(220.0, 300.0, 5.26);
         let settled = ui.rect_of_key("media-card").expect("settled");
-        assert!((settled[3] - full_h).abs() < 0.5, "settled height: {settled:?}");
-        assert_eq!(ui.rect_of_key("media-play-pause"), Some(compact_play), "play button stationary when open");
+        assert!(
+            (settled[3] - full_h).abs() < 0.5,
+            "settled height: {settled:?}"
+        );
+        assert_eq!(
+            ui.rect_of_key("media-play-pause"),
+            Some(compact_play),
+            "play button stationary when open"
+        );
     }
 
     /// X gives a video its whole post as the title, line breaks included.
     #[test]
     fn a_title_of_several_lines_stays_on_one_line_inside_the_card() {
         let post = "We counted every camera \u{1f633}\n\n\"So how many are there, 100 cameras?\r\nRather more than that.\"";
-        for (title, duration_ms) in [("Short", 73_000), (post, 73_000), (post, 0), ("\n \n", 73_000)] {
+        for (title, duration_ms) in [
+            ("Short", 73_000),
+            (post, 73_000),
+            (post, 0),
+            ("\n \n", 73_000),
+        ] {
             for width in [120.0, 220.0, 400.0] {
                 let (host, _events) = test_host();
                 let mut media = sample_media(duration_ms);
                 media.title = title.into();
                 let state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
                 let model = MediaChipModel::capture(&media, &state, &Theme::default_dark());
-                assert!(!model.title.contains(['\n', '\r']) && !model.title.trim().is_empty(), "{:?}", model.title);
-                let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
-                    column().width(width).height(200.0).child(el().grow()).child(element(cx, &model, width, &host))
-                });
+                assert!(
+                    !model.title.contains(['\n', '\r']) && !model.title.trim().is_empty(),
+                    "{:?}",
+                    model.title
+                );
+                let mut ui = Ui::new(
+                    ThemeSpec {
+                        seed: Seed::new(0.26, 0.7, 265.0),
+                        appearance: Appearance::Dark,
+                    },
+                    move |cx| {
+                        column()
+                            .width(width)
+                            .height(200.0)
+                            .child(el().grow())
+                            .child(element(cx, &model, width, &host))
+                    },
+                );
                 ui.set_reduced_motion(true);
                 ui.frame(width, 200.0, 0.0);
                 ui.input(Input::PointerMove { x: 60.0, y: 180.0 });
@@ -865,7 +1107,10 @@ mod tests {
                 let header = ui.rect_of_key("media-header-row").expect("header");
                 let line = ui.rect_of_key("media-title").expect("title");
                 assert!(line[3] <= 12.0 * 1.3 + 1.0, "one line at {width}: {line:?}");
-                assert!(line[1] >= header[1] && line[1] + line[3] <= header[1] + header[3], "{line:?} in {header:?}");
+                assert!(
+                    line[1] >= header[1] && line[1] + line[3] <= header[1] + header[3],
+                    "{line:?} in {header:?}"
+                );
                 let pip = ui.rect_of_key("media-pip").expect("pip");
                 assert!(line[0] + line[2] <= pip[0], "{line:?} beside {pip:?}");
             }
@@ -874,7 +1119,10 @@ mod tests {
 
     #[test]
     fn mini_player_mute_targets_the_session_and_follows_player_feedback() {
-        for (muted, label, control) in [(false, MEDIA_MUTE_LABEL, "mute"), (true, MEDIA_UNMUTE_LABEL, "unmute")] {
+        for (muted, label, control) in [
+            (false, MEDIA_MUTE_LABEL, "mute"),
+            (true, MEDIA_UNMUTE_LABEL, "unmute"),
+        ] {
             let (host, events) = test_host();
             let mut media = sample_media(180_000);
             media.player_muted = Some(muted);
@@ -885,9 +1133,18 @@ mod tests {
             state.tabs.push(tab);
             let model = MediaChipModel::capture(&media, &state, &Theme::default_dark());
             let target = serde_json::to_value(&model.target).unwrap();
-            let mut ui = Ui::new(ThemeSpec { seed: Seed::new(0.26, 0.7, 265.0), appearance: Appearance::Dark }, move |cx| {
-                column().width(220.0).height(120.0).child(element(cx, &model, 220.0, &host))
-            });
+            let mut ui = Ui::new(
+                ThemeSpec {
+                    seed: Seed::new(0.26, 0.7, 265.0),
+                    appearance: Appearance::Dark,
+                },
+                move |cx| {
+                    column()
+                        .width(220.0)
+                        .height(120.0)
+                        .child(element(cx, &model, 220.0, &host))
+                },
+            );
             ui.frame_at(220.0, 120.0, 0.0);
             let (x, y) = ui.find_label(label).expect("player mute control");
             ui.input(Input::PointerDown { x, y });

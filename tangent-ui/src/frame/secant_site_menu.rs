@@ -10,7 +10,9 @@
 use std::rc::Rc;
 
 use secant::prelude::*;
-use secant_kit::chrome::{Glyph, SiteKey, SiteSecurity, SiteZoom, site_extension, site_menu, site_setting};
+use secant_kit::chrome::{
+    Glyph, SiteKey, SiteSecurity, SiteZoom, site_extension, site_menu, site_setting,
+};
 
 use super::menus::{RowKind, SiteMenuProjection, SitePress};
 use super::secant_sidebar::{Host, RootRequest};
@@ -37,20 +39,40 @@ impl SiteMenuModel {
     /// top `bar_top`, clamped inside a `window_width`-wide window so a narrow
     /// split pane never pushes the panel past the frame's edge. Its beak enters
     /// the bar 2 points above its foot.
-    pub(crate) fn place(menu: SiteMenuProjection, bar_right: f32, bar_top: f32, window_width: f32) -> Self {
+    pub(crate) fn place(
+        menu: SiteMenuProjection,
+        bar_right: f32,
+        bar_top: f32,
+        window_width: f32,
+    ) -> Self {
         let edge = crate::state::EDGE_PADDING;
         let max_left = (window_width - edge - PANEL_W).max(edge);
         let left = (bar_right - PANEL_W).clamp(edge, max_left);
-        Self { menu, left, top: bar_top + crate::state::TOP_BAR_HEIGHT - 2.0, tip: None }
+        Self {
+            menu,
+            left,
+            top: bar_top + crate::state::TOP_BAR_HEIGHT - 2.0,
+            tip: None,
+        }
     }
 
     /// Place the site menu hanging beneath the sidebar URL bar's 3-dots
     /// button when the top bar is hidden (Sidebar URL Bar mode).
-    pub(crate) fn place_below(menu: SiteMenuProjection, anchor_right: f32, anchor_bottom: f32, window_width: f32) -> Self {
+    pub(crate) fn place_below(
+        menu: SiteMenuProjection,
+        anchor_right: f32,
+        anchor_bottom: f32,
+        window_width: f32,
+    ) -> Self {
         let edge = crate::state::EDGE_PADDING;
         let max_left = (window_width - edge - PANEL_W).max(edge);
         let left = (anchor_right - PANEL_W).clamp(edge, max_left);
-        Self { menu, left, top: anchor_bottom - 2.0, tip: None }
+        Self {
+            menu,
+            left,
+            top: anchor_bottom - 2.0,
+            tip: None,
+        }
     }
 }
 
@@ -113,15 +135,28 @@ pub(crate) fn element(cx: &mut Cx, model: &SiteMenuModel, host: &Rc<Host>) -> El
         part = part.tip(tip);
     }
     for (pinned, is_pinned) in &menu.extensions {
-        let title = if pinned.title.is_empty() { "Extension".to_string() } else { pinned.title.clone() };
-        let mut extension = site_extension(pinned.id.clone(), title).badge(pinned.badge.clone()).pinned(*is_pinned);
-        if let Some(bitmap) = pinned.icon.as_ref().and_then(super::secant_favicons::bitmap) {
+        let title = if pinned.title.is_empty() {
+            "Extension".to_string()
+        } else {
+            pinned.title.clone()
+        };
+        let mut extension = site_extension(pinned.id.clone(), title)
+            .badge(pinned.badge.clone())
+            .pinned(*is_pinned);
+        if let Some(bitmap) = pinned
+            .icon
+            .as_ref()
+            .and_then(super::secant_favicons::bitmap)
+        {
             extension = extension.icon(&bitmap);
         }
-        part = part.extension(extension.pending(menu.pending.as_deref() == Some(pinned.id.as_str())));
+        part =
+            part.extension(extension.pending(menu.pending.as_deref() == Some(pinned.id.as_str())));
     }
     // Zoom's row is the kit's own, from `.zoom(..)`.
-    for (id, kind, in_use, title, state, switch) in menu.rows.iter().filter(|row| row.1 != RowKind::Zoom) {
+    for (id, kind, in_use, title, state, switch) in
+        menu.rows.iter().filter(|row| row.1 != RowKind::Zoom)
+    {
         let mut setting = site_setting(id.clone(), glyph(*kind), title.clone(), state.clone());
         if let Some(hue) = in_use {
             setting = setting.in_use(*hue);
@@ -132,8 +167,18 @@ pub(crate) fn element(cx: &mut Cx, model: &SiteMenuModel, host: &Rc<Host>) -> El
         part = part.setting(setting);
     }
     let send = press(host);
-    let (key, ext, ext_menu, pin, add, manage, toggle, zoom, sec, settings) =
-        (send.clone(), send.clone(), send.clone(), send.clone(), send.clone(), send.clone(), send.clone(), send.clone(), send.clone(), send.clone());
+    let (key, ext, ext_menu, pin, add, manage, toggle, zoom, sec, settings) = (
+        send.clone(),
+        send.clone(),
+        send.clone(),
+        send.clone(),
+        send.clone(),
+        send.clone(),
+        send.clone(),
+        send.clone(),
+        send.clone(),
+        send.clone(),
+    );
     let part = part
         .on_key(move |_, k| key(SitePress::Command(command(k))))
         .on_extension(move |_, id| ext(SitePress::Extension(id.to_owned())))
@@ -169,7 +214,11 @@ pub(crate) fn element(cx: &mut Cx, model: &SiteMenuModel, host: &Rc<Host>) -> El
             act.blur();
         })
         .menu_press(MenuPress::Through);
-    stack().fill_width().fill_height().child(backdrop).child(El::from(part).left(model.left).top(model.top))
+    stack()
+        .fill_width()
+        .fill_height()
+        .child(backdrop)
+        .child(El::from(part).left(model.left).top(model.top))
 }
 
 #[cfg(test)]

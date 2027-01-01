@@ -11,7 +11,11 @@ pub(super) fn saved(id: u128, is_folder: bool, depth: u8) -> SavedTab {
     SavedTab {
         target: SavedTarget::new(ProfileKey::new("Default"), SPACE, Uuid::from_u128(id)),
         title: format!("Saved {id}"),
-        url: if is_folder { String::new() } else { format!("https://saved-{id}.example/") },
+        url: if is_folder {
+            String::new()
+        } else {
+            format!("https://saved-{id}.example/")
+        },
         favicon_png: None,
         tab_key: None,
         is_favorite: false,
@@ -29,7 +33,12 @@ pub(super) fn saved(id: u128, is_folder: bool, depth: u8) -> SavedTab {
 
 /// A folder holding two rows, then a row after it.
 fn seed(state: &mut WindowState) {
-    state.saved_tabs = vec![saved(100, true, 0), saved(101, false, 1), saved(102, false, 1), saved(103, false, 0)];
+    state.saved_tabs = vec![
+        saved(100, true, 0),
+        saved(101, false, 1),
+        saved(102, false, 1),
+        saved(103, false, 0),
+    ];
 }
 
 fn top(cx: &mut SecantDriver, label: &str) -> Option<f32> {
@@ -92,7 +101,10 @@ fn imported_subfolders_toggle_independently_and_keep_their_state() {
 
 fn assert_toggle(id: u128) {
     let events = take_events();
-    let toggles: Vec<_> = events.iter().filter(|event| event.contains("saved_folder_toggled")).collect();
+    let toggles: Vec<_> = events
+        .iter()
+        .filter(|event| event.contains("saved_folder_toggled"))
+        .collect();
     assert_eq!(toggles.len(), 1, "{events:?}");
     assert!(toggles[0].contains(&Uuid::from_u128(id).to_string()));
 }
@@ -105,14 +117,20 @@ fn narrow_folder_arrow_row_and_keyboard_request_the_same_change() {
             state.sidebar_width = crate::ui_types::px(160.0);
         });
         if light {
-            cx.host(|_| crate::state::BROWSER.with(|browser| {
-                browser.borrow_mut().spaces[0].theme.appearance = crate::theme::Appearance::Light;
-            }));
+            cx.host(|_| {
+                crate::state::BROWSER.with(|browser| {
+                    browser.borrow_mut().spaces[0].theme.appearance =
+                        crate::theme::Appearance::Light;
+                })
+            });
         }
         let [x, y, w, h] = cx.rect_of_key("disclosure").unwrap();
         let arrow = (x + w * 0.5, y + h * 0.5);
         assert!(arrow.0 < 160.0);
-        for (open, point) in [(false, arrow), (true, cx.a11y().centre(Role::Button, "Saved 100").unwrap())] {
+        for (open, point) in [
+            (false, arrow),
+            (true, cx.a11y().centre(Role::Button, "Saved 100").unwrap()),
+        ] {
             cx.mouse(2, point.0, point.1, u32::MAX, 0, 0);
             cx.motion_frame(0.016, |_, ui| {
                 assert_eq!(ui.theme().dark, !light);
@@ -128,7 +146,9 @@ fn narrow_folder_arrow_row_and_keyboard_request_the_same_change() {
 
         cx.chrome_keyboard(true);
         for _ in 0..20 {
-            if cx.a11y().focused() == r#"Button "Saved 100""# { break; }
+            if cx.a11y().focused() == r#"Button "Saved 100""# {
+                break;
+            }
             cx.key(&Keystroke::parse("tab"));
         }
         assert_eq!(cx.a11y().focused(), r#"Button "Saved 100""#);
@@ -147,15 +167,29 @@ fn narrow_folder_arrow_row_and_keyboard_request_the_same_change() {
 fn unknown_saved_folders_hide_descendants_and_keep_root_slots() {
     let cx = SecantDriver::mount_product(|state| {
         state.saved_tabs = vec![
-            saved(100, true, 0), saved(101, true, 1), saved(102, false, 2),
-            saved(103, false, 1), saved(104, false, 0),
+            saved(100, true, 0),
+            saved(101, true, 1),
+            saved(102, false, 2),
+            saved(103, false, 1),
+            saved(104, false, 0),
         ];
     });
     cx.read(|state| {
         let rows = state.visible_saved_rows(SPACE);
         assert_eq!(rows.iter().map(|r| r.index).collect::<Vec<_>>(), [0, 4]);
         assert_eq!(rows[0].child_count, 2);
-        assert_eq!(state.saved_slot_target(SPACE, &crate::state::SavedSlot::After(state.saved_tabs[0].key())).before, Some(state.saved_tabs[4].key()));
-        assert_eq!(state.visible_tabs(SPACE), [crate::state::VisibleTab::Saved(state.saved_tabs[4].key())]);
+        assert_eq!(
+            state
+                .saved_slot_target(
+                    SPACE,
+                    &crate::state::SavedSlot::After(state.saved_tabs[0].key())
+                )
+                .before,
+            Some(state.saved_tabs[4].key())
+        );
+        assert_eq!(
+            state.visible_tabs(SPACE),
+            [crate::state::VisibleTab::Saved(state.saved_tabs[4].key())]
+        );
     });
 }

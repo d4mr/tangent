@@ -202,9 +202,14 @@ impl Craft {
 /// its top, in its own shade along its bottom.
 pub(super) fn raised_rim(dark: bool) -> Gradient {
     if dark {
-        Gradient::vertical().stop(0.0, Paint::white(0.26)).stop(0.42, Paint::white(0.07)).stop(1.0, Paint::black(0.24))
+        Gradient::vertical()
+            .stop(0.0, Paint::white(0.26))
+            .stop(0.42, Paint::white(0.07))
+            .stop(1.0, Paint::black(0.24))
     } else {
-        Gradient::vertical().stop(0.0, Paint::black(0.06)).stop(1.0, Paint::black(0.16))
+        Gradient::vertical()
+            .stop(0.0, Paint::black(0.06))
+            .stop(1.0, Paint::black(0.16))
     }
 }
 
@@ -213,8 +218,12 @@ pub(super) fn raised_rim(dark: bool) -> Gradient {
 pub(super) fn recessed(el: El, craft: &Craft) -> El {
     let well = el.fill(craft.well).border_place(BorderPlace::Inside);
     if craft.dark {
-        let rim = Gradient::vertical().stop(0.0, Paint::black(0.48)).stop(0.55, Paint::white(0.03)).stop(1.0, Paint::white(0.13));
-        well.hairline(rim).shadow(Shadow::inner(1.0, 2.5).paint(Paint::black(0.38)))
+        let rim = Gradient::vertical()
+            .stop(0.0, Paint::black(0.48))
+            .stop(0.55, Paint::white(0.03))
+            .stop(1.0, Paint::white(0.13));
+        well.hairline(rim)
+            .shadow(Shadow::inner(1.0, 2.5).paint(Paint::black(0.38)))
     } else {
         well.hairline(craft.rule())
     }
@@ -249,7 +258,11 @@ pub(super) fn rule(craft: &Craft, inset: f32) -> El {
         .fill_width()
         .height(1.0)
         .padding_sides([inset, 0.0, 14.0, 0.0])
-        .child(el().grow().height(1.0).hairline_sides([true, false, false, false], craft.rule()))
+        .child(
+            el().grow()
+                .height(1.0)
+                .hairline_sides([true, false, false, false], craft.rule()),
+        )
         .decorative()
 }
 
@@ -259,7 +272,12 @@ pub(super) fn rule(craft: &Craft, inset: f32) -> El {
 /// `pass_through`: that is inherited, and would take the pointer from the
 /// sheet and everything in it.
 pub(super) fn centered(sheet: El) -> El {
-    row().fill_width().fill_height().align(Align::Center).justify(Justify::Center).child(sheet)
+    row()
+        .fill_width()
+        .fill_height()
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .child(sheet)
 }
 
 /// How much a button asks for the eye.
@@ -290,10 +308,12 @@ pub(super) fn push_button(craft: &Craft, weight: Weight, height: f32, face: El) 
             .hairline(c.wash.rim)
             .border_place(BorderPlace::Inside)
             .hover(move |s| s.fill(c.wash.hover))
-            .press_scale(0.985).pressed(move |s| s.fill(c.wash.press)),
+            .press_scale(0.985)
+            .pressed(move |s| s.fill(c.wash.press)),
         Weight::Raised => raised(body, craft)
             .hover(move |s| s.fill(c.plate_hover))
-            .press_scale(0.985).pressed(move |s| s.fill(c.plate_press)),
+            .press_scale(0.985)
+            .pressed(move |s| s.fill(c.plate_press)),
     };
     body.animate_look(motion::SNAPPY).child(face)
 }
@@ -329,15 +349,27 @@ pub(super) fn confirming(rest: El, confirmed: bool) -> El {
             .enter(|s| s.opacity(0.0).translate(0.0, 3.0))
             .exit(|s| s.opacity(0.0))
             .animate_look(motion::SNAPPY)
-            .child(mark(Mark::Check, 13.0, Ink::Accent).enter(|s| s.scale(0.4)).animate_look(motion::BOUNCY))
-            .child(text("Copied").font_size(12.0).weight(550.0).ink(Ink::Primary))
+            .child(
+                mark(Mark::Check, 13.0, Ink::Accent)
+                    .enter(|s| s.scale(0.4))
+                    .animate_look(motion::BOUNCY),
+            )
+            .child(
+                text("Copied")
+                    .font_size(12.0)
+                    .weight(550.0)
+                    .ink(Ink::Primary),
+            )
     });
     // A row, not a stack: a stack's children are all layered, so it has no
     // size of its own, and this takes its resting face's.
     row()
         .align(Align::Center)
         .justify(Justify::Center)
-        .child(rest.opacity(if confirmed { 0.0 } else { 1.0 }).animate_look(motion::SNAPPY))
+        .child(
+            rest.opacity(if confirmed { 0.0 } else { 1.0 })
+                .animate_look(motion::SNAPPY),
+        )
         .children(confirmation)
 }
 
@@ -364,7 +396,14 @@ pub(super) fn emblem(_cx: &impl secant_kit::Themed, size: f32) -> El {
         .pass_through()
         .role(Role::Image)
         .label("Tangent")
-        .child(image(&icon_img).left(bleed).top(bleed).size(draw, draw).fit(Fit::Contain).decorative())
+        .child(
+            image(&icon_img)
+                .left(bleed)
+                .top(bleed)
+                .size(draw, draw)
+                .fit(Fit::Contain)
+                .decorative(),
+        )
 }
 
 /// An engine's state dot: lit in a calm green with a soft halo while it
@@ -373,9 +412,14 @@ pub(super) fn live_dot(craft: &Craft, live: bool) -> El {
     let dot = el().size(7.0, 7.0).radius(3.5).decorative();
     if live {
         let green = Oklch::new(if craft.dark { 0.78 } else { 0.64 }, 0.17, 150.0);
-        dot.fill(Paint::Raw(green, 1.0)).shadow(Shadow::drop(0.0, 5.0).spread(0.5).paint(Paint::Raw(green, if craft.dark { 0.45 } else { 0.30 })))
+        dot.fill(Paint::Raw(green, 1.0)).shadow(
+            Shadow::drop(0.0, 5.0)
+                .spread(0.5)
+                .paint(Paint::Raw(green, if craft.dark { 0.45 } else { 0.30 })),
+        )
     } else {
-        dot.border(1.0, Ink::Faint).border_place(BorderPlace::Inside)
+        dot.border(1.0, Ink::Faint)
+            .border_place(BorderPlace::Inside)
     }
 }
 
@@ -420,7 +464,8 @@ impl Channel {
                 if bundle.is_null() {
                     None
                 } else {
-                    let identifier: Option<Retained<NSString>> = msg_send![bundle, bundleIdentifier];
+                    let identifier: Option<Retained<NSString>> =
+                        msg_send![bundle, bundleIdentifier];
                     identifier.map(|identifier| identifier.to_string())
                 }
             };
@@ -473,7 +518,8 @@ impl AboutModel {
                 "x86_64" => "Intel",
                 other => other,
             },
-            webkit_active: state.page_engine == crate::state::PageEngine::WebKit && !state.empty_state,
+            webkit_active: state.page_engine == crate::state::PageEngine::WebKit
+                && !state.empty_state,
             space_count: state.presented_spaces().len(),
             tab_count: state.tabs.len(),
         }
@@ -488,13 +534,21 @@ impl AboutModel {
     }
 
     fn session(&self) -> String {
-        format!("{} · {}", counted(self.space_count, "space", "spaces"), counted(self.tab_count, "tab", "tabs"))
+        format!(
+            "{} · {}",
+            counted(self.space_count, "space", "spaces"),
+            counted(self.tab_count, "tab", "tabs")
+        )
     }
 
     /// Two Nightly builds have the same version, so a report names the build too.
     fn release(&self) -> String {
-        let named = self.channel.name().map_or_else(|| self.version.clone(), |name| format!("{name} {}", self.version));
-        self.build.map_or_else(|| named.clone(), |build| format!("{named} build {build}"))
+        let named = self.channel.name().map_or_else(
+            || self.version.clone(),
+            |name| format!("{name} {}", self.version),
+        );
+        self.build
+            .map_or_else(|| named.clone(), |build| format!("{named} build {build}"))
     }
 
     /// What the version pill reads, and where its digits start. Stable says
@@ -526,7 +580,11 @@ impl AboutModel {
         format!(
             "Tangent {}\nEngines: Chromium {CHROMIUM_MAJOR} + Apple WebKit FairPlay (active tab: {})\nRenderer: Secant (Metal)\nArchitecture: {} ({})\nSession: {}",
             self.release(),
-            if self.webkit_active { "WebKit FairPlay" } else { "Chromium" },
+            if self.webkit_active {
+                "WebKit FairPlay"
+            } else {
+                "Chromium"
+            },
             self.arch,
             std::env::consts::ARCH,
             self.session().replace(" · ", ", "),
@@ -542,27 +600,45 @@ pub(super) fn version_pill(cx: &mut Cx, model: &AboutModel, name: &str) -> El {
     let (copied_at, confirmed) = copied(cx, name);
     let summary = model.summary();
     let (label, digits_from) = model.version_label();
-    let digits = Span { font: Some(Font::Mono), ..Span::new(digits_from..label.len()) }.ink(Ink::Primary);
+    let digits = Span {
+        font: Some(Font::Mono),
+        ..Span::new(digits_from..label.len())
+    }
+    .ink(Ink::Primary);
     let face = row()
         .gap(7.0)
         .align(Align::Center)
-        .child(rich_text(label, vec![digits]).font_size(11.5).weight(500.0).ink(Ink::Quiet))
+        .child(
+            rich_text(label, vec![digits])
+                .font_size(11.5)
+                .weight(500.0)
+                .ink(Ink::Quiet),
+        )
         .child(mark(Mark::Copy, 13.0, Ink::Faint));
     let hover = craft.well_hover;
-    recessed(row().height(26.0).padding_xy(11.0, 0.0).radius(13.0).align(Align::Center).justify(Justify::Center), &craft)
-        .key(name)
-        .hover(move |s| s.fill(hover))
-        .press_scale(0.975).pressed(|s| s.opacity(0.82))
-        .animate_look(motion::SNAPPY)
-        .cursor(Cursor::Pointer)
-        .role(Role::Button)
-        .label("Copy version")
-        .on_press(move |act| {
-            super::pasteboard::write(&summary);
-            let now = act.now();
-            copied_at.set(act, now);
-        })
-        .child(confirming(face, confirmed))
+    recessed(
+        row()
+            .height(26.0)
+            .padding_xy(11.0, 0.0)
+            .radius(13.0)
+            .align(Align::Center)
+            .justify(Justify::Center),
+        &craft,
+    )
+    .key(name)
+    .hover(move |s| s.fill(hover))
+    .press_scale(0.975)
+    .pressed(|s| s.opacity(0.82))
+    .animate_look(motion::SNAPPY)
+    .cursor(Cursor::Pointer)
+    .role(Role::Button)
+    .label("Copy version")
+    .on_press(move |act| {
+        super::pasteboard::write(&summary);
+        let now = act.now();
+        copied_at.set(act, now);
+    })
+    .child(confirming(face, confirmed))
 }
 
 /// The raised Copy Diagnostics button, confirming in place.
@@ -570,14 +646,19 @@ pub(super) fn diagnostics_button(cx: &mut Cx, model: &AboutModel, name: &str) ->
     let craft = Craft::of(cx.theme());
     let (copied_at, confirmed) = copied(cx, name);
     let report = model.diagnostics();
-    push_button(&craft, Weight::Raised, 32.0, confirming(button_label("Copy Diagnostics"), confirmed))
-        .key(name)
-        .label("Copy Diagnostics")
-        .on_press(move |act| {
-            super::pasteboard::write(&report);
-            let now = act.now();
-            copied_at.set(act, now);
-        })
+    push_button(
+        &craft,
+        Weight::Raised,
+        32.0,
+        confirming(button_label("Copy Diagnostics"), confirmed),
+    )
+    .key(name)
+    .label("Copy Diagnostics")
+    .on_press(move |act| {
+        super::pasteboard::write(&report);
+        let now = act.now();
+        copied_at.set(act, now);
+    })
 }
 
 fn spec_row(label: &str, value: El) -> El {
@@ -603,19 +684,44 @@ pub(super) fn spec_card(cx: &Cx, model: &AboutModel) -> El {
         .gap(6.0)
         .align(Align::Center)
         .role(Role::Group)
-        .label(if model.webkit_active { "WebKit FairPlay is drawing this tab" } else { "WebKit FairPlay is ready" })
+        .label(if model.webkit_active {
+            "WebKit FairPlay is drawing this tab"
+        } else {
+            "WebKit FairPlay is ready"
+        })
         .child(live_dot(&craft, model.webkit_active))
         .child(spec_value("WebKit FairPlay"))
-        .child(text(if model.webkit_active { "Active" } else { "Ready" }).font_size(12.0).ink(Ink::Faint));
-    let engines = column().gap(5.0).align(Align::End).child(spec_value(format!("Chromium {CHROMIUM_MAJOR}"))).child(fairplay);
+        .child(
+            text(if model.webkit_active {
+                "Active"
+            } else {
+                "Ready"
+            })
+            .font_size(12.0)
+            .ink(Ink::Faint),
+        );
+    let engines = column()
+        .gap(5.0)
+        .align(Align::End)
+        .child(spec_value(format!("Chromium {CHROMIUM_MAJOR}")))
+        .child(fairplay);
     let arch = format!("{} · {}", model.arch, model.machine());
-    let machine = Span { font: Some(Font::Mono), ..Span::new(arch.len() - model.machine().len()..arch.len()) };
+    let machine = Span {
+        font: Some(Font::Mono),
+        ..Span::new(arch.len() - model.machine().len()..arch.len())
+    };
     card(&craft)
         .child(spec_row("Engines", engines))
         .child(rule(&craft, 13.0))
         .child(spec_row("Renderer", spec_value("Secant · Metal")))
         .child(rule(&craft, 13.0))
-        .child(spec_row("Architecture", rich_text(arch, vec![machine]).font_size(12.0).weight(500.0).ink(Ink::Quiet)))
+        .child(spec_row(
+            "Architecture",
+            rich_text(arch, vec![machine])
+                .font_size(12.0)
+                .weight(500.0)
+                .ink(Ink::Quiet),
+        ))
         .child(rule(&craft, 13.0))
         .child(spec_row("Session", spec_value(model.session())))
 }
@@ -643,7 +749,8 @@ pub(crate) fn element(cx: &mut Cx, model: &AboutModel, host: &Rc<Host>) -> El {
         .align(Align::Center)
         .justify(Justify::Center)
         .hover(move |s| s.fill(wash.hover))
-        .press_scale(0.94).pressed(move |s| s.fill(wash.press))
+        .press_scale(0.94)
+        .pressed(move |s| s.fill(wash.press))
         .animate_look(motion::SNAPPY)
         .cursor(Cursor::Pointer)
         .role(Role::Button)
@@ -656,8 +763,17 @@ pub(crate) fn element(cx: &mut Cx, model: &AboutModel, host: &Rc<Host>) -> El {
         .align(Align::Center)
         .child(emblem(cx, 72.0))
         .child(super::brand::wordmark(25.).margin_sides([0.0, 15.0, 0.0, 0.0]))
-        .child(super::brand::copy(TAGLINE).font_size(12.5).ink(Ink::Faint).margin_sides([0.0, 3.0, 0.0, 0.0]))
-        .child(version_pill(cx, model, "about-version-pill").focusable().margin_sides([0.0, 13.0, 0.0, 0.0]));
+        .child(
+            super::brand::copy(TAGLINE)
+                .font_size(12.5)
+                .ink(Ink::Faint)
+                .margin_sides([0.0, 3.0, 0.0, 0.0]),
+        )
+        .child(
+            version_pill(cx, model, "about-version-pill")
+                .focusable()
+                .margin_sides([0.0, 13.0, 0.0, 0.0]),
+        );
 
     let open_settings = host.clone();
     let settings = push_button(&craft, Weight::Quiet, 32.0, button_label("Settings…"))
@@ -667,8 +783,15 @@ pub(crate) fn element(cx: &mut Cx, model: &AboutModel, host: &Rc<Host>) -> El {
         .label("Open Settings")
         .focusable()
         .on_press(move |_| open_settings.request(RootRequest::OpenSettings));
-    let diagnostics = diagnostics_button(cx, model, "about-copy-version").focusable().grow().basis(0.0);
-    let actions = row().fill_width().gap(8.0).child(settings).child(diagnostics);
+    let diagnostics = diagnostics_button(cx, model, "about-copy-version")
+        .focusable()
+        .grow()
+        .basis(0.0);
+    let actions = row()
+        .fill_width()
+        .gap(8.0)
+        .child(settings)
+        .child(diagnostics);
 
     let sheet = column()
         .key(PANEL)
@@ -705,31 +828,56 @@ pub(super) mod tests {
     use super::*;
 
     pub(in super::super) fn host() -> Rc<Host> {
-        let state = Rc::new(RefCell::new(WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None)));
+        let state = Rc::new(RefCell::new(WindowState::new(
+            1280.0,
+            800.0,
+            std::ptr::null_mut(),
+            None,
+            None,
+        )));
         Host::new(state.clone(), super::super::HostBridge::for_window(state))
     }
 
     /// Every palette the kit ships, in both appearances.
     pub(in super::super) fn themes() -> impl Iterator<Item = (String, ThemeSpec)> {
         PALETTES.iter().flat_map(|palette| {
-            [(Appearance::Dark, "dark"), (Appearance::Light, "light")]
-                .map(|(appearance, mode)| (format!("{}-{mode}", palette.name), palette.spec(appearance)))
+            [(Appearance::Dark, "dark"), (Appearance::Light, "light")].map(|(appearance, mode)| {
+                (format!("{}-{mode}", palette.name), palette.spec(appearance))
+            })
         })
     }
 
     /// A desktop to see glass against: a soft gradient behind everything.
     pub(in super::super) fn over_wallpaper(dark: bool, top: El) -> El {
-        let tone = |l: f32, h: f32| Paint::Raw(Oklch::new(if dark { l * 0.42 } else { l }, 0.07, h), 1.0);
-        let sky = Gradient::linear(130.0).stop(0.0, tone(0.80, 245.0)).stop(0.55, tone(0.86, 60.0)).stop(1.0, tone(0.74, 195.0));
-        stack().fill_width().fill_height().child(el().inset(0.0).fill(sky)).child(top)
+        let tone =
+            |l: f32, h: f32| Paint::Raw(Oklch::new(if dark { l * 0.42 } else { l }, 0.07, h), 1.0);
+        let sky = Gradient::linear(130.0)
+            .stop(0.0, tone(0.80, 245.0))
+            .stop(0.55, tone(0.86, 60.0))
+            .stop(1.0, tone(0.74, 195.0));
+        stack()
+            .fill_width()
+            .fill_height()
+            .child(el().inset(0.0).fill(sky))
+            .child(top)
     }
 
     /// Write `ui`'s scene to `TANGENT_SECANT_PNG_DIR/name.png` at 2x.
-    pub(in super::super) fn snapshot(gpu: &mut secant::gpu::Headless, ui: &Ui, size: (f32, f32), name: &str) {
-        let dir = std::path::PathBuf::from(std::env::var("TANGENT_SECANT_PNG_DIR").expect("TANGENT_SECANT_PNG_DIR"));
+    pub(in super::super) fn snapshot(
+        gpu: &mut secant::gpu::Headless,
+        ui: &Ui,
+        size: (f32, f32),
+        name: &str,
+    ) {
+        let dir = std::path::PathBuf::from(
+            std::env::var("TANGENT_SECANT_PNG_DIR").expect("TANGENT_SECANT_PNG_DIR"),
+        );
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{name}.png"));
-        gpu.render(ui.scene(), size.0, size.1, 2.0).unwrap().write_png(&path).unwrap();
+        gpu.render(ui.scene(), size.0, size.1, 2.0)
+            .unwrap()
+            .write_png(&path)
+            .unwrap();
         println!("{}", path.display());
     }
 
@@ -741,7 +889,11 @@ pub(super) mod tests {
         let mut bridge = Bridge::new();
         let mut reached = Vec::new();
         loop {
-            ui.input(Input::KeyDown { key: secant::Key::Tab, modifiers: secant::Modifiers::NONE, repeat: false });
+            ui.input(Input::KeyDown {
+                key: secant::Key::Tab,
+                modifiers: secant::Modifiers::NONE,
+                repeat: false,
+            });
             ui.settle(size.0, size.1, 1.0 / 60.0, 4);
             let focus = bridge.full(ui).focus;
             if reached.contains(&focus) {
@@ -750,28 +902,51 @@ pub(super) mod tests {
             reached.push(focus);
         }
         let nodes = bridge.full(ui).nodes;
-        let fields: Vec<_> = nodes.iter().filter(|(id, node)| reached.contains(id) && node.supports_action(Action::SetValue)).map(|(id, _)| *id).collect();
-        let pressable = nodes.into_iter().filter(|(_, node)| node.supports_action(Action::Click) && !node.is_disabled());
-        let (stops, missed): (Vec<_>, Vec<_>) = pressable.partition(|(id, node)| reached.contains(id) || node.children().iter().any(|child| fields.contains(child)));
+        let fields: Vec<_> = nodes
+            .iter()
+            .filter(|(id, node)| reached.contains(id) && node.supports_action(Action::SetValue))
+            .map(|(id, _)| *id)
+            .collect();
+        let pressable = nodes
+            .into_iter()
+            .filter(|(_, node)| node.supports_action(Action::Click) && !node.is_disabled());
+        let (stops, missed): (Vec<_>, Vec<_>) = pressable.partition(|(id, node)| {
+            reached.contains(id) || node.children().iter().any(|child| fields.contains(child))
+        });
         assert!(!stops.is_empty(), "the walk reached no control at all");
-        missed.into_iter().map(|(_, node)| format!("{:?} {:?}", node.role(), node.label())).collect()
+        missed
+            .into_iter()
+            .map(|(_, node)| format!("{:?} {:?}", node.role(), node.label()))
+            .collect()
     }
 
     fn model(webkit_active: bool) -> AboutModel {
-        AboutModel { channel: Channel::Stable, version: "0.1.0".into(), build: None, arch: "Apple Silicon", webkit_active, space_count: 3, tab_count: 12 }
+        AboutModel {
+            channel: Channel::Stable,
+            version: "0.1.0".into(),
+            build: None,
+            arch: "Apple Silicon",
+            webkit_active,
+            space_count: 3,
+            tab_count: 12,
+        }
     }
 
     fn sheet(spec: ThemeSpec, webkit_active: bool) -> (Ui, Rc<Host>) {
         let host = host();
         let (model, view_host) = (model(webkit_active), host.clone());
         let dark = spec.appearance == Appearance::Dark;
-        let mut ui = super::super::brand::ui(spec, move |cx| over_wallpaper(dark, element(cx, &model, &view_host)));
+        let mut ui = super::super::brand::ui(spec, move |cx| {
+            over_wallpaper(dark, element(cx, &model, &view_host))
+        });
         ui.frame_at(900.0, 640.0, 10.0);
         (ui, host)
     }
 
     fn press(ui: &mut Ui, label: &str, now: f64) {
-        let (x, y) = ui.find_label(label).unwrap_or_else(|| panic!("no element labelled {label:?}"));
+        let (x, y) = ui
+            .find_label(label)
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"));
         ui.input(Input::PointerMove { x, y });
         ui.input(Input::PointerDown { x, y });
         ui.input(Input::PointerUp { x, y });
@@ -780,35 +955,80 @@ pub(super) mod tests {
 
     #[test]
     fn a_report_names_the_build_that_tells_two_nightlies_apart() {
-        let (plain, packaged) = (model(false), AboutModel { build: Some("202612181358"), ..model(false) });
-        for (without, with) in [(plain.summary(), packaged.summary()), (plain.diagnostics(), packaged.diagnostics())] {
-            assert!(without.starts_with("Tangent 0.1.0") && !without.contains("build"), "{without}");
-            assert!(with.starts_with("Tangent 0.1.0 build 202612181358"), "{with}");
+        let (plain, packaged) = (
+            model(false),
+            AboutModel {
+                build: Some("202612181358"),
+                ..model(false)
+            },
+        );
+        for (without, with) in [
+            (plain.summary(), packaged.summary()),
+            (plain.diagnostics(), packaged.diagnostics()),
+        ] {
+            assert!(
+                without.starts_with("Tangent 0.1.0") && !without.contains("build"),
+                "{without}"
+            );
+            assert!(
+                with.starts_with("Tangent 0.1.0 build 202612181358"),
+                "{with}"
+            );
         }
     }
 
     #[test]
     fn the_channel_is_read_from_the_app_that_was_started() {
-        assert_eq!(Channel::of_bundle(Some("place.tangent.browser")), Channel::Stable);
-        assert_eq!(Channel::of_bundle(Some("place.tangent.browser.nightly")), Channel::Nightly);
+        assert_eq!(
+            Channel::of_bundle(Some("place.tangent.browser")),
+            Channel::Stable
+        );
+        assert_eq!(
+            Channel::of_bundle(Some("place.tangent.browser.nightly")),
+            Channel::Nightly
+        );
         // Anything else is not a release, and must never pass for Stable.
-        for other in [Some("place.tangent.browser.dev"), Some("place.tangent.browser.nightly.helper"), Some("org.chromium.Chromium"), Some(""), None] {
+        for other in [
+            Some("place.tangent.browser.dev"),
+            Some("place.tangent.browser.nightly.helper"),
+            Some("org.chromium.Chromium"),
+            Some(""),
+            None,
+        ] {
             assert_eq!(Channel::of_bundle(other), Channel::Dev, "{other:?}");
         }
     }
 
     #[test]
     fn a_copy_that_is_not_stable_says_which_it_is() {
-        let stable = AboutModel { build: Some("202612191839"), ..model(false) };
-        let nightly = AboutModel { channel: Channel::Nightly, ..stable.clone() };
-        let dev = AboutModel { channel: Channel::Dev, ..model(false) };
+        let stable = AboutModel {
+            build: Some("202612191839"),
+            ..model(false)
+        };
+        let nightly = AboutModel {
+            channel: Channel::Nightly,
+            ..stable.clone()
+        };
+        let dev = AboutModel {
+            channel: Channel::Dev,
+            ..model(false)
+        };
         assert_eq!(stable.version_label(), ("Version 0.1.0".to_string(), 8));
-        assert_eq!(nightly.version_label(), ("Nightly 0.1.0 · 202612191839".to_string(), 8));
+        assert_eq!(
+            nightly.version_label(),
+            ("Nightly 0.1.0 · 202612191839".to_string(), 8)
+        );
         assert_eq!(dev.version_label(), ("Dev 0.1.0".to_string(), 4));
         for (report, start) in [
             (stable.summary(), "Tangent 0.1.0 build 202612191839 ("),
-            (nightly.summary(), "Tangent Nightly 0.1.0 build 202612191839 ("),
-            (nightly.diagnostics(), "Tangent Nightly 0.1.0 build 202612191839\n"),
+            (
+                nightly.summary(),
+                "Tangent Nightly 0.1.0 build 202612191839 (",
+            ),
+            (
+                nightly.diagnostics(),
+                "Tangent Nightly 0.1.0 build 202612191839\n",
+            ),
             (dev.summary(), "Tangent Dev 0.1.0 ("),
         ] {
             assert!(report.starts_with(start), "{report}");
@@ -816,7 +1036,9 @@ pub(super) mod tests {
         // The longest label still lays out cleanly on the sheet.
         let (shown, view_host) = (nightly.clone(), host());
         let (_, spec) = themes().next().unwrap();
-        let mut ui = super::super::brand::ui(spec, move |cx| over_wallpaper(true, element(cx, &shown, &view_host)));
+        let mut ui = super::super::brand::ui(spec, move |cx| {
+            over_wallpaper(true, element(cx, &shown, &view_host))
+        });
         ui.frame_at(900.0, 640.0, 10.0);
         assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
         assert!(ui.find_label("Copy version").is_some());
@@ -825,7 +1047,10 @@ pub(super) mod tests {
     #[test]
     fn every_icon_name_is_one_the_kit_ships() {
         for name in ph::ALL {
-            assert!(phosphor(name).is_some(), "the kit has no Phosphor icon named {name:?}");
+            assert!(
+                phosphor(name).is_some(),
+                "the kit has no Phosphor icon named {name:?}"
+            );
         }
     }
 
@@ -833,34 +1058,73 @@ pub(super) mod tests {
     fn the_sheet_builds_clean_in_every_theme() {
         for (name, spec) in themes() {
             let (ui, _) = sheet(spec, false);
-            assert!(ui.diagnostics().is_empty(), "{name}: {:?}", ui.diagnostics());
-            for label in ["About Tangent", "Tangent", "Copy version", "Open Settings", "Copy Diagnostics", "Close About Tangent", "WebKit FairPlay is ready"] {
-                assert!(ui.find_label(label).is_some(), "{name}: nothing labelled {label:?}");
+            assert!(
+                ui.diagnostics().is_empty(),
+                "{name}: {:?}",
+                ui.diagnostics()
+            );
+            for label in [
+                "About Tangent",
+                "Tangent",
+                "Copy version",
+                "Open Settings",
+                "Copy Diagnostics",
+                "Close About Tangent",
+                "WebKit FairPlay is ready",
+            ] {
+                assert!(
+                    ui.find_label(label).is_some(),
+                    "{name}: nothing labelled {label:?}"
+                );
             }
             assert!(ui.rect_of_key("brand-wordmark").is_some());
             let [_, _, width, height] = ui.rect_of_key(PANEL).expect("the sheet");
             assert_eq!(width, SHEET_WIDTH);
-            assert!((380.0..=470.0).contains(&height), "{name}: a compact sheet, not {height} tall");
+            assert!(
+                (380.0..=470.0).contains(&height),
+                "{name}: a compact sheet, not {height} tall"
+            );
         }
     }
 
     #[test]
     fn its_controls_ask_what_the_root_already_answers() {
         let (mut ui, host) = sheet(PALETTES[0].spec(Appearance::Dark), true);
-        assert!(ui.find_label("WebKit FairPlay is drawing this tab").is_some());
+        assert!(
+            ui.find_label("WebKit FairPlay is drawing this tab")
+                .is_some()
+        );
         press(&mut ui, "Open Settings", 10.1);
-        assert!(matches!(host.take_requests()[..], [RootRequest::OpenSettings]));
+        assert!(matches!(
+            host.take_requests()[..],
+            [RootRequest::OpenSettings]
+        ));
         press(&mut ui, "Close About Tangent", 10.2);
-        assert!(matches!(host.take_requests()[..], [RootRequest::CloseAbout]));
+        assert!(matches!(
+            host.take_requests()[..],
+            [RootRequest::CloseAbout]
+        ));
         // A press on the sheet itself is not a press on the scrim behind it.
         let [x, y, ..] = ui.rect_of_key(PANEL).expect("the sheet");
-        ui.input(Input::PointerDown { x: x + 12.0, y: y + 12.0 });
-        ui.input(Input::PointerUp { x: x + 12.0, y: y + 12.0 });
+        ui.input(Input::PointerDown {
+            x: x + 12.0,
+            y: y + 12.0,
+        });
+        ui.input(Input::PointerUp {
+            x: x + 12.0,
+            y: y + 12.0,
+        });
         ui.frame(900.0, 640.0, 1.0 / 60.0);
-        assert!(host.take_requests().is_empty(), "a press on the sheet is the sheet's");
+        assert!(
+            host.take_requests().is_empty(),
+            "a press on the sheet is the sheet's"
+        );
         ui.input(Input::PointerDown { x: 8.0, y: 8.0 });
         ui.frame(900.0, 640.0, 1.0 / 60.0);
-        assert!(matches!(host.take_requests()[..], [RootRequest::CloseAbout]), "a press on the scrim closes");
+        assert!(
+            matches!(host.take_requests()[..], [RootRequest::CloseAbout]),
+            "a press on the scrim closes"
+        );
     }
 
     /// A copy confirms where it was made, asks for one wake at the moment
@@ -873,23 +1137,42 @@ pub(super) mod tests {
         let pill = ui.rect_of_key("about-version-pill").expect("the pill");
 
         press(&mut ui, "Copy version", 10.1);
-        assert_eq!(super::super::pasteboard::read().as_deref(), Some(model(false).summary().as_str()));
+        assert_eq!(
+            super::super::pasteboard::read().as_deref(),
+            Some(model(false).summary().as_str())
+        );
         assert!(confirmed(&ui, "about-version-pill"), "the pill confirms");
-        assert!(!confirmed(&ui, "about-copy-version"), "the button did not copy");
-        assert_eq!(ui.rect_of_key("about-version-pill"), Some(pill), "confirming never resizes the pill");
-        assert!(ui.settle(900.0, 640.0, 1.0 / 60.0, 80) < 80, "the confirmation comes to rest");
+        assert!(
+            !confirmed(&ui, "about-copy-version"),
+            "the button did not copy"
+        );
+        assert_eq!(
+            ui.rect_of_key("about-version-pill"),
+            Some(pill),
+            "confirming never resizes the pill"
+        );
+        assert!(
+            ui.settle(900.0, 640.0, 1.0 / 60.0, 80) < 80,
+            "the confirmation comes to rest"
+        );
         let wake = ui.wake_in().expect("a wake for the lapse");
         assert!(wake > 0.0 && f64::from(wake) <= COPIED_HOLD_SECS, "{wake}");
         let now = ui.now();
 
         press(&mut ui, "Copy Diagnostics", now);
         let report = super::super::pasteboard::read().expect("a report");
-        assert!(report.starts_with("Tangent 0.1.0\n") && report.contains("Session: 3 spaces, 12 tabs"), "{report}");
+        assert!(
+            report.starts_with("Tangent 0.1.0\n") && report.contains("Session: 3 spaces, 12 tabs"),
+            "{report}"
+        );
         assert!(confirmed(&ui, "about-copy-version"));
 
         ui.frame_at(900.0, 640.0, now + COPIED_HOLD_SECS + 0.05);
         ui.settle(900.0, 640.0, 1.0 / 60.0, 120);
-        assert!(!confirmed(&ui, "about-version-pill") && !confirmed(&ui, "about-copy-version"), "both read as themselves again");
+        assert!(
+            !confirmed(&ui, "about-version-pill") && !confirmed(&ui, "about-copy-version"),
+            "both read as themselves again"
+        );
     }
 
     /// The sheet per theme, to PNG: `TANGENT_SECANT_PNG_DIR` names the
@@ -904,8 +1187,17 @@ pub(super) mod tests {
             snapshot(&mut gpu, &ui, (900.0, 640.0), &format!("about-{name}"));
         }
         let (mut ui, _) = sheet(PALETTES[0].spec(Appearance::Dark), false);
-        for name in ["about-focus-version", "about-focus-settings", "about-focus-diagnostics", "about-focus-close"] {
-            ui.input(secant::Input::KeyDown { key: secant::Key::Tab, modifiers: secant::Modifiers::NONE, repeat: false });
+        for name in [
+            "about-focus-version",
+            "about-focus-settings",
+            "about-focus-diagnostics",
+            "about-focus-close",
+        ] {
+            ui.input(secant::Input::KeyDown {
+                key: secant::Key::Tab,
+                modifiers: secant::Modifiers::NONE,
+                repeat: false,
+            });
             ui.settle(900.0, 640.0, 1.0 / 60.0, 120);
             snapshot(&mut gpu, &ui, (900.0, 640.0), name);
         }

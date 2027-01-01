@@ -142,13 +142,20 @@ impl SidebarModel {
             .map(|space| SpaceItem {
                 active: Some(space.id) == state.active_space_id,
                 id: space.id,
-                seed: super::secant_overlay::theme_spec(&crate::theme::Theme::resolve(&space.theme)).seed,
+                seed: super::secant_overlay::theme_spec(&crate::theme::Theme::resolve(
+                    &space.theme,
+                ))
+                .seed,
                 name: space.name,
                 icon: space.icon,
             })
             .collect();
         let Some(space) = space else {
-            return Self { presence, spaces, ..Self::default() };
+            return Self {
+                presence,
+                spaces,
+                ..Self::default()
+            };
         };
         let live = |key: &TabKey| {
             let tab = state.tabs.iter().find(|tab| &tab.key == key);
@@ -175,9 +182,12 @@ impl SidebarModel {
                 custom_icon: String::new(),
                 favicon: tab.and_then(|tab| tab.favicon_png.clone()),
                 active: state.presented_tab_key() == Some(key),
-                multi_selected: state.active_space_id == Some(space) && state.tab_is_multi_selected(&EntryId::Live(key.clone())),
+                multi_selected: state.active_space_id == Some(space)
+                    && state.tab_is_multi_selected(&EntryId::Live(key.clone())),
                 loaded: tab.is_some(),
-                loading: tab.is_some_and(|tab| tab.is_loading && !crate::state::is_secant_native_page_url(&tab.url)),
+                loading: tab.is_some_and(|tab| {
+                    tab.is_loading && !crate::state::is_secant_native_page_url(&tab.url)
+                }),
                 audible: tab.is_some_and(|tab| tab.is_audible),
                 muted: tab.is_some_and(|tab| tab.is_muted),
                 capture: tab.map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
@@ -189,7 +199,10 @@ impl SidebarModel {
         };
         let saved = |index: usize| {
             let row = &state.saved_tabs[index];
-            let tab = row.tab_key.as_ref().and_then(|key| state.tabs.iter().find(|tab| &tab.key == key));
+            let tab = row
+                .tab_key
+                .as_ref()
+                .and_then(|key| state.tabs.iter().find(|tab| &tab.key == key));
             Entry {
                 id: EntryId::Saved(row.key()),
                 title: row.title.clone(),
@@ -197,9 +210,12 @@ impl SidebarModel {
                 favicon: state.saved_favicon(row),
                 custom_icon: row.icon.clone(),
                 active: state.saved_is_active(row),
-                multi_selected: state.active_space_id == Some(space) && state.tab_is_multi_selected(&EntryId::Saved(row.key())),
+                multi_selected: state.active_space_id == Some(space)
+                    && state.tab_is_multi_selected(&EntryId::Saved(row.key())),
                 loaded: state.saved_is_loaded(row),
-                loading: tab.is_some_and(|tab| tab.is_loading && !crate::state::is_secant_native_page_url(&tab.url)),
+                loading: tab.is_some_and(|tab| {
+                    tab.is_loading && !crate::state::is_secant_native_page_url(&tab.url)
+                }),
                 audible: tab.is_some_and(|tab| tab.is_audible),
                 muted: tab.is_some_and(|tab| tab.is_muted),
                 capture: tab.map_or_else(Capture::default, |tab| Capture::new(tab.capture_flags)),
@@ -218,9 +234,11 @@ impl SidebarModel {
             .into_iter()
             .filter_map(|tile| match tile {
                 FavoriteTile::Live(key) => Some(live(&key)),
-                FavoriteTile::Saved(key) => {
-                    state.saved_tabs.iter().position(|row| row.space_id() == space && row.key() == key).map(saved)
-                }
+                FavoriteTile::Saved(key) => state
+                    .saved_tabs
+                    .iter()
+                    .position(|row| row.space_id() == space && row.key() == key)
+                    .map(saved),
             })
             .collect();
         let saved_rows = if state.seal.refuses_durable() {
@@ -269,8 +287,21 @@ impl SidebarModel {
         };
         let today = state.today_tabs(space).map(|tab| live(&tab.key)).collect();
         let order = state.visible_tabs(space);
-        let has_saved = !state.seal.refuses_durable() && state.saved_tabs.iter().any(|row| row.space_id() == space && !row.is_favorite);
-        Self { presence, spaces, space: Some(space), favorites, saved: saved_rows, has_saved, today, order }
+        let has_saved = !state.seal.refuses_durable()
+            && state
+                .saved_tabs
+                .iter()
+                .any(|row| row.space_id() == space && !row.is_favorite);
+        Self {
+            presence,
+            spaces,
+            space: Some(space),
+            favorites,
+            saved: saved_rows,
+            has_saved,
+            today,
+            order,
+        }
     }
 
     /// One line per fact, for logs and diffs: what changed between two
@@ -291,8 +322,18 @@ impl SidebarModel {
                 if e.loading { " loading" } else { "" },
                 if e.audible { " audible" } else { "" },
                 if e.muted { " muted" } else { "" },
-                e.capture.label().map_or(String::new(), |said| format!(" capture({said})")),
-                if e.split_group != 0 { format!(" split{}{}", e.split_group, if e.split_stacked { " stacked" } else { "" }) } else { String::new() },
+                e.capture
+                    .label()
+                    .map_or(String::new(), |said| format!(" capture({said})")),
+                if e.split_group != 0 {
+                    format!(
+                        " split{}{}",
+                        e.split_group,
+                        if e.split_stacked { " stacked" } else { "" }
+                    )
+                } else {
+                    String::new()
+                },
             )
         };
         let presence = &self.presence;
@@ -304,14 +345,22 @@ impl SidebarModel {
             if presence.peek { " peek" } else { "" },
         )];
         for space in &self.spaces {
-            out.push(format!("space {} {:?}{}", space.id, space.name, if space.active { " active" } else { "" }));
+            out.push(format!(
+                "space {} {:?}{}",
+                space.id,
+                space.name,
+                if space.active { " active" } else { "" }
+            ));
         }
         for e in &self.favorites {
             out.push(format!("favorite {}", entry(e)));
         }
         for row in &self.saved {
             let folder = match row.folder {
-                Some((collapsed, count)) => format!(" folder({count}{})", if collapsed { ", collapsed" } else { "" }),
+                Some((collapsed, count)) => format!(
+                    " folder({count}{})",
+                    if collapsed { ", collapsed" } else { "" }
+                ),
                 None => String::new(),
             };
             out.push(format!("saved{} {}{folder}", row.depth, entry(&row.entry)));
@@ -319,15 +368,26 @@ impl SidebarModel {
                 out.push(format!(
                     "saved-split{}{}{}",
                     if split.stacked { " stacked" } else { "" },
-                    if split.custom { format!(" custom {:?}", split.icon) } else { String::new() },
-                    split.panes.iter().map(|pane| format!(" [{}]", entry(pane))).collect::<String>(),
+                    if split.custom {
+                        format!(" custom {:?}", split.icon)
+                    } else {
+                        String::new()
+                    },
+                    split
+                        .panes
+                        .iter()
+                        .map(|pane| format!(" [{}]", entry(pane)))
+                        .collect::<String>(),
                 ));
             }
         }
         for e in &self.today {
             out.push(format!("today {}", entry(e)));
         }
-        out.push(format!("order {}", self.order.iter().map(id).collect::<Vec<_>>().join(" ")));
+        out.push(format!(
+            "order {}",
+            self.order.iter().map(id).collect::<Vec<_>>().join(" ")
+        ));
         out
     }
 }
@@ -368,7 +428,11 @@ mod tests {
 
     fn saved_row(n: u128, bound: Option<u128>, favorite: Option<u32>) -> SavedTab {
         let mut row = SavedTab {
-            target: SavedTarget::new(ProfileKey::new("Default"), SPACE, Uuid::from_u128(0x1000 + n)),
+            target: SavedTarget::new(
+                ProfileKey::new("Default"),
+                SPACE,
+                Uuid::from_u128(0x1000 + n),
+            ),
             title: format!("Saved {n}"),
             url: format!("https://saved-{n}.example/"),
             favicon_png: None,
@@ -420,15 +484,40 @@ mod tests {
         let state = window();
         let model = SidebarModel::capture(&state);
         assert_eq!(model.space, Some(SPACE));
-        assert_eq!(model.spaces.iter().map(|s| (s.name.as_str(), s.active)).collect::<Vec<_>>(), [("Work", true), ("Home", false)]);
+        assert_eq!(
+            model
+                .spaces
+                .iter()
+                .map(|s| (s.name.as_str(), s.active))
+                .collect::<Vec<_>>(),
+            [("Work", true), ("Home", false)]
+        );
         assert_eq!(model.favorites.len(), 1);
         assert_eq!(model.favorites[0].title, "Saved 1");
-        assert!(!model.favorites[0].loaded, "an unbound favourite is not loaded");
-        assert_eq!(model.saved.len(), 1, "the favourite is not also a saved row: {:?}", model.saved);
+        assert!(
+            !model.favorites[0].loaded,
+            "an unbound favourite is not loaded"
+        );
+        assert_eq!(
+            model.saved.len(),
+            1,
+            "the favourite is not also a saved row: {:?}",
+            model.saved
+        );
         let bound = &model.saved[0].entry;
-        assert!(bound.loaded && bound.active, "the saved row bound to the active tab: {bound:?}");
+        assert!(
+            bound.loaded && bound.active,
+            "the saved row bound to the active tab: {bound:?}"
+        );
         // The bound tab is in Saved only; the other space's tab nowhere.
-        assert_eq!(model.today.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Tab 2", "Tab 3"]);
+        assert_eq!(
+            model
+                .today
+                .iter()
+                .map(|e| e.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Tab 2", "Tab 3"]
+        );
         assert!(model.today[1].loading);
         // The order Cmd+N addresses: grid, Saved, Today.
         assert_eq!(model.order.len(), 4);
@@ -450,16 +539,33 @@ mod tests {
     fn a_rows_capture_is_its_tabs() {
         let mut state = window();
         let quiet = SidebarModel::capture(&state).lines();
-        assert!(quiet.iter().all(|line| !line.contains("capture")), "{quiet:?}");
+        assert!(
+            quiet.iter().all(|line| !line.contains("capture")),
+            "{quiet:?}"
+        );
         state.tabs[0].capture_flags = 1;
         state.tabs[2].capture_flags = 2 | 4;
         let model = SidebarModel::capture(&state);
-        assert_eq!(model.today[0].capture.label().as_deref(), Some("Using your camera"));
+        assert_eq!(
+            model.today[0].capture.label().as_deref(),
+            Some("Using your camera")
+        );
         assert!(!model.today[1].capture.is_active());
-        assert_eq!(model.saved[0].entry.capture.label().as_deref(), Some("Using your microphone, sharing your screen"));
-        assert!(!model.favorites[0].capture.is_active(), "an unbound favourite captures nothing");
+        assert_eq!(
+            model.saved[0].entry.capture.label().as_deref(),
+            Some("Using your microphone, sharing your screen")
+        );
+        assert!(
+            !model.favorites[0].capture.is_active(),
+            "an unbound favourite captures nothing"
+        );
         let lines = model.lines();
-        assert!(lines.iter().any(|line| line.starts_with("today") && line.contains("capture(Using your camera)")), "{lines:?}");
+        assert!(
+            lines.iter().any(
+                |line| line.starts_with("today") && line.contains("capture(Using your camera)")
+            ),
+            "{lines:?}"
+        );
     }
 
     /// A change in window state is a change in the lines: what the gate
@@ -468,12 +574,25 @@ mod tests {
     fn lines_change_exactly_with_the_facts() {
         let mut state = window();
         let before = SidebarModel::capture(&state).lines();
-        assert_eq!(before, SidebarModel::capture(&state).lines(), "a capture is deterministic");
+        assert_eq!(
+            before,
+            SidebarModel::capture(&state).lines(),
+            "a capture is deterministic"
+        );
         state.active_tab_id = Some(key(2));
         let after = SidebarModel::capture(&state).lines();
         let changed: Vec<_> = after.iter().filter(|line| !before.contains(line)).collect();
-        assert_eq!(changed.len(), 2, "the saved row and Tab 2 change: {changed:?}");
-        assert!(changed.iter().any(|line| line.starts_with("today") && line.contains("\"Tab 2\" active")), "{changed:?}");
+        assert_eq!(
+            changed.len(),
+            2,
+            "the saved row and Tab 2 change: {changed:?}"
+        );
+        assert!(
+            changed
+                .iter()
+                .any(|line| line.starts_with("today") && line.contains("\"Tab 2\" active")),
+            "{changed:?}"
+        );
     }
 
     #[test]
@@ -487,6 +606,9 @@ mod tests {
         assert_eq!(model.today[0].title, "Settings");
         assert!(!model.today[0].loading, "Settings tab must never spin");
         assert_eq!(model.today[1].title, "Surface Gallery");
-        assert!(!model.today[1].loading, "Surface Gallery tab must never spin");
+        assert!(
+            !model.today[1].loading,
+            "Surface Gallery tab must never spin"
+        );
     }
 }

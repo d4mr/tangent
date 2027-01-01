@@ -39,7 +39,9 @@ struct Entry {
 
 impl BackHistory {
     pub(crate) fn receive(&mut self, request: i32, json: &str) -> bool {
-        let Some(menu) = &mut self.menu else { return false };
+        let Some(menu) = &mut self.menu else {
+            return false;
+        };
         if menu.request != request || menu.rows.is_some() {
             return false;
         }
@@ -48,15 +50,31 @@ impl BackHistory {
     }
 }
 
-pub(super) fn hold(host: &Rc<Host>, target: TabTarget, forward: bool, dark: bool) -> impl Fn(&mut Act, MenuAnchor) + 'static {
+pub(super) fn hold(
+    host: &Rc<Host>,
+    target: TabTarget,
+    forward: bool,
+    dark: bool,
+) -> impl Fn(&mut Act, MenuAnchor) + 'static {
     let host = host.clone();
     move |_, anchor| {
-        host.request(RootRequest::OpenBackHistory { target: target.clone(), anchor, forward, dark });
+        host.request(RootRequest::OpenBackHistory {
+            target: target.clone(),
+            anchor,
+            forward,
+            dark,
+        });
     }
 }
 
 impl super::BrowserFrame {
-    pub(super) fn open_back_history(&mut self, target: TabTarget, anchor: MenuAnchor, forward: bool, dark: bool) {
+    pub(super) fn open_back_history(
+        &mut self,
+        target: TabTarget,
+        anchor: MenuAnchor,
+        forward: bool,
+        dark: bool,
+    ) {
         self.close_transient_ui();
         let request = {
             let mut state = self.state.borrow_mut();
@@ -100,12 +118,18 @@ impl super::BrowserFrame {
     pub(super) fn finish_back_history(&mut self, request: i32, entry_id: Option<i32>) {
         let choice = {
             let state = self.state.borrow();
-            let Some(menu) = state.back_history.menu.as_ref().filter(|m| m.request == request) else {
+            let Some(menu) = state
+                .back_history
+                .menu
+                .as_ref()
+                .filter(|m| m.request == request)
+            else {
                 return;
             };
             entry_id
                 .filter(|id| {
-                    menu.active_at_open == state.active_tab_id && menu.rows.iter().flatten().any(|row| row.id == *id)
+                    menu.active_at_open == state.active_tab_id
+                        && menu.rows.iter().flatten().any(|row| row.id == *id)
                 })
                 .map(|id| HostEvent::NavHistory {
                     target: menu.target.clone(),
@@ -122,15 +146,26 @@ impl super::BrowserFrame {
     }
 }
 
-pub(super) fn element(cx: &mut Cx, model: &Menu, host: &Rc<Host>, width: f32, height: f32) -> Option<El> {
+pub(super) fn element(
+    cx: &mut Cx,
+    model: &Menu,
+    host: &Rc<Host>,
+    width: f32,
+    height: f32,
+) -> Option<El> {
     let rows = model.rows.as_ref()?;
     let request = model.request;
     let edge = 8.0;
     let w = (width - 2.0 * edge).clamp(1.0, 268.0);
     let left = (model.anchor.x - 92.0).clamp(edge, (width - w - edge).max(edge));
     let top = model.anchor.y + 1.0;
-    let count = ((height - top - ContextMenu::TIP_HEIGHT - edge - 10.0) / 28.0).floor().max(1.0) as usize;
-    let mut menu = context_menu(cx, PANEL).width(w).tip(model.anchor.x - left).at(left, top);
+    let count = ((height - top - ContextMenu::TIP_HEIGHT - edge - 10.0) / 28.0)
+        .floor()
+        .max(1.0) as usize;
+    let mut menu = context_menu(cx, PANEL)
+        .width(w)
+        .tip(model.anchor.x - left)
+        .at(left, top);
     if model.anchor.tracking {
         menu = menu.track_release();
     }
@@ -150,7 +185,12 @@ pub(super) fn element(cx: &mut Cx, model: &Menu, host: &Rc<Host>, width: f32, he
     }
     let host = host.clone();
     Some(
-        menu.on_dismiss(move |_| host.request(RootRequest::FinishBackHistory { request, entry_id: None }))
-            .into(),
+        menu.on_dismiss(move |_| {
+            host.request(RootRequest::FinishBackHistory {
+                request,
+                entry_id: None,
+            })
+        })
+        .into(),
     )
 }

@@ -476,7 +476,10 @@ fn every_motion_keeps_to_its_work_per_frame() {
         LIST,
     );
     let title = window.push(|state| {
-        let row = state.tabs.iter_mut().find(|row| row.title == "Field notes 22");
+        let row = state
+            .tabs
+            .iter_mut()
+            .find(|row| row.title == "Field notes 22");
         row.unwrap().title = "Notes, part 2".into();
     });
     report.note("tab.title", title, LIST);
@@ -501,7 +504,10 @@ fn every_motion_keeps_to_its_work_per_frame() {
         "sidebar.reveal",
         window.command(Command::ToggleSidebar),
         // Every row arrives at once, so its first frames may draw all of it.
-        Most { whole: Whole::Frames(2), ..BACK },
+        Most {
+            whole: Whole::Frames(2),
+            ..BACK
+        },
     );
     report.note(
         "space.switch",

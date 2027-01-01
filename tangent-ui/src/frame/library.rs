@@ -14,16 +14,15 @@
 
 use super::*;
 use crate::host_event::{DownloadCommand, HostEvent};
-use crate::state::{DownloadKind, DownloadRow, DownloadState, DownloadsPanel, LibrarySection, MediaPicture};
+use crate::state::{
+    DownloadKind, DownloadRow, DownloadState, DownloadsPanel, LibrarySection, MediaPicture,
+};
 
 impl BrowserFrame {
     /// Open the Library: the tab strip slides right to reveal it, inside the
     /// sidebar view. Kept on the frame so the command executor
     /// (`BrowserFrame::run_command`) reaches it like every other surface.
-    pub(super) fn open_library(
-        &mut self,
-        section: LibrarySection,
-    ) {
+    pub(super) fn open_library(&mut self, section: LibrarySection) {
         self.sidebar.open_library(section);
     }
 }
@@ -50,10 +49,7 @@ impl SidebarState {
     /// search field is seeded and focused — the host runs the initial
     /// enumeration on downloads_opened. Reached through the
     /// `BrowserFrame::open_library` delegate above.
-    pub(super) fn open_library(
-        &mut self,
-        section: LibrarySection,
-    ) {
+    pub(super) fn open_library(&mut self, section: LibrarySection) {
         {
             let mut s = self.state.borrow_mut();
             // The width ease starts from whatever the panel column measures
@@ -78,7 +74,12 @@ impl SidebarState {
 
     fn prepare_overview(&self, section: LibrarySection) {
         if section == LibrarySection::Spaces
-            && self.state.borrow().presented_spaces().iter().any(|space| !space.host_bound)
+            && self
+                .state
+                .borrow()
+                .presented_spaces()
+                .iter()
+                .any(|space| !space.host_bound)
         {
             self.bridge.emit(HostEvent::SpacesOverviewOpened);
         }
@@ -190,7 +191,7 @@ impl SidebarState {
         if let Some(p) = self.downloads_panel.as_mut() {
             if p.kind != kind {
                 p.selection = 0;
-                    }
+            }
             p.kind = kind;
         }
     }
@@ -219,7 +220,11 @@ impl SidebarState {
         };
         let items = self.section_items();
         let count = items.len();
-        let columns = if section == LibrarySection::Media { MEDIA_COLUMNS } else { 1 } as isize;
+        let columns = if section == LibrarySection::Media {
+            MEDIA_COLUMNS
+        } else {
+            1
+        } as isize;
         let Some(panel) = self.downloads_panel.as_mut() else {
             return;
         };
@@ -243,13 +248,13 @@ impl SidebarState {
     }
 
     fn send_download_command(&mut self, id: u32, command: DownloadCommand) {
-        self.bridge.emit(HostEvent::DownloadsCommand { id, command });
+        self.bridge
+            .emit(HostEvent::DownloadsCommand { id, command });
     }
 
     fn show_more_downloads(&mut self) {
         self.bridge.emit(HostEvent::DownloadsShowMore);
     }
-
 }
 
 /// The open Library as its panel shows it: the section, the strip's slide, the
@@ -310,7 +315,13 @@ pub(crate) enum LibraryItem {
         removable: bool,
     },
     /// A Media tile: id, name, kind, armed, picture.
-    Tile { id: u32, filename: String, kind: DownloadKind, armed: bool, picture: MediaPicture },
+    Tile {
+        id: u32,
+        filename: String,
+        kind: DownloadKind,
+        armed: bool,
+        picture: MediaPicture,
+    },
 }
 
 /// One in-flight download as the Secant panel shows it.
@@ -334,7 +345,11 @@ pub(crate) struct LiveDownload {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum LibraryEmpty {
     NoMatch(String),
-    Nothing { kinds: [DownloadKind; 3], title: &'static str, body: &'static str },
+    Nothing {
+        kinds: [DownloadKind; 3],
+        title: &'static str,
+        body: &'static str,
+    },
 }
 
 /// A press, edit or key on the Library's panel.
@@ -384,12 +399,24 @@ impl SidebarState {
             LibrarySection::Downloads => {
                 let mut counts: Vec<(DownloadKind, usize)> = DownloadKind::ALL
                     .iter()
-                    .map(|kind| (*kind, downloads.iter().filter(|r| DownloadKind::of(r) == *kind).count()))
+                    .map(|kind| {
+                        (
+                            *kind,
+                            downloads
+                                .iter()
+                                .filter(|r| DownloadKind::of(r) == *kind)
+                                .count(),
+                        )
+                    })
                     .filter(|(_, n)| *n > 0)
                     .collect();
                 counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
                 if counts.len() > 1 || panel.kind.is_some() {
-                    filter = Some(std::iter::once(None).chain(counts.iter().map(|(k, _)| Some(*k))).collect());
+                    filter = Some(
+                        std::iter::once(None)
+                            .chain(counts.iter().map(|(k, _)| Some(*k)))
+                            .collect(),
+                    );
                 }
                 live = state
                     .active_downloads
@@ -400,7 +427,8 @@ impl SidebarState {
                         kind: DownloadKind::of(dl),
                         fraction: dl.fraction(),
                         // A held file can be all here already.
-                        arriving: dl.state != DownloadState::Held || dl.fraction().is_some_and(|f| f < 1.0),
+                        arriving: dl.state != DownloadState::Held
+                            || dl.fraction().is_some_and(|f| f < 1.0),
                         status: download_status(dl).unwrap_or_default(),
                         paused: dl.state == DownloadState::Paused,
                         icon: dl.icon_png.clone(),
@@ -415,18 +443,32 @@ impl SidebarState {
                     let group = DayGroup::of(&when, &now);
                     if last_group != Some(group) {
                         last_group = Some(group);
-                        items.push(LibraryItem::Header(group.label(&now), ix == 0 && live.is_empty()));
+                        items.push(LibraryItem::Header(
+                            group.label(&now),
+                            ix == 0 && live.is_empty(),
+                        ));
                     }
                     let kind = DownloadKind::of(row);
                     let host = row.host.trim_start_matches("www.");
                     let detail = match download_status(row) {
-                        Some(status) => RowDetail { what: status, ..Default::default() },
+                        Some(status) => RowDetail {
+                            what: status,
+                            ..Default::default()
+                        },
                         None => RowDetail {
                             what: kind_label(kind, &row.kind),
-                            site: if host.is_empty() { String::new() } else { format!(" · {host}") },
+                            site: if host.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · {host}")
+                            },
                             rest: match row.received_bytes {
                                 ..=0 => format!(" · {}", when.short_label(&now)),
-                                bytes => format!(" · {} · {}", format_bytes(bytes), when.short_label(&now)),
+                                bytes => format!(
+                                    " · {} · {}",
+                                    format_bytes(bytes),
+                                    when.short_label(&now)
+                                ),
                             },
                         },
                     };
@@ -443,10 +485,17 @@ impl SidebarState {
                 }
                 if items.is_empty() && live.is_empty() && show_more.is_none() {
                     empty = Some(if let Some(kind) = panel.kind {
-                        LibraryEmpty::NoMatch(format!("No matching {}", kind.plural().to_lowercase()))
+                        LibraryEmpty::NoMatch(format!(
+                            "No matching {}",
+                            kind.plural().to_lowercase()
+                        ))
                     } else if panel.input.is_empty() {
                         LibraryEmpty::Nothing {
-                            kinds: [DownloadKind::Image, DownloadKind::Archive, DownloadKind::Pdf],
+                            kinds: [
+                                DownloadKind::Image,
+                                DownloadKind::Archive,
+                                DownloadKind::Pdf,
+                            ],
                             title: "No downloads yet",
                             body: "Anything you save from the web lands here, sorted by day and searchable.",
                         }
@@ -473,7 +522,11 @@ impl SidebarState {
                 if items.is_empty() && show_more.is_none() {
                     empty = Some(if panel.input.is_empty() {
                         LibraryEmpty::Nothing {
-                            kinds: [DownloadKind::Image, DownloadKind::Video, DownloadKind::Image],
+                            kinds: [
+                                DownloadKind::Image,
+                                DownloadKind::Video,
+                                DownloadKind::Image,
+                            ],
                             title: "No images or video yet",
                             body: "Pictures and clips you download collect here as a contact sheet.",
                         }
@@ -505,7 +558,11 @@ impl SidebarState {
         match press {
             LibraryPress::Close => self.close_downloads_panel(),
             LibraryPress::BackFromSpaces => {
-                let section = self.state.borrow().library.as_ref()
+                let section = self
+                    .state
+                    .borrow()
+                    .library
+                    .as_ref()
                     .filter(|lib| lib.is_open() && lib.section == LibrarySection::Spaces)
                     .map(|lib| lib.return_section);
                 if let Some(section) = section {
@@ -604,7 +661,11 @@ pub(crate) fn download_verb(command: DownloadCommand) -> &'static str {
 /// its kind and origin instead).
 pub(super) fn download_status(row: &DownloadRow) -> Option<String> {
     let transfer = || match row.total_bytes {
-        Some(total) => format!("{} of {}", format_bytes(row.received_bytes), format_bytes(total)),
+        Some(total) => format!(
+            "{} of {}",
+            format_bytes(row.received_bytes),
+            format_bytes(total)
+        ),
         None => format_bytes(row.received_bytes),
     };
     match row.state {
@@ -726,7 +787,10 @@ impl LocalTime {
     fn short_label(&self, now: &LocalTime) -> String {
         let month = MONTHS[self.month as usize % 12].get(..3).unwrap_or("");
         if (0..7).contains(&(now.day - self.day)) {
-            let h = match self.hour % 12 { 0 => 12, h => h };
+            let h = match self.hour % 12 {
+                0 => 12,
+                h => h,
+            };
             let meridiem = if self.hour < 12 { "AM" } else { "PM" };
             format!("{h}:{:02} {meridiem}", self.minute)
         } else if self.year == now.year {
@@ -772,11 +836,27 @@ fn local_now() -> LocalTime {
 }
 
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 const WEEKDAYS: [&str; 7] = [
-    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
 ];
 
 /// The day groups of the Downloads list, nearest first: the last week by
@@ -788,7 +868,10 @@ enum DayGroup {
     /// 2-6 days ago: named by weekday.
     Weekday(u32),
     LastWeek,
-    Month { year: i32, month: u32 },
+    Month {
+        year: i32,
+        month: u32,
+    },
 }
 
 impl DayGroup {

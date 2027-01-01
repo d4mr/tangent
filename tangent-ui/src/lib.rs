@@ -45,7 +45,7 @@ pub(crate) mod window_confirm;
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;
 use state::{
-    BROWSER, PageLayoutCallback, EventCallback, ExtensionAction, InstalledExtension, PaletteMode,
+    BROWSER, EventCallback, ExtensionAction, InstalledExtension, PageLayoutCallback, PaletteMode,
     PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space, SpaceSlide, SpaceSlideSurface, Tab,
     WindowState,
 };
@@ -896,7 +896,9 @@ mod site_controls_tests;
 /// # Safety
 /// `info` is null or points to a valid `SiteControlsInfo` whose strings and
 /// `permissions` (`permission_count` rows) are valid for the call.
-unsafe fn site_controls_from_ffi(info: *const SiteControlsInfo) -> Option<crate::state::SiteControls> {
+unsafe fn site_controls_from_ffi(
+    info: *const SiteControlsInfo,
+) -> Option<crate::state::SiteControls> {
     use crate::state::{SiteControls, SiteCookies, SitePermission};
     let info = unsafe { info.as_ref() }?;
     let rows: &[SitePermissionInfo] = if info.permissions.is_null() || info.permission_count == 0 {
@@ -1315,7 +1317,10 @@ unsafe fn http_auth_from_ffi(info: &SurfaceInfo) -> Option<surfaces::HttpAuth> {
         if item.kind != SURFACE_ITEM_AUTH_SAVED_CREDENTIAL || item.key == 0 || saved.is_some() {
             return None;
         }
-        saved = Some(surfaces::SavedCredential { key: item.key, username: item.text });
+        saved = Some(surfaces::SavedCredential {
+            key: item.key,
+            username: item.text,
+        });
     }
     Some(surfaces::HttpAuth {
         origin: unsafe { c_str_to_string(info.origin) },
@@ -1499,18 +1504,30 @@ unsafe fn content_chip_from_ffi(info: &SurfaceInfo) -> Option<surfaces::ContentC
             && allow_label.is_empty()
             && block_label.is_empty()
             && info.flags == 0;
-        return closed.then_some(surfaces::ContentChip { tooltip, bubble: None });
+        return closed.then_some(surfaces::ContentChip {
+            tooltip,
+            bubble: None,
+        });
     }
-    let message = items.next_if(|item| item.kind == SURFACE_ITEM_CHIP_MESSAGE).map(|item| item.text);
+    let message = items
+        .next_if(|item| item.kind == SURFACE_ITEM_CHIP_MESSAGE)
+        .map(|item| item.text);
     let mut entries = Vec::new();
     while let Some(item) = items.next_if(|item| item.kind == SURFACE_ITEM_CHIP_ENTRY) {
         if item.key == 0 {
             return None;
         }
-        entries.push(surfaces::ChipEntry { key: item.key, title: item.text });
+        entries.push(surfaces::ChipEntry {
+            key: item.key,
+            title: item.text,
+        });
     }
-    let manage = items.next_if(|item| item.kind == SURFACE_ITEM_CHIP_MANAGE).map(|item| item.text);
-    let done = items.next_if(|item| item.kind == SURFACE_ITEM_CHIP_DONE).map(|item| item.text);
+    let manage = items
+        .next_if(|item| item.kind == SURFACE_ITEM_CHIP_MANAGE)
+        .map(|item| item.text);
+    let done = items
+        .next_if(|item| item.kind == SURFACE_ITEM_CHIP_DONE)
+        .map(|item| item.text);
     if items.next().is_some() {
         return None;
     }
@@ -1526,7 +1543,14 @@ unsafe fn content_chip_from_ffi(info: &SurfaceInfo) -> Option<surfaces::ContentC
     };
     Some(surfaces::ContentChip {
         tooltip,
-        bubble: Some(surfaces::ChipBubble { title, message, entries, choice, manage, done }),
+        bubble: Some(surfaces::ChipBubble {
+            title,
+            message,
+            entries,
+            choice,
+            manage,
+            done,
+        }),
     })
 }
 
@@ -1551,7 +1575,10 @@ unsafe fn find_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Find> {
             if matches.kind == SURFACE_ITEM_FIND_MATCHES
                 && active.kind == SURFACE_ITEM_FIND_ACTIVE =>
         {
-            Some(surfaces::FindResult { matches: matches.key, active: active.key })
+            Some(surfaces::FindResult {
+                matches: matches.key,
+                active: active.key,
+            })
         }
         _ => return None,
     };
@@ -1628,9 +1655,7 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
                 icon_png,
             })
         }
-        SURFACE_KIND_FEDCM => {
-            SurfaceFacts::FedCm(unsafe { sign_in_from_ffi(info) }?)
-        }
+        SURFACE_KIND_FEDCM => SurfaceFacts::FedCm(unsafe { sign_in_from_ffi(info) }?),
         SURFACE_KIND_DEVICE_CHOOSER => {
             SurfaceFacts::DeviceChooser(unsafe { device_chooser_from_ffi(info) }?)
         }
@@ -1860,7 +1885,9 @@ pub unsafe extern "C" fn tangent_gpui_set_profiles(
                 let default_profile_key = c_str_to_string(default_profile_key);
                 let changed = BROWSER.with(|browser| {
                     let mut browser = browser.borrow_mut();
-                    if browser.profiles == profiles && browser.default_profile_key == default_profile_key {
+                    if browser.profiles == profiles
+                        && browser.default_profile_key == default_profile_key
+                    {
                         return false;
                     }
                     browser.profiles = profiles;
@@ -1939,12 +1966,14 @@ pub unsafe extern "C" fn tangent_gpui_extension_refused(
                 let Some(kind) = crate::extension_refusals::RefusalKind::from_wire(kind) else {
                     return;
                 };
-                let (Some(extension_id), Some(api)) = (non_empty(extension_id), non_empty(api)) else {
+                let (Some(extension_id), Some(api)) = (non_empty(extension_id), non_empty(api))
+                else {
                     return;
                 };
                 let refusal = crate::extension_refusals::ExtensionRefusal {
                     kind,
-                    extension_name: non_empty(extension_name).unwrap_or_else(|| extension_id.clone()),
+                    extension_name: non_empty(extension_name)
+                        .unwrap_or_else(|| extension_id.clone()),
                     extension_id,
                     extension_version: c_str_to_string(extension_version),
                     api,
@@ -1967,26 +1996,37 @@ pub unsafe extern "C" fn tangent_gpui_extension_refused(
 /// there, a native sheet, once per window. OK is its only answer and it decides
 /// nothing, so nothing goes back.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_catalog_unavailable(handle: *mut c_void, older_schema: bool) {
-    ffi_guard("tangent_gpui_window_catalog_unavailable", || (), || {
-        let Some(entry) = window_from(handle) else {
-            return;
-        };
-        if entry.state.borrow().catalog_alert_presented {
-            return;
-        }
-        // Presented outside every borrow: attaching a sheet moves key status,
-        // which reaches the host and can call back in.
-        #[cfg(target_os = "macos")]
-        let presented = unsafe {
-            alerts::present_sheet(entry.window.ns_view(), &alerts::catalog_unavailable(older_schema), |_| {})
-        };
-        #[cfg(not(target_os = "macos"))]
-        let presented = false;
-        if presented {
-            entry.state.borrow_mut().catalog_alert_presented = true;
-        }
-    })
+pub unsafe extern "C" fn tangent_gpui_window_catalog_unavailable(
+    handle: *mut c_void,
+    older_schema: bool,
+) {
+    ffi_guard(
+        "tangent_gpui_window_catalog_unavailable",
+        || (),
+        || {
+            let Some(entry) = window_from(handle) else {
+                return;
+            };
+            if entry.state.borrow().catalog_alert_presented {
+                return;
+            }
+            // Presented outside every borrow: attaching a sheet moves key status,
+            // which reaches the host and can call back in.
+            #[cfg(target_os = "macos")]
+            let presented = unsafe {
+                alerts::present_sheet(
+                    entry.window.ns_view(),
+                    &alerts::catalog_unavailable(older_schema),
+                    |_| {},
+                )
+            };
+            #[cfg(not(target_os = "macos"))]
+            let presented = false;
+            if presented {
+                entry.state.borrow_mut().catalog_alert_presented = true;
+            }
+        },
+    )
 }
 
 /// Replace one window's singular Peek projection. Null clears only projection;
@@ -2126,8 +2166,16 @@ pub unsafe extern "C" fn tangent_gpui_window_restore_devtools_dock(
                 log::warn!("devtools dock restore refused: unknown side {side}");
                 return;
             };
-            let dock = crate::devtools_dock::DevToolsDock { side, width, height };
-            if !WindowState::commit_devtools_dock(&handle.state, crate::devtools_dock::DockCause::Restore, dock) {
+            let dock = crate::devtools_dock::DevToolsDock {
+                side,
+                width,
+                height,
+            };
+            if !WindowState::commit_devtools_dock(
+                &handle.state,
+                crate::devtools_dock::DockCause::Restore,
+                dock,
+            ) {
                 log::warn!("devtools dock restore refused: {dock:?}");
             }
             frame::notify_window(&handle);
@@ -2145,7 +2193,13 @@ pub unsafe extern "C" fn tangent_gpui_window_devtools_dock_side(window: *mut c_v
         || u32::MAX,
         || {
             window_from(window)
-                .and_then(|handle| handle.state.try_borrow().ok().map(|state| state.devtools_dock.side as u32))
+                .and_then(|handle| {
+                    handle
+                        .state
+                        .try_borrow()
+                        .ok()
+                        .map(|state| state.devtools_dock.side as u32)
+                })
                 .unwrap_or(u32::MAX)
         },
     )
@@ -2155,7 +2209,10 @@ pub unsafe extern "C" fn tangent_gpui_window_devtools_dock_side(window: *mut c_v
 /// window presents: the `Side` entry of the split gateway. The extents stay;
 /// a change persists.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_choose_devtools_dock_side(window: *mut c_void, side: u32) {
+pub unsafe extern "C" fn tangent_gpui_window_choose_devtools_dock_side(
+    window: *mut c_void,
+    side: u32,
+) {
     ffi_guard(
         "tangent_gpui_window_choose_devtools_dock_side",
         || (),
@@ -2167,8 +2224,15 @@ pub unsafe extern "C" fn tangent_gpui_window_choose_devtools_dock_side(window: *
                 log::warn!("devtools dock side refused: unknown side {side}");
                 return;
             };
-            let dock = crate::devtools_dock::DevToolsDock { side, ..handle.state.borrow().devtools_dock };
-            WindowState::commit_devtools_dock(&handle.state, crate::devtools_dock::DockCause::Side, dock);
+            let dock = crate::devtools_dock::DevToolsDock {
+                side,
+                ..handle.state.borrow().devtools_dock
+            };
+            WindowState::commit_devtools_dock(
+                &handle.state,
+                crate::devtools_dock::DockCause::Side,
+                dock,
+            );
             frame::notify_window(&handle);
         },
     )
@@ -2837,9 +2901,7 @@ pub unsafe extern "C" fn tangent_gpui_window_open_profile_creation(
                     return;
                 }
                 frame::update_frame_later(&handle, move |frame| {
-                    frame.open_profile_creation(
-                        frame::ProfileCreationTarget::Rebind { space_id },
-                    )
+                    frame.open_profile_creation(frame::ProfileCreationTarget::Rebind { space_id })
                 });
             },
         )
@@ -2870,12 +2932,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_profile_creation_result(
                 let profile_name = (!profile_name.is_null()).then(|| c_str_to_string(profile_name));
                 let error = (!error.is_null()).then(|| c_str_to_string(error));
                 frame::update_frame_later(&handle, move |frame| {
-                    frame.finish_profile_creation(
-                        generation,
-                        profile_key,
-                        profile_name,
-                        error,
-                    )
+                    frame.finish_profile_creation(generation, profile_key, profile_name, error)
                 });
             },
         )
@@ -3270,7 +3327,16 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
                 return false;
             };
             let took = frame::secant_overlay::dispatch(&overlay, |overlay| {
-                overlay.root().handle_mouse(kind, x, y, button, modifiers, click_count, delta_x, delta_y)
+                overlay.root().handle_mouse(
+                    kind,
+                    x,
+                    y,
+                    button,
+                    modifiers,
+                    click_count,
+                    delta_x,
+                    delta_y,
+                )
             });
             frame::run_overlay_requests(&handle, &overlay);
             took
@@ -3310,7 +3376,9 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_key(
                 let name = c_str_to_string(key);
                 let text = (!key_char.is_null()).then(|| c_str_to_string(key_char));
                 let took = frame::secant_overlay::dispatch(&overlay, |overlay| {
-                    overlay.root().handle_key(is_down, &name, text.as_deref(), modifiers)
+                    overlay
+                        .root()
+                        .handle_key(is_down, &name, text.as_deref(), modifiers)
                 });
                 frame::run_overlay_requests(&handle, &overlay);
                 took
@@ -3501,19 +3569,32 @@ fn text_input_string(text: *const c_char) -> Option<String> {
         return None;
     }
     // SAFETY: non-null, a NUL-terminated string the host owns for this call.
-    unsafe { std::ffi::CStr::from_ptr(text) }.to_str().ok().map(str::to_string)
+    unsafe { std::ffi::CStr::from_ptr(text) }
+        .to_str()
+        .ok()
+        .map(str::to_string)
 }
 
 /// Whether this window's chrome takes text through the host's input client.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_text_input_supported(handle: *mut c_void) -> bool {
-    ffi_guard("tangent_gpui_window_text_input_supported", || false, || window_from(handle).is_some_and(|entry| text_input::supported(&entry)))
+    ffi_guard(
+        "tangent_gpui_window_text_input_supported",
+        || false,
+        || window_from(handle).is_some_and(|entry| text_input::supported(&entry)),
+    )
 }
 
 /// Where an input method's candidates belong, in window points. False while
 /// no chrome field holds the keyboard.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_text_input_rect(handle: *mut c_void, x: *mut f64, y: *mut f64, width: *mut f64, height: *mut f64) -> bool {
+pub unsafe extern "C" fn tangent_gpui_window_text_input_rect(
+    handle: *mut c_void,
+    x: *mut f64,
+    y: *mut f64,
+    width: *mut f64,
+    height: *mut f64,
+) -> bool {
     ffi_guard(
         "tangent_gpui_window_text_input_rect",
         || false,
@@ -3521,7 +3602,9 @@ pub unsafe extern "C" fn tangent_gpui_window_text_input_rect(handle: *mut c_void
             if x.is_null() || y.is_null() || width.is_null() || height.is_null() {
                 return false;
             }
-            let Some([rx, ry, rw, rh]) = window_from(handle).and_then(|entry| text_input::rect(&entry)) else {
+            let Some([rx, ry, rw, rh]) =
+                window_from(handle).and_then(|entry| text_input::rect(&entry))
+            else {
                 return false;
             };
             // SAFETY: non-null out-pointers the host owns for this call.
@@ -3539,13 +3622,22 @@ pub unsafe extern "C" fn tangent_gpui_window_text_input_rect(handle: *mut c_void
 /// Whether the focused field is a password, which no input method may see.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_text_input_secure(handle: *mut c_void) -> bool {
-    ffi_guard("tangent_gpui_window_text_input_secure", || false, || window_from(handle).is_some_and(|entry| text_input::secure(&entry)))
+    ffi_guard(
+        "tangent_gpui_window_text_input_secure",
+        || false,
+        || window_from(handle).is_some_and(|entry| text_input::secure(&entry)),
+    )
 }
 
 /// A range of the focused field, in UTF-16 units. which: 0 the selection,
 /// 1 the composition, 2 the whole text. False when there is none.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_text_input_range(handle: *mut c_void, which: u32, location: *mut u32, length: *mut u32) -> bool {
+pub unsafe extern "C" fn tangent_gpui_window_text_input_range(
+    handle: *mut c_void,
+    which: u32,
+    location: *mut u32,
+    length: *mut u32,
+) -> bool {
     ffi_guard(
         "tangent_gpui_window_text_input_range",
         || false,
@@ -3553,7 +3645,9 @@ pub unsafe extern "C" fn tangent_gpui_window_text_input_range(handle: *mut c_voi
             if location.is_null() || length.is_null() {
                 return false;
             }
-            let Some((start, count)) = window_from(handle).and_then(|entry| text_input::range(&entry, which)) else {
+            let Some((start, count)) =
+                window_from(handle).and_then(|entry| text_input::range(&entry, which))
+            else {
                 return false;
             };
             // SAFETY: non-null out-pointers the host owns for this call.
@@ -3570,12 +3664,20 @@ pub unsafe extern "C" fn tangent_gpui_window_text_input_range(handle: *mut c_voi
 /// bullets). Writes at most `capacity` units and returns how many; -1 when
 /// the range is not in the text.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_text_input_substring(handle: *mut c_void, location: u32, length: u32, out: *mut u16, capacity: u32) -> i32 {
+pub unsafe extern "C" fn tangent_gpui_window_text_input_substring(
+    handle: *mut c_void,
+    location: u32,
+    length: u32,
+    out: *mut u16,
+    capacity: u32,
+) -> i32 {
     ffi_guard(
         "tangent_gpui_window_text_input_substring",
         || -1,
         || {
-            let Some(units) = window_from(handle).and_then(|entry| text_input::substring(&entry, location, length)) else {
+            let Some(units) = window_from(handle)
+                .and_then(|entry| text_input::substring(&entry, location, length))
+            else {
                 return -1;
             };
             let count = units.len().min(capacity as usize).min(i32::MAX as usize);
@@ -3594,13 +3696,24 @@ pub unsafe extern "C" fn tangent_gpui_window_text_input_substring(handle: *mut c
 
 /// Select a UTF-16 range of the focused field: the text sent next replaces it.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_text_input_select(handle: *mut c_void, location: u32, length: u32) -> bool {
-    ffi_guard("tangent_gpui_window_text_input_select", || false, || window_from(handle).is_some_and(|entry| text_input::select(&entry, location, length)))
+pub unsafe extern "C" fn tangent_gpui_window_text_input_select(
+    handle: *mut c_void,
+    location: u32,
+    length: u32,
+) -> bool {
+    ffi_guard(
+        "tangent_gpui_window_text_input_select",
+        || false,
+        || window_from(handle).is_some_and(|entry| text_input::select(&entry, location, length)),
+    )
 }
 
 /// An input method's final text (UTF-8), into the focused field.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_text_input_commit(handle: *mut c_void, text: *const c_char) -> bool {
+pub unsafe extern "C" fn tangent_gpui_window_text_input_commit(
+    handle: *mut c_void,
+    text: *const c_char,
+) -> bool {
     ffi_guard(
         "tangent_gpui_window_text_input_commit",
         || false,
@@ -3616,7 +3729,12 @@ pub unsafe extern "C" fn tangent_gpui_window_text_input_commit(handle: *mut c_vo
 /// An input method's text in progress (UTF-8); the selection is in UTF-16
 /// units of it, location UINT32_MAX for none. Empty text cancels.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_text_input_compose(handle: *mut c_void, text: *const c_char, selection_location: u32, selection_length: u32) -> bool {
+pub unsafe extern "C" fn tangent_gpui_window_text_input_compose(
+    handle: *mut c_void,
+    text: *const c_char,
+    selection_location: u32,
+    selection_length: u32,
+) -> bool {
     ffi_guard(
         "tangent_gpui_window_text_input_compose",
         || false,
@@ -3624,7 +3742,8 @@ pub unsafe extern "C" fn tangent_gpui_window_text_input_compose(handle: *mut c_v
             let Some(text) = text_input_string(text) else {
                 return false;
             };
-            let selection = (selection_location != u32::MAX).then_some((selection_location, selection_length));
+            let selection =
+                (selection_location != u32::MAX).then_some((selection_location, selection_length));
             window_from(handle).is_some_and(|entry| text_input::compose(&entry, &text, selection))
         },
     )
@@ -3634,7 +3753,11 @@ pub unsafe extern "C" fn tangent_gpui_window_text_input_compose(handle: *mut c_v
 /// when nothing was being composed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_text_input_confirm(handle: *mut c_void) -> u32 {
-    ffi_guard("tangent_gpui_window_text_input_confirm", || 0, || window_from(handle).map_or(0, |entry| text_input::confirm(&entry)))
+    ffi_guard(
+        "tangent_gpui_window_text_input_confirm",
+        || 0,
+        || window_from(handle).map_or(0, |entry| text_input::confirm(&entry)),
+    )
 }
 
 /// Open the command palette. mode: 0 = navigate, 1 = new tab.
@@ -3667,7 +3790,8 @@ pub extern "C" fn tangent_gpui_account_service() -> u8 {
     }
 }
 
-static ACCOUNT: std::sync::Mutex<Option<tangent_sync_browser::Browser>> = std::sync::Mutex::new(None);
+static ACCOUNT: std::sync::Mutex<Option<tangent_sync_browser::Browser>> =
+    std::sync::Mutex::new(None);
 
 /// This library owns both the engine and its processor subscriptions.
 #[unsafe(no_mangle)]
@@ -3680,8 +3804,13 @@ pub extern "C" fn tangent_gpui_sync_api() -> *const c_void {
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_sync_port(changed: Option<extern "C" fn()>) -> *mut c_void {
     ffi_guard("sync_port", std::ptr::null_mut, || {
-        ACCOUNT.lock().ok().and_then(|a| a.as_ref()?.observe(changed))
-            .map_or(std::ptr::null_mut(), |port| Box::into_raw(Box::new(port)).cast())
+        ACCOUNT
+            .lock()
+            .ok()
+            .and_then(|a| a.as_ref()?.observe(changed))
+            .map_or(std::ptr::null_mut(), |port| {
+                Box::into_raw(Box::new(port)).cast()
+            })
     })
 }
 
@@ -3706,8 +3835,12 @@ pub unsafe extern "C" fn tangent_gpui_start_account(
             if input.is_null() || owner.is_null() || length > 16 << 20 || owner_len > 64 << 20 {
                 return None;
             }
-            let request = serde_json::from_slice(unsafe { std::slice::from_raw_parts(input, length) }).ok()?;
-            let private = serde_json::from_slice(unsafe { std::slice::from_raw_parts(owner, owner_len) }).ok()?;
+            let request =
+                serde_json::from_slice(unsafe { std::slice::from_raw_parts(input, length) })
+                    .ok()?;
+            let private =
+                serde_json::from_slice(unsafe { std::slice::from_raw_parts(owner, owner_len) })
+                    .ok()?;
             let mut account = ACCOUNT.lock().ok()?;
             if account.is_none() {
                 *account = tangent_sync_browser::Browser::new(commands::sync_origin()?);
@@ -3754,9 +3887,11 @@ pub unsafe extern "C" fn tangent_gpui_sync_request(
 /// The command table's length: how many bindings the host installs.
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_command_binding_count() -> u32 {
-    ffi_guard("tangent_gpui_command_binding_count", || 0, || {
-        u32::try_from(commands::bindings().len()).unwrap_or(0)
-    })
+    ffi_guard(
+        "tangent_gpui_command_binding_count",
+        || 0,
+        || u32::try_from(commands::bindings().len()).unwrap_or(0),
+    )
 }
 
 /// One row of the command table for the host's menu bar: the command id it
@@ -3771,48 +3906,68 @@ pub unsafe extern "C" fn tangent_gpui_command_binding_at(
     index: u32,
     out: *mut CommandBindingInfo,
 ) -> bool {
-    ffi_guard("tangent_gpui_command_binding_at", || false, || {
-        let Some(out) = NonNull::new(out) else {
-            return false;
-        };
-        let Some(binding) = commands::bindings().get(index as usize) else {
-            return false;
-        };
-        let info = CommandBindingInfo {
-            command: binding.command,
-            key_code: binding.key.map_or(0, |key| key.code),
-            modifiers: binding.key.map_or(0, |key| key.modifiers),
-            menu: binding.menu,
-            title: binding.title.map_or(ptr::null(), |title| title.as_ptr()),
-        };
-        // SAFETY: the caller hands one writable CommandBindingInfo.
-        unsafe { out.as_ptr().write(info) };
-        true
-    })
+    ffi_guard(
+        "tangent_gpui_command_binding_at",
+        || false,
+        || {
+            let Some(out) = NonNull::new(out) else {
+                return false;
+            };
+            let Some(binding) = commands::bindings().get(index as usize) else {
+                return false;
+            };
+            let info = CommandBindingInfo {
+                command: binding.command,
+                key_code: binding.key.map_or(0, |key| key.code),
+                modifiers: binding.key.map_or(0, |key| key.modifiers),
+                menu: binding.menu,
+                title: binding.title.map_or(ptr::null(), |title| title.as_ptr()),
+            };
+            // SAFETY: the caller hands one writable CommandBindingInfo.
+            unsafe { out.as_ptr().write(info) };
+            true
+        },
+    )
 }
 
 /// Typed replies to the presenting window. No source paths or URLs.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_onboarding_update(handle: *mut c_void, json: *const c_char) {
-    ffi_guard("tangent_gpui_window_onboarding_update", || (), || {
-        let Some(handle) = window_from(handle) else { return };
-        // SAFETY: json is borrowed from the caller for this call only.
-        let raw = unsafe { c_str_to_string(json) };
-        let reply = serde_json::from_str(&raw).unwrap_or(crate::onboarding::transfer::Reply::Error {
-            message: "Couldn’t read the import result.".into(),
-        });
-        frame::update_frame_later(&handle, move |frame| frame.onboarding_import_reply(reply));
-    })
+pub unsafe extern "C" fn tangent_gpui_window_onboarding_update(
+    handle: *mut c_void,
+    json: *const c_char,
+) {
+    ffi_guard(
+        "tangent_gpui_window_onboarding_update",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            // SAFETY: json is borrowed from the caller for this call only.
+            let raw = unsafe { c_str_to_string(json) };
+            let reply =
+                serde_json::from_str(&raw).unwrap_or(crate::onboarding::transfer::Reply::Error {
+                    message: "Couldn’t read the import result.".into(),
+                });
+            frame::update_frame_later(&handle, move |frame| frame.onboarding_import_reply(reply));
+        },
+    )
 }
 
 /// Called only for the initial regular viewport selected by the host.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_start_onboarding(handle: *mut c_void) -> bool {
-    ffi_guard("tangent_gpui_window_start_onboarding", || false, || {
-        let Some(handle) = window_from(handle) else { return false };
-        frame::update_frame_later(&handle, |frame| frame.start_onboarding(true));
-        true
-    })
+    ffi_guard(
+        "tangent_gpui_window_start_onboarding",
+        || false,
+        || {
+            let Some(handle) = window_from(handle) else {
+                return false;
+            };
+            frame::update_frame_later(&handle, |frame| frame.start_onboarding(true));
+            true
+        },
+    )
 }
 
 /// Offer a Chromium command id to the command table. Every command
@@ -3822,38 +3977,61 @@ pub unsafe extern "C" fn tangent_gpui_window_start_onboarding(handle: *mut c_voi
 /// Tangent's; the host's own handling continues. Find on a page Tangent
 /// draws goes to that page's search field, if it has one.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_run_command(handle: *mut c_void, command: i32) -> bool {
-    ffi_guard("tangent_gpui_window_run_command", || false, || {
-        let Some(command) = commands::claimed(command) else {
-            let Some(handle) = window_from(handle).filter(|_| commands::is_find(command)) else {
-                return false;
+pub unsafe extern "C" fn tangent_gpui_window_run_command(
+    handle: *mut c_void,
+    command: i32,
+) -> bool {
+    ffi_guard(
+        "tangent_gpui_window_run_command",
+        || false,
+        || {
+            let Some(command) = commands::claimed(command) else {
+                let Some(handle) = window_from(handle).filter(|_| commands::is_find(command))
+                else {
+                    return false;
+                };
+                let searches = handle
+                    .state
+                    .try_borrow()
+                    .is_ok_and(|state| frame::secant_overlay::DrawnPage::finds(&state));
+                if searches {
+                    frame::update_frame_later(&handle, |frame| frame.search_drawn_page());
+                }
+                return searches;
             };
-            let searches = handle.state.try_borrow().is_ok_and(|state| frame::secant_overlay::DrawnPage::finds(&state));
-            if searches {
-                frame::update_frame_later(&handle, |frame| frame.search_drawn_page());
-            }
-            return searches;
-        };
-        let Some(handle) = window_from(handle) else {
-            // Claimed but no live window: still Tangent's, so the stock
-            // handler must not run it either.
-            return true;
-        };
-        frame::update_frame_later(&handle, move |frame| frame.run_command(command));
-        true
-    })
+            let Some(handle) = window_from(handle) else {
+                // Claimed but no live window: still Tangent's, so the stock
+                // handler must not run it either.
+                return true;
+            };
+            frame::update_frame_later(&handle, move |frame| frame.run_command(command));
+            true
+        },
+    )
 }
 
 /// What a Chromium or Tangent command id would do in this window now, for the
 /// menu bar: one of `COMMAND_STATE_*`. Asking changes nothing. A window that is
 /// busy drawing answers that the command acts, so nothing greys out for that.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_command_state(handle: *mut c_void, command: i32) -> i32 {
-    ffi_guard("tangent_gpui_window_command_state", || 0, || {
-        commands::command_state(command, |command| {
-            window_from(handle).is_some_and(|handle| handle.state.try_borrow().map_or(true, |state| command.acts_in(&state)))
-        })
-    })
+pub unsafe extern "C" fn tangent_gpui_window_command_state(
+    handle: *mut c_void,
+    command: i32,
+) -> i32 {
+    ffi_guard(
+        "tangent_gpui_window_command_state",
+        || 0,
+        || {
+            commands::command_state(command, |command| {
+                window_from(handle).is_some_and(|handle| {
+                    handle
+                        .state
+                        .try_borrow()
+                        .map_or(true, |state| command.acts_in(&state))
+                })
+            })
+        },
+    )
 }
 
 /// Close the command palette.
@@ -3886,8 +4064,9 @@ pub unsafe extern "C" fn tangent_gpui_window_set_extension_popup(
             let Some(handle) = window_from(handle) else {
                 return;
             };
-            let page = (width > 0.0 && height > 0.0)
-                .then(|| crate::ui_types::size(crate::ui_types::px(width), crate::ui_types::px(height)));
+            let page = (width > 0.0 && height > 0.0).then(|| {
+                crate::ui_types::size(crate::ui_types::px(width), crate::ui_types::px(height))
+            });
             frame::update_frame_later(&handle, move |frame| frame.set_extension_popup(page));
         },
     )
@@ -3922,9 +4101,17 @@ pub unsafe extern "C" fn tangent_gpui_window_set_extension_side_panel(
                     } else {
                         Some(crate::state::ExtensionSidePanelState {
                             extension_id: id,
-                            title: if title.is_null() { String::new() } else { c_str_to_string(title) },
+                            title: if title.is_null() {
+                                String::new()
+                            } else {
+                                c_str_to_string(title)
+                            },
                             icon_png: copy_png(icon_png, icon_png_len),
-                            width: if width.is_finite() && width > 0.0 { width } else { 360.0 },
+                            width: if width.is_finite() && width > 0.0 {
+                                width
+                            } else {
+                                360.0
+                            },
                         })
                     }
                 };
@@ -3982,9 +4169,7 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_space_icon_picker(
                     return;
                 };
                 frame::update_frame_later(&handle, move |frame| {
-                    frame.open_icon_picker(
-                        crate::state::IconPickerTarget::Space(space_id),
-                    )
+                    frame.open_icon_picker(crate::state::IconPickerTarget::Space(space_id))
                 });
             },
         )
@@ -4018,9 +4203,9 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_saved_folder_icon_picker(
                     return;
                 };
                 frame::update_frame_later(&handle, move |frame| {
-                    frame.open_icon_picker(
-                        crate::state::IconPickerTarget::SavedFolder(folder_target),
-                    )
+                    frame.open_icon_picker(crate::state::IconPickerTarget::SavedFolder(
+                        folder_target,
+                    ))
                 });
             },
         )
@@ -4145,12 +4330,16 @@ pub unsafe extern "C" fn tangent_gpui_window_confirm(
 /// the window is closing.
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_withdraw_confirm(id: u32) {
-    ffi_guard("tangent_gpui_withdraw_confirm", || (), || {
-        #[cfg(target_os = "macos")]
-        window_confirm::withdraw(id);
-        #[cfg(not(target_os = "macos"))]
-        let _ = id;
-    })
+    ffi_guard(
+        "tangent_gpui_withdraw_confirm",
+        || (),
+        || {
+            #[cfg(target_os = "macos")]
+            window_confirm::withdraw(id);
+            #[cfg(not(target_os = "macos"))]
+            let _ = id;
+        },
+    )
 }
 
 /// Open the theme picker for the space named by a native Space menu. The host
@@ -4361,9 +4550,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empt
                 frame::notify_window(&handle);
             }
             if !empty {
-                frame::update_frame_later(&handle, move |frame| {
-                    frame.release_landing_input()
-                });
+                frame::update_frame_later(&handle, move |frame| frame.release_landing_input());
             }
         },
     )
@@ -4377,12 +4564,20 @@ pub unsafe extern "C" fn tangent_gpui_window_set_translation(
     receipt: *const c_char,
     on_peek: bool,
 ) {
-    ffi_guard("tangent_gpui_window_set_translation", || (), || {
-        let Some(entry) = window_from(window) else { return };
-        let document = unsafe { c_str_to_string(document) };
-        let receipt = unsafe { c_str_to_string(receipt) };
-        frame::update_frame_later(&entry, move |frame| frame.project_translation(document, receipt, on_peek));
-    });
+    ffi_guard(
+        "tangent_gpui_window_set_translation",
+        || (),
+        || {
+            let Some(entry) = window_from(window) else {
+                return;
+            };
+            let document = unsafe { c_str_to_string(document) };
+            let receipt = unsafe { c_str_to_string(receipt) };
+            frame::update_frame_later(&entry, move |frame| {
+                frame.project_translation(document, receipt, on_peek)
+            });
+        },
+    );
 }
 
 #[unsafe(no_mangle)]
@@ -4393,14 +4588,20 @@ pub unsafe extern "C" fn tangent_gpui_translate_page(
     context: *mut c_void,
     done: extern "C" fn(*mut c_void, *const c_char),
 ) {
-    ffi_guard("tangent_gpui_translate_page", || (), || {
-        let reply = frame::translation::Reply::new(context, done);
-        let Some(entry) = window_from(window) else { return };
-        let json = unsafe { c_str_to_string(json) };
-        frame::update_frame_later(&entry, move |frame| {
-            frame.open_translation(window as usize as u64, parent, json, reply);
-        });
-    });
+    ffi_guard(
+        "tangent_gpui_translate_page",
+        || (),
+        || {
+            let reply = frame::translation::Reply::new(context, done);
+            let Some(entry) = window_from(window) else {
+                return;
+            };
+            let json = unsafe { c_str_to_string(json) };
+            frame::update_frame_later(&entry, move |frame| {
+                frame.open_translation(window as usize as u64, parent, json, reply);
+            });
+        },
+    );
 }
 
 /// Bridge version.
@@ -4473,7 +4674,10 @@ mod surface_ingress_tests {
 
     #[test]
     fn a_sign_in_row_parses_whole_or_not_at_all() {
-        let keyed = |kind, key, text: &std::ffi::CStr| SurfaceItemInfo { key, ..item(kind, text) };
+        let keyed = |kind, key, text: &std::ffi::CStr| SurfaceItemInfo {
+            key,
+            ..item(kind, text)
+        };
         let mut items = [
             item(SURFACE_ITEM_SIGN_IN_PROVIDER, c"google.com"),
             keyed(SURFACE_ITEM_SIGN_IN_ACCOUNT, 1, c"Ada"),
@@ -4493,10 +4697,25 @@ mod surface_ingress_tests {
         let sheet = parse(&items, 3 << SURFACE_SIGN_IN_CONTEXT_SHIFT).unwrap();
         assert_eq!(sheet.keys(), [1, 2, 3]);
         assert_eq!(sheet.reason, crate::surfaces::SignInReason::Continue);
-        assert_eq!((sheet.accounts[0].address.as_str(), sheet.accounts[0].last_used), ("ada@example.com", true));
-        assert_eq!((sheet.accounts[1].address.as_str(), sheet.accounts[1].last_used), ("", false));
+        assert_eq!(
+            (
+                sheet.accounts[0].address.as_str(),
+                sheet.accounts[0].last_used
+            ),
+            ("ada@example.com", true)
+        );
+        assert_eq!(
+            (
+                sheet.accounts[1].address.as_str(),
+                sheet.accounts[1].last_used
+            ),
+            ("", false)
+        );
         assert!(parse(&items, 6).is_none(), "an unknown state");
-        assert!(parse(&items[2..], 0).is_none(), "an address without its account");
+        assert!(
+            parse(&items[2..], 0).is_none(),
+            "an address without its account"
+        );
         items[4].key = 2;
         assert!(parse(&items, 0).is_none(), "one key for two answers");
         items[4].key = 0;
@@ -4556,7 +4775,14 @@ mod surface_ingress_tests {
     }
 
     fn saved(key: u64, text: &std::ffi::CStr) -> SurfaceItemInfo {
-        SurfaceItemInfo { kind: SURFACE_ITEM_AUTH_SAVED_CREDENTIAL, flags: 0, key, text: text.as_ptr(), png: std::ptr::null(), png_len: 0 }
+        SurfaceItemInfo {
+            kind: SURFACE_ITEM_AUTH_SAVED_CREDENTIAL,
+            flags: 0,
+            key,
+            text: text.as_ptr(),
+            png: std::ptr::null(),
+            png_len: 0,
+        }
     }
 
     #[test]
@@ -4579,7 +4805,13 @@ mod surface_ingress_tests {
         };
         assert!(auth.proxy);
         assert!(!auth.not_private);
-        assert_eq!(auth.saved, Some(surfaces::SavedCredential { key: 9, username: "ada".into() }));
+        assert_eq!(
+            auth.saved,
+            Some(surfaces::SavedCredential {
+                key: 9,
+                username: "ada".into()
+            })
+        );
     }
 
     #[test]
@@ -4602,14 +4834,24 @@ mod surface_ingress_tests {
     }
 
     fn download_action(key: u64, flags: u32, text: &std::ffi::CStr) -> SurfaceItemInfo {
-        SurfaceItemInfo { kind: SURFACE_ITEM_DOWNLOAD_ACTION, flags, key, text: text.as_ptr(), png: std::ptr::null(), png_len: 0 }
+        SurfaceItemInfo {
+            kind: SURFACE_ITEM_DOWNLOAD_ACTION,
+            flags,
+            key,
+            text: text.as_ptr(),
+            png: std::ptr::null(),
+            png_len: 0,
+        }
     }
 
     #[test]
     fn a_download_warning_row_keeps_chromiums_words_and_order() {
         let items = [
             item(SURFACE_ITEM_DOWNLOAD_SUMMARY, c"This file may be dangerous"),
-            item(SURFACE_ITEM_DOWNLOAD_DETAIL, c"Chrome blocks some downloads"),
+            item(
+                SURFACE_ITEM_DOWNLOAD_DETAIL,
+                c"Chrome blocks some downloads",
+            ),
             download_action(1, SURFACE_ITEM_FLAG_PROMINENT, c"Delete from history"),
             download_action(2, 0, c"Download dangerous file"),
         ];
@@ -4622,12 +4864,23 @@ mod surface_ingress_tests {
         };
         assert_eq!(warning.file_name, "setup.pkg");
         assert_eq!(warning.summary, "This file may be dangerous");
-        assert_eq!(warning.detail.as_deref(), Some("Chrome blocks some downloads"));
+        assert_eq!(
+            warning.detail.as_deref(),
+            Some("Chrome blocks some downloads")
+        );
         assert_eq!(
             warning.actions,
             [
-                surfaces::SurfaceButton { key: 1, label: "Delete from history".into(), prominent: true },
-                surfaces::SurfaceButton { key: 2, label: "Download dangerous file".into(), prominent: false },
+                surfaces::SurfaceButton {
+                    key: 1,
+                    label: "Delete from history".into(),
+                    prominent: true
+                },
+                surfaces::SurfaceButton {
+                    key: 2,
+                    label: "Download dangerous file".into(),
+                    prominent: false
+                },
             ]
         );
 
@@ -4637,7 +4890,9 @@ mod surface_ingress_tests {
             download_action(1, 0, c"Delete"),
         ];
         let SurfaceFacts::DownloadWarning(warning) =
-            unsafe { surface_from_ffi(&download_row(&items, 0)) }.expect("valid row").facts
+            unsafe { surface_from_ffi(&download_row(&items, 0)) }
+                .expect("valid row")
+                .facts
         else {
             panic!("expected a download warning");
         };
@@ -4654,7 +4909,14 @@ mod surface_ingress_tests {
     }
 
     fn password_action(key: u64, flags: u32, text: &std::ffi::CStr) -> SurfaceItemInfo {
-        SurfaceItemInfo { kind: SURFACE_ITEM_PASSWORD_ACTION, flags, key, text: text.as_ptr(), png: std::ptr::null(), png_len: 0 }
+        SurfaceItemInfo {
+            kind: SURFACE_ITEM_PASSWORD_ACTION,
+            flags,
+            key,
+            text: text.as_ptr(),
+            png: std::ptr::null(),
+            png_len: 0,
+        }
     }
 
     #[test]
@@ -4665,7 +4927,9 @@ mod surface_ingress_tests {
             password_action(2, 0, c"Never"),
         ];
         let SurfaceFacts::PasswordSave(prompt) =
-            unsafe { surface_from_ffi(&password_row(&items, c"")) }.expect("valid row").facts
+            unsafe { surface_from_ffi(&password_row(&items, c"")) }
+                .expect("valid row")
+                .facts
         else {
             panic!("expected a password prompt");
         };
@@ -4676,8 +4940,16 @@ mod surface_ingress_tests {
         assert_eq!(
             prompt.actions,
             [
-                surfaces::SurfaceButton { key: 1, label: "Save".into(), prominent: true },
-                surfaces::SurfaceButton { key: 2, label: "Never".into(), prominent: false },
+                surfaces::SurfaceButton {
+                    key: 1,
+                    label: "Save".into(),
+                    prominent: true
+                },
+                surfaces::SurfaceButton {
+                    key: 2,
+                    label: "Never".into(),
+                    prominent: false
+                },
             ]
         );
 
@@ -4702,11 +4974,17 @@ mod surface_ingress_tests {
             vec![username()],
             // An unchoosable and a repeated key.
             vec![password_action(0, 0, c"Save")],
-            vec![password_action(1, 0, c"Save"), password_action(1, 0, c"Never")],
+            vec![
+                password_action(1, 0, c"Save"),
+                password_action(1, 0, c"Never"),
+            ],
             // Out of order, doubled, or foreign.
             vec![password_action(1, 0, c"Save"), username()],
             vec![username(), username(), password_action(1, 0, c"Save")],
-            vec![item(SURFACE_ITEM_DOWNLOAD_SUMMARY, c"x"), password_action(1, 0, c"Save")],
+            vec![
+                item(SURFACE_ITEM_DOWNLOAD_SUMMARY, c"x"),
+                password_action(1, 0, c"Save"),
+            ],
         ] {
             assert!(unsafe { surface_from_ffi(&password_row(&items, c"")) }.is_none());
         }
@@ -4722,11 +5000,23 @@ mod surface_ingress_tests {
             vec![download_action(1, 0, c"Delete")],
             // An unchoosable and a repeated key.
             vec![summary(), download_action(0, 0, c"Delete")],
-            vec![summary(), download_action(1, 0, c"Delete"), download_action(1, 0, c"Keep")],
+            vec![
+                summary(),
+                download_action(1, 0, c"Delete"),
+                download_action(1, 0, c"Keep"),
+            ],
             // Out of order, doubled, or foreign.
-            vec![summary(), download_action(1, 0, c"Delete"), item(SURFACE_ITEM_DOWNLOAD_DETAIL, c"x")],
+            vec![
+                summary(),
+                download_action(1, 0, c"Delete"),
+                item(SURFACE_ITEM_DOWNLOAD_DETAIL, c"x"),
+            ],
             vec![summary(), summary(), download_action(1, 0, c"Delete")],
-            vec![summary(), item(SURFACE_ITEM_CHOOSER_OPTION, c"x"), download_action(1, 0, c"Delete")],
+            vec![
+                summary(),
+                item(SURFACE_ITEM_CHOOSER_OPTION, c"x"),
+                download_action(1, 0, c"Delete"),
+            ],
         ] {
             assert!(unsafe { surface_from_ffi(&download_row(&items, 0)) }.is_none());
         }
@@ -4742,7 +5032,10 @@ mod surface_ingress_tests {
     #[test]
     fn an_infobar_row_parses_with_and_without_its_link() {
         let items = [
-            item(SURFACE_ITEM_INFOBAR_MESSAGE, c"Chromium didn't shut down correctly."),
+            item(
+                SURFACE_ITEM_INFOBAR_MESSAGE,
+                c"Chromium didn't shut down correctly.",
+            ),
             item(SURFACE_ITEM_INFOBAR_LINK, c"Learn more"),
         ];
         let SurfaceFacts::InfoBar(infobar) =
@@ -4760,8 +5053,9 @@ mod surface_ingress_tests {
         assert!(infobar.closeable);
 
         let items = [item(SURFACE_ITEM_INFOBAR_MESSAGE, c"Pages may be slow")];
-        let SurfaceFacts::InfoBar(infobar) =
-            unsafe { surface_from_ffi(&infobar_row(&items, 0)) }.expect("valid row").facts
+        let SurfaceFacts::InfoBar(infobar) = unsafe { surface_from_ffi(&infobar_row(&items, 0)) }
+            .expect("valid row")
+            .facts
         else {
             panic!("expected an infobar");
         };
@@ -4803,7 +5097,9 @@ mod surface_ingress_tests {
             item(SURFACE_ITEM_SAD_TAB_LINK, c"Learn more"),
         ];
         let SurfaceFacts::SadTab(sad) =
-            unsafe { surface_from_ffi(&sad_tab_row(&items, c"Reload")) }.expect("valid row").facts
+            unsafe { surface_from_ffi(&sad_tab_row(&items, c"Reload")) }
+                .expect("valid row")
+                .facts
         else {
             panic!("expected a sad tab");
         };
@@ -4826,7 +5122,9 @@ mod surface_ingress_tests {
             item(SURFACE_ITEM_SAD_TAB_LINK, c"Learn more"),
         ];
         let SurfaceFacts::SadTab(sad) =
-            unsafe { surface_from_ffi(&sad_tab_row(&items, c"Reload")) }.expect("valid row").facts
+            unsafe { surface_from_ffi(&sad_tab_row(&items, c"Reload")) }
+                .expect("valid row")
+                .facts
         else {
             panic!("expected a sad tab");
         };
@@ -4846,7 +5144,12 @@ mod surface_ingress_tests {
             vec![code(), message(), link()],
             vec![message(), code(), advice(), link()],
             vec![message(), code(), link(), link()],
-            vec![message(), code(), link(), item(SURFACE_ITEM_INFOBAR_LINK, c"x")],
+            vec![
+                message(),
+                code(),
+                link(),
+                item(SURFACE_ITEM_INFOBAR_LINK, c"x"),
+            ],
         ] {
             assert!(unsafe { surface_from_ffi(&sad_tab_row(&items, c"Reload")) }.is_none());
         }
@@ -4879,7 +5182,10 @@ mod surface_ingress_tests {
 
     #[test]
     fn a_closed_content_chip_row_is_its_words_alone() {
-        let items = [item(SURFACE_ITEM_CHIP_TOOLTIP, c"Pop-ups blocked on this page")];
+        let items = [item(
+            SURFACE_ITEM_CHIP_TOOLTIP,
+            c"Pop-ups blocked on this page",
+        )];
         assert_eq!(
             chip(&chip_row(&items, c"", c"", c"", 0)),
             Some(surfaces::ContentChip {
@@ -4888,11 +5194,26 @@ mod surface_ingress_tests {
             })
         );
         // A closed chip carries nothing of a bubble.
-        let more = [item(SURFACE_ITEM_CHIP_TOOLTIP, c"t"), keyed(SURFACE_ITEM_CHIP_ENTRY, 1, c"e")];
+        let more = [
+            item(SURFACE_ITEM_CHIP_TOOLTIP, c"t"),
+            keyed(SURFACE_ITEM_CHIP_ENTRY, 1, c"e"),
+        ];
         assert_eq!(chip(&chip_row(&more, c"", c"", c"", 0)), None);
-        assert_eq!(chip(&chip_row(&items, c"Pop-ups blocked:", c"", c"", 0)), None);
+        assert_eq!(
+            chip(&chip_row(&items, c"Pop-ups blocked:", c"", c"", 0)),
+            None
+        );
         assert_eq!(chip(&chip_row(&items, c"", c"a", c"b", 0)), None);
-        assert_eq!(chip(&chip_row(&items, c"", c"", c"", SURFACE_FLAG_CHIP_MODIFIABLE)), None);
+        assert_eq!(
+            chip(&chip_row(
+                &items,
+                c"",
+                c"",
+                c"",
+                SURFACE_FLAG_CHIP_MODIFIABLE
+            )),
+            None
+        );
     }
 
     #[test]
@@ -4904,17 +5225,31 @@ mod surface_ingress_tests {
             item(SURFACE_ITEM_CHIP_MANAGE, c"Manage"),
             item(SURFACE_ITEM_CHIP_DONE, c"Done"),
         ];
-        let flags = SURFACE_FLAG_CHIP_OPEN | SURFACE_FLAG_CHIP_ALLOW_SELECTED | SURFACE_FLAG_CHIP_MODIFIABLE;
+        let flags = SURFACE_FLAG_CHIP_OPEN
+            | SURFACE_FLAG_CHIP_ALLOW_SELECTED
+            | SURFACE_FLAG_CHIP_MODIFIABLE;
         assert_eq!(
-            chip(&chip_row(&items, c"Pop-ups blocked:", c"Always allow", c"Continue blocking", flags)),
+            chip(&chip_row(
+                &items,
+                c"Pop-ups blocked:",
+                c"Always allow",
+                c"Continue blocking",
+                flags
+            )),
             Some(surfaces::ContentChip {
                 tooltip: "Pop-ups blocked on this page".into(),
                 bubble: Some(surfaces::ChipBubble {
                     title: "Pop-ups blocked:".into(),
                     message: None,
                     entries: vec![
-                        surfaces::ChipEntry { key: 1, title: "popup.test/1".into() },
-                        surfaces::ChipEntry { key: 2, title: "popup.test/2".into() },
+                        surfaces::ChipEntry {
+                            key: 1,
+                            title: "popup.test/1".into()
+                        },
+                        surfaces::ChipEntry {
+                            key: 2,
+                            title: "popup.test/2".into()
+                        },
                     ],
                     choice: Some(surfaces::ChipChoice {
                         allow_label: "Always allow".into(),
@@ -4955,16 +5290,32 @@ mod surface_ingress_tests {
             vec![tooltip(), done(), done()],
             vec![tooltip(), item(SURFACE_ITEM_INFOBAR_LINK, c"x")],
         ] {
-            assert_eq!(chip(&chip_row(&items, c"t", c"a", c"b", SURFACE_FLAG_CHIP_OPEN)), None);
+            assert_eq!(
+                chip(&chip_row(&items, c"t", c"a", c"b", SURFACE_FLAG_CHIP_OPEN)),
+                None
+            );
         }
         // Half a radio.
         let items = [tooltip()];
-        assert_eq!(chip(&chip_row(&items, c"t", c"a", c"", SURFACE_FLAG_CHIP_OPEN)), None);
-        assert_eq!(chip(&chip_row(&items, c"t", c"", c"b", SURFACE_FLAG_CHIP_OPEN)), None);
+        assert_eq!(
+            chip(&chip_row(&items, c"t", c"a", c"", SURFACE_FLAG_CHIP_OPEN)),
+            None
+        );
+        assert_eq!(
+            chip(&chip_row(&items, c"t", c"", c"b", SURFACE_FLAG_CHIP_OPEN)),
+            None
+        );
     }
 
     fn keyed(kind: u32, key: u64, text: &std::ffi::CStr) -> SurfaceItemInfo {
-        SurfaceItemInfo { kind, flags: 0, key, text: text.as_ptr(), png: std::ptr::null(), png_len: 0 }
+        SurfaceItemInfo {
+            kind,
+            flags: 0,
+            key,
+            text: text.as_ptr(),
+            png: std::ptr::null(),
+            png_len: 0,
+        }
     }
 
     fn find_row(items: &[SurfaceItemInfo], flags: u32) -> SurfaceInfo {
@@ -4991,12 +5342,22 @@ mod surface_ingress_tests {
         assert_eq!(find.text, "apple");
         assert_eq!(find.text_serial, 4);
         assert_eq!(find.focus_serial, 2);
-        assert_eq!(find.result, Some(crate::surfaces::FindResult { matches: 12, active: 3 }));
+        assert_eq!(
+            find.result,
+            Some(crate::surfaces::FindResult {
+                matches: 12,
+                active: 3
+            })
+        );
         assert!(find.final_update);
 
-        let items = [keyed(SURFACE_ITEM_FIND_TEXT, 0, c""), keyed(SURFACE_ITEM_FIND_FOCUS, 0, c"")];
-        let SurfaceFacts::Find(find) =
-            unsafe { surface_from_ffi(&find_row(&items, 0)) }.expect("valid row").facts
+        let items = [
+            keyed(SURFACE_ITEM_FIND_TEXT, 0, c""),
+            keyed(SURFACE_ITEM_FIND_FOCUS, 0, c""),
+        ];
+        let SurfaceFacts::Find(find) = unsafe { surface_from_ffi(&find_row(&items, 0)) }
+            .expect("valid row")
+            .facts
         else {
             panic!("expected a find");
         };
@@ -5061,7 +5422,10 @@ mod surface_ingress_tests {
         for (flag, actions) in [
             (SURFACE_FLAG_EXTENSION_INSTALLING, vec![]),
             (SURFACE_FLAG_EXTENSION_FAILED, vec![]),
-            (SURFACE_FLAG_EXTENSION_INSTALLED, vec![SurfaceAction::FollowLink]),
+            (
+                SURFACE_FLAG_EXTENSION_INSTALLED,
+                vec![SurfaceAction::FollowLink],
+            ),
         ] {
             info.flags = flag;
             let SurfaceFacts::ExtensionInstall(status) =
@@ -5234,7 +5598,10 @@ mod scoped_identity_ingress_tests {
         };
         let tab = unsafe { parse_tab_row(&row) }.expect("valid row");
         assert!(tab.can_go_back && !tab.can_go_forward);
-        assert_eq!(tab.security_level, crate::state::SecurityLevel::from_host(3));
+        assert_eq!(
+            tab.security_level,
+            crate::state::SecurityLevel::from_host(3)
+        );
         assert_eq!(tab.url_bar_color, hsla_from_rgba_u32(0x1020_30FF));
         let unknown = unsafe { parse_tab_row(&tab_row(profile, 0x9)) }.expect("valid row");
         assert_eq!(unknown.url_bar_color, None);
@@ -5645,7 +6012,13 @@ pub unsafe extern "C" fn tangent_gpui_agent_start(
                     uploads_root: Default::default(),
                 },
                 shim: agent::bridge::own_image_dir().map(|dir| dir.join("tangent")),
-                callbacks: agent::bridge::Callbacks { attach, dispatch, detach, open_tab, close_tab },
+                callbacks: agent::bridge::Callbacks {
+                    attach,
+                    dispatch,
+                    detach,
+                    open_tab,
+                    close_tab,
+                },
             };
             match agent::bridge::start(request) {
                 agent::bridge::StartOutcome::Started => 0,
@@ -5664,33 +6037,49 @@ pub unsafe extern "C" fn tangent_gpui_agent_start(
 /// Each push replaces the last.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_agent_set_tabs(json: *const u8, len: usize) {
-    ffi_guard("tangent_gpui_agent_set_tabs", || (), || {
-        if let Some(json) = unsafe { borrowed_bytes(json, len) } {
-            agent::bridge::set_tabs(json);
-        }
-    })
+    ffi_guard(
+        "tangent_gpui_agent_set_tabs",
+        || (),
+        || {
+            if let Some(json) = unsafe { borrowed_bytes(json, len) } {
+                agent::bridge::set_tabs(json);
+            }
+        },
+    )
 }
 
 /// Receipt for an attach callback: whether a client was attached.
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_agent_attached(attach: u64, ok: bool) {
-    ffi_guard("tangent_gpui_agent_attached", || (), || agent::bridge::attached(attach, ok))
+    ffi_guard(
+        "tangent_gpui_agent_attached",
+        || (),
+        || agent::bridge::attached(attach, ok),
+    )
 }
 
 /// A protocol message Chromium sent to the attached client (UTF-8 JSON).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_agent_message(attach: u64, json: *const u8, len: usize) {
-    ffi_guard("tangent_gpui_agent_message", || (), || {
-        if let Some(json) = unsafe { borrowed_bytes(json, len) } {
-            agent::bridge::message(attach, json);
-        }
-    })
+    ffi_guard(
+        "tangent_gpui_agent_message",
+        || (),
+        || {
+            if let Some(json) = unsafe { borrowed_bytes(json, len) } {
+                agent::bridge::message(attach, json);
+            }
+        },
+    )
 }
 
 /// Chromium closed an attached client (`AgentHostClosed`).
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_agent_detached(attach: u64) {
-    ffi_guard("tangent_gpui_agent_detached", || (), || agent::bridge::detached(attach))
+    ffi_guard(
+        "tangent_gpui_agent_detached",
+        || (),
+        || agent::bridge::detached(attach),
+    )
 }
 
 /// Receipt for an open_tab callback. A non-null `error` reports failure;
@@ -5703,24 +6092,39 @@ pub unsafe extern "C" fn tangent_gpui_agent_opened(
     space_id: *const c_char,
     error: *const c_char,
 ) {
-    ffi_guard("tangent_gpui_agent_opened", || (), || {
-        let result = match unsafe { non_empty(error) } {
-            Some(error) => Err(error),
-            None => match unsafe { (non_empty(tab_id), non_empty(target_id), non_empty(space_id)) } {
-                (Some(tab_id), Some(target_id), Some(space_id)) => {
-                    Ok(agent::endpoint::OpenedTab { tab_id, target_id, space_id })
+    ffi_guard(
+        "tangent_gpui_agent_opened",
+        || (),
+        || {
+            let result = match unsafe { non_empty(error) } {
+                Some(error) => Err(error),
+                None => {
+                    match unsafe { (non_empty(tab_id), non_empty(target_id), non_empty(space_id)) }
+                    {
+                        (Some(tab_id), Some(target_id), Some(space_id)) => {
+                            Ok(agent::endpoint::OpenedTab {
+                                tab_id,
+                                target_id,
+                                space_id,
+                            })
+                        }
+                        _ => Err("the new tab has no identity".to_string()),
+                    }
                 }
-                _ => Err("the new tab has no identity".to_string()),
-            },
-        };
-        agent::bridge::opened(request, result);
-    })
+            };
+            agent::bridge::opened(request, result);
+        },
+    )
 }
 
 /// Receipt for a close_tab callback.
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_agent_closed(request: u64, ok: bool) {
-    ffi_guard("tangent_gpui_agent_closed", || (), || agent::bridge::closed(request, ok))
+    ffi_guard(
+        "tangent_gpui_agent_closed",
+        || (),
+        || agent::bridge::closed(request, ok),
+    )
 }
 
 /// Answer a pairing prompt: grant `profile_key`, or decline with null.
@@ -5731,15 +6135,21 @@ pub unsafe extern "C" fn tangent_gpui_agent_answer_pairing(
     profile_key: *const c_char,
     sealed: bool,
 ) {
-    ffi_guard("tangent_gpui_agent_answer_pairing", || (), || {
-        agent::bridge::answer_pairing(prompt, unsafe { non_empty(profile_key) }, sealed)
-    })
+    ffi_guard(
+        "tangent_gpui_agent_answer_pairing",
+        || (),
+        || agent::bridge::answer_pairing(prompt, unsafe { non_empty(profile_key) }, sealed),
+    )
 }
 
 /// The oldest pairing prompt waiting for an answer, or 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_agent_pending_prompt() -> u64 {
-    ffi_guard("tangent_gpui_agent_pending_prompt", || 0, agent::bridge::pending_prompt)
+    ffi_guard(
+        "tangent_gpui_agent_pending_prompt",
+        || 0,
+        agent::bridge::pending_prompt,
+    )
 }
 
 /// The selection bounds of the widget of `target_id`'s contents, in view
@@ -5753,14 +6163,23 @@ pub unsafe extern "C" fn tangent_gpui_agent_selection(
     width: f64,
     height: f64,
 ) {
-    ffi_guard("tangent_gpui_agent_selection", || (), || {
-        let Some(target_id) = (unsafe { non_empty(target_id) }) else {
-            return;
-        };
-        let finite = [x, y, width, height].iter().all(|v| v.is_finite());
-        let rect = (has_bounds && finite).then_some(agent::indicators::Rect { x, y, width, height });
-        agent::bridge::selection(target_id, rect);
-    })
+    ffi_guard(
+        "tangent_gpui_agent_selection",
+        || (),
+        || {
+            let Some(target_id) = (unsafe { non_empty(target_id) }) else {
+                return;
+            };
+            let finite = [x, y, width, height].iter().all(|v| v.is_finite());
+            let rect = (has_bounds && finite).then_some(agent::indicators::Rect {
+                x,
+                y,
+                width,
+                height,
+            });
+            agent::bridge::selection(target_id, rect);
+        },
+    )
 }
 
 /// What the agent overlay draws for the tab whose contents is `target_id`:
@@ -5773,23 +6192,27 @@ pub unsafe extern "C" fn tangent_gpui_agent_indicators(
     out: *mut c_char,
     capacity: usize,
 ) -> usize {
-    ffi_guard("tangent_gpui_agent_indicators", || 0, || {
-        let Some(target_id) = (unsafe { non_empty(target_id) }) else {
-            return 0;
-        };
-        let Some(json) = agent::bridge::indicators_json(&target_id) else {
-            return 0;
-        };
-        if !out.is_null() && json.len() < capacity {
-            // SAFETY: the caller owns `capacity` writable bytes at `out`, and
-            // the JSON plus its NUL fits in them.
-            unsafe {
-                std::ptr::copy_nonoverlapping(json.as_ptr(), out.cast::<u8>(), json.len());
-                *out.add(json.len()) = 0;
+    ffi_guard(
+        "tangent_gpui_agent_indicators",
+        || 0,
+        || {
+            let Some(target_id) = (unsafe { non_empty(target_id) }) else {
+                return 0;
+            };
+            let Some(json) = agent::bridge::indicators_json(&target_id) else {
+                return 0;
+            };
+            if !out.is_null() && json.len() < capacity {
+                // SAFETY: the caller owns `capacity` writable bytes at `out`, and
+                // the JSON plus its NUL fits in them.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(json.as_ptr(), out.cast::<u8>(), json.len());
+                    *out.add(json.len()) = 0;
+                }
             }
-        }
-        json.len()
-    })
+            json.len()
+        },
+    )
 }
 
 /// The host's keyboard focus moved onto (`held`) or off the window's chrome:
@@ -5833,7 +6256,11 @@ pub extern "C" fn tangent_gpui_observed_api() -> *const c_void {
 /// Views can query the cursor before dispatching a move, and again after
 /// Secant has rebuilt. Never synthesize a move or reuse another window's hit.
 #[unsafe(no_mangle)]
-pub extern "C" fn tangent_gpui_window_points_at_control(window: *mut c_void, x: f64, y: f64) -> bool {
+pub extern "C" fn tangent_gpui_window_points_at_control(
+    window: *mut c_void,
+    x: f64,
+    y: f64,
+) -> bool {
     ffi_guard(
         "tangent_gpui_window_points_at_control",
         || false,
@@ -5844,7 +6271,8 @@ pub extern "C" fn tangent_gpui_window_points_at_control(window: *mut c_void, x: 
                     overlay.try_borrow().is_ok_and(|surface| {
                         // Only text links opt into a native hand. Using cursor_at here
                         // would also apply every ordinary button's Secant cursor.
-                        surface.read_ui().native_cursor_at(x as f32, y as f32) == secant::Cursor::Pointer
+                        surface.read_ui().native_cursor_at(x as f32, y as f32)
+                            == secant::Cursor::Pointer
                     })
                 })
         },

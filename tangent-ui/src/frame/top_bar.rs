@@ -117,7 +117,11 @@ const MARKER_PAD: f32 = 2.0;
 /// what the Peek's in-motion facsimile reserves so its label lands where the
 /// live bar's does. A marker's warning words are not counted.
 pub(super) fn url_run_padding(has_url: bool, has_marker: bool) -> (f32, f32) {
-    let copy = if has_url { COPY_BUTTON + URL_RUN_GAP } else { 0.0 };
+    let copy = if has_url {
+        COPY_BUTTON + URL_RUN_GAP
+    } else {
+        0.0
+    };
     let marker = if has_marker {
         MARKER_PAD * 2.0 + f32::from(COPY_GLYPH) + URL_RUN_GAP
     } else {
@@ -137,9 +141,15 @@ const NOTICE_HOLD_S: f32 = 5.9;
 /// while it turns in and out, and one wake when its hold ends.
 fn transient_demand(t: f32, hold_s: f32) -> SurfaceReport {
     if t < TRANSIENT_IN_S || t >= hold_s {
-        SurfaceReport { next_vsync: true, ..SurfaceReport::default() }
+        SurfaceReport {
+            next_vsync: true,
+            ..SurfaceReport::default()
+        }
     } else {
-        SurfaceReport { wake_in_ms: (((hold_s - t) * 1000.0).ceil() as u32).max(1), ..SurfaceReport::default() }
+        SurfaceReport {
+            wake_in_ms: (((hold_s - t) * 1000.0).ceil() as u32).max(1),
+            ..SurfaceReport::default()
+        }
     }
 }
 
@@ -168,7 +178,11 @@ pub(super) fn project_top_bar(
             can_go_forward: peek.can_go_forward,
             // The zoom of the page this viewport shows is the Peek's only
             // while the host says so (the Peek is attached).
-            zoom: if state.zoom_on_peek { state.zoom_percent } else { 100 },
+            zoom: if state.zoom_on_peek {
+                state.zoom_percent
+            } else {
+                100
+            },
             active_is_loading: peek.is_loading,
             page_shown: true,
             reload_enabled: true,
@@ -195,7 +209,11 @@ pub(super) fn project_top_bar(
         can_go_forward: state.can_go_forward,
         // The window's page is behind an attached Peek; the zoom the host
         // pushes is then the Peek's, shown on the Peek bar.
-        zoom: if state.zoom_on_peek { 100 } else { state.zoom_percent },
+        zoom: if state.zoom_on_peek {
+            100
+        } else {
+            state.zoom_percent
+        },
         // The frame-gutter loading pill is the VIEWPORT's "something here is
         // loading": the displayed page, or the attached Peek the user is
         // looking at. The strip below stays
@@ -228,7 +246,6 @@ pub(super) enum NavVerb {
 }
 
 impl TopBarState {
-
     pub(super) fn new(
         state: Rc<RefCell<WindowState>>,
         space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
@@ -319,7 +336,10 @@ impl TopBarState {
             let state = self.state.borrow();
             match self.source {
                 TopBarSource::Window => state.url_text.clone(),
-                TopBarSource::Peek => state.peek.as_ref().map_or_else(String::new, |peek| peek.url.clone()),
+                TopBarSource::Peek => state
+                    .peek
+                    .as_ref()
+                    .map_or_else(String::new, |peek| peek.url.clone()),
             }
         };
         if url.is_empty() {
@@ -350,9 +370,10 @@ impl TopBarState {
     /// The host notice this bar shows, and seconds since it was posted, for
     /// a chrome drawing it from this bar's one notice state machine.
     pub(super) fn notice_ago(&self) -> Option<(String, f64)> {
-        self.notice.as_ref().map(|(text, at)| (text.clone(), at.elapsed().as_secs_f64()))
+        self.notice
+            .as_ref()
+            .map(|(text, at)| (text.clone(), at.elapsed().as_secs_f64()))
     }
-
 }
 
 /// What a nav verb from `source`'s bar tells the host; `None` for a Peek bar
@@ -360,7 +381,11 @@ impl TopBarState {
 /// displays and need no target; a Peek's carry its complete identity and
 /// generation, so a stale one is rejected rather than applied to whatever is
 /// displayed now.
-pub(super) fn nav_event(source: TopBarSource, peek: Option<&crate::state::PeekSnapshot>, verb: NavVerb) -> Option<HostEvent> {
+pub(super) fn nav_event(
+    source: TopBarSource,
+    peek: Option<&crate::state::PeekSnapshot>,
+    verb: NavVerb,
+) -> Option<HostEvent> {
     Some(match (source, peek) {
         (TopBarSource::Window, _) => pane_nav_event(None, verb),
         // A Peek bar with no attached Peek has nothing to command. It can
@@ -373,10 +398,30 @@ pub(super) fn nav_event(source: TopBarSource, peek: Option<&crate::state::PeekSn
             let anchor_tab_id = peek.anchor.uuid().to_string();
             let peek_tab_id = peek.peek_tab_id.to_string();
             match verb {
-                NavVerb::Back => HostEvent::PeekNavBack { generation, profile_key, anchor_tab_id, peek_tab_id },
-                NavVerb::Forward => HostEvent::PeekNavForward { generation, profile_key, anchor_tab_id, peek_tab_id },
-                NavVerb::Reload => HostEvent::PeekNavReload { generation, profile_key, anchor_tab_id, peek_tab_id },
-                NavVerb::Stop => HostEvent::PeekNavStop { generation, profile_key, anchor_tab_id, peek_tab_id },
+                NavVerb::Back => HostEvent::PeekNavBack {
+                    generation,
+                    profile_key,
+                    anchor_tab_id,
+                    peek_tab_id,
+                },
+                NavVerb::Forward => HostEvent::PeekNavForward {
+                    generation,
+                    profile_key,
+                    anchor_tab_id,
+                    peek_tab_id,
+                },
+                NavVerb::Reload => HostEvent::PeekNavReload {
+                    generation,
+                    profile_key,
+                    anchor_tab_id,
+                    peek_tab_id,
+                },
+                NavVerb::Stop => HostEvent::PeekNavStop {
+                    generation,
+                    profile_key,
+                    anchor_tab_id,
+                    peek_tab_id,
+                },
             }
         }
     })
@@ -444,11 +489,17 @@ mod tests {
 
         state.zoom_on_peek = true;
         assert_eq!(project_top_bar(&state, false, TopBarSource::Peek).zoom, 150);
-        assert_eq!(project_top_bar(&state, false, TopBarSource::Window).zoom, 100);
+        assert_eq!(
+            project_top_bar(&state, false, TopBarSource::Window).zoom,
+            100
+        );
 
         state.zoom_on_peek = false;
         assert_eq!(project_top_bar(&state, false, TopBarSource::Peek).zoom, 100);
-        assert_eq!(project_top_bar(&state, false, TopBarSource::Window).zoom, 150);
+        assert_eq!(
+            project_top_bar(&state, false, TopBarSource::Window).zoom,
+            150
+        );
     }
 
     #[test]
@@ -461,5 +512,4 @@ mod tests {
         assert_eq!(actual_page.l, page.l);
         assert_eq!(actual_page.a, 1.0, "real-page strip is always opaque");
     }
-
 }

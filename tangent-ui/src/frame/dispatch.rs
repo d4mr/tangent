@@ -119,7 +119,14 @@ impl HostCall {
     /// presentation; those are discarded, never delivered. Geometry is
     /// read from state at delivery, so it is still a fact.
     fn survives_panic(&self) -> bool {
-        matches!(self, HostCall::ViewportGeometry { .. } | HostCall::Translation(super::translation::Effect::Reply(..) | super::translation::Effect::Job(_, _, _, None)))
+        matches!(
+            self,
+            HostCall::ViewportGeometry { .. }
+                | HostCall::Translation(
+                    super::translation::Effect::Reply(..)
+                        | super::translation::Effect::Job(_, _, _, None)
+                )
+        )
     }
 
     fn deliver(self) {

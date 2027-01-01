@@ -14,10 +14,17 @@ use crate::state::BROWSER;
 
 /// The host reported a refusal: shows a notice when the model says to.
 pub fn report(refusal: ExtensionRefusal) {
-    let Some(id) = BROWSER.with(|browser| browser.borrow_mut().extension_refusals.report(refusal)) else {
+    let Some(id) = BROWSER.with(|browser| browser.borrow_mut().extension_refusals.report(refusal))
+    else {
         return;
     };
-    let notice = BROWSER.with(|browser| browser.borrow().extension_refusals.alert(id).map(RefusalAlert::notice));
+    let notice = BROWSER.with(|browser| {
+        browser
+            .borrow()
+            .extension_refusals
+            .alert(id)
+            .map(RefusalAlert::notice)
+    });
     let (Some(notice), Some((handle, entry))) = (notice, frame::alert_window()) else {
         BROWSER.with(|browser| browser.borrow_mut().extension_refusals.forget_unshown(id));
         return;
@@ -27,7 +34,9 @@ pub fn report(refusal: ExtensionRefusal) {
     // which reaches the host and can call back in.
     // SAFETY: the entry is live, so its host view is.
     let presented = unsafe {
-        crate::alerts::present_sheet(entry.window.ns_view(), &notice, move |answer| answered(handle, id, answer))
+        crate::alerts::present_sheet(entry.window.ns_view(), &notice, move |answer| {
+            answered(handle, id, answer)
+        })
     };
     if !presented {
         entry.state.borrow_mut().drop_unshown_extension_alert(id);

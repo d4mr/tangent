@@ -30,7 +30,6 @@ use crate::state::BROWSER;
 use crate::theme::Theme;
 use crate::ui_types::TouchPhase;
 
-
 // --- Physics constants -------------------------------------------------------
 
 /// Rubber-band asymptote: dragging against a rail end can displace the sheet
@@ -340,7 +339,6 @@ fn neighbor_space_id(anchor: Uuid, sign: f32) -> Option<Uuid> {
 // --- The machine ---------------------------------------------------------------
 
 impl BrowserFrame {
-
     /// One scroll on the sidebar, from whichever chrome took it: the single
     /// entry to the gesture machine.
     pub(in crate::frame) fn apply_swipe_scroll(
@@ -439,8 +437,7 @@ impl BrowserFrame {
                         _ => dx,
                     };
                     self.apply_swipe_move(distance, now);
-                    self.swipe_clock
-                        .ensure_running();
+                    self.swipe_clock.ensure_running();
                 }
             }
             SwipeAction::BeginWheel => {
@@ -449,8 +446,7 @@ impl BrowserFrame {
                 // driven gesture; the clock's silence check releases it.
                 if self.begin_space_swipe(true, crate::frame::anim::reduce_motion()) {
                     self.apply_swipe_move(dx, now);
-                    self.swipe_clock
-                        .ensure_running();
+                    self.swipe_clock.ensure_running();
                 }
             }
         }
@@ -925,22 +921,34 @@ mod tests {
     #[test]
     fn vertical_scroll_cannot_turn_into_a_swipe_until_lift() {
         for dy in [-20.0, 20.0] {
-            let mut model = DisciplineModel { live: true, ..Default::default() };
+            let mut model = DisciplineModel {
+                live: true,
+                ..Default::default()
+            };
             model.scroll(0, TouchPhase::Started, false, false, 0.0, 0.0);
             model.scroll(1, TouchPhase::Moved, false, false, 1.0, 0.0);
             model.scroll(1, TouchPhase::Moved, false, false, 0.0, dy);
             for gap in [8, WHEEL_QUIET_START_MS + 1, SWIPE_ARM_TTL_MS + 1] {
                 for dx in [-200.0, 200.0] {
-                    assert_eq!(model.scroll(gap, TouchPhase::Moved, false, false, dx, 0.0), SwipeAction::Ignore);
+                    assert_eq!(
+                        model.scroll(gap, TouchPhase::Moved, false, false, dx, 0.0),
+                        SwipeAction::Ignore
+                    );
                 }
             }
             assert!(!model.dragging);
             model.scroll(1, TouchPhase::Ended, false, false, 0.0, 0.0);
             model.scroll(1, TouchPhase::Started, false, false, 0.0, 0.0);
             for _ in 0..4 {
-                assert_eq!(model.scroll(5, TouchPhase::Moved, false, false, 1.0, 0.0), SwipeAction::Ignore);
+                assert_eq!(
+                    model.scroll(5, TouchPhase::Moved, false, false, 1.0, 0.0),
+                    SwipeAction::Ignore
+                );
             }
-            assert_eq!(model.scroll(5, TouchPhase::Moved, false, false, 1.0, 0.0), SwipeAction::BeginArmed);
+            assert_eq!(
+                model.scroll(5, TouchPhase::Moved, false, false, 1.0, 0.0),
+                SwipeAction::BeginArmed
+            );
         }
     }
 

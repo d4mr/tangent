@@ -16,7 +16,10 @@ impl KeyboardClaim {
         (claimed != self.claimed || keyboard_only != self.keyboard_only).then(|| {
             self.claimed = claimed;
             self.keyboard_only = keyboard_only;
-            HostEvent::KeyboardClaimChanged { claimed, keyboard_only }
+            HostEvent::KeyboardClaimChanged {
+                claimed,
+                keyboard_only,
+            }
         })
     }
 }
@@ -34,11 +37,15 @@ mod keyboard_claim_tests {
             frame.run_root_request(secant_sidebar::RootRequest::FolderSearchFocused(focused));
             frame.advance_unseen();
             let events = test_frame::take_events();
-            assert!(events.iter().any(|line| {
-                let event: serde_json::Value = serde_json::from_str(line).unwrap();
-                event["type"] == "keyboard_claim_changed" && event["claimed"] == focused
-                    && event["keyboard_only"].as_bool().unwrap_or(false) == focused
-            }), "{events:?}");
+            assert!(
+                events.iter().any(|line| {
+                    let event: serde_json::Value = serde_json::from_str(line).unwrap();
+                    event["type"] == "keyboard_claim_changed"
+                        && event["claimed"] == focused
+                        && event["keyboard_only"].as_bool().unwrap_or(false) == focused
+                }),
+                "{events:?}"
+            );
         }
     }
 
@@ -56,11 +63,15 @@ mod keyboard_claim_tests {
             frame.open_library(section);
             frame.advance_unseen();
             let events = test_frame::take_events();
-            assert!(events.iter().any(|line| {
-                let event: serde_json::Value = serde_json::from_str(line).unwrap();
-                event["type"] == "keyboard_claim_changed" &&
-                    event["claimed"] == true && event["keyboard_only"].as_bool().unwrap_or(false) == allowed
-            }), "{section:?}: {events:?}");
+            assert!(
+                events.iter().any(|line| {
+                    let event: serde_json::Value = serde_json::from_str(line).unwrap();
+                    event["type"] == "keyboard_claim_changed"
+                        && event["claimed"] == true
+                        && event["keyboard_only"].as_bool().unwrap_or(false) == allowed
+                }),
+                "{section:?}: {events:?}"
+            );
         }
     }
 
@@ -221,7 +232,12 @@ impl KeySurfaces {
     }
 
     pub(super) fn downloads_only(self) -> bool {
-        self.downloads && !(Self { downloads: false, ..self }).claims_keyboard()
+        self.downloads
+            && !(Self {
+                downloads: false,
+                ..self
+            })
+            .claims_keyboard()
     }
 
     /// Whether the host must route this window's keys to the chrome: every surface

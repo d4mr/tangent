@@ -16,7 +16,11 @@ fn press(host: &Rc<Host>, action: Action) -> impl Fn(&mut Act) + 'static {
 fn language(model: &Model, id: &str) -> String {
     match id {
         "" | "und" => "Choose language".into(),
-        _ => model.languages.iter().find(|l| l.id == id).map_or_else(|| id.into(), |l| l.name.clone()),
+        _ => model
+            .languages
+            .iter()
+            .find(|l| l.id == id)
+            .map_or_else(|| id.into(), |l| l.name.clone()),
     }
 }
 
@@ -30,14 +34,24 @@ fn choice(name: &str, value: String) -> El {
         .radius(7.)
         .label(format!("{name} {value}"))
         .child(text(name).font_size(12.).ink(Ink::Quiet).width(40.))
-        .child(text(value).font_size(13.).weight(500.).ink(Ink::Primary).grow().min_width(0.).truncate())
+        .child(
+            text(value)
+                .font_size(13.)
+                .weight(500.)
+                .ink(Ink::Primary)
+                .grow()
+                .min_width(0.)
+                .truncate(),
+        )
 }
 
 pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, height: f32) -> El {
     let craft = Craft::of(cx.theme());
     let wash = craft.wash;
     let w = 306_f32.min(width - 16.);
-    let (center, top) = m.anchor.map_or((width * 0.5, 44.), |[x, y, w, h]| (x + w * 0.5, y + h + 1.));
+    let (center, top) = m
+        .anchor
+        .map_or((width * 0.5, 44.), |[x, y, w, h]| (x + w * 0.5, y + h + 1.));
     let left = (center - w * 0.5).clamp(8., (width - w - 8.).max(8.));
     let tip = center - left;
     let surface = if craft.dark {
@@ -45,7 +59,11 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
     } else {
         Paint::Raw(Oklch::new(0.985, 0.004, cx.theme().seed().h_deg), 1.)
     };
-    let rim = if craft.dark { Paint::white(0.15) } else { Paint::black(0.13) };
+    let rim = if craft.dark {
+        Paint::white(0.15)
+    } else {
+        Paint::black(0.13)
+    };
     let mut panel = column()
         .key(PANEL)
         .width(w)
@@ -64,15 +82,37 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
     let working = m.stage.working();
     let (title, symbol) = match (m.picker, &m.stage) {
         (Some(source), _) => (
-            if source { "Translate from" } else { "Translate to" },
-            icon(&glyph(Glyph::ChevronRight)).size(17., 17.).rotate(180.).ink(Ink::Primary),
+            if source {
+                "Translate from"
+            } else {
+                "Translate to"
+            },
+            icon(&glyph(Glyph::ChevronRight))
+                .size(17., 17.)
+                .rotate(180.)
+                .ink(Ink::Primary),
         ),
-        (_, Stage::Translated) => ("Translated", mark(Mark::Check, 18., Ink::Accent).key("translation-done")),
-        (_, Stage::Translating(..) | Stage::Applying) => ("Translating…", loader(17.).key("translation-loader")),
+        (_, Stage::Translated) => (
+            "Translated",
+            mark(Mark::Check, 18., Ink::Accent).key("translation-done"),
+        ),
+        (_, Stage::Translating(..) | Stage::Applying) => {
+            ("Translating…", loader(17.).key("translation-loader"))
+        }
         (_, Stage::Restoring) => ("Restoring original…", loader(17.)),
         (_, Stage::Checking) => ("Checking languages…", loader(17.)),
-        (_, Stage::Failed) => ("Translation failed", icon(&glyph(Glyph::Translate)).size(18., 18.).ink(Ink::Quiet)),
-        _ => ("Translate page", icon(&glyph(Glyph::Translate)).size(18., 18.).ink(Ink::Accent)),
+        (_, Stage::Failed) => (
+            "Translation failed",
+            icon(&glyph(Glyph::Translate))
+                .size(18., 18.)
+                .ink(Ink::Quiet),
+        ),
+        _ => (
+            "Translate page",
+            icon(&glyph(Glyph::Translate))
+                .size(18., 18.)
+                .ink(Ink::Accent),
+        ),
     };
     let symbol = if m.picker.is_some() {
         row()
@@ -96,7 +136,13 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
             .align(Align::Center)
             .gap(8.)
             .child(symbol)
-            .child(text(title).font_size(14.).weight(600.).ink(Ink::Primary).grow())
+            .child(
+                text(title)
+                    .font_size(14.)
+                    .weight(600.)
+                    .ink(Ink::Primary)
+                    .grow(),
+            )
             .child(
                 row()
                     .key("translation-close")
@@ -114,7 +160,11 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
             ),
     );
     if let Some(source) = m.picker {
-        let current = if source { &m.pair.source } else { &m.pair.target };
+        let current = if source {
+            &m.pair.source
+        } else {
+            &m.pair.target
+        };
         let rows = m.languages.iter().map(|l| {
             let mut item = row()
                 .key(format!("language-{}", l.id))
@@ -131,9 +181,17 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
                 .role(Role::Button)
                 .label(l.name.clone())
                 .on_press(press(host, Action::Choose(l.id.clone())))
-                .child(text(&l.name).font_size(13.).ink(Ink::Primary).grow().truncate());
+                .child(
+                    text(&l.name)
+                        .font_size(13.)
+                        .ink(Ink::Primary)
+                        .grow()
+                        .truncate(),
+                );
             if current == &l.id {
-                item = item.fill(wash.rest).child(mark(Mark::Check, 15., Ink::Accent));
+                item = item
+                    .fill(wash.rest)
+                    .child(mark(Mark::Check, 15., Ink::Accent));
             }
             item
         });
@@ -141,7 +199,11 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
             column()
                 .key("translation-languages")
                 .fill_width()
-                .height((height - top - 90.).clamp(64., 279.).min(m.languages.len() as f32 * 31.))
+                .height(
+                    (height - top - 90.)
+                        .clamp(64., 279.)
+                        .min(m.languages.len() as f32 * 31.),
+                )
                 .scroll()
                 .children(rows),
         );
@@ -156,11 +218,17 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
                 if working || m.languages.is_empty() {
                     return item;
                 }
-                item.local_states().hover(move |s| s.fill(wash.hover)).focusable()
+                item.local_states()
+                    .hover(move |s| s.fill(wash.hover))
+                    .focusable()
                     .role(Role::Button)
                     .cursor(Cursor::Pointer)
                     .on_press(press(host, Action::Pick(source)))
-                    .child(icon(&glyph(Glyph::ChevronDown)).size(14., 14.).ink(Ink::Quiet))
+                    .child(
+                        icon(&glyph(Glyph::ChevronDown))
+                            .size(14., 14.)
+                            .ink(Ink::Quiet),
+                    )
             };
             panel = panel.child(
                 column()
@@ -182,9 +250,19 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
             _ => None,
         };
         if let Some(note) = note {
-            panel = panel.child(text(note).fill_width().wrap().font_size(12.).ink(Ink::Quiet));
+            panel = panel.child(
+                text(note)
+                    .fill_width()
+                    .wrap()
+                    .font_size(12.)
+                    .ink(Ink::Quiet),
+            );
         }
-        let mut actions = row().fill_width().gap(8.).align(Align::Center).justify(Justify::End);
+        let mut actions = row()
+            .fill_width()
+            .gap(8.)
+            .align(Align::Center)
+            .justify(Justify::End);
         if let Stage::Translating(done, total) = m.stage {
             actions = actions.child(row().grow().basis(0.).child(secant_kit::progress(
                 cx,
@@ -200,7 +278,12 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
                 .on_press(press(host, action))
         };
         if m.applied.is_some() && !working {
-            actions = actions.child(button("Show Original", "translation-restore", Weight::Quiet, Action::Restore));
+            actions = actions.child(button(
+                "Show Original",
+                "translation-restore",
+                Weight::Quiet,
+                Action::Restore,
+            ));
         }
         let primary = match &m.stage {
             Stage::Ready => Some("Translate"),
@@ -219,7 +302,11 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
                 label,
                 "translation-primary",
                 Weight::Raised,
-                if working { Action::Cancel } else { Action::Submit },
+                if working {
+                    Action::Cancel
+                } else {
+                    Action::Submit
+                },
             ));
         }
         if primary.is_some() || (m.applied.is_some() && !working) {
@@ -242,7 +329,15 @@ pub(super) fn element(cx: &mut Cx, m: &Model, host: &Rc<Host>, width: f32, heigh
                 .top(top)
                 .clip()
                 .decorative()
-                .child(el().size(16., 16.).left(2.).top(3.4).radius(2.).rotate(45.).fill(surface).hairline(rim)),
+                .child(
+                    el().size(16., 16.)
+                        .left(2.)
+                        .top(3.4)
+                        .radius(2.)
+                        .rotate(45.)
+                        .fill(surface)
+                        .hairline(rim),
+                ),
         );
     }
     layer

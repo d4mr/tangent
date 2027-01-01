@@ -15,7 +15,12 @@ fn seed(state: &mut WindowState) {
 }
 
 fn labels(cx: &mut SecantDriver, role: Role) -> Vec<String> {
-    cx.tree().nodes.iter().filter(|(_, node)| node.role() == role).filter_map(|(_, node)| node.label().map(str::to_string)).collect()
+    cx.tree()
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == role)
+        .filter_map(|(_, node)| node.label().map(str::to_string))
+        .collect()
 }
 
 /// What the Secant root did across `step`: builds, remembered views run and
@@ -41,20 +46,35 @@ fn a_fact_of_the_bar_alone_does_not_build_the_sidebar() {
     let mut cx = SecantDriver::mount_product(seed);
     let back = |cx: &mut SecantDriver| {
         let tree = cx.tree();
-        let node = tree.nodes.iter().find(|(_, node)| node.role() == Role::Button && node.label() == Some("Back")).map(|(_, node)| node.is_disabled());
+        let node = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Back"))
+            .map(|(_, node)| node.is_disabled());
         node.expect("the bar has a Back button")
     };
     assert!(back(&mut cx), "nowhere to go back to yet");
     let rows = labels(&mut cx, Role::Tab).len();
     assert!(rows >= 5, "the sidebar shows its tabs: {rows}");
-    let (builds, runs, reuses, built, kept) = work(&mut cx, |cx| cx.host(|state| state.can_go_back = true));
+    let (builds, runs, reuses, built, kept) =
+        work(&mut cx, |cx| cx.host(|state| state.can_go_back = true));
     assert!(builds >= 1, "the root built for it");
     assert!(!back(&mut cx), "and the bar shows it");
     // The bar ran, once for the fact and again while its buttons settle;
     // the sidebar was reused in every one of those builds.
-    assert!(runs >= 1 && reuses >= builds, "{builds} builds ran {runs} views and reused {reuses}");
-    assert!(kept > built, "most of the tree was kept, not made: {built} made, {kept} kept");
-    assert_eq!(labels(&mut cx, Role::Tab).len(), rows, "the kept sidebar is all there");
+    assert!(
+        runs >= 1 && reuses >= builds,
+        "{builds} builds ran {runs} views and reused {reuses}"
+    );
+    assert!(
+        kept > built,
+        "most of the tree was kept, not made: {built} made, {kept} kept"
+    );
+    assert_eq!(
+        labels(&mut cx, Role::Tab).len(),
+        rows,
+        "the kept sidebar is all there"
+    );
 }
 
 /// And the other way: a new tab builds the sidebar, which shows it, and the
@@ -69,12 +89,23 @@ fn a_fact_of_the_sidebar_alone_does_not_build_the_bar() {
             state.tabs.push(another);
         })
     });
-    assert!(labels(&mut cx, Role::Tab).iter().any(|title| title == "Another"), "the sidebar shows the new tab");
-    assert!(runs >= 1 && reuses >= 1 && kept > 0, "ran {runs}, reused {reuses}, kept {kept} nodes");
+    assert!(
+        labels(&mut cx, Role::Tab)
+            .iter()
+            .any(|title| title == "Another"),
+        "the sidebar shows the new tab"
+    );
+    assert!(
+        runs >= 1 && reuses >= 1 && kept > 0,
+        "ran {runs}, reused {reuses}, kept {kept} nodes"
+    );
     // A tick with no new fact still builds the root (the host hands it
     // the window's facts each tick), which runs neither: only the root's
     // own few nodes are made.
     let (builds, runs, reuses, built, kept) = work(&mut cx, |cx| cx.host(|_| {}));
     assert_eq!(runs, 0, "{builds} builds reused {reuses} views");
-    assert!(reuses >= 2 * builds && kept > 5 * built, "{builds} builds reused {reuses} views, made {built} nodes and kept {kept}");
+    assert!(
+        reuses >= 2 * builds && kept > 5 * built,
+        "{builds} builds reused {reuses} views, made {built} nodes and kept {kept}"
+    );
 }

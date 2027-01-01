@@ -218,7 +218,11 @@ fn function_parameter_names_order_and_types_are_frozen() {
 
 /// A surface constant's value: `2u`, `0xFu`, `(1u << 3)`, `1 << 3`, `5`.
 fn surface_constant_value(expr: &str) -> u32 {
-    let expr = expr.trim().trim_start_matches('(').trim_end_matches(')').trim();
+    let expr = expr
+        .trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .trim();
     let literal = |text: &str| -> u32 {
         let text = text.trim().trim_end_matches('u');
         match text.strip_prefix("0x") {
@@ -239,7 +243,9 @@ fn header_surface_constants(header: &str) -> std::collections::BTreeMap<String, 
         .lines()
         .filter_map(|line| line.trim().strip_prefix("#define TANGENT_SURFACE_"))
         .map(|rest| {
-            let (name, value) = rest.split_once(char::is_whitespace).expect("define has a value");
+            let (name, value) = rest
+                .split_once(char::is_whitespace)
+                .expect("define has a value");
             (format!("SURFACE_{name}"), surface_constant_value(value))
         })
         .collect()
@@ -251,7 +257,10 @@ fn rust_surface_constants(src: &str) -> std::collections::BTreeMap<String, u32> 
         .filter_map(|line| line.trim().strip_prefix("const SURFACE_"))
         .map(|rest| {
             let (name, value) = rest.split_once(": u32 =").expect("surface const is a u32");
-            (format!("SURFACE_{name}"), surface_constant_value(value.trim_end_matches(';')))
+            (
+                format!("SURFACE_{name}"),
+                surface_constant_value(value.trim_end_matches(';')),
+            )
         })
         .collect()
 }
@@ -263,7 +272,11 @@ fn rust_surface_constants(src: &str) -> std::collections::BTreeMap<String, u32> 
 fn surface_constants_agree_across_the_boundary() {
     let header = header_surface_constants(HEADER);
     let rust = rust_surface_constants(LIB_RS);
-    assert!(header.len() >= 20, "parsed only {} header surface constants", header.len());
+    assert!(
+        header.len() >= 20,
+        "parsed only {} header surface constants",
+        header.len()
+    );
     assert_eq!(header, rust);
 }
 
@@ -274,7 +287,10 @@ fn default_translucency_agrees_across_the_boundary() {
     let header = strip_c_comments(HEADER);
     let host: f32 = header
         .lines()
-        .find_map(|line| line.trim().strip_prefix("#define TANGENT_DEFAULT_TRANSLUCENCY"))
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("#define TANGENT_DEFAULT_TRANSLUCENCY")
+        })
         .expect("the header defines the default translucency")
         .trim()
         .trim_end_matches('f')
@@ -282,7 +298,10 @@ fn default_translucency_agrees_across_the_boundary() {
         .expect("the default translucency is a float literal");
     let draft: f32 = SPACE_FTUX_RS
         .lines()
-        .find_map(|line| line.trim().strip_prefix("const DRAFT_DEFAULT_TRANSLUCENCY: f32 ="))
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("const DRAFT_DEFAULT_TRANSLUCENCY: f32 =")
+        })
         .expect("the draft has a default translucency")
         .trim()
         .trim_end_matches(';')
@@ -301,7 +320,9 @@ fn command_constants_agree_across_the_boundary() {
         .lines()
         .filter_map(|line| line.trim().strip_prefix("#define TANGENT_COMMAND_"))
         .map(|rest| {
-            let (name, value) = rest.split_once(char::is_whitespace).expect("define has a value");
+            let (name, value) = rest
+                .split_once(char::is_whitespace)
+                .expect("define has a value");
             (format!("COMMAND_{name}"), surface_constant_value(value))
         })
         .collect();
@@ -311,10 +332,17 @@ fn command_constants_agree_across_the_boundary() {
         .map(|rest| {
             let (name, value) = rest.split_once(':').expect("command const has a type");
             let value = value.split_once('=').expect("command const has a value").1;
-            (format!("COMMAND_{name}"), surface_constant_value(value.trim().trim_end_matches(';')))
+            (
+                format!("COMMAND_{name}"),
+                surface_constant_value(value.trim().trim_end_matches(';')),
+            )
         })
         .collect();
-    assert!(header.len() >= 30, "parsed only {} header command constants", header.len());
+    assert!(
+        header.len() >= 30,
+        "parsed only {} header command constants",
+        header.len()
+    );
     assert_eq!(header, rust);
 }
 
@@ -328,7 +356,9 @@ fn download_constants_agree_across_the_boundary() {
         .lines()
         .filter_map(|line| line.trim().strip_prefix("#define TANGENT_DOWNLOAD_"))
         .map(|rest| {
-            let (name, value) = rest.split_once(char::is_whitespace).expect("define has a value");
+            let (name, value) = rest
+                .split_once(char::is_whitespace)
+                .expect("define has a value");
             (format!("DOWNLOAD_{name}"), surface_constant_value(value))
         })
         .collect();
@@ -338,10 +368,18 @@ fn download_constants_agree_across_the_boundary() {
         .map(|rest| {
             let (name, value) = rest.split_once(':').expect("download const has a type");
             let value = value.split_once('=').expect("download const has a value").1;
-            (format!("DOWNLOAD_{name}"), surface_constant_value(value.trim().trim_end_matches(';')))
+            (
+                format!("DOWNLOAD_{name}"),
+                surface_constant_value(value.trim().trim_end_matches(';')),
+            )
         })
         .collect();
-    assert_eq!(header.len(), 12, "parsed {} header download constants", header.len());
+    assert_eq!(
+        header.len(),
+        12,
+        "parsed {} header download constants",
+        header.len()
+    );
     assert_eq!(header, rust);
 }
 
@@ -716,12 +754,11 @@ macro_rules! assert_layout {
 #[test]
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
-        CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, FrameTickResult, HistoryEntryInfo,
-        InstalledExtensionInfo, MediaPictureInfo, PaletteSuggestionInfo,
-        PageLayoutInfo, PaneLayoutInfo, PeekInfo,
-        ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SiteControlsInfo, SitePermissionInfo,
-        SpaceInfo, SurfaceInfo, SurfaceItemInfo,
-        TabInfo,
+        CommandBindingInfo, DownloadRowInfo, ExtensionActionInfo, FrameTickResult,
+        HistoryEntryInfo, InstalledExtensionInfo, MediaPictureInfo, PageLayoutInfo,
+        PaletteSuggestionInfo, PaneLayoutInfo, PeekInfo, ProfileInfo, ReadingListEntryInfo,
+        SavedTabInfo, SiteControlsInfo, SitePermissionInfo, SpaceInfo, SurfaceInfo,
+        SurfaceItemInfo, TabInfo,
     };
 
     // header: TangentTabInfo

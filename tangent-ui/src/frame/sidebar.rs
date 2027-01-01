@@ -318,7 +318,11 @@ impl SidebarState {
 
     /// Follow the window's active space: the slide's outgoing column, and
     /// the scroll region back at the top.
-    fn follow_active_space(&mut self, active_space_id: Option<uuid::Uuid>, space_slide: Option<crate::state::SpaceSlide>) {
+    fn follow_active_space(
+        &mut self,
+        active_space_id: Option<uuid::Uuid>,
+        space_slide: Option<crate::state::SpaceSlide>,
+    ) {
         // A space switch resets the scroll region to the top — matching the
         // from-the-top preview a swipe's neighbor column showed — and settles
         // the hairline fades instantly (the next paint probe re-derives their
@@ -364,7 +368,10 @@ impl SidebarState {
         space_slide: Option<crate::state::SpaceSlide>,
         swipe_live: bool,
         reduce_motion: bool,
-    ) -> (Option<PassingSpace>, Option<(crate::state::SpaceSlide, f32)>) {
+    ) -> (
+        Option<PassingSpace>,
+        Option<(crate::state::SpaceSlide, f32)>,
+    ) {
         if swipe_live {
             return (None, None);
         }
@@ -403,15 +410,29 @@ impl SidebarState {
     /// drawing it from the same facts this view's render reads.
     pub(super) fn sheet_motion(&self) -> Option<super::secant_sidebar::SheetMotion> {
         use super::secant_sidebar::SheetMotion;
-        let swipe = self.swipe_ui.borrow().as_ref().map(|swipe| (swipe.anchor, swipe.display_progress()));
+        let swipe = self
+            .swipe_ui
+            .borrow()
+            .as_ref()
+            .map(|swipe| (swipe.anchor, swipe.display_progress()));
         if let Some((anchor, progress)) = swipe {
             return Some(SheetMotion::Swipe { anchor, progress });
         }
         let (spaces, active, slide) = {
             let state = self.state.borrow();
-            (state.presented_spaces(), state.active_space_id, state.space_slide)
+            (
+                state.presented_spaces(),
+                state.active_space_id,
+                state.space_slide,
+            )
         };
-        let (discrete, draft) = self.resolve_slides(&spaces, active, slide, false, crate::frame::anim::reduce_motion());
+        let (discrete, draft) = self.resolve_slides(
+            &spaces,
+            active,
+            slide,
+            false,
+            crate::frame::anim::reduce_motion(),
+        );
         if let Some((slide, eased)) = draft {
             return Some(SheetMotion::Draft {
                 to_draft: slide.to == crate::state::SpaceSlideSurface::Draft,
@@ -420,13 +441,24 @@ impl SidebarState {
             });
         }
         discrete
-            .map(|(from, direction, eased)| SheetMotion::Slide { from: from.id, direction, eased })
-            .or_else(|| self.ahead.map(|ahead| SheetMotion::Ahead { side: ahead.side, columns: ahead.columns }))
+            .map(|(from, direction, eased)| SheetMotion::Slide {
+                from: from.id,
+                direction,
+                eased,
+            })
+            .or_else(|| {
+                self.ahead.map(|ahead| SheetMotion::Ahead {
+                    side: ahead.side,
+                    columns: ahead.columns,
+                })
+            })
     }
 
     /// Stands one more list ready. Returns whether another is still due.
     pub(super) fn advance_ahead(&mut self) -> bool {
-        let Some(ahead) = self.ahead.as_mut() else { return false };
+        let Some(ahead) = self.ahead.as_mut() else {
+            return false;
+        };
         let due = if ahead.side == 0.0 { 2 } else { 1 };
         ahead.columns = (ahead.columns + 1).min(due);
         ahead.columns < due
@@ -522,8 +554,6 @@ impl SidebarState {
             self.bridge.emit(event);
         }
     }
-
-
 }
 
 #[cfg(test)]

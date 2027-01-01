@@ -40,9 +40,8 @@ use crate::extension_refusals::{AlertId, AlertPhase};
 use crate::host_event::{DragZone, HostEvent};
 use crate::state::CrashReports;
 use crate::surfaces::{
-    ChooserAdapter, Credentials, DeviceChooser, Pane,
-    PermissionKind, PermissionRequest, Surface, SurfaceAction,
-    SurfaceFacts, SurfaceId,
+    ChooserAdapter, Credentials, DeviceChooser, Pane, PermissionKind, PermissionRequest, Surface,
+    SurfaceAction, SurfaceFacts, SurfaceId,
 };
 
 /// What assistive technology calls the layer while it shows any card.
@@ -200,15 +199,27 @@ impl PromptFacts {
     }
 
     pub(crate) fn selection(&self, id: SurfaceId) -> &[u64] {
-        self.selected.iter().find(|(card, _)| *card == id).map_or(&[], |(_, keys)| keys.as_slice())
+        self.selected
+            .iter()
+            .find(|(card, _)| *card == id)
+            .map_or(&[], |(_, keys)| keys.as_slice())
     }
 }
 
 /// Publish the cards the chrome shows as the window's input claims, on change.
-pub(crate) fn publish_claims(cell: &Rc<RefCell<SurfacesUi>>, bridge: &HostBridge, rects: Vec<[f32; 4]>) {
-    let zones: Vec<DragZone> = rects.into_iter().map(|[x, y, w, h]| DragZone { x, y, w, h }).collect();
+pub(crate) fn publish_claims(
+    cell: &Rc<RefCell<SurfacesUi>>,
+    bridge: &HostBridge,
+    rects: Vec<[f32; 4]>,
+) {
+    let zones: Vec<DragZone> = rects
+        .into_iter()
+        .map(|[x, y, w, h]| DragZone { x, y, w, h })
+        .collect();
     let changed = {
-        let Ok(mut ui) = cell.try_borrow_mut() else { return };
+        let Ok(mut ui) = cell.try_borrow_mut() else {
+            return;
+        };
         if ui.last_sent.as_ref() == Some(&zones) {
             false
         } else {
@@ -225,9 +236,18 @@ impl SurfacesUi {
     pub(crate) fn prompt_facts(&self) -> PromptFacts {
         let mut expanded: Vec<SurfaceId> = self.expanded.iter().copied().collect();
         expanded.sort_by_key(|id| id.0);
-        let mut selected: Vec<(SurfaceId, Vec<u64>)> = self.selected.iter().map(|(id, keys)| (*id, keys.clone())).collect();
+        let mut selected: Vec<(SurfaceId, Vec<u64>)> = self
+            .selected
+            .iter()
+            .map(|(id, keys)| (*id, keys.clone()))
+            .collect();
         selected.sort_by_key(|(id, _)| id.0);
-        PromptFacts { expanded, selected, feedback: self.app_cards.clone(), crash: self.crash }
+        PromptFacts {
+            expanded,
+            selected,
+            feedback: self.app_cards.clone(),
+            crash: self.crash,
+        }
     }
 
     /// Opens a quiet card.
@@ -261,7 +281,11 @@ impl SurfacesUi {
         self.first_seen.retain(|id, _| showing(id));
         self.expanded.retain(|id| live.iter().any(|s| s.id == *id));
         let fields_before = self.auth_fields.len() + self.feedback_fields.len();
-        self.feedback_fields.retain(|alert| app_cards.iter().any(|card| card.alert == *alert && card.asking()));
+        self.feedback_fields.retain(|alert| {
+            app_cards
+                .iter()
+                .any(|card| card.alert == *alert && card.asking())
+        });
         self.auth_fields.retain(|id| {
             live.iter()
                 .any(|s| s.id == *id && matches!(s.facts, SurfaceFacts::HttpAuth(_)))
@@ -299,7 +323,11 @@ impl SurfacesUi {
     fn set_app_cards(&mut self, cards: Vec<FeedbackCard>, now: Instant) {
         for card in &cards {
             let saved = |card: &FeedbackCard| matches!(card.phase, AlertPhase::Saved(_));
-            let was_saved = self.app_cards.iter().find(|old| old.alert == card.alert).map(saved);
+            let was_saved = self
+                .app_cards
+                .iter()
+                .find(|old| old.alert == card.alert)
+                .map(saved);
             if was_saved != Some(saved(card)) {
                 self.shown_at.insert(card.key(), now);
             }
@@ -320,7 +348,10 @@ impl SurfacesUi {
         self.key_cursor = if stops.contains(&cursor.stop) {
             Some(cursor)
         } else {
-            stops.into_iter().next().map(|stop| KeyCursor { id: cursor.id, stop })
+            stops.into_iter().next().map(|stop| KeyCursor {
+                id: cursor.id,
+                stop,
+            })
         };
         self.key_cursor.is_none()
     }
@@ -362,8 +393,8 @@ impl SurfacesUi {
 /// Tangent's copy and glyph for a permission. `None` for kinds without copy
 /// yet: those render Chromium's localized name under the generic glyph.
 fn permission_copy(kind: PermissionKind) -> Option<(&'static str, &'static str)> {
-    use PermissionKind::*;
     use crate::icons::{BELL, CAMERA, CLIPBOARD, MAP_PIN, MIC, SHIELD};
+    use PermissionKind::*;
     Some(match kind {
         Camera => (CAMERA, "Use your camera"),
         Microphone => (MIC, "Use your microphone"),
@@ -426,7 +457,10 @@ pub(super) fn action_label(action: SurfaceAction) -> &'static str {
 }
 
 /// What the chooser's primary button sends, or `None` while it is disabled.
-pub(super) fn chooser_answer(chooser: &DeviceChooser, selected: &[u64]) -> Option<(SurfaceAction, Vec<u64>)> {
+pub(super) fn chooser_answer(
+    chooser: &DeviceChooser,
+    selected: &[u64],
+) -> Option<(SurfaceAction, Vec<u64>)> {
     if !selected.is_empty() && chooser.can_choose() {
         Some((SurfaceAction::Choose, selected.to_vec()))
     } else if chooser.ok_without_choice {
@@ -475,13 +509,24 @@ fn key_stops(surface: &Surface, ui: &SurfacesUi) -> Vec<KeyStop> {
         SurfaceFacts::Permission(prompt) if prompt.quiet && !ui.expanded.contains(&surface.id) => {
             vec![KeyStop::Expand]
         }
-        SurfaceFacts::Permission(prompt) => {
-            prompt.actions().into_iter().map(answer).chain([dismiss]).collect()
-        }
-        SurfaceFacts::ExtensionInstall(prompt) => {
-            prompt.actions().into_iter().map(answer).chain([dismiss]).collect()
-        }
-        SurfaceFacts::FedCm(sign_in) => sign_in.keys().into_iter().map(choose).chain([dismiss]).collect(),
+        SurfaceFacts::Permission(prompt) => prompt
+            .actions()
+            .into_iter()
+            .map(answer)
+            .chain([dismiss])
+            .collect(),
+        SurfaceFacts::ExtensionInstall(prompt) => prompt
+            .actions()
+            .into_iter()
+            .map(answer)
+            .chain([dismiss])
+            .collect(),
+        SurfaceFacts::FedCm(sign_in) => sign_in
+            .keys()
+            .into_iter()
+            .map(choose)
+            .chain([dismiss])
+            .collect(),
         SurfaceFacts::DeviceChooser(chooser) => {
             let mut stops = Vec::new();
             match &chooser.adapter {
@@ -506,7 +551,8 @@ fn key_stops(surface: &Surface, ui: &SurfacesUi) -> Vec<KeyStop> {
             stops
         }
         SurfaceFacts::HttpAuth(auth) => {
-            let mut stops: Vec<KeyStop> = auth.saved.iter().map(|saved| choose(saved.key)).collect();
+            let mut stops: Vec<KeyStop> =
+                auth.saved.iter().map(|saved| choose(saved.key)).collect();
             if ui.auth_fields.contains(&surface.id) {
                 stops.extend([KeyStop::AuthField(0), KeyStop::AuthField(1)]);
             }
@@ -514,36 +560,57 @@ fn key_stops(surface: &Surface, ui: &SurfacesUi) -> Vec<KeyStop> {
             stops
         }
         // A held download has no "decide later": no corner X to reach.
-        SurfaceFacts::DownloadWarning(warning) => {
-            warning.actions.iter().map(|action| choose(action.key)).collect()
-        }
+        SurfaceFacts::DownloadWarning(warning) => warning
+            .actions
+            .iter()
+            .map(|action| choose(action.key))
+            .collect(),
         SurfaceFacts::InfoBar(infobar) => {
             let mut stops = Vec::new();
             if infobar.link.is_some() {
                 stops.push(answer(SurfaceAction::FollowLink));
             }
-            stops.extend(infobar.buttons().into_iter().map(|(action, _)| answer(action)));
+            stops.extend(
+                infobar
+                    .buttons()
+                    .into_iter()
+                    .map(|(action, _)| answer(action)),
+            );
             if infobar.closeable {
                 stops.push(dismiss);
             }
             stops
         }
         SurfaceFacts::AddressSave(_) => {
-            vec![dismiss, answer(SurfaceAction::Deny), answer(SurfaceAction::Allow)]
+            vec![
+                dismiss,
+                answer(SurfaceAction::Deny),
+                answer(SurfaceAction::Allow),
+            ]
         }
-        SurfaceFacts::PasswordSave(prompt) => {
-            prompt.actions.iter().map(|action| choose(action.key)).chain([dismiss]).collect()
-        }
+        SurfaceFacts::PasswordSave(prompt) => prompt
+            .actions
+            .iter()
+            .map(|action| choose(action.key))
+            .chain([dismiss])
+            .collect(),
         // The page's own controls: no corner X, as the stock page has none.
         SurfaceFacts::SadTab(_) => {
-            vec![answer(SurfaceAction::FollowLink), answer(SurfaceAction::Allow)]
+            vec![
+                answer(SurfaceAction::FollowLink),
+                answer(SurfaceAction::Allow),
+            ]
         }
         SurfaceFacts::ContentChip(chip) => match &chip.bubble {
             None => vec![answer(SurfaceAction::Open)],
             Some(bubble) => {
                 let mut stops = vec![answer(SurfaceAction::Close)];
                 stops.extend(bubble.entries.iter().map(|entry| choose(entry.key)));
-                if bubble.choice.as_ref().is_some_and(|choice| choice.modifiable) {
+                if bubble
+                    .choice
+                    .as_ref()
+                    .is_some_and(|choice| choice.modifiable)
+                {
                     stops.push(answer(SurfaceAction::Allow));
                     stops.push(answer(SurfaceAction::Deny));
                 }
@@ -569,16 +636,21 @@ fn feedback_stops(card: &FeedbackCard, ui: &SurfacesUi) -> Vec<KeyStop> {
     if ui.feedback_fields.contains(&card.alert) {
         stops.extend([KeyStop::FeedbackField(0), KeyStop::FeedbackField(1)]);
     }
-    stops.extend([KeyStop::Feedback(FeedbackAnswer::Save), KeyStop::Feedback(FeedbackAnswer::Cancel)]);
+    stops.extend([
+        KeyStop::Feedback(FeedbackAnswer::Save),
+        KeyStop::Feedback(FeedbackAnswer::Cancel),
+    ]);
     stops
 }
 
 /// One card's keyboard stops; none for a card that is gone.
 fn card_stops(id: CardId, live: &[Surface], ui: &SurfacesUi) -> Vec<KeyStop> {
     match id {
-        CardId::Surface(id) => {
-            live.iter().find(|s| s.id == id).map(|s| key_stops(s, ui)).unwrap_or_default()
-        }
+        CardId::Surface(id) => live
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| key_stops(s, ui))
+            .unwrap_or_default(),
         CardId::Feedback(alert) => ui
             .app_cards
             .iter()
@@ -591,22 +663,34 @@ fn card_stops(id: CardId, live: &[Surface], ui: &SurfacesUi) -> Vec<KeyStop> {
 
 /// The crash card's keyboard stops, in the order its buttons are read.
 fn crash_stops(ui: &SurfacesUi) -> Vec<KeyStop> {
-    ui.crash.iter().flat_map(|_| CrashAnswer::ALL.map(KeyStop::Crash)).collect()
+    ui.crash
+        .iter()
+        .flat_map(|_| CrashAnswer::ALL.map(KeyStop::Crash))
+        .collect()
 }
 
 /// Every keyboard stop of the window's cards, in the order they render: the
 /// leading pane's column (app cards first), then the trailing pane's.
 fn key_order(live: &[Surface], ui: &SurfacesUi) -> Vec<KeyCursor> {
     let app = ui.app_cards.iter().flat_map(|card| {
-        feedback_stops(card, ui).into_iter().map(|stop| KeyCursor { id: card.key(), stop })
+        feedback_stops(card, ui).into_iter().map(|stop| KeyCursor {
+            id: card.key(),
+            stop,
+        })
     });
     let surfaces = [Pane::Leading, Pane::Trailing, Pane::Third, Pane::Fourth]
         .into_iter()
         .flat_map(|pane| live.iter().filter(move |s| s.pane == pane))
         .flat_map(|surface| {
-            key_stops(surface, ui).into_iter().map(|stop| KeyCursor { id: surface.id.into(), stop })
+            key_stops(surface, ui).into_iter().map(|stop| KeyCursor {
+                id: surface.id.into(),
+                stop,
+            })
         });
-    let crash = crash_stops(ui).into_iter().map(|stop| KeyCursor { id: CardId::Crash, stop });
+    let crash = crash_stops(ui).into_iter().map(|stop| KeyCursor {
+        id: CardId::Crash,
+        stop,
+    });
     crash.chain(app).chain(surfaces).collect()
 }
 
@@ -615,14 +699,21 @@ fn key_order(live: &[Surface], ui: &SurfacesUi) -> Vec<KeyCursor> {
 /// beside any docked DevTools), the leading pane's cards hugging its leading
 /// edge and the trailing pane's its trailing edge; a single page holds both.
 /// A Peek's surfaces are the Peek card's (`render_peek_find_row`).
-pub(super) fn card_column(pane: Pane, panes: &[crate::devtools_dock::PaneLayout; 4]) -> (f32, f32, f32) {
+pub(super) fn card_column(
+    pane: Pane,
+    panes: &[crate::devtools_dock::PaneLayout; 4],
+) -> (f32, f32, f32) {
     let index = match pane {
         Pane::Leading | Pane::Peek => 0,
         Pane::Trailing => 1,
         Pane::Third => 2,
         Pane::Fourth => 3,
     };
-    let page = if panes[index].page_w > 0 { panes[index] } else { panes[0] };
+    let page = if panes[index].page_w > 0 {
+        panes[index]
+    } else {
+        panes[0]
+    };
     let card_w = CARD_W.min(page.page_w as f32 - 2.0 * CARD_INSET).max(0.0);
     let left = if pane == Pane::Trailing {
         (page.page_x + page.page_w) as f32 - CARD_INSET - card_w
@@ -641,11 +732,24 @@ impl BrowserFrame {
         let app_cards = self.feedback_cards();
         let mut ui = self.surfaces_ui.borrow_mut();
         ui.set_app_cards(app_cards.clone(), now);
-        ui.crash = self.state.borrow().browser_settings.crash_reports.filter(CrashReports::asks);
+        ui.crash = self
+            .state
+            .borrow()
+            .browser_settings
+            .crash_reports
+            .filter(CrashReports::asks);
         let fields_dropped = ui.reconcile(&surfaces, now);
-        ui.feedback_fields.extend(app_cards.iter().filter(|card| card.asking()).map(|card| card.alert));
+        ui.feedback_fields.extend(
+            app_cards
+                .iter()
+                .filter(|card| card.asking())
+                .map(|card| card.alert),
+        );
         ui.auth_fields.extend(
-            surfaces.iter().filter(|surface| matches!(surface.facts, SurfaceFacts::HttpAuth(_))).map(|surface| surface.id),
+            surfaces
+                .iter()
+                .filter(|surface| matches!(surface.facts, SurfaceFacts::HttpAuth(_)))
+                .map(|surface| surface.id),
         );
         if fields_dropped && ui.keys_claimed {
             ui.keys_claimed = ui.key_cursor.is_some() || ui.field_focused;
@@ -688,12 +792,7 @@ impl BrowserFrame {
     /// A find card's answer: `query` exactly for [`SurfaceAction::Find`].
     /// Not held for the arming delay: only the user can open a find, it
     /// grants nothing, and the first keystrokes after Cmd+F must not be lost.
-    fn answer_find(
-        &mut self,
-        id: SurfaceId,
-        action: SurfaceAction,
-        query: Option<String>,
-    ) {
+    fn answer_find(&mut self, id: SurfaceId, action: SurfaceAction, query: Option<String>) {
         debug_assert_eq!(action == SurfaceAction::Find, query.is_some());
         if !self.window_active {
             return;
@@ -731,7 +830,12 @@ impl BrowserFrame {
 
     /// A chrome's find card: a query, the next or previous match, or its
     /// dismissal, sent as this card's field and buttons send them.
-    pub(super) fn find_from_chrome(&mut self, id: SurfaceId, action: SurfaceAction, query: Option<String>) {
+    pub(super) fn find_from_chrome(
+        &mut self,
+        id: SurfaceId,
+        action: SurfaceAction,
+        query: Option<String>,
+    ) {
         self.answer_find(id, action, query);
     }
 
@@ -746,10 +850,18 @@ impl BrowserFrame {
     /// The crash card's answer. The host carries it out and takes the card
     /// from every window; only the host knows whether that worked.
     pub(super) fn answer_crash(&mut self, answer: CrashAnswer) {
-        if !self.window_active || !self.surfaces_ui.borrow().armed(CardId::Crash, Instant::now()) {
+        if !self.window_active
+            || !self
+                .surfaces_ui
+                .borrow()
+                .armed(CardId::Crash, Instant::now())
+        {
             return;
         }
-        self.emit(HostEvent::BrowserSettingAction { key: "crash_answer".into(), value: answer.wire().into() });
+        self.emit(HostEvent::BrowserSettingAction {
+            key: "crash_answer".into(),
+            value: answer.wire().into(),
+        });
     }
 
     /// This window's feedback cards: the refusal alerts it holds whose
@@ -797,7 +909,10 @@ impl BrowserFrame {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |since| since.as_millis());
                 BROWSER.with(|browser| {
-                    browser.borrow_mut().extension_refusals.save(alert, &trying, &expected, now_ms)
+                    browser
+                        .borrow_mut()
+                        .extension_refusals
+                        .save(alert, &trying, &expected, now_ms)
                 });
             }
             FeedbackAnswer::Cancel | FeedbackAnswer::Done => {
@@ -805,7 +920,6 @@ impl BrowserFrame {
             }
         }
     }
-
 }
 
 #[cfg(test)]
@@ -822,17 +936,40 @@ mod tests {
         let inside = |pane, layout: &crate::devtools_dock::PaneLayout, panes| {
             let (left, _, width) = card_column(pane, panes);
             assert!(width > 0.0);
-            assert!(left >= layout.page_x as f32, "{pane:?} starts before its page");
-            assert!(left + width <= (layout.page_x + layout.page_w) as f32, "{pane:?} ends past its page");
+            assert!(
+                left >= layout.page_x as f32,
+                "{pane:?} starts before its page"
+            );
+            assert!(
+                left + width <= (layout.page_x + layout.page_w) as f32,
+                "{pane:?} ends past its page"
+            );
         };
-        let left_dock = DevToolsDock { side: DockSide::Left, width: 480.0, height: 320.0 };
-        let single = PaneFacts { split_ratio: None, pane_count: 1, devtools: [true, false, false, false], stacked: false };
+        let left_dock = DevToolsDock {
+            side: DockSide::Left,
+            width: 480.0,
+            height: 320.0,
+        };
+        let single = PaneFacts {
+            split_ratio: None,
+            pane_count: 1,
+            devtools: [true, false, false, false],
+            stacked: false,
+        };
         let panes = page_layout(island, single, left_dock);
         inside(Pane::Leading, &panes[0], &panes);
         inside(Pane::Trailing, &panes[0], &panes);
 
-        let right_dock = DevToolsDock { side: DockSide::Right, ..left_dock };
-        let split = PaneFacts { split_ratio: Some(0.5), pane_count: 2, devtools: [false, true, false, false], stacked: false };
+        let right_dock = DevToolsDock {
+            side: DockSide::Right,
+            ..left_dock
+        };
+        let split = PaneFacts {
+            split_ratio: Some(0.5),
+            pane_count: 2,
+            devtools: [false, true, false, false],
+            stacked: false,
+        };
         let panes = page_layout(island, split, right_dock);
         inside(Pane::Leading, &panes[0], &panes);
         inside(Pane::Trailing, &panes[1], &panes);
@@ -846,7 +983,10 @@ mod tests {
         assert!(!ui.armed(SurfaceId(7), t0));
         assert!(!ui.armed(SurfaceId(7), t0 + ARM_DELAY - Duration::from_millis(1)));
         assert!(ui.armed(SurfaceId(7), t0 + ARM_DELAY));
-        assert!(!ui.armed(SurfaceId(8), t0 + ARM_DELAY), "unknown ids never arm");
+        assert!(
+            !ui.armed(SurfaceId(8), t0 + ARM_DELAY),
+            "unknown ids never arm"
+        );
     }
 
     #[test]
@@ -888,7 +1028,11 @@ mod tests {
     }
 
     fn chooser_surface(id: u64, chooser: DeviceChooser) -> Surface {
-        Surface { id: SurfaceId(id), pane: Pane::Leading, facts: SurfaceFacts::DeviceChooser(chooser) }
+        Surface {
+            id: SurfaceId(id),
+            pane: Pane::Leading,
+            facts: SurfaceFacts::DeviceChooser(chooser),
+        }
     }
 
     #[test]
@@ -900,7 +1044,10 @@ mod tests {
         ui.toggle_option(id, 11, false);
         assert_eq!(ui.selection(id), [11]);
         ui.reconcile(&[chooser_surface(3, chooser(&[10, 12]))], t0);
-        assert!(ui.selection(id).is_empty(), "a selection never outlives its device");
+        assert!(
+            ui.selection(id).is_empty(),
+            "a selection never outlives its device"
+        );
         assert_eq!(chooser_answer(&chooser(&[10, 12]), ui.selection(id)), None);
     }
 
@@ -922,7 +1069,10 @@ mod tests {
     fn the_primary_answer_follows_what_the_host_accepts() {
         let mut picker = chooser(&[1, 2]);
         assert_eq!(chooser_answer(&picker, &[]), None);
-        assert_eq!(chooser_answer(&picker, &[2]), Some((SurfaceAction::Choose, vec![2])));
+        assert_eq!(
+            chooser_answer(&picker, &[2]),
+            Some((SurfaceAction::Choose, vec![2]))
+        );
         picker.searching = true;
         assert_eq!(
             chooser_answer(&picker, &[2]),
@@ -935,7 +1085,10 @@ mod tests {
         let mut scan = chooser(&[1]);
         scan.choosable = false;
         scan.ok_without_choice = true;
-        assert_eq!(chooser_answer(&scan, &[1]), Some((SurfaceAction::Allow, vec![])));
+        assert_eq!(
+            chooser_answer(&scan, &[1]),
+            Some((SurfaceAction::Allow, vec![]))
+        );
     }
 
     #[test]
@@ -970,15 +1123,38 @@ mod tests {
     fn the_keyboard_walks_a_sign_in_sheet_as_it_is_drawn() {
         use crate::surfaces::{SignInAccount, SignInState};
         let ui = SurfacesUi::default();
-        let sheet = |facts| Surface { id: SurfaceId(7), pane: Pane::Leading, facts: SurfaceFacts::FedCm(facts) };
+        let sheet = |facts| Surface {
+            id: SurfaceId(7),
+            pane: Pane::Leading,
+            facts: SurfaceFacts::FedCm(facts),
+        };
         let mut facts = crate::surfaces::SignIn::sample();
-        let keys = |facts: &crate::surfaces::SignIn| -> Vec<KeyStop> { key_stops(&sheet(facts.clone()), &ui) };
+        let keys = |facts: &crate::surfaces::SignIn| -> Vec<KeyStop> {
+            key_stops(&sheet(facts.clone()), &ui)
+        };
         let choose = |key| KeyStop::Answer(SurfaceAction::Choose, vec![key]);
-        assert_eq!(keys(&facts), [choose(1), choose(2), choose(3), stop(SurfaceAction::Dismiss)]);
+        assert_eq!(
+            keys(&facts),
+            [
+                choose(1),
+                choose(2),
+                choose(3),
+                stop(SurfaceAction::Dismiss)
+            ]
+        );
         facts.state = SignInState::Verifying;
-        facts.accounts = facts.accounts.into_iter().take(1).map(|a| SignInAccount { key: 0, ..a }).collect();
+        facts.accounts = facts
+            .accounts
+            .into_iter()
+            .take(1)
+            .map(|a| SignInAccount { key: 0, ..a })
+            .collect();
         facts.others.clear();
-        assert_eq!(keys(&facts), [stop(SurfaceAction::Dismiss)], "nothing to choose while it signs in");
+        assert_eq!(
+            keys(&facts),
+            [stop(SurfaceAction::Dismiss)],
+            "nothing to choose while it signs in"
+        );
     }
 
     fn stop(action: SurfaceAction) -> KeyStop {
@@ -994,12 +1170,21 @@ mod tests {
         assert!(ui.focus_first(&live));
         assert_eq!(
             ui.key_cursor,
-            Some(KeyCursor { id: SurfaceId(1).into(), stop: stop(SurfaceAction::Allow) })
+            Some(KeyCursor {
+                id: SurfaceId(1).into(),
+                stop: stop(SurfaceAction::Allow)
+            })
         );
     }
 
     fn find(text: &str, text_serial: u64, focus_serial: u64) -> Find {
-        Find { text: text.into(), text_serial, focus_serial, result: None, final_update: false }
+        Find {
+            text: text.into(),
+            text_serial,
+            focus_serial,
+            result: None,
+            final_update: false,
+        }
     }
 
     #[test]
@@ -1011,7 +1196,10 @@ mod tests {
             pane: Pane::Leading,
             facts: SurfaceFacts::Find(find("", 0, 0)),
         };
-        assert!(!ui.focus_first(&[find]), "a find card's keyboard path is its field");
+        assert!(
+            !ui.focus_first(&[find]),
+            "a find card's keyboard path is its field"
+        );
         assert_eq!(ui.key_cursor, None);
     }
 
@@ -1020,9 +1208,16 @@ mod tests {
         let ui = SurfacesUi::default();
         assert_eq!(
             key_stops(&prompt_surface(1, Pane::Leading, false), &ui),
-            vec![stop(SurfaceAction::Allow), stop(SurfaceAction::Deny), stop(SurfaceAction::Dismiss)]
+            vec![
+                stop(SurfaceAction::Allow),
+                stop(SurfaceAction::Deny),
+                stop(SurfaceAction::Dismiss)
+            ]
         );
-        assert_eq!(key_stops(&prompt_surface(1, Pane::Leading, true), &ui), vec![KeyStop::Expand]);
+        assert_eq!(
+            key_stops(&prompt_surface(1, Pane::Leading, true), &ui),
+            vec![KeyStop::Expand]
+        );
     }
 
     #[test]
@@ -1036,14 +1231,20 @@ mod tests {
         assert!(!ui.reconcile(&live, t0));
         assert_eq!(
             ui.key_cursor,
-            Some(KeyCursor { id: SurfaceId(1).into(), stop: stop(SurfaceAction::Allow) })
+            Some(KeyCursor {
+                id: SurfaceId(1).into(),
+                stop: stop(SurfaceAction::Allow)
+            })
         );
     }
 
     #[test]
     fn a_card_that_goes_away_releases_the_keyboard() {
         let mut ui = SurfacesUi::default();
-        let both = [prompt_surface(1, Pane::Leading, false), prompt_surface(2, Pane::Leading, false)];
+        let both = [
+            prompt_surface(1, Pane::Leading, false),
+            prompt_surface(2, Pane::Leading, false),
+        ];
         let t0 = Instant::now();
         ui.reconcile(&both, t0);
         assert!(ui.focus_first(&both));
@@ -1062,7 +1263,10 @@ mod tests {
                 bubble: Some(crate::surfaces::ChipBubble {
                     title: "Pop-ups blocked:".into(),
                     message: None,
-                    entries: vec![crate::surfaces::ChipEntry { key: 3, title: "popup.test".into() }],
+                    entries: vec![crate::surfaces::ChipEntry {
+                        key: 3,
+                        title: "popup.test".into(),
+                    }],
                     choice: Some(crate::surfaces::ChipChoice {
                         allow_label: "Always allow".into(),
                         block_label: "Continue blocking".into(),
@@ -1079,10 +1283,14 @@ mod tests {
     #[test]
     fn under_policy_a_chip_offers_no_radio() {
         let ui = SurfacesUi::default();
-        assert!(!key_stops(&open_chip(false), &ui).iter().any(|stop| matches!(
-            stop,
-            KeyStop::Answer(SurfaceAction::Allow | SurfaceAction::Deny, _)
-        )));
+        assert!(
+            !key_stops(&open_chip(false), &ui)
+                .iter()
+                .any(|stop| matches!(
+                    stop,
+                    KeyStop::Answer(SurfaceAction::Allow | SurfaceAction::Deny, _)
+                ))
+        );
     }
 
     #[test]
@@ -1137,23 +1345,42 @@ mod tests {
         let mut ui = SurfacesUi::default();
         let t0 = Instant::now();
         let live = [prompt_surface(7, Pane::Leading, false)];
-        ui.crash = Some(CrashReports { unanswered: 2, ..CrashReports::default() });
+        ui.crash = Some(CrashReports {
+            unanswered: 2,
+            ..CrashReports::default()
+        });
         ui.reconcile(&live, t0);
         assert!(!ui.armed(CardId::Crash, t0));
         assert!(ui.armed(CardId::Crash, t0 + ARM_DELAY));
-        let crash: Vec<_> = CrashAnswer::ALL.map(|answer| KeyCursor { id: CardId::Crash, stop: KeyStop::Crash(answer) }).into();
+        let crash: Vec<_> = CrashAnswer::ALL
+            .map(|answer| KeyCursor {
+                id: CardId::Crash,
+                stop: KeyStop::Crash(answer),
+            })
+            .into();
         assert_eq!(key_order(&live, &ui)[..3], crash);
         assert_eq!(ui.prompt_facts().crash, ui.crash);
         ui.crash = None;
         ui.reconcile(&live, t0 + ARM_DELAY);
-        assert!(!ui.armed(CardId::Crash, t0 + ARM_DELAY), "answered, it is gone");
-        assert!(key_order(&live, &ui).iter().all(|cursor| cursor.id != CardId::Crash));
+        assert!(
+            !ui.armed(CardId::Crash, t0 + ARM_DELAY),
+            "answered, it is gone"
+        );
+        assert!(
+            key_order(&live, &ui)
+                .iter()
+                .all(|cursor| cursor.id != CardId::Crash)
+        );
     }
 
     /// "Always Send" leaves nothing to ask, whatever is unanswered.
     #[test]
     fn the_crash_card_asks_only_while_a_crash_is_unanswered() {
-        let reports = |always_send, unanswered| CrashReports { always_send, unanswered, ..CrashReports::default() };
+        let reports = |always_send, unanswered| CrashReports {
+            always_send,
+            unanswered,
+            ..CrashReports::default()
+        };
         assert!(reports(false, 1).asks());
         assert!(!reports(false, 0).asks());
         assert!(!reports(true, 3).asks());

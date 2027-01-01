@@ -34,12 +34,16 @@ use secant_kit::chrome::{CARD_RADIUS, Glyph, SpaceIcon, frame_gradient, glyph, p
 use uuid::Uuid;
 
 use super::secant_about::{
-    AboutModel, CHROMIUM_MAJOR, Craft, Mark, TAGLINE, Weight, button_label, card, counted, diagnostics_button, emblem, ico, live_dot, mark, ph, push_button, raised, raised_rim,
-    recessed, rule, version_pill,
+    AboutModel, CHROMIUM_MAJOR, Craft, Mark, TAGLINE, Weight, button_label, card, counted,
+    diagnostics_button, emblem, ico, live_dot, mark, ph, push_button, raised, raised_rim, recessed,
+    rule, version_pill,
 };
 use super::secant_sidebar::{Host, RootRequest};
 use crate::commands::{Command, Ordinal};
-use crate::state::{BROWSER, BrowserSettingsSnapshot, LibrarySection, PageEngine, WindowState, is_tangent_settings_url};
+use crate::state::{
+    BROWSER, BrowserSettingsSnapshot, LibrarySection, PageEngine, WindowState,
+    is_tangent_settings_url,
+};
 
 /// The key a scrim behind Settings had while it was a sheet. A page has no
 /// scrim, so nothing is keyed with it; the overlay still names it among its
@@ -118,21 +122,44 @@ impl Plan {
     /// The plan for `island` (x, y, width, height); an empty one (a model
     /// made without a window) takes the window less its gutter.
     fn of(island: [f32; 4], window_w: f32, window_h: f32) -> Self {
-        let rect = if island[2] > 0.0 && island[3] > 0.0 { island } else { [8.0, 8.0, (window_w - 16.0).max(320.0), (window_h - 16.0).max(240.0)] };
+        let rect = if island[2] > 0.0 && island[3] > 0.0 {
+            island
+        } else {
+            [
+                8.0,
+                8.0,
+                (window_w - 16.0).max(320.0),
+                (window_h - 16.0).max(240.0),
+            ]
+        };
         let compact = rect[2] < RAIL_FULL_FROM;
         let detail = rect[2] - if compact { RAIL_COMPACT } else { RAIL_WIDTH };
         let gutter = (detail * 0.045).clamp(20.0, 44.0).round();
         let measure = (detail - 2.0 * gutter).clamp(160.0, MEASURE_MAX);
-        Plan { rect, compact, gutter, measure, two_up: measure >= TWO_UP_FROM }
+        Plan {
+            rect,
+            compact,
+            gutter,
+            measure,
+            two_up: measure >= TWO_UP_FROM,
+        }
     }
 
     /// The width of one of the two groups in a [`pair`].
     fn paired(&self) -> f32 {
-        if self.two_up { (self.measure - COLUMN_GAP) / 2.0 } else { self.measure }
+        if self.two_up {
+            (self.measure - COLUMN_GAP) / 2.0
+        } else {
+            self.measure
+        }
     }
 
     fn rail(&self) -> f32 {
-        if self.compact { RAIL_COMPACT } else { RAIL_WIDTH }
+        if self.compact {
+            RAIL_COMPACT
+        } else {
+            RAIL_WIDTH
+        }
     }
 }
 
@@ -149,8 +176,25 @@ pub(crate) fn carry_section(from: &Ui, to: &mut Ui) -> bool {
 impl SettingsSection {
     /// The rail's quiet groups, in order.
     pub(super) const GROUPS: [(&'static str, &'static [Self]); 3] = [
-        ("Workspace", &[Self::General, Self::Search, Self::Spaces, Self::Profiles, Self::Shortcuts]),
-        ("Web", &[Self::Engines, Self::AdBlocker, Self::Autofill, Self::Privacy]),
+        (
+            "Workspace",
+            &[
+                Self::General,
+                Self::Search,
+                Self::Spaces,
+                Self::Profiles,
+                Self::Shortcuts,
+            ],
+        ),
+        (
+            "Web",
+            &[
+                Self::Engines,
+                Self::AdBlocker,
+                Self::Autofill,
+                Self::Privacy,
+            ],
+        ),
         ("Tangent", &[Self::About]),
     ];
 
@@ -187,15 +231,25 @@ impl SettingsSection {
     fn subtitle(self, private: bool) -> &'static str {
         match self {
             Self::Spaces if private => "An Incognito window has one space of its own.",
-            Self::General => "Sidebar, URL bar, startup, import, downloads, zoom and default browser.",
+            Self::General => {
+                "Sidebar, URL bar, startup, import, downloads, zoom and default browser."
+            }
             Self::Search => "Default search engine, custom search providers and live completions.",
             Self::Spaces => "Switch spaces, start a new one, or change how this one looks.",
-            Self::Profiles => "Separate cookies, logins, history and extensions across your spaces.",
+            Self::Profiles => {
+                "Separate cookies, logins, history and extensions across your spaces."
+            }
             Self::Shortcuts => "The keys that move you through tabs, splits and spaces.",
-            Self::Engines => "Two engines, one tab: Chromium by default, WebKit for protected video, plus performance.",
-            Self::AdBlocker => "Built-in uBlock Origin (Manifest V2): filter lists, default blocking rules, trusted sites and dashboard.",
+            Self::Engines => {
+                "Two engines, one tab: Chromium by default, WebKit for protected video, plus performance."
+            }
+            Self::AdBlocker => {
+                "Built-in uBlock Origin (Manifest V2): filter lists, default blocking rules, trusted sites and dashboard."
+            }
             Self::Autofill => "Passwords, contact details and ways to pay for the active profile.",
-            Self::Privacy => "HTTPS, cookies, ad & tracker privacy, passwords, autofill and Chromium pages.",
+            Self::Privacy => {
+                "HTTPS, cookies, ad & tracker privacy, passwords, autofill and Chromium pages."
+            }
             Self::About => "Updates, browser engines and diagnostics.",
         }
     }
@@ -204,13 +258,24 @@ impl SettingsSection {
         let name = match self {
             Self::General => ph::GENERAL,
             // Let the 18 pt magnifier overhang the 16 pt column equally on both sides.
-            Self::Search => return icon(&glyph(Glyph::Search)).size(18., 18.).margin_xy(-1., 0.).ink(ink).decorative(),
+            Self::Search => {
+                return icon(&glyph(Glyph::Search))
+                    .size(18., 18.)
+                    .margin_xy(-1., 0.)
+                    .ink(ink)
+                    .decorative();
+            }
             Self::Spaces => ph::SPACES,
             Self::Profiles => ph::PROFILE,
             Self::Shortcuts => ph::SHORTCUTS,
             Self::Engines => ph::ENGINES,
             Self::AdBlocker => ph::SHIELD,
-            Self::Autofill => return icon(&glyph(Glyph::Key)).size(16., 16.).ink(ink).decorative(),
+            Self::Autofill => {
+                return icon(&glyph(Glyph::Key))
+                    .size(16., 16.)
+                    .ink(ink)
+                    .decorative();
+            }
             Self::Privacy => ph::PRIVACY,
             Self::About => ph::ABOUT,
         };
@@ -299,10 +364,13 @@ fn host_of(url: &str) -> &str {
 /// projects the frame's colour, without resolving (and caching) the
 /// space's whole window theme.
 fn tile_theme(theme: &crate::theme::SpaceTheme) -> ThemeSpec {
-    let seed = theme.seed_colors.first().map_or(Seed::new(0.18, 0.52, 280.0), |&color| {
-        let tone = crate::oklch::Oklch::from_hsla(color);
-        Seed::project(Oklch::new(tone.l, tone.c, tone.h_deg))
-    });
+    let seed = theme
+        .seed_colors
+        .first()
+        .map_or(Seed::new(0.18, 0.52, 280.0), |&color| {
+            let tone = crate::oklch::Oklch::from_hsla(color);
+            Seed::project(Oklch::new(tone.l, tone.c, tone.h_deg))
+        });
     let appearance = match theme.appearance {
         crate::theme::Appearance::Light => Appearance::Light,
         crate::theme::Appearance::Dark => Appearance::Dark,
@@ -314,8 +382,12 @@ impl SettingsModel {
     pub(crate) fn capture(state: &WindowState) -> Self {
         let (island, has_top_bar) = state.tangent_settings_pane().unwrap_or_else(|| {
             let sidebar_w: f32 = state.effective_sidebar_width().into();
-            let (left, top, right, bottom) = crate::state::island_edges(state.width as f32, state.height as f32, sidebar_w, 0.0);
-            ([left, top, (right - left).max(0.0), (bottom - top).max(0.0)], false)
+            let (left, top, right, bottom) =
+                crate::state::island_edges(state.width as f32, state.height as f32, sidebar_w, 0.0);
+            (
+                [left, top, (right - left).max(0.0), (bottom - top).max(0.0)],
+                false,
+            )
         });
         let active_space_id = state.active_space_id;
         let private = state.seal.refuses_durable();
@@ -323,15 +395,25 @@ impl SettingsModel {
         // one, which belongs to no profile in the catalog. Its settings are
         // the regular profile's, which the host names with them.
         let shown = state.presented_spaces();
-        let profile_of = |sp: &crate::state::Space| if private { state.browser_settings.profile_key.clone() } else { sp.profile_id.clone() };
+        let profile_of = |sp: &crate::state::Space| {
+            if private {
+                state.browser_settings.profile_key.clone()
+            } else {
+                sp.profile_id.clone()
+            }
+        };
         let (spaces, profiles): (Vec<SettingsSpace>, Vec<SettingsProfile>) = BROWSER.with(|b| {
             let browser = b.borrow();
-            let active_profile_key = shown.iter().find(|sp| Some(sp.id) == active_space_id).map(profile_of);
+            let active_profile_key = shown
+                .iter()
+                .find(|sp| Some(sp.id) == active_space_id)
+                .map(profile_of);
             let spaces: Vec<SettingsSpace> = shown
                 .iter()
                 .map(|sp| {
                     let profile_key = profile_of(sp);
-                    let profile_name = super::space_ftux::profile_display_name(&browser.profiles, &profile_key);
+                    let profile_name =
+                        super::space_ftux::profile_display_name(&browser.profiles, &profile_key);
                     let tab_count = state.tabs.iter().filter(|t| t.space_id == sp.id).count();
                     SettingsSpace {
                         id: sp.id,
@@ -375,7 +457,12 @@ impl SettingsModel {
             .iter()
             .find(|p| p.active)
             .map(|p| p.name.clone())
-            .or_else(|| spaces.iter().find(|s| s.active).map(|s| s.profile_name.clone()))
+            .or_else(|| {
+                spaces
+                    .iter()
+                    .find(|s| s.active)
+                    .map(|s| s.profile_name.clone())
+            })
             .unwrap_or_else(|| "Default".to_string());
         Self {
             island,
@@ -402,13 +489,27 @@ impl SettingsModel {
 /// The tab in front: the page of a split whose other pane is Settings, read
 /// from the address the engine command itself reads; Settings otherwise.
 fn front_tab(state: &WindowState) -> FrontTab {
-    let active = state.active_tab_id.as_ref().and_then(|id| state.tabs.iter().find(|tab| &tab.key == id));
-    let on_settings = state.empty_state || state.url_text.is_empty() || is_tangent_settings_url(&state.url_text) || active.is_none_or(|tab| is_tangent_settings_url(&tab.url));
+    let active = state
+        .active_tab_id
+        .as_ref()
+        .and_then(|id| state.tabs.iter().find(|tab| &tab.key == id));
+    let on_settings = state.empty_state
+        || state.url_text.is_empty()
+        || is_tangent_settings_url(&state.url_text)
+        || active.is_none_or(|tab| is_tangent_settings_url(&tab.url));
     if on_settings {
-        let beside = state.split_panes().and_then(|panes| panes.into_iter().find(|tab| !is_tangent_settings_url(&tab.url)).map(|tab| host_of(&tab.url).to_string()));
+        let beside = state.split_panes().and_then(|panes| {
+            panes
+                .into_iter()
+                .find(|tab| !is_tangent_settings_url(&tab.url))
+                .map(|tab| host_of(&tab.url).to_string())
+        });
         FrontTab::Settings { beside }
     } else {
-        FrontTab::Page { host: host_of(&state.url_text).to_string(), web: state.url_text.starts_with("https://") || state.url_text.starts_with("http://") }
+        FrontTab::Page {
+            host: host_of(&state.url_text).to_string(),
+            web: state.url_text.starts_with("https://") || state.url_text.starts_with("http://"),
+        }
     }
 }
 
@@ -429,7 +530,11 @@ const ARCHIVE_ROW: &str = "settings-archive";
 pub(super) fn page_craft(theme: &Theme) -> Craft {
     let craft = Craft::of(theme);
     if theme.dark {
-        Craft { card: Paint::white(0.06), card_rim: Paint::white(0.09), ..craft }
+        Craft {
+            card: Paint::white(0.06),
+            card_rim: Paint::white(0.09),
+            ..craft
+        }
     } else {
         Craft {
             card: Paint::white(0.50),
@@ -445,11 +550,19 @@ pub(super) fn page_craft(theme: &Theme) -> Craft {
 /// A pane's fill under the pointer and under a press: more of the same
 /// white, so it brightens as glass does and never greys.
 pub(super) fn pane_hover(craft: &Craft) -> Paint {
-    if craft.dark { Paint::white(0.10) } else { Paint::white(0.70) }
+    if craft.dark {
+        Paint::white(0.10)
+    } else {
+        Paint::white(0.70)
+    }
 }
 
 pub(super) fn pane_press(craft: &Craft) -> Paint {
-    if craft.dark { Paint::white(0.075) } else { Paint::white(0.40) }
+    if craft.dark {
+        Paint::white(0.075)
+    } else {
+        Paint::white(0.40)
+    }
 }
 
 /// The edge of a pane of glass under the light from above: a specular line
@@ -457,9 +570,15 @@ pub(super) fn pane_press(craft: &Craft) -> Paint {
 /// its foot meets the page.
 fn glass_rim(dark: bool) -> Gradient {
     if dark {
-        Gradient::vertical().stop(0.0, Paint::white(0.22)).stop(0.3, Paint::white(0.08)).stop(1.0, Paint::white(0.045))
+        Gradient::vertical()
+            .stop(0.0, Paint::white(0.22))
+            .stop(0.3, Paint::white(0.08))
+            .stop(1.0, Paint::white(0.045))
     } else {
-        Gradient::vertical().stop(0.0, Paint::white(0.95)).stop(0.45, Paint::white(0.5)).stop(1.0, Paint::black(0.075))
+        Gradient::vertical()
+            .stop(0.0, Paint::white(0.95))
+            .stop(0.45, Paint::white(0.5))
+            .stop(1.0, Paint::black(0.075))
     }
 }
 
@@ -490,9 +609,21 @@ fn group(title: Option<&str>, body: El, note: Option<&str>) -> El {
     column()
         .fill_width()
         .gap(8.0)
-        .children(title.map(|title| text(title).font_size(11.5).weight(600.0).ink(Ink::Quiet).wrap()))
+        .children(title.map(|title| {
+            text(title)
+                .font_size(11.5)
+                .weight(600.0)
+                .ink(Ink::Quiet)
+                .wrap()
+        }))
         .child(body)
-        .children(note.map(|note| text(note).font_size(11.5).line_height(1.35).ink(Ink::Faint).wrap()))
+        .children(note.map(|note| {
+            text(note)
+                .font_size(11.5)
+                .line_height(1.35)
+                .ink(Ink::Faint)
+                .wrap()
+        }))
 }
 
 /// A card of `rows` with a rule between each, starting `inset` in.
@@ -524,13 +655,21 @@ fn rows_to_lose(craft: &Craft, inset: f32, lines: impl IntoIterator<Item = El>, 
 /// A button that has nothing to do until `ready`: until then it is faint and
 /// takes no press and no focus.
 fn when_ready(button: El, ready: bool) -> El {
-    if ready { button.focusable() } else { button.disabled(true).opacity(0.45).cursor(Cursor::Default) }
+    if ready {
+        button.focusable()
+    } else {
+        button.disabled(true).opacity(0.45).cursor(Cursor::Default)
+    }
 }
 
 /// What had focus is about to go or was a step to something else: the keyboard
 /// moves to the control keyed `key`. After a pointer's press nothing has it.
 pub(super) fn move_keyboard(act: &mut Act, key: &str) {
-    if act.focus_visible() { act.focus_key(key) } else { act.blur() }
+    if act.focus_visible() {
+        act.focus_key(key)
+    } else {
+        act.blur()
+    }
 }
 
 /// The least width a row's text is set in before its control goes under it.
@@ -543,14 +682,34 @@ fn row_text(title: &str, detail: &str) -> El {
         .basis(TEXT_LEAST)
         .min_width(0.0)
         .gap(2.0)
-        .child(text(title).font_size(13.0).weight(500.0).ink(Ink::Primary).wrap())
-        .child(text(detail).font_size(11.5).line_height(1.35).ink(Ink::Faint).wrap())
+        .child(
+            text(title)
+                .font_size(13.0)
+                .weight(500.0)
+                .ink(Ink::Primary)
+                .wrap(),
+        )
+        .child(
+            text(detail)
+                .font_size(11.5)
+                .line_height(1.35)
+                .ink(Ink::Faint)
+                .wrap(),
+        )
 }
 
 /// A row that states a setting and ends in its control, which goes under the
 /// text where it would squeeze it.
 fn setting_row(title: &str, detail: &str, trailing: El) -> El {
-    row().fill_width().wrap().min_height(52.0).padding_xy(14.0, 10.0).gap(14.0).align(Align::Center).child(row_text(title, detail)).child(trailing)
+    row()
+        .fill_width()
+        .wrap()
+        .min_height(52.0)
+        .padding_xy(14.0, 10.0)
+        .gap(14.0)
+        .align(Align::Center)
+        .child(row_text(title, detail))
+        .child(trailing)
 }
 
 /// Under this much room a row of choices goes below its text: beside it, one
@@ -575,14 +734,41 @@ fn choice_row(room: f32, title: &str, detail: &str, choices: El) -> El {
 /// A row that goes somewhere: a monochrome icon, its text, an optional key
 /// hint, and a mark for where it leads ([`Mark::Caret`] further into
 /// Tangent, [`Mark::Out`] out to a page).
-fn link_row(craft: &Craft, icon: &str, title: &str, detail: &str, keys: Option<String>, leads: Mark, on_press: impl Fn(&mut Act) + 'static) -> El {
-    link_row_with_icon(craft, ico(icon, 16.0, Ink::Quiet), title, detail, keys, leads, on_press)
+fn link_row(
+    craft: &Craft,
+    icon: &str,
+    title: &str,
+    detail: &str,
+    keys: Option<String>,
+    leads: Mark,
+    on_press: impl Fn(&mut Act) + 'static,
+) -> El {
+    link_row_with_icon(
+        craft,
+        ico(icon, 16.0, Ink::Quiet),
+        title,
+        detail,
+        keys,
+        leads,
+        on_press,
+    )
 }
 
-fn link_row_with_icon(craft: &Craft, leading: El, title: &str, detail: &str, keys: Option<String>, leads: Mark, on_press: impl Fn(&mut Act) + 'static) -> El {
+fn link_row_with_icon(
+    craft: &Craft,
+    leading: El,
+    title: &str,
+    detail: &str,
+    keys: Option<String>,
+    leads: Mark,
+    on_press: impl Fn(&mut Act) + 'static,
+) -> El {
     let wash = craft.wash;
     row()
-        .key(format!("settings-link-{}", title.to_lowercase().replace(' ', "-")))
+        .key(format!(
+            "settings-link-{}",
+            title.to_lowercase().replace(' ', "-")
+        ))
         .fill_width()
         .min_height(52.0)
         .padding_xy(14.0, 10.0)
@@ -598,13 +784,23 @@ fn link_row_with_icon(craft: &Craft, leading: El, title: &str, detail: &str, key
         .on_press(on_press)
         .child(leading)
         .child(row_text(title, detail))
-        .children(keys.map(|keys| text(keys).font_size(12.0).letter_spacing(0.6).ink(Ink::Faint)))
+        .children(keys.map(|keys| {
+            text(keys)
+                .font_size(12.0)
+                .letter_spacing(0.6)
+                .ink(Ink::Faint)
+        }))
         .child(mark(leads, 13.0, Ink::Faint))
 }
 
 /// A switch: a neutral track while off and filled with the
 /// theme's accent while on, and a knob that springs across it.
-pub(super) fn switch(craft: &Craft, on: bool, label: &str, on_toggle: impl Fn(&mut Act) + 'static) -> El {
+pub(super) fn switch(
+    craft: &Craft,
+    on: bool,
+    label: &str,
+    on_toggle: impl Fn(&mut Act) + 'static,
+) -> El {
     let knob = el()
         .key("knob")
         .left(2.0)
@@ -612,14 +808,24 @@ pub(super) fn switch(craft: &Craft, on: bool, label: &str, on_toggle: impl Fn(&m
         .size(17.0, 17.0)
         .radius(8.5)
         .fill(Paint::Raw(Oklch::new(0.985, 0.0, 0.0), 1.0))
-        .shadows([Shadow::drop(0.0, 0.0).spread(0.5).paint(Paint::black(0.08)), Shadow::drop(1.0, 2.5).paint(Paint::black(0.30))])
+        .shadows([
+            Shadow::drop(0.0, 0.0).spread(0.5).paint(Paint::black(0.08)),
+            Shadow::drop(1.0, 2.5).paint(Paint::black(0.30)),
+        ])
         .translate(if on { 15.0 } else { 0.0 }, 0.0)
         .animate_look(Spring::new(0.30, 0.18))
         .decorative();
     let track = stack().size(36.0, 21.0).radius(10.5);
     let track = if on {
-        let track = track.fill(Tok::Accent).hairline(Paint::white(0.14)).border_place(BorderPlace::Inside);
-        if craft.dark { track.shadow(Shadow::inner(1.0, 2.0).paint(Paint::black(0.14))) } else { track }
+        let track = track
+            .fill(Tok::Accent)
+            .hairline(Paint::white(0.14))
+            .border_place(BorderPlace::Inside);
+        if craft.dark {
+            track.shadow(Shadow::inner(1.0, 2.0).paint(Paint::black(0.14)))
+        } else {
+            track
+        }
     } else if craft.dark {
         recessed(track, craft)
     } else {
@@ -627,7 +833,10 @@ pub(super) fn switch(craft: &Craft, on: bool, label: &str, on_toggle: impl Fn(&m
         track.fill(Paint::black(0.14))
     };
     track
-        .key(format!("settings-switch-{}", label.to_lowercase().replace(' ', "-")))
+        .key(format!(
+            "settings-switch-{}",
+            label.to_lowercase().replace(' ', "-")
+        ))
         .animate_look(motion::SNAPPY)
         .cursor(Cursor::Pointer)
         .role(Role::Switch)
@@ -647,9 +856,13 @@ pub(super) fn switch(craft: &Craft, on: bool, label: &str, on_toggle: impl Fn(&m
 fn keycap(craft: &Craft, key: &str) -> El {
     let dark = craft.dark;
     let body = if dark {
-        Gradient::vertical().stop(0.0, Paint::white(0.17)).stop(1.0, Paint::white(0.09))
+        Gradient::vertical()
+            .stop(0.0, Paint::white(0.17))
+            .stop(1.0, Paint::white(0.09))
     } else {
-        Gradient::vertical().stop(0.0, Paint::white(1.0)).stop(1.0, Paint::white(0.78))
+        Gradient::vertical()
+            .stop(0.0, Paint::white(1.0))
+            .stop(1.0, Paint::white(0.78))
     };
     row()
         .height(21.0)
@@ -673,26 +886,59 @@ fn keycap(craft: &Craft, key: &str) -> El {
 
 /// A chord as a run of keycaps.
 fn keycaps(craft: &Craft, caps: &[String]) -> El {
-    row().gap(3.0).align(Align::Center).children(caps.iter().map(|cap| keycap(craft, cap)))
+    row()
+        .gap(3.0)
+        .align(Align::Center)
+        .children(caps.iter().map(|cap| keycap(craft, cap)))
 }
 
 /// The mark of a choice among a few: filled with the accent and checked
 /// when it is the one chosen, an empty ring otherwise.
 fn choice_mark(on: bool) -> El {
-    let ring = row().size(16.0, 16.0).radius(8.0).align(Align::Center).justify(Justify::Center).decorative();
+    let ring = row()
+        .size(16.0, 16.0)
+        .radius(8.0)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .decorative();
     if on {
-        ring.fill(Tok::Accent).shadow(Shadow::inner(1.0, 1.0).paint(Paint::white(0.22))).child(mark(Mark::Check, 11.0, Paint::white(0.96)))
+        ring.fill(Tok::Accent)
+            .shadow(Shadow::inner(1.0, 1.0).paint(Paint::white(0.22)))
+            .child(mark(Mark::Check, 11.0, Paint::white(0.96)))
     } else {
-        ring.border(1.0, Ink::Faint).border_place(BorderPlace::Inside).opacity(0.7)
+        ring.border(1.0, Ink::Faint)
+            .border_place(BorderPlace::Inside)
+            .opacity(0.7)
     }
 }
 
 /// One of a few choices shown as cards side by side: the chosen one is
 /// raised off the page, the rest rest in it. `enabled` false leaves the
 /// card dimmed and takes its press away.
-fn choice_card(craft: &Craft, label: &str, chosen: bool, enabled: bool, body: El, on_press: impl Fn(&mut Act) + 'static) -> El {
+fn choice_card(
+    craft: &Craft,
+    label: &str,
+    chosen: bool,
+    enabled: bool,
+    body: El,
+    on_press: impl Fn(&mut Act) + 'static,
+) -> El {
     let c = *craft;
-    let shell = column().grow().basis(0.0).min_width(0.0).padding(9.0).gap(10.0).radius(14.0).squircle().key(format!("settings-choice-{}", label.to_lowercase().replace(' ', "-"))).role(Role::Radio).label(label).selected(chosen);
+    let shell = column()
+        .grow()
+        .basis(0.0)
+        .min_width(0.0)
+        .padding(9.0)
+        .gap(10.0)
+        .radius(14.0)
+        .squircle()
+        .key(format!(
+            "settings-choice-{}",
+            label.to_lowercase().replace(' ', "-")
+        ))
+        .role(Role::Radio)
+        .label(label)
+        .selected(chosen);
     let shell = if chosen {
         raised(shell, craft)
     } else {
@@ -703,7 +949,13 @@ fn choice_card(craft: &Craft, label: &str, chosen: bool, enabled: bool, body: El
     } else if chosen {
         shell.cursor(Cursor::Pointer).focusable().on_press(on_press)
     } else {
-        shell.cursor(Cursor::Pointer).hover(move |s| s.fill(pane_hover(&c))).press_scale(0.99).pressed(move |s| s.fill(pane_press(&c))).focusable().on_press(on_press)
+        shell
+            .cursor(Cursor::Pointer)
+            .hover(move |s| s.fill(pane_hover(&c)))
+            .press_scale(0.99)
+            .pressed(move |s| s.fill(pane_press(&c)))
+            .focusable()
+            .on_press(on_press)
     };
     shell.animate_look(motion::SNAPPY).child(body)
 }
@@ -711,11 +963,17 @@ fn choice_card(craft: &Craft, label: &str, chosen: bool, enabled: bool, body: El
 /// A space's icon at `size`, in the ink of whatever it sits on.
 fn space_icon(icon_spec: &SpaceIcon, size: f32) -> El {
     match icon_spec {
-        SpaceIcon::Glyph(g) => icon(&glyph(*g)).size(size, size).ink(Ink::Primary).decorative(),
+        SpaceIcon::Glyph(g) => icon(&glyph(*g))
+            .size(size, size)
+            .ink(Ink::Primary)
+            .decorative(),
         SpaceIcon::Emoji(e) => text(e.clone()).font_size(size * 0.95).decorative(),
         SpaceIcon::Phosphor(name) => match phosphor(name) {
             Some(shape) => icon(&shape).size(size, size).ink(Ink::Primary).decorative(),
-            None => icon(&glyph(Glyph::Globe)).size(size, size).ink(Ink::Primary).decorative(),
+            None => icon(&glyph(Glyph::Globe))
+                .size(size, size)
+                .ink(Ink::Primary)
+                .decorative(),
         },
     }
 }
@@ -742,9 +1000,17 @@ fn space_tile(craft: &Craft, space: &SettingsSpace, size: f32) -> El {
 fn theme_row(craft: &Craft, model: &SettingsModel, host: &Rc<Host>) -> El {
     let open = host.clone();
     // The space's own tile, in its own colours: what Customize will change.
-    let tile = model.spaces.iter().find(|space| space.active).map(|space| space_tile(craft, space, 28.0));
+    let tile = model
+        .spaces
+        .iter()
+        .find(|space| space.active)
+        .map(|space| space_tile(craft, space, 28.0));
     if model.private {
-        return setting_row("Space Theme", "An Incognito window always has its own look.", row().children(tile));
+        return setting_row(
+            "Space Theme",
+            "An Incognito window always has its own look.",
+            row().children(tile),
+        );
     }
     let customize = push_button(craft, Weight::Quiet, 28.0, button_label("Customize…"))
         .key("settings-open-theme")
@@ -753,8 +1019,15 @@ fn theme_row(craft: &Craft, model: &SettingsModel, host: &Rc<Host>) -> El {
         .on_press(move |_| open.request(RootRequest::OpenThemePicker));
     setting_row(
         "Space Theme",
-        &format!("Colour, gradient and grain for “{}”.", model.active_space_name),
-        row().gap(10.0).align(Align::Center).children(tile).child(customize),
+        &format!(
+            "Colour, gradient and grain for “{}”.",
+            model.active_space_name
+        ),
+        row()
+            .gap(10.0)
+            .align(Align::Center)
+            .children(tile)
+            .child(customize),
     )
 }
 
@@ -763,9 +1036,18 @@ fn theme_row(craft: &Craft, model: &SettingsModel, host: &Rc<Host>) -> El {
 fn pair(plan: &Plan, first: El, second: El) -> El {
     if plan.two_up {
         let cell = |content: El| column().grow().basis(0.0).min_width(0.0).child(content);
-        row().fill_width().gap(COLUMN_GAP).align(Align::Start).child(cell(first)).child(cell(second))
+        row()
+            .fill_width()
+            .gap(COLUMN_GAP)
+            .align(Align::Start)
+            .child(cell(first))
+            .child(cell(second))
     } else {
-        column().fill_width().gap(GROUP_GAP).child(first).child(second)
+        column()
+            .fill_width()
+            .gap(GROUP_GAP)
+            .child(first)
+            .child(second)
     }
 }
 
@@ -777,7 +1059,12 @@ fn grid(plan: &Plan, across: usize, cells: impl IntoIterator<Item = El>) -> El {
     let mut cells = cells.into_iter().peekable();
     let mut grid = column().fill_width().gap(GRID_GAP);
     while cells.peek().is_some() {
-        grid = grid.child(row().fill_width().gap(GRID_GAP).children(cells.by_ref().take(across).map(|cell| cell.width(width))));
+        grid = grid.child(
+            row()
+                .fill_width()
+                .gap(GRID_GAP)
+                .children(cells.by_ref().take(across).map(|cell| cell.width(width))),
+        );
     }
     grid
 }
@@ -787,13 +1074,24 @@ fn grid(plan: &Plan, across: usize, cells: impl IntoIterator<Item = El>) -> El {
 fn icon_well(craft: &Craft, name: &str, size: f32) -> El {
     let side = (size * 0.48).round();
     let face = if name == ph::PASSWORDS {
-        icon(&glyph(Glyph::Key)).size(side, side).ink(Ink::Primary).decorative()
+        icon(&glyph(Glyph::Key))
+            .size(side, side)
+            .ink(Ink::Primary)
+            .decorative()
     } else {
         ico(name, side, Ink::Primary)
     };
-    recessed(row().size(size, size).radius((size * 0.29).round()).squircle().align(Align::Center).justify(Justify::Center), craft)
-        .child(face)
-        .decorative()
+    recessed(
+        row()
+            .size(size, size)
+            .radius((size * 0.29).round())
+            .squircle()
+            .align(Align::Center)
+            .justify(Justify::Center),
+        craft,
+    )
+    .child(face)
+    .decorative()
 }
 
 // --- General --------------------------------------------------------------
@@ -807,15 +1105,40 @@ const MINI_SIDEBAR: f32 = 106.0;
 /// page at full width with the sidebar away, sliding in over it while the
 /// pointer is on the card named `hover`. When `url_in_sidebar` is true, the
 /// address capsule sits inside the sidebar and the page fills the full card.
-fn layout_preview(cx: &Cx, craft: &Craft, floating: bool, url_in_sidebar: bool, hover: &str, width: f32) -> El {
+fn layout_preview(
+    cx: &Cx,
+    craft: &Craft,
+    floating: bool,
+    url_in_sidebar: bool,
+    hover: &str,
+    width: f32,
+) -> El {
     let g = craft.glaze;
     let dark = craft.dark;
     // Everything in it is set at one scale and lands on the half point.
     let scale = (width / MINI.0).clamp(0.5, 1.0);
     let s = |points: f32| (points * scale * 2.0).round() / 2.0;
-    let ink = |alpha: f32| if dark { Paint::white(alpha) } else { Paint::black(alpha) };
-    let line = |percent: f32, height: f32, fill: Paint| el().width_pct(percent).height(s(height)).radius(s(height / 2.0)).fill(fill).decorative();
-    let tile = || el().grow().height(s(14.0)).radius(s(4.0)).fill(g.tile).decorative();
+    let ink = |alpha: f32| {
+        if dark {
+            Paint::white(alpha)
+        } else {
+            Paint::black(alpha)
+        }
+    };
+    let line = |percent: f32, height: f32, fill: Paint| {
+        el().width_pct(percent)
+            .height(s(height))
+            .radius(s(height / 2.0))
+            .fill(fill)
+            .decorative()
+    };
+    let tile = || {
+        el().grow()
+            .height(s(14.0))
+            .radius(s(4.0))
+            .fill(g.tile)
+            .decorative()
+    };
     let tab = |percent: f32, selected: bool| {
         let tab = row()
             .fill_width()
@@ -824,9 +1147,17 @@ fn layout_preview(cx: &Cx, craft: &Craft, floating: bool, url_in_sidebar: bool, 
             .gap(s(4.0))
             .radius(s(4.0))
             .align(Align::Center)
-            .child(el().size(s(5.5), s(5.5)).radius(s(1.5)).fill(ink(if selected { 0.34 } else { 0.16 })))
+            .child(
+                el().size(s(5.5), s(5.5))
+                    .radius(s(1.5))
+                    .fill(ink(if selected { 0.34 } else { 0.16 })),
+            )
             .child(line(percent, 3.5, ink(if selected { 0.30 } else { 0.12 })));
-        if selected { tab.fill(g.row_selected) } else { tab }
+        if selected {
+            tab.fill(g.row_selected)
+        } else {
+            tab
+        }
     };
     let mut lights = row()
         .fill_width()
@@ -864,7 +1195,15 @@ fn layout_preview(cx: &Cx, craft: &Craft, floating: bool, url_in_sidebar: bool, 
         .gap(s(2.5))
         .child(lights)
         .children(mini_url)
-        .child(row().fill_width().gap(s(3.5)).margin_sides([0.0, 0.0, 0.0, s(3.0)]).child(tile()).child(tile()).child(tile()))
+        .child(
+            row()
+                .fill_width()
+                .gap(s(3.5))
+                .margin_sides([0.0, 0.0, 0.0, s(3.0)])
+                .child(tile())
+                .child(tile())
+                .child(tile()),
+        )
         .child(tab(62.0, true))
         .child(tab(74.0, false))
         .children((!url_in_sidebar).then(|| tab(52.0, false)))
@@ -882,7 +1221,11 @@ fn layout_preview(cx: &Cx, craft: &Craft, floating: bool, url_in_sidebar: bool, 
         .radius(s(6.5))
         .squircle()
         .clip()
-        .fill(if dark { Paint::Raw(Oklch::new(0.155, 0.006, cx.theme().surface.h_deg), 1.0) } else { Paint::white(0.98) })
+        .fill(if dark {
+            Paint::Raw(Oklch::new(0.155, 0.006, cx.theme().surface.h_deg), 1.0)
+        } else {
+            Paint::white(0.98)
+        })
         .hairline(ink(0.08))
         .border_place(BorderPlace::Inside)
         .children(top_strip)
@@ -890,11 +1233,25 @@ fn layout_preview(cx: &Cx, craft: &Craft, floating: bool, url_in_sidebar: bool, 
             column()
                 .grow()
                 .fill_width()
-                .padding_sides([s(14.0), s(if url_in_sidebar { 11.0 } else { 5.0 }), s(14.0), s(10.0)])
+                .padding_sides([
+                    s(14.0),
+                    s(if url_in_sidebar { 11.0 } else { 5.0 }),
+                    s(14.0),
+                    s(10.0),
+                ])
                 .gap(s(4.5))
                 .child(line(40.0, 7.0, ink(0.15)))
                 .child(line(84.0, 3.5, ink(0.07)))
-                .child(row().grow().fill_width().gap(s(6.0)).margin_sides([0.0, s(3.0), 0.0, 0.0]).child(block()).child(block()).child(block())),
+                .child(
+                    row()
+                        .grow()
+                        .fill_width()
+                        .gap(s(6.0))
+                        .margin_sides([0.0, s(3.0), 0.0, 0.0])
+                        .child(block())
+                        .child(block())
+                        .child(block()),
+                ),
         )
         .decorative();
     let window = stack()
@@ -923,24 +1280,46 @@ fn layout_preview(cx: &Cx, craft: &Craft, floating: bool, url_in_sidebar: bool, 
             .translate(-(s(MINI_SIDEBAR) + 20.0), 0.0)
             .group_hover(hover, |s| s.translate(0.0, 0.0))
             .animate_look(Spring::new(0.34, 0.10));
-        window.child(page.left(edge).top(edge).right(edge).bottom(edge)).child(drawer)
+        window
+            .child(page.left(edge).top(edge).right(edge).bottom(edge))
+            .child(drawer)
     } else {
-        window.child(row().inset(0.0).child(tabs).child(page.grow().margin_sides([0.0, edge, edge, edge])))
+        window.child(
+            row()
+                .inset(0.0)
+                .child(tabs)
+                .child(page.grow().margin_sides([0.0, edge, edge, edge])),
+        )
     }
 }
 
 fn send_setting(host: &Rc<Host>, key: &'static str, value: impl Into<String>) {
-    host.request(RootRequest::BrowserSettingAction { key: key.to_string(), value: value.into() });
+    host.request(RootRequest::BrowserSettingAction {
+        key: key.to_string(),
+        value: value.into(),
+    });
 }
 
 const SAFE_BROWSING_TITLE: &str = "Warn About Dangerous Sites";
 /// Google's terms ask for this notice where the protection is turned on.
 const SAFE_BROWSING_LIMITS: &str = "No list is complete: some risky sites aren’t listed, and some safe sites are listed by mistake. Downloads and extensions aren’t checked.";
 
-fn bool_setting_row(craft: &Craft, title: &str, detail: &str, on: bool, key: &'static str, host: &Rc<Host>) -> El {
+fn bool_setting_row(
+    craft: &Craft,
+    title: &str,
+    detail: &str,
+    on: bool,
+    key: &'static str,
+    host: &Rc<Host>,
+) -> El {
     let h = host.clone();
     let next = if on { "false" } else { "true" };
-    setting_row(title, detail, switch(craft, on, title, move |_| send_setting(&h, key, next)).key(format!("settings-toggle-{key}")))
+    setting_row(
+        title,
+        detail,
+        switch(craft, on, title, move |_| send_setting(&h, key, next))
+            .key(format!("settings-toggle-{key}")),
+    )
 }
 
 fn compact_download_path(path: &str) -> String {
@@ -951,7 +1330,11 @@ fn compact_download_path(path: &str) -> String {
         && !home.is_empty()
         && let Some(rest) = path.strip_prefix(&home)
     {
-        return if rest.is_empty() { "~".to_string() } else { format!("~{rest}") };
+        return if rest.is_empty() {
+            "~".to_string()
+        } else {
+            format!("~{rest}")
+        };
     }
     path.to_string()
 }
@@ -964,9 +1347,23 @@ pub(crate) fn archive_choice(model: &SettingsModel) -> String {
 }
 
 /// One choice of a few, by pointer or keyboard.
-fn segmented_pills<const N: usize>(craft: &Craft, options: [(&'static str, &'static str); N], active: &str, key_prefix: &str, setting_key: &'static str, host: &Rc<Host>) -> El {
+fn segmented_pills<const N: usize>(
+    craft: &Craft,
+    options: [(&'static str, &'static str); N],
+    active: &str,
+    key_prefix: &str,
+    setting_key: &'static str,
+    host: &Rc<Host>,
+) -> El {
     let host = host.clone();
-    pills(craft, options, active, key_prefix, Pressable::Others, move |_, value| send_setting(&host, setting_key, value))
+    pills(
+        craft,
+        options,
+        active,
+        key_prefix,
+        Pressable::Others,
+        move |_, value| send_setting(&host, setting_key, value),
+    )
 }
 
 /// Which of the [`pills`] can be pressed.
@@ -979,10 +1376,25 @@ enum Pressable {
 }
 
 /// Choices side by side, the `active` one raised.
-fn pills<const N: usize>(craft: &Craft, options: [(&'static str, &'static str); N], active: &str, key_prefix: &str, pressable: Pressable, pick: impl Fn(&mut Act, &'static str) + 'static) -> El {
+fn pills<const N: usize>(
+    craft: &Craft,
+    options: [(&'static str, &'static str); N],
+    active: &str,
+    key_prefix: &str,
+    pressable: Pressable,
+    pick: impl Fn(&mut Act, &'static str) + 'static,
+) -> El {
     let c = *craft;
     let pick = Rc::new(pick);
-    let mut bar = recessed(row().padding(3.0).gap(2.0).radius(9.0).squircle().align(Align::Center), craft);
+    let mut bar = recessed(
+        row()
+            .padding(3.0)
+            .gap(2.0)
+            .radius(9.0)
+            .squircle()
+            .align(Align::Center),
+        craft,
+    );
     for (value, label) in options {
         let chosen = value == active;
         let pick = pick.clone();
@@ -1000,9 +1412,18 @@ fn pills<const N: usize>(craft: &Craft, options: [(&'static str, &'static str); 
             .focusable()
             .press_keeps_focus()
             .disabled(pressable == Pressable::None)
-            .child(text(label).font_size(12.0).weight(if chosen { 600.0 } else { 500.0 }).ink(if chosen { Ink::Primary } else { Ink::Quiet }));
+            .child(
+                text(label)
+                    .font_size(12.0)
+                    .weight(if chosen { 600.0 } else { 500.0 })
+                    .ink(if chosen { Ink::Primary } else { Ink::Quiet }),
+            );
         if !chosen {
-            pill = pill.hover(move |s| s.fill(c.wash.rest)).press_scale(0.97).pressed(move |s| s.fill(c.wash.hover)).animate_look(motion::SNAPPY);
+            pill = pill
+                .hover(move |s| s.fill(c.wash.rest))
+                .press_scale(0.97)
+                .pressed(move |s| s.fill(c.wash.hover))
+                .animate_look(motion::SNAPPY);
         }
         if !chosen || pressable == Pressable::All {
             pill = pill.on_press(move |act| pick(act, value));
@@ -1020,13 +1441,25 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
     // Two cards side by side, while each has room for its name. A layout
     // card's own padding is 9 a side.
     let beside = plan.measure >= CARDS_BESIDE_FROM;
-    let preview_width = if beside { (plan.measure - GRID_GAP) / 2.0 } else { plan.measure } - 18.0;
-    let pair_of_cards = || if beside { row() } else { column() }.fill_width().gap(GRID_GAP);
+    let preview_width = if beside {
+        (plan.measure - GRID_GAP) / 2.0
+    } else {
+        plan.measure
+    } - 18.0;
+    let pair_of_cards = || {
+        if beside { row() } else { column() }
+            .fill_width()
+            .gap(GRID_GAP)
+    };
     let layout = |title: &str, caption: &str, floating: bool| {
         let chosen = model.sidebar_autohide == floating;
         let (collapsed, change_mode) = (model.sidebar_collapsed, !chosen);
         let pick = host.clone();
-        let name = if floating { "settings-layout-autohide" } else { "settings-layout-pinned" };
+        let name = if floating {
+            "settings-layout-autohide"
+        } else {
+            "settings-layout-pinned"
+        };
         let caption = row()
             .fill_width()
             .padding_sides([5.0, 0.0, 4.0, 3.0])
@@ -1041,17 +1474,35 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
                     .child(text(caption).font_size(12.0).ink(Ink::Faint).truncate()),
             )
             .child(choice_mark(chosen));
-        let body = column().fill_width().gap(10.0).child(layout_preview(cx, &craft, floating, model.sidebar_url_bar, name, preview_width)).child(caption);
+        let body = column()
+            .fill_width()
+            .gap(10.0)
+            .child(layout_preview(
+                cx,
+                &craft,
+                floating,
+                model.sidebar_url_bar,
+                name,
+                preview_width,
+            ))
+            .child(caption);
         // Choosing a layout shows it: the mode changes if it must, and a
         // sidebar that was put away comes back wearing it.
-        choice_card(&craft, &format!("{title} sidebar"), chosen, true, body, move |_| {
-            if change_mode {
-                pick.request(RootRequest::ToggleSidebarAutoHide);
-            }
-            if collapsed {
-                pick.request(RootRequest::Command(Command::ToggleSidebar));
-            }
-        })
+        choice_card(
+            &craft,
+            &format!("{title} sidebar"),
+            chosen,
+            true,
+            body,
+            move |_| {
+                if change_mode {
+                    pick.request(RootRequest::ToggleSidebarAutoHide);
+                }
+                if collapsed {
+                    pick.request(RootRequest::Command(Command::ToggleSidebar));
+                }
+            },
+        )
         .key(name)
         .group(name)
     };
@@ -1065,7 +1516,11 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         let chosen = model.sidebar_url_bar == in_sidebar;
         let (collapsed, change_mode) = (model.sidebar_collapsed, !chosen);
         let pick = host.clone();
-        let name = if in_sidebar { "settings-urlbar-sidebar" } else { "settings-urlbar-top" };
+        let name = if in_sidebar {
+            "settings-urlbar-sidebar"
+        } else {
+            "settings-urlbar-top"
+        };
         let caption = row()
             .fill_width()
             .padding_sides([5.0, 0.0, 4.0, 3.0])
@@ -1080,22 +1535,48 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
                     .child(text(caption).font_size(12.0).ink(Ink::Faint).truncate()),
             )
             .child(choice_mark(chosen));
-        let body = column().fill_width().gap(10.0).child(layout_preview(cx, &craft, false, in_sidebar, name, preview_width)).child(caption);
-        choice_card(&craft, &format!("{title} URL bar"), chosen, true, body, move |_| {
-            if change_mode {
-                pick.request(RootRequest::Command(Command::ToggleUrlBarPlacement));
-            } else if in_sidebar && collapsed {
-                pick.request(RootRequest::Command(Command::ToggleSidebar));
-            }
-        })
+        let body = column()
+            .fill_width()
+            .gap(10.0)
+            .child(layout_preview(
+                cx,
+                &craft,
+                false,
+                in_sidebar,
+                name,
+                preview_width,
+            ))
+            .child(caption);
+        choice_card(
+            &craft,
+            &format!("{title} URL bar"),
+            chosen,
+            true,
+            body,
+            move |_| {
+                if change_mode {
+                    pick.request(RootRequest::Command(Command::ToggleUrlBarPlacement));
+                } else if in_sidebar && collapsed {
+                    pick.request(RootRequest::Command(Command::ToggleSidebar));
+                }
+            },
+        )
         .key(name)
         .group(name)
     };
     let url_bar_modes = pair_of_cards()
         .role(Role::RadioGroup)
         .label("URL bar placement")
-        .child(url_bar_card("Top Bar", "Address bar sits above the page", false))
-        .child(url_bar_card("Sidebar", "Frameless page with URL bar in the sidebar", true));
+        .child(url_bar_card(
+            "Top Bar",
+            "Address bar sits above the page",
+            false,
+        ))
+        .child(url_bar_card(
+            "Sidebar",
+            "Frameless page with URL bar in the sidebar",
+            true,
+        ));
 
     let toggle = host.clone();
     let show_sidebar = setting_row(
@@ -1104,39 +1585,93 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         row()
             .gap(12.0)
             .align(Align::Center)
-            .children(Chord::bound(Command::ToggleSidebar).map(|chord| keycaps(&craft, &chord.caps)))
-            .child(switch(&craft, !model.sidebar_collapsed, "Show Sidebar", move |_| toggle.request(RootRequest::Command(Command::ToggleSidebar)))),
+            .children(
+                Chord::bound(Command::ToggleSidebar).map(|chord| keycaps(&craft, &chord.caps)),
+            )
+            .child(switch(
+                &craft,
+                !model.sidebar_collapsed,
+                "Show Sidebar",
+                move |_| toggle.request(RootRequest::Command(Command::ToggleSidebar)),
+            )),
     );
     let account = host.clone();
     let account_link = link_row(
-        &craft, ph::PROFILE, "Tangent Account", "Manage sync on this Mac.", None, Mark::Caret,
+        &craft,
+        ph::PROFILE,
+        "Tangent Account",
+        "Manage sync on this Mac.",
+        None,
+        Mark::Caret,
         move |_| send_setting(&account, "tangent_account", ""),
-    ).native_cursor(Cursor::Pointer);
+    )
+    .native_cursor(Cursor::Pointer);
     let controls = column()
         .key("settings-general-controls")
         .fill_width()
         .gap(10.0)
-        .child(group(Some("Sync"), rows(&craft, ICON_ROW_TEXT, [account_link]), None))
-        .child(group(Some("Visibility"), rows(&craft, 14.0, [show_sidebar]), None))
-        .child(group(Some("Appearance"), rows(&craft, 14.0, [theme_row(&craft, model, host)]), None));
+        .child(group(
+            Some("Sync"),
+            rows(&craft, ICON_ROW_TEXT, [account_link]),
+            None,
+        ))
+        .child(group(
+            Some("Visibility"),
+            rows(&craft, 14.0, [show_sidebar]),
+            None,
+        ))
+        .child(group(
+            Some("Appearance"),
+            rows(&craft, 14.0, [theme_row(&craft, model, host)]),
+            None,
+        ));
 
-    let (overview, downloads, history, extensions) = (host.clone(), host.clone(), host.clone(), host.clone());
+    let (overview, downloads, history, extensions) =
+        (host.clone(), host.clone(), host.clone(), host.clone());
     let jumps = rows(
         &craft,
         ICON_ROW_TEXT,
         [
-            link_row(&craft, ph::SPACES, "Spaces Overview", "Every space and its tabs, side by side.", None, Mark::Caret, move |_| {
-                overview.request(RootRequest::OpenLibrary(LibrarySection::Spaces))
-            }),
-            link_row(&craft, ph::DOWNLOADS, "Downloads & Media", "Recent downloads and saved media.", Chord::glyphs(Command::Downloads), Mark::Caret, move |_| {
-                downloads.request(RootRequest::Command(Command::Downloads))
-            }),
-            link_row(&craft, ph::HISTORY, "History", "Search and reopen pages you have visited.", Chord::glyphs(Command::History), Mark::Caret, move |_| {
-                history.request(RootRequest::Command(Command::History))
-            }),
-            link_row(&craft, ph::EXTENSIONS, "Extensions", "Manage extensions installed in this profile.", None, Mark::Caret, move |_| {
-                extensions.request(RootRequest::NavigateChromeUrl("tangent://extensions".to_string()))
-            }),
+            link_row(
+                &craft,
+                ph::SPACES,
+                "Spaces Overview",
+                "Every space and its tabs, side by side.",
+                None,
+                Mark::Caret,
+                move |_| overview.request(RootRequest::OpenLibrary(LibrarySection::Spaces)),
+            ),
+            link_row(
+                &craft,
+                ph::DOWNLOADS,
+                "Downloads & Media",
+                "Recent downloads and saved media.",
+                Chord::glyphs(Command::Downloads),
+                Mark::Caret,
+                move |_| downloads.request(RootRequest::Command(Command::Downloads)),
+            ),
+            link_row(
+                &craft,
+                ph::HISTORY,
+                "History",
+                "Search and reopen pages you have visited.",
+                Chord::glyphs(Command::History),
+                Mark::Caret,
+                move |_| history.request(RootRequest::Command(Command::History)),
+            ),
+            link_row(
+                &craft,
+                ph::EXTENSIONS,
+                "Extensions",
+                "Manage extensions installed in this profile.",
+                None,
+                Mark::Caret,
+                move |_| {
+                    extensions.request(RootRequest::NavigateChromeUrl(
+                        "tangent://extensions".to_string(),
+                    ))
+                },
+            ),
         ],
     );
     let jumps = group(Some("Jump To"), jumps, None).key("settings-general-jumps");
@@ -1154,7 +1689,11 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
     };
     let default_browser_row = setting_row(
         "Default Browser",
-        if bs.is_default_browser { "Tangent is your default browser on macOS." } else { "Open links from other apps directly in Tangent." },
+        if bs.is_default_browser {
+            "Tangent is your default browser on macOS."
+        } else {
+            "Open links from other apps directly in Tangent."
+        },
         default_browser_trailing,
     );
     let import = host.clone();
@@ -1178,7 +1717,14 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         plan.measure,
         "On Startup",
         "Choose what Tangent shows when you launch a fresh session.",
-        segmented_pills(&craft, [("restore", "Restore Session"), ("landing", "Fresh Landing")], &bs.startup_mode, "settings-startup", "startup_mode", host),
+        segmented_pills(
+            &craft,
+            [("restore", "Restore Session"), ("landing", "Fresh Landing")],
+            &bs.startup_mode,
+            "settings-startup",
+            "startup_mode",
+            host,
+        ),
     );
     let archive_after = bs.archive_after_hours.to_string();
     let archive_row = choice_row(
@@ -1187,7 +1733,13 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         "They stay in History, marked as archived. Saved tabs and Favorites stay where they are.",
         segmented_pills(
             &craft,
-            [("12", "12 hours"), ("24", "24 hours"), ("168", "7 days"), ("720", "30 days"), ("0", "Never")],
+            [
+                ("12", "12 hours"),
+                ("24", "24 hours"),
+                ("168", "7 days"),
+                ("720", "30 days"),
+                ("0", "Never"),
+            ],
             &archive_after,
             ARCHIVE_ROW,
             "archive_after_hours",
@@ -1196,8 +1748,14 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         .role(Role::RadioGroup)
         .label("Archive unused tabs after"),
     );
-    let tabs_group = group(Some("Tabs"), rows(&craft, 14.0, [archive_row]), None).key("settings-general-tabs");
-    let startup_group = group(Some("Startup & System"), rows(&craft, 14.0, [default_browser_row, import_row, startup_row]), None).key("settings-general-startup");
+    let tabs_group =
+        group(Some("Tabs"), rows(&craft, 14.0, [archive_row]), None).key("settings-general-tabs");
+    let startup_group = group(
+        Some("Startup & System"),
+        rows(&craft, 14.0, [default_browser_row, import_row, startup_row]),
+        None,
+    )
+    .key("settings-general-startup");
 
     let choose_dl = host.clone();
     let dl_path = compact_download_path(&bs.download_dir);
@@ -1207,7 +1765,14 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         row()
             .gap(10.0)
             .align(Align::Center)
-            .child(text(dl_path).font(Font::Mono).font_size(11.5).ink(Ink::Quiet).max_width(if plan.two_up { 240.0 } else { 150.0 }).truncate())
+            .child(
+                text(dl_path)
+                    .font(Font::Mono)
+                    .font_size(11.5)
+                    .ink(Ink::Quiet)
+                    .max_width(if plan.two_up { 240.0 } else { 150.0 })
+                    .truncate(),
+            )
             .child(
                 push_button(&craft, Weight::Quiet, 28.0, button_label("Change…"))
                     .key("settings-choose-download-dir")
@@ -1231,14 +1796,26 @@ fn general_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) ->
         "Scale applied to web pages that do not have a custom zoom.",
         segmented_pills(
             &craft,
-            [("75", "75%"), ("90", "90%"), ("100", "100%"), ("110", "110%"), ("125", "125%"), ("150", "150%")],
+            [
+                ("75", "75%"),
+                ("90", "90%"),
+                ("100", "100%"),
+                ("110", "110%"),
+                ("125", "125%"),
+                ("150", "150%"),
+            ],
             &zoom_active,
             "settings-zoom",
             "default_zoom_percent",
             host,
         ),
     );
-    let browsing_group = group(Some("Downloads & Page Defaults"), rows(&craft, 14.0, [download_dir_row, prompt_dl_row, zoom_row]), None).key("settings-general-browsing");
+    let browsing_group = group(
+        Some("Downloads & Page Defaults"),
+        rows(&craft, 14.0, [download_dir_row, prompt_dl_row, zoom_row]),
+        None,
+    )
+    .key("settings-general-browsing");
 
     column()
         .fill_width()
@@ -1266,15 +1843,50 @@ pub(super) fn engine_icon(engine: &crate::state::SearchEngineOption) -> El {
             }
         };
     }
-    marks!("google", "duckduckgo", "kagi", "brave", "perplexity", "bing", "ecosia", "startpage", "qwant", "yahoo");
-    let mark = MARKS.with(|marks| marks.iter().find(|(id, _)| *id == engine.id).and_then(|(_, bitmap)| bitmap.clone()));
+    marks!(
+        "google",
+        "duckduckgo",
+        "kagi",
+        "brave",
+        "perplexity",
+        "bing",
+        "ecosia",
+        "startpage",
+        "qwant",
+        "yahoo"
+    );
+    let mark = MARKS.with(|marks| {
+        marks
+            .iter()
+            .find(|(id, _)| *id == engine.id)
+            .and_then(|(_, bitmap)| bitmap.clone())
+    });
     let content = match mark {
         Some(bitmap) => image(&bitmap).size(20., 20.),
-        None => text(engine.name.chars().next().unwrap_or('?').to_uppercase().to_string()).font_size(14.).weight(600.).ink(Paint::black(0.8)),
+        None => text(
+            engine
+                .name
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string(),
+        )
+        .font_size(14.)
+        .weight(600.)
+        .ink(Paint::black(0.8)),
     };
-    row().size(30., 30.).shrink(0.).align(Align::Center).justify(Justify::Center)
-        .radius(9.).squircle().fill(Paint::white(0.96)).border(1., Paint::black(0.06))
-        .child(content).decorative()
+    row()
+        .size(30., 30.)
+        .shrink(0.)
+        .align(Align::Center)
+        .justify(Justify::Center)
+        .radius(9.)
+        .squircle()
+        .fill(Paint::white(0.96))
+        .border(1., Paint::black(0.06))
+        .child(content)
+        .decorative()
 }
 
 fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
@@ -1284,7 +1896,9 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
 
     let adding = cx.component("settings-search", |cx| cx.state("adding", || false));
     let draft_name = cx.component("settings-search", |cx| cx.state("draft-name", String::new));
-    let draft_keyword = cx.component("settings-search", |cx| cx.state("draft-keyword", String::new));
+    let draft_keyword = cx.component("settings-search", |cx| {
+        cx.state("draft-keyword", String::new)
+    });
     let draft_url = cx.component("settings-search", |cx| cx.state("draft-url", String::new));
     let is_adding = adding.get(cx);
 
@@ -1299,14 +1913,32 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         .grow()
         .min_width(0.0)
         .gap(2.0)
-        .child(text(format!("Default: {active_engine_name}")).font_size(13.5).weight(600.0).ink(Ink::Primary).wrap())
-        .child(text(format!("Applies to “{}” profile's address bar, Landing and Command Bar.", model.active_profile_name)).font_size(12.0).ink(Ink::Faint).truncate());
+        .child(
+            text(format!("Default: {active_engine_name}"))
+                .font_size(13.5)
+                .weight(600.0)
+                .ink(Ink::Primary)
+                .wrap(),
+        )
+        .child(
+            text(format!(
+                "Applies to “{}” profile's address bar, Landing and Command Bar.",
+                model.active_profile_name
+            ))
+            .font_size(12.0)
+            .ink(Ink::Faint)
+            .truncate(),
+        );
 
     let add_btn = push_button(
         &craft,
         Weight::Raised,
         30.0,
-        row().gap(6.0).align(Align::Center).child(mark(Mark::Plus, 12.0, Ink::Primary)).child(button_label("Add Search Engine")),
+        row()
+            .gap(6.0)
+            .align(Align::Center)
+            .child(mark(Mark::Plus, 12.0, Ink::Primary))
+            .child(button_label("Add Search Engine")),
     )
     .key("settings-add-search-engine")
     .label("Add custom search engine")
@@ -1319,7 +1951,13 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         act.focus_key(NEW_ENGINE_NAME_KEY);
     });
 
-    let header_bar = row().fill_width().wrap().gap(12.0).align(Align::Center).child(summary.basis(TEXT_LEAST)).child(add_btn);
+    let header_bar = row()
+        .fill_width()
+        .wrap()
+        .gap(12.0)
+        .align(Align::Center)
+        .child(summary.basis(TEXT_LEAST))
+        .child(add_btn);
     let mut col = column().fill_width().gap(GROUP_GAP).child(header_bar);
 
     if is_adding {
@@ -1330,7 +1968,10 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
             && (url_val.contains("%s") || url_val.contains("{searchTerms}"))
             && (url_val.trim().starts_with("https://") || url_val.trim().starts_with("http://"));
 
-        let field_box = |state: State<String>, key: &'static str, placeholder: &'static str, label: &'static str| {
+        let field_box = |state: State<String>,
+                         key: &'static str,
+                         placeholder: &'static str,
+                         label: &'static str| {
             row()
                 .fill_width()
                 .height(34.0)
@@ -1338,8 +1979,16 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                 .radius(9.0)
                 .squircle()
                 .align(Align::Center)
-                .fill(if c.dark { Paint::black(0.24) } else { Paint::white(0.65) })
-                .hairline(if c.dark { Paint::white(0.12) } else { Paint::black(0.12) })
+                .fill(if c.dark {
+                    Paint::black(0.24)
+                } else {
+                    Paint::white(0.65)
+                })
+                .hairline(if c.dark {
+                    Paint::white(0.12)
+                } else {
+                    Paint::black(0.12)
+                })
                 .border_place(BorderPlace::Inside)
                 .child(
                     field(state)
@@ -1365,7 +2014,13 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         let save_name = name_val.clone();
         let save_kw = kw_val.clone();
         let save_url = url_val.clone();
-        let save_btn = when_ready(push_button(&craft, Weight::Raised, 30.0, button_label("Add & Set Default"))
+        let save_btn = when_ready(
+            push_button(
+                &craft,
+                Weight::Raised,
+                30.0,
+                button_label("Add & Set Default"),
+            )
             .key("settings-search-engine-submit")
             .label("Add custom search engine")
             .on_press(move |act| {
@@ -1384,7 +2039,9 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                 draft_keyword.set(act, String::new());
                 draft_url.set(act, String::new());
                 move_keyboard(act, "settings-add-search-engine");
-            }), url_valid);
+            }),
+            url_valid,
+        );
         let cancel_btn = push_button(&craft, Weight::Quiet, 30.0, button_label("Cancel"))
             .key("settings-search-engine-cancel")
             .label("Cancel")
@@ -1402,21 +2059,52 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                 .gap(10.0)
                 .radius(14.0)
                 .squircle()
-                .child(text("Custom Search Engine").font_size(13.0).weight(600.0).ink(Ink::Primary))
+                .child(
+                    text("Custom Search Engine")
+                        .font_size(13.0)
+                        .weight(600.0)
+                        .ink(Ink::Primary),
+                )
                 .child(
                     row()
                         .fill_width()
                         .gap(10.0)
-                        .child(field_box(draft_name, NEW_ENGINE_NAME_KEY, "Name (e.g. Marginalia)", "Search engine name").grow())
-                        .child(field_box(draft_keyword, NEW_ENGINE_KEYWORD_KEY, "Keyword (e.g. m)", "Search engine keyword").width(180.0)),
+                        .child(
+                            field_box(
+                                draft_name,
+                                NEW_ENGINE_NAME_KEY,
+                                "Name (e.g. Marginalia)",
+                                "Search engine name",
+                            )
+                            .grow(),
+                        )
+                        .child(
+                            field_box(
+                                draft_keyword,
+                                NEW_ENGINE_KEYWORD_KEY,
+                                "Keyword (e.g. m)",
+                                "Search engine keyword",
+                            )
+                            .width(180.0),
+                        ),
                 )
-                .child(field_box(draft_url, NEW_ENGINE_URL_KEY, "https://example.com/search?q=%s", "Search URL with %s"))
+                .child(field_box(
+                    draft_url,
+                    NEW_ENGINE_URL_KEY,
+                    "https://example.com/search?q=%s",
+                    "Search URL with %s",
+                ))
                 .child(
                     row()
                         .fill_width()
                         .align(Align::Center)
                         .gap(8.0)
-                        .child(text("Use %s where the search query goes.").font_size(11.5).ink(Ink::Faint).grow())
+                        .child(
+                            text("Use %s where the search query goes.")
+                                .font_size(11.5)
+                                .ink(Ink::Faint)
+                                .grow(),
+                        )
                         .child(cancel_btn)
                         .child(save_btn),
                 ),
@@ -1443,7 +2131,9 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                         .key(format!("settings-remove-engine-{}", engine.id))
                         .label(format!("Remove {}", engine.name))
                         .focusable()
-                        .on_press(move |_| send_setting(&rm_host, "remove_search_engine", rm_id.clone())),
+                        .on_press(move |_| {
+                            send_setting(&rm_host, "remove_search_engine", rm_id.clone())
+                        }),
                 );
             }
             trailing = trailing.child(choice_mark(chosen));
@@ -1471,7 +2161,9 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                     .pressed(move |s| s.fill(c.wash.hover))
                     .animate_look(motion::SNAPPY)
                     .focusable()
-                    .on_press(move |_| send_setting(&select_host, "default_search_engine", select_id.clone()));
+                    .on_press(move |_| {
+                        send_setting(&select_host, "default_search_engine", select_id.clone())
+                    });
             }
             r
         })
@@ -1481,17 +2173,29 @@ fn search_body(cx: &mut Cx, _plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         bool_setting_row(
             &craft,
             "Search Suggestions",
-            &format!("Send what you type to your default engine ({active_engine_name}) for live suggestions. Turn off to keep completions on this device."),
+            &format!(
+                "Send what you type to your default engine ({active_engine_name}) for live suggestions. Turn off to keep completions on this device."
+            ),
             bs.search_suggest_enabled,
             "search_suggest_enabled",
             host,
         )
     } else {
-        setting_row("Search Suggestions", &format!("{active_engine_name} has no compatible suggestion URL. Completions stay on this device."), el())
+        setting_row(
+            "Search Suggestions",
+            &format!(
+                "{active_engine_name} has no compatible suggestion URL. Completions stay on this device."
+            ),
+            el(),
+        )
     };
 
     col.child(group(None, rows(&craft, 14.0, [suggest_row]), None))
-        .child(group(Some("Default Search Engine"), rows(&craft, 56.0, engine_rows), None))
+        .child(group(
+            Some("Default Search Engine"),
+            rows(&craft, 56.0, engine_rows),
+            None,
+        ))
 }
 
 // --- Spaces ---------------------------------------------------------------
@@ -1510,9 +2214,17 @@ fn active_pill(theme: &Theme) -> El {
         .gap(5.0)
         .radius(10.0)
         .align(Align::Center)
-        .fill(Paint::Raw(theme.accent, if theme.dark { 0.20 } else { 0.13 }))
+        .fill(Paint::Raw(
+            theme.accent,
+            if theme.dark { 0.20 } else { 0.13 },
+        ))
         .child(el().size(5.0, 5.0).radius(2.5).fill(Tok::Accent))
-        .child(text("Active").font_size(11.0).weight(600.0).ink(Ink::Primary))
+        .child(
+            text("Active")
+                .font_size(11.0)
+                .weight(600.0)
+                .ink(Ink::Primary),
+        )
         .decorative()
 }
 
@@ -1520,7 +2232,9 @@ fn active_pill(theme: &Theme) -> El {
 /// wear the same flat badge and distinct profiles read apart at a glance.
 fn profile_pill_hue(name: &str) -> f32 {
     const HUES: [f32; 6] = [245.0, 160.0, 295.0, 48.0, 200.0, 355.0];
-    let hash = name.bytes().fold(2166136261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16777619));
+    let hash = name.bytes().fold(2166136261u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(16777619)
+    });
     HUES[(hash as usize) % HUES.len()]
 }
 
@@ -1545,7 +2259,13 @@ fn profile_pill(profile_name: &str, dark: bool) -> El {
         .min_width(0.0)
         .fill(fill)
         .child(ico(ph::PROFILE, 11.0, ink))
-        .child(text(profile_name.to_string()).font_size(11.0).weight(500.0).ink(ink).truncate())
+        .child(
+            text(profile_name.to_string())
+                .font_size(11.0)
+                .weight(500.0)
+                .ink(ink)
+                .truncate(),
+        )
 }
 
 fn space_card(cx: &Cx, craft: &Craft, space: &SettingsSpace, host: &Rc<Host>) -> El {
@@ -1557,7 +2277,13 @@ fn space_card(cx: &Cx, craft: &Craft, space: &SettingsSpace, host: &Rc<Host>) ->
         .basis(SPACE_FACTS_LEAST)
         .min_width(0.0)
         .gap(6.0)
-        .child(text(space.name.clone()).font_size(14.0).weight(600.0).ink(Ink::Primary).truncate())
+        .child(
+            text(space.name.clone())
+                .font_size(14.0)
+                .weight(600.0)
+                .ink(Ink::Primary)
+                .truncate(),
+        )
         .child(
             row()
                 .fill_width()
@@ -1565,7 +2291,12 @@ fn space_card(cx: &Cx, craft: &Craft, space: &SettingsSpace, host: &Rc<Host>) ->
                 .gap(8.0)
                 .align(Align::Center)
                 .child(profile)
-                .child(text(counted(space.tab_count, "tab", "tabs")).font_size(11.5).ink(Ink::Faint).truncate()),
+                .child(
+                    text(counted(space.tab_count, "tab", "tabs"))
+                        .font_size(11.5)
+                        .ink(Ink::Faint)
+                        .truncate(),
+                ),
         );
     let shell = row()
         .key(format!("settings-space-{}", space.id))
@@ -1578,7 +2309,9 @@ fn space_card(cx: &Cx, craft: &Craft, space: &SettingsSpace, host: &Rc<Host>) ->
         .squircle();
     // The space the window is showing has nowhere to switch to.
     let shell = if space.active {
-        raised(shell, craft).role(Role::Group).label(format!("{}, active", space.name))
+        raised(shell, craft)
+            .role(Role::Group)
+            .label(format!("{}, active", space.name))
     } else {
         glass(shell, craft)
             .hover(move |s| s.fill(pane_hover(&c)))
@@ -1591,7 +2324,11 @@ fn space_card(cx: &Cx, craft: &Craft, space: &SettingsSpace, host: &Rc<Host>) ->
             .focusable()
             .on_press(move |_| switch_to.request(RootRequest::SwitchSpace(id)))
     };
-    let trailing = if space.active { active_pill(cx.theme()) } else { mark(Mark::Caret, 13.0, Ink::Faint) };
+    let trailing = if space.active {
+        active_pill(cx.theme())
+    } else {
+        mark(Mark::Caret, 13.0, Ink::Faint)
+    };
     shell
         .animate_look(motion::SNAPPY)
         .child(space_tile(craft, space, 48.0))
@@ -1602,35 +2339,92 @@ fn space_card(cx: &Cx, craft: &Craft, space: &SettingsSpace, host: &Rc<Host>) ->
 fn spaces_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
     let craft = page_craft(cx.theme());
     let (create, retheme) = (host.clone(), host.clone());
-    let new_space = push_button(&craft, Weight::Raised, 30.0, row().gap(6.0).align(Align::Center).child(mark(Mark::Plus, 12.0, Ink::Primary)).child(button_label("New Space")))
-        .key("settings-new-space")
-        .label("New Space")
-        .focusable()
-        .on_press(move |_| create.request(RootRequest::Command(Command::NewSpace)));
+    let new_space = push_button(
+        &craft,
+        Weight::Raised,
+        30.0,
+        row()
+            .gap(6.0)
+            .align(Align::Center)
+            .child(mark(Mark::Plus, 12.0, Ink::Primary))
+            .child(button_label("New Space")),
+    )
+    .key("settings-new-space")
+    .label("New Space")
+    .focusable()
+    .on_press(move |_| create.request(RootRequest::Command(Command::NewSpace)));
     // The active space's own tile on the button: what Customize will change.
-    let tile = model.spaces.iter().find(|space| space.active).map(|space| space_tile(&craft, space, 18.0));
-    let customize = push_button(&craft, Weight::Quiet, 30.0, row().gap(7.0).align(Align::Center).children(tile).child(button_label("Customize Theme…")))
-        .key("settings-open-theme")
-        .label("Customize Space Theme")
-        .focusable()
-        .on_press(move |_| retheme.request(RootRequest::OpenThemePicker));
+    let tile = model
+        .spaces
+        .iter()
+        .find(|space| space.active)
+        .map(|space| space_tile(&craft, space, 18.0));
+    let customize = push_button(
+        &craft,
+        Weight::Quiet,
+        30.0,
+        row()
+            .gap(7.0)
+            .align(Align::Center)
+            .children(tile)
+            .child(button_label("Customize Theme…")),
+    )
+    .key("settings-open-theme")
+    .label("Customize Space Theme")
+    .focusable()
+    .on_press(move |_| retheme.request(RootRequest::OpenThemePicker));
     let summary = column()
         .grow()
         .min_width(0.0)
         .gap(2.0)
-        .child(text(counted(model.spaces.len(), "Space", "Spaces")).font_size(13.5).weight(600.0).ink(Ink::Primary))
-        .child(text(format!("This window is showing “{}”.", model.active_space_name)).font_size(12.0).ink(Ink::Faint).truncate());
+        .child(
+            text(counted(model.spaces.len(), "Space", "Spaces"))
+                .font_size(13.5)
+                .weight(600.0)
+                .ink(Ink::Primary),
+        )
+        .child(
+            text(format!(
+                "This window is showing “{}”.",
+                model.active_space_name
+            ))
+            .font_size(12.0)
+            .ink(Ink::Faint)
+            .truncate(),
+        );
     // An Incognito window has its one space, whose look is fixed.
     let buttons = row().wrap().gap(8.0).align(Align::Center);
-    let buttons = if model.private { buttons } else { buttons.child(customize).child(new_space) };
+    let buttons = if model.private {
+        buttons
+    } else {
+        buttons.child(customize).child(new_space)
+    };
     // Beside the count while there is room; under it on a narrow page.
     let actions = if plan.measure >= 500.0 {
-        row().key("settings-spaces-actions").fill_width().gap(12.0).align(Align::Center).child(summary).child(buttons)
+        row()
+            .key("settings-spaces-actions")
+            .fill_width()
+            .gap(12.0)
+            .align(Align::Center)
+            .child(summary)
+            .child(buttons)
     } else {
-        column().key("settings-spaces-actions").fill_width().gap(12.0).child(row().fill_width().child(summary)).child(buttons)
+        column()
+            .key("settings-spaces-actions")
+            .fill_width()
+            .gap(12.0)
+            .child(row().fill_width().child(summary))
+            .child(buttons)
     };
 
-    let cards = grid(plan, if plan.two_up { 2 } else { 1 }, model.spaces.iter().map(|space| space_card(cx, &craft, space, host)));
+    let cards = grid(
+        plan,
+        if plan.two_up { 2 } else { 1 },
+        model
+            .spaces
+            .iter()
+            .map(|space| space_card(cx, &craft, space, host)),
+    );
     column()
         .fill_width()
         .gap(18.0)
@@ -1676,14 +2470,28 @@ fn flat_tag_pill(label: &str, dark: bool) -> El {
         .padding_xy(8.0, 0.0)
         .radius(10.0)
         .align(Align::Center)
-        .fill(if dark { Paint::white(0.08) } else { Paint::black(0.06) })
-        .child(text(label.to_string()).font_size(11.0).weight(550.0).ink(Ink::Quiet))
+        .fill(if dark {
+            Paint::white(0.08)
+        } else {
+            Paint::black(0.06)
+        })
+        .child(
+            text(label.to_string())
+                .font_size(11.0)
+                .weight(550.0)
+                .ink(Ink::Quiet),
+        )
         .decorative()
 }
 
 fn autofill_link(craft: &Craft, section: ModelHandle<SettingsSection>) -> El {
-    surface_card(craft, ph::PASSWORDS, "Passwords & Autofill", "Saved passwords, addresses and payment methods.",
-        move |act| section.set(act, SettingsSection::Autofill))
+    surface_card(
+        craft,
+        ph::PASSWORDS,
+        "Passwords & Autofill",
+        "Saved passwords, addresses and payment methods.",
+        move |act| section.set(act, SettingsSection::Autofill),
+    )
 }
 
 fn autofill_switches(craft: &Craft, bs: &BrowserSettingsSnapshot, host: &Rc<Host>) -> El {
@@ -1726,32 +2534,74 @@ fn autofill_body(cx: &Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -
     let craft = page_craft(cx.theme());
     let manage = |title, detail, kind| {
         let host = host.clone();
-        let leading = icon(&glyph(super::secant_saved_data::section_icon(kind))).size(16., 16.).ink(Ink::Quiet).decorative();
+        let leading = icon(&glyph(super::secant_saved_data::section_icon(kind)))
+            .size(16., 16.)
+            .ink(Ink::Quiet)
+            .decorative();
         link_row_with_icon(&craft, leading, title, detail, None, Mark::Out, move |_| {
             host.request(RootRequest::Command(Command::SavedData(kind)));
         })
     };
-    let items = rows(&craft, ICON_ROW_TEXT, [
-        manage("Saved Passwords", "Find logins and verify your identity to view a password.", SavedData::Passwords),
-        manage("Saved Addresses", "Review mailing addresses, email addresses and phone numbers.", SavedData::Addresses),
-        manage("Payment Methods", "Review saved cards and bank accounts by their last digits.", SavedData::Payments),
-    ]);
-    let profile = model.profiles.iter().find(|p| p.active).map(|p| p.name.as_str()).unwrap_or("this profile");
-    pair(plan,
-        group(Some(&format!("Saved in {profile}")), items, Some("Use Touch ID or your Mac login password to unlock saved logins.")),
-        group(Some("When Filling Forms"), autofill_switches(&craft, &model.browser_settings, host),
-            Some("Turning off autofill keeps the information already saved in this profile.")),
+    let items = rows(
+        &craft,
+        ICON_ROW_TEXT,
+        [
+            manage(
+                "Saved Passwords",
+                "Find logins and verify your identity to view a password.",
+                SavedData::Passwords,
+            ),
+            manage(
+                "Saved Addresses",
+                "Review mailing addresses, email addresses and phone numbers.",
+                SavedData::Addresses,
+            ),
+            manage(
+                "Payment Methods",
+                "Review saved cards and bank accounts by their last digits.",
+                SavedData::Payments,
+            ),
+        ],
+    );
+    let profile = model
+        .profiles
+        .iter()
+        .find(|p| p.active)
+        .map(|p| p.name.as_str())
+        .unwrap_or("this profile");
+    pair(
+        plan,
+        group(
+            Some(&format!("Saved in {profile}")),
+            items,
+            Some("Use Touch ID or your Mac login password to unlock saved logins."),
+        ),
+        group(
+            Some("When Filling Forms"),
+            autofill_switches(&craft, &model.browser_settings, host),
+            Some("Turning off autofill keeps the information already saved in this profile."),
+        ),
     )
 }
 
-fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, section: ModelHandle<SettingsSection>) -> El {
+fn profiles_body(
+    cx: &mut Cx,
+    plan: &Plan,
+    model: &SettingsModel,
+    host: &Rc<Host>,
+    section: ModelHandle<SettingsSection>,
+) -> El {
     let craft = page_craft(cx.theme());
     let c = craft;
 
     let creating = cx.component("settings-profiles", |cx| cx.state("creating", || false));
     let new_name = cx.component("settings-profiles", |cx| cx.state("new-name", String::new));
-    let renaming_key = cx.component("settings-profiles", |cx| cx.state("renaming-key", || Option::<String>::None));
-    let rename_draft = cx.component("settings-profiles", |cx| cx.state("rename-draft", String::new));
+    let renaming_key = cx.component("settings-profiles", |cx| {
+        cx.state("renaming-key", || Option::<String>::None)
+    });
+    let rename_draft = cx.component("settings-profiles", |cx| {
+        cx.state("rename-draft", String::new)
+    });
 
     let is_creating = creating.get(cx);
     let active_rename = renaming_key.get(cx);
@@ -1780,8 +2630,26 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
         .grow()
         .min_width(0.0)
         .gap(2.0)
-        .child(text(counted(model.profiles.len(), "Profile", "Profiles")).font_size(13.5).weight(600.0).ink(Ink::Primary))
-        .child(text(format!("{} uses “{}”.", if model.private { "This Incognito window" } else { "This space" }, model.active_profile_name)).font_size(12.0).ink(Ink::Faint).truncate());
+        .child(
+            text(counted(model.profiles.len(), "Profile", "Profiles"))
+                .font_size(13.5)
+                .weight(600.0)
+                .ink(Ink::Primary),
+        )
+        .child(
+            text(format!(
+                "{} uses “{}”.",
+                if model.private {
+                    "This Incognito window"
+                } else {
+                    "This space"
+                },
+                model.active_profile_name
+            ))
+            .font_size(12.0)
+            .ink(Ink::Faint)
+            .truncate(),
+        );
 
     let actions = row()
         .key("settings-profiles-actions")
@@ -1804,8 +2672,16 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
             .radius(9.0)
             .squircle()
             .align(Align::Center)
-            .fill(if c.dark { Paint::black(0.24) } else { Paint::white(0.65) })
-            .hairline(if c.dark { Paint::white(0.12) } else { Paint::black(0.12) })
+            .fill(if c.dark {
+                Paint::black(0.24)
+            } else {
+                Paint::white(0.65)
+            })
+            .hairline(if c.dark {
+                Paint::white(0.12)
+            } else {
+                Paint::black(0.12)
+            })
             .border_place(BorderPlace::Inside)
             .child(
                 field(new_name)
@@ -1818,7 +2694,9 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                     .on_submit(move |act| {
                         let trimmed = new_name.get(act).trim().to_string();
                         if !trimmed.is_empty() {
-                            submit_enter.request(RootRequest::ProfileAction(ProfileActionRequest::Create { name: trimmed }));
+                            submit_enter.request(RootRequest::ProfileAction(
+                                ProfileActionRequest::Create { name: trimmed },
+                            ));
                             creating.set(act, false);
                             new_name.set(act, String::new());
                             move_keyboard(act, "settings-new-profile");
@@ -1837,18 +2715,23 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
             );
         let current_new = new_name.get(cx);
         let can_create = !current_new.trim().is_empty();
-        let create_btn = when_ready(push_button(&craft, Weight::Raised, 30.0, button_label("Create"))
-            .key("settings-profile-create-submit")
-            .label("Create Profile")
-            .on_press(move |act| {
-                let trimmed = current_new.trim().to_string();
-                if !trimmed.is_empty() {
-                    submit_host.request(RootRequest::ProfileAction(ProfileActionRequest::Create { name: trimmed }));
-                    creating.set(act, false);
-                    new_name.set(act, String::new());
-                    move_keyboard(act, "settings-new-profile");
-                }
-            }), can_create);
+        let create_btn = when_ready(
+            push_button(&craft, Weight::Raised, 30.0, button_label("Create"))
+                .key("settings-profile-create-submit")
+                .label("Create Profile")
+                .on_press(move |act| {
+                    let trimmed = current_new.trim().to_string();
+                    if !trimmed.is_empty() {
+                        submit_host.request(RootRequest::ProfileAction(
+                            ProfileActionRequest::Create { name: trimmed },
+                        ));
+                        creating.set(act, false);
+                        new_name.set(act, String::new());
+                        move_keyboard(act, "settings-new-profile");
+                    }
+                }),
+            can_create,
+        );
         let cancel_btn = push_button(&craft, Weight::Quiet, 30.0, button_label("Cancel"))
             .key("settings-profile-create-cancel")
             .label("Cancel")
@@ -1893,7 +2776,8 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                 let key_save = profile.key.clone();
                 let key_enter = profile.key.clone();
                 let opener = format!("settings-profile-rename-{}", profile.key);
-                let [opener_enter, opener_escape, opener_save, opener_cancel] = std::array::from_fn(|_| opener.clone());
+                let [opener_enter, opener_escape, opener_save, opener_cancel] =
+                    std::array::from_fn(|_| opener.clone());
                 let draft_val = rename_draft.get(cx);
                 let can_save = !draft_val.trim().is_empty();
                 let input_shell = row()
@@ -1904,8 +2788,16 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                     .radius(8.0)
                     .squircle()
                     .align(Align::Center)
-                    .fill(if c.dark { Paint::black(0.24) } else { Paint::white(0.65) })
-                    .hairline(if c.dark { Paint::white(0.12) } else { Paint::black(0.12) })
+                    .fill(if c.dark {
+                        Paint::black(0.24)
+                    } else {
+                        Paint::white(0.65)
+                    })
+                    .hairline(if c.dark {
+                        Paint::white(0.12)
+                    } else {
+                        Paint::black(0.12)
+                    })
                     .border_place(BorderPlace::Inside)
                     .child(
                         field(rename_draft)
@@ -1918,10 +2810,12 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                             .on_submit(move |act| {
                                 let trimmed = rename_draft.get(act).trim().to_string();
                                 if !trimmed.is_empty() {
-                                    enter_host.request(RootRequest::ProfileAction(ProfileActionRequest::Rename {
-                                        profile_key: key_enter.clone(),
-                                        name: trimmed,
-                                    }));
+                                    enter_host.request(RootRequest::ProfileAction(
+                                        ProfileActionRequest::Rename {
+                                            profile_key: key_enter.clone(),
+                                            name: trimmed,
+                                        },
+                                    ));
                                     renaming_key.set(act, None);
                                     move_keyboard(act, &opener_enter);
                                 }
@@ -1936,20 +2830,25 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                                 }
                             }),
                     );
-                let save_btn = when_ready(push_button(&craft, Weight::Raised, 28.0, button_label("Save"))
-                    .key(format!("settings-profile-save-{}", profile.key))
-                    .label("Save name")
-                    .on_press(move |act| {
-                        let trimmed = draft_val.trim().to_string();
-                        if !trimmed.is_empty() {
-                            save_host.request(RootRequest::ProfileAction(ProfileActionRequest::Rename {
-                                profile_key: key_save.clone(),
-                                name: trimmed,
-                            }));
-                            renaming_key.set(act, None);
-                            move_keyboard(act, &opener_save);
-                        }
-                    }), can_save);
+                let save_btn = when_ready(
+                    push_button(&craft, Weight::Raised, 28.0, button_label("Save"))
+                        .key(format!("settings-profile-save-{}", profile.key))
+                        .label("Save name")
+                        .on_press(move |act| {
+                            let trimmed = draft_val.trim().to_string();
+                            if !trimmed.is_empty() {
+                                save_host.request(RootRequest::ProfileAction(
+                                    ProfileActionRequest::Rename {
+                                        profile_key: key_save.clone(),
+                                        name: trimmed,
+                                    },
+                                ));
+                                renaming_key.set(act, None);
+                                move_keyboard(act, &opener_save);
+                            }
+                        }),
+                    can_save,
+                );
                 let cancel_btn = push_button(&craft, Weight::Quiet, 28.0, button_label("Cancel"))
                     .key(format!("settings-profile-cancel-{}", profile.key))
                     .label("Cancel rename")
@@ -1988,7 +2887,13 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                         row()
                             .gap(8.0)
                             .align(Align::Center)
-                            .child(text(profile.name.clone()).font_size(14.0).weight(600.0).ink(Ink::Primary).truncate())
+                            .child(
+                                text(profile.name.clone())
+                                    .font_size(14.0)
+                                    .weight(600.0)
+                                    .ink(Ink::Primary)
+                                    .truncate(),
+                            )
                             .child(badges),
                     )
                     .child(text(space_note).font_size(12.0).ink(Ink::Faint).wrap());
@@ -2016,9 +2921,11 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                             .label(format!("Delete {}", profile.name))
                             .focusable()
                             .on_press(move |_| {
-                                del_host.request(RootRequest::ProfileAction(ProfileActionRequest::Delete {
-                                    profile_key: del_key.clone(),
-                                }));
+                                del_host.request(RootRequest::ProfileAction(
+                                    ProfileActionRequest::Delete {
+                                        profile_key: del_key.clone(),
+                                    },
+                                ));
                             }),
                     );
                 }
@@ -2043,36 +2950,68 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
                 .child(header_row);
 
             if !bound_spaces.is_empty() {
-                let space_chips = row().fill_width().wrap().gap(6.0).children(bound_spaces.into_iter().map(|sp| {
-                    let switch_host = host.clone();
-                    let sid = sp.id;
-                    let chip = row()
-                        .key(format!("settings-profile-space-{}", sp.id))
-                        .height(26.0)
-                        .padding_sides([5.0, 0.0, 9.0, 0.0])
+                let space_chips =
+                    row()
+                        .fill_width()
+                        .wrap()
                         .gap(6.0)
-                        .radius(8.0)
-                        .squircle()
-                        .align(Align::Center)
-                        .fill(if c.dark { Paint::white(0.06) } else { Paint::black(0.05) });
-                    let chip = if sp.active {
-                        chip
-                    } else {
-                        chip.hover(move |s| s.fill(if c.dark { Paint::white(0.11) } else { Paint::black(0.09) }))
-                            .press_scale(0.97)
-                            .pressed(move |s| s.fill(if c.dark { Paint::white(0.15) } else { Paint::black(0.13) }))
-                            .animate_look(motion::SNAPPY)
-                            .cursor(Cursor::Pointer)
-                            .role(Role::Button)
-                            .label(format!("Switch to {}", sp.name))
-                            .focusable()
-                            .on_press(move |_| switch_host.request(RootRequest::SwitchSpace(sid)))
-                    };
-                    chip.child(space_tile(&craft, sp, 16.0))
-                        .child(text(sp.name.clone()).font_size(12.0).weight(500.0).ink(Ink::Primary))
-                }));
+                        .children(bound_spaces.into_iter().map(|sp| {
+                            let switch_host = host.clone();
+                            let sid = sp.id;
+                            let chip = row()
+                                .key(format!("settings-profile-space-{}", sp.id))
+                                .height(26.0)
+                                .padding_sides([5.0, 0.0, 9.0, 0.0])
+                                .gap(6.0)
+                                .radius(8.0)
+                                .squircle()
+                                .align(Align::Center)
+                                .fill(if c.dark {
+                                    Paint::white(0.06)
+                                } else {
+                                    Paint::black(0.05)
+                                });
+                            let chip = if sp.active {
+                                chip
+                            } else {
+                                chip.hover(move |s| {
+                                    s.fill(if c.dark {
+                                        Paint::white(0.11)
+                                    } else {
+                                        Paint::black(0.09)
+                                    })
+                                })
+                                .press_scale(0.97)
+                                .pressed(move |s| {
+                                    s.fill(if c.dark {
+                                        Paint::white(0.15)
+                                    } else {
+                                        Paint::black(0.13)
+                                    })
+                                })
+                                .animate_look(motion::SNAPPY)
+                                .cursor(Cursor::Pointer)
+                                .role(Role::Button)
+                                .label(format!("Switch to {}", sp.name))
+                                .focusable()
+                                .on_press(move |_| {
+                                    switch_host.request(RootRequest::SwitchSpace(sid))
+                                })
+                            };
+                            chip.child(space_tile(&craft, sp, 16.0)).child(
+                                text(sp.name.clone())
+                                    .font_size(12.0)
+                                    .weight(500.0)
+                                    .ink(Ink::Primary),
+                            )
+                        }));
                 card = card
-                    .child(el().fill_width().height(1.0).hairline_sides([true, false, false, false], c.rule()).decorative())
+                    .child(
+                        el().fill_width()
+                            .height(1.0)
+                            .hairline_sides([true, false, false, false], c.rule())
+                            .decorative(),
+                    )
                     .child(space_chips);
             }
 
@@ -2092,88 +3031,113 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
 
     // An Incognito window's own space goes with its profile for good.
     if !model.private && !model.spaces.is_empty() && model.profiles.len() > 1 {
-        let assignment_rows: Vec<El> = model
-            .spaces
-            .iter()
-            .map(|sp| {
-                let pills = row().wrap().gap(5.0).align(Align::Center).children(model.profiles.iter().map(|prof| {
-                    let chosen = sp.profile_key == prof.key;
-                    let rebind_host = host.clone();
-                    let sid = sp.id;
-                    let pkey = prof.key.clone();
-                    let hue = profile_pill_hue(&prof.name);
-                    let active_fill = if c.dark {
-                        Paint::Raw(Oklch::new(0.74, 0.13, hue), 0.24)
-                    } else {
-                        Paint::Raw(Oklch::new(0.55, 0.15, hue), 0.18)
-                    };
-                    let active_ink = if c.dark {
-                        Paint::Raw(Oklch::new(0.90, 0.08, hue), 0.96)
-                    } else {
-                        Paint::Raw(Oklch::new(0.32, 0.12, hue), 0.96)
-                    };
-                    let mut pill = row()
-                        .key(format!("settings-assign-{}-{}", sp.id, prof.key))
-                        .height(24.0)
-                        .padding_xy(9.0, 0.0)
-                        .radius(12.0)
+        let assignment_rows: Vec<El> =
+            model
+                .spaces
+                .iter()
+                .map(|sp| {
+                    let pills = row().wrap().gap(5.0).align(Align::Center).children(
+                        model.profiles.iter().map(|prof| {
+                            let chosen = sp.profile_key == prof.key;
+                            let rebind_host = host.clone();
+                            let sid = sp.id;
+                            let pkey = prof.key.clone();
+                            let hue = profile_pill_hue(&prof.name);
+                            let active_fill = if c.dark {
+                                Paint::Raw(Oklch::new(0.74, 0.13, hue), 0.24)
+                            } else {
+                                Paint::Raw(Oklch::new(0.55, 0.15, hue), 0.18)
+                            };
+                            let active_ink = if c.dark {
+                                Paint::Raw(Oklch::new(0.90, 0.08, hue), 0.96)
+                            } else {
+                                Paint::Raw(Oklch::new(0.32, 0.12, hue), 0.96)
+                            };
+                            let mut pill = row()
+                                .key(format!("settings-assign-{}-{}", sp.id, prof.key))
+                                .height(24.0)
+                                .padding_xy(9.0, 0.0)
+                                .radius(12.0)
+                                .align(Align::Center)
+                                .fill(if chosen {
+                                    active_fill
+                                } else if c.dark {
+                                    Paint::white(0.05)
+                                } else {
+                                    Paint::black(0.04)
+                                })
+                                .cursor(Cursor::Pointer)
+                                .role(Role::Button)
+                                .label(format!("Assign {} to {}", sp.name, prof.name))
+                                .selected(chosen)
+                                .child(text(prof.name.clone()).font_size(11.5).weight(550.0).ink(
+                                    if chosen {
+                                        active_ink
+                                    } else {
+                                        Paint::Ink(Ink::Quiet)
+                                    },
+                                ));
+                            if !chosen {
+                                pill = pill
+                                    .hover(move |s| {
+                                        s.fill(if c.dark {
+                                            Paint::white(0.10)
+                                        } else {
+                                            Paint::black(0.08)
+                                        })
+                                    })
+                                    .press_scale(0.96)
+                                    .pressed(move |s| {
+                                        s.fill(if c.dark {
+                                            Paint::white(0.15)
+                                        } else {
+                                            Paint::black(0.12)
+                                        })
+                                    })
+                                    .animate_look(motion::SNAPPY)
+                                    .focusable()
+                                    .on_press(move |_| {
+                                        rebind_host.request(RootRequest::ProfileAction(
+                                            ProfileActionRequest::SetSpaceProfile {
+                                                space_id: sid,
+                                                profile_key: pkey.clone(),
+                                            },
+                                        ));
+                                    });
+                            }
+                            pill
+                        }),
+                    );
+                    let space_label = row()
+                        .gap(10.0)
                         .align(Align::Center)
-                        .fill(if chosen {
-                            active_fill
-                        } else if c.dark {
-                            Paint::white(0.05)
-                        } else {
-                            Paint::black(0.04)
-                        })
-                        .cursor(Cursor::Pointer)
-                        .role(Role::Button)
-                        .label(format!("Assign {} to {}", sp.name, prof.name))
-                        .selected(chosen)
+                        .min_width(140.0)
+                        .child(space_tile(&craft, sp, 26.0))
                         .child(
-                            text(prof.name.clone())
-                                .font_size(11.5)
+                            text(sp.name.clone())
+                                .font_size(13.0)
                                 .weight(550.0)
-                                .ink(if chosen { active_ink } else { Paint::Ink(Ink::Quiet) }),
+                                .ink(Ink::Primary)
+                                .truncate(),
                         );
-                    if !chosen {
-                        pill = pill
-                            .hover(move |s| s.fill(if c.dark { Paint::white(0.10) } else { Paint::black(0.08) }))
-                            .press_scale(0.96).pressed(move |s| s.fill(if c.dark { Paint::white(0.15) } else { Paint::black(0.12) }))
-                            .animate_look(motion::SNAPPY)
-                            .focusable()
-                            .on_press(move |_| {
-                                rebind_host.request(RootRequest::ProfileAction(ProfileActionRequest::SetSpaceProfile {
-                                    space_id: sid,
-                                    profile_key: pkey.clone(),
-                                }));
-                            });
+                    if plan.measure >= 560.0 {
+                        row()
+                            .fill_width()
+                            .padding_xy(16.0, 11.0)
+                            .gap(12.0)
+                            .align(Align::Center)
+                            .child(space_label.grow())
+                            .child(pills)
+                    } else {
+                        column()
+                            .fill_width()
+                            .padding_xy(16.0, 11.0)
+                            .gap(8.0)
+                            .child(space_label)
+                            .child(pills)
                     }
-                    pill
-                }));
-                let space_label = row()
-                    .gap(10.0)
-                    .align(Align::Center)
-                    .min_width(140.0)
-                    .child(space_tile(&craft, sp, 26.0))
-                    .child(text(sp.name.clone()).font_size(13.0).weight(550.0).ink(Ink::Primary).truncate());
-                if plan.measure >= 560.0 {
-                    row()
-                        .fill_width()
-                        .padding_xy(16.0, 11.0)
-                        .gap(12.0)
-                        .align(Align::Center)
-                        .child(space_label.grow())
-                        .child(pills)
-                } else {
-                    column()
-                        .fill_width()
-                        .padding_xy(16.0, 11.0)
-                        .gap(8.0)
-                        .child(space_label)
-                        .child(pills)
-                }
-            })
-            .collect();
+                })
+                .collect();
         stack_col = stack_col.child(group(
             Some("Space Assignments"),
             rows(&craft, 16.0, assignment_rows),
@@ -2183,7 +3147,9 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
 
     let page = |icon: &str, title: &str, detail: &str, url: &'static str| {
         let open = host.clone();
-        surface_card(&craft, icon, title, detail, move |_| open.request(RootRequest::NavigateChromeUrl(url.to_string())))
+        surface_card(&craft, icon, title, detail, move |_| {
+            open.request(RootRequest::NavigateChromeUrl(url.to_string()))
+        })
     };
     let across = if plan.two_up { 2 } else { 1 };
     stack_col.child(group(
@@ -2193,8 +3159,18 @@ fn profiles_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host
             across,
             [
                 autofill_link(&craft, section),
-                page(ph::EXTENSIONS, "Extensions", "Manage extensions installed in this profile.", "chrome://extensions"),
-                page(ph::CLEAR, "Clear Browsing Data", "Delete cookies, cache and history for this profile.", "chrome://settings/clearBrowserData"),
+                page(
+                    ph::EXTENSIONS,
+                    "Extensions",
+                    "Manage extensions installed in this profile.",
+                    "chrome://extensions",
+                ),
+                page(
+                    ph::CLEAR,
+                    "Clear Browsing Data",
+                    "Delete cookies, cache and history for this profile.",
+                    "chrome://settings/clearBrowserData",
+                ),
             ],
         ),
         Some("These pages open for the profile backing your current space."),
@@ -2218,8 +3194,16 @@ impl Chord {
     /// One cap a glyph. Tab's arrow is in no face the page is set in, so
     /// its cap is lettered the way the key itself is.
     fn of(glyphs: &str) -> Chord {
-        let cap = |glyph: char| if glyph == '⇥' { "tab".to_string() } else { glyph.to_string() };
-        Chord { caps: glyphs.chars().map(cap).collect() }
+        let cap = |glyph: char| {
+            if glyph == '⇥' {
+                "tab".to_string()
+            } else {
+                glyph.to_string()
+            }
+        };
+        Chord {
+            caps: glyphs.chars().map(cap).collect(),
+        }
     }
 
     fn bound(command: Command) -> Option<Chord> {
@@ -2229,7 +3213,11 @@ impl Chord {
     /// The nine keys of an ordinal command whose first is `first` (say
     /// `⌃1`): its modifiers, then one cap for the run of digits.
     fn digits(first: &str) -> Chord {
-        let mut caps: Vec<String> = first.chars().filter(|c| !c.is_ascii_digit()).map(String::from).collect();
+        let mut caps: Vec<String> = first
+            .chars()
+            .filter(|c| !c.is_ascii_digit())
+            .map(String::from)
+            .collect();
         caps.push("1 – 9".to_string());
         Chord { caps }
     }
@@ -2241,7 +3229,10 @@ type Shortcut = (String, Chord);
 /// A command the table binds, under the table's own title for it. A
 /// command it no longer binds yields no row, so the page cannot go stale.
 fn bound(command: Command) -> Option<Shortcut> {
-    Some((crate::commands::row(command).label_str().to_string(), Chord::bound(command)?))
+    Some((
+        crate::commands::row(command).label_str().to_string(),
+        Chord::bound(command)?,
+    ))
 }
 
 /// A key Chromium's own menu owns and Tangent leaves in place.
@@ -2249,7 +3240,11 @@ fn chromium(label: &str, glyphs: &str) -> Option<Shortcut> {
     Some((label.to_string(), Chord::of(glyphs)))
 }
 
-fn shortcut_group(craft: &Craft, title: &str, shortcuts: impl IntoIterator<Item = Option<Shortcut>>) -> El {
+fn shortcut_group(
+    craft: &Craft,
+    title: &str,
+    shortcuts: impl IntoIterator<Item = Option<Shortcut>>,
+) -> El {
     let list = shortcuts.into_iter().flatten().map(|(label, chord)| {
         row()
             .fill_width()
@@ -2259,15 +3254,27 @@ fn shortcut_group(craft: &Craft, title: &str, shortcuts: impl IntoIterator<Item 
             .align(Align::Center)
             .role(Role::Group)
             .label(format!("{label}, {}", chord.caps.concat()))
-            .child(text(label).font_size(13.0).ink(Ink::Primary).wrap().grow().basis(0.0).min_width(0.0))
+            .child(
+                text(label)
+                    .font_size(13.0)
+                    .ink(Ink::Primary)
+                    .wrap()
+                    .grow()
+                    .basis(0.0)
+                    .min_width(0.0),
+            )
             .child(keycaps(craft, &chord.caps))
     });
-    group(Some(title), rows(craft, 14.0, list), None).key(format!("settings-keys-{}", title.to_lowercase().replace([' ', '&'], "")))
+    group(Some(title), rows(craft, 14.0, list), None).key(format!(
+        "settings-keys-{}",
+        title.to_lowercase().replace([' ', '&'], "")
+    ))
 }
 
 fn shortcuts_body(cx: &Cx, plan: &Plan) -> El {
     let craft = page_craft(cx.theme());
-    let space_keys = Chord::glyphs(Command::SelectSpace(Ordinal::Nth(0))).map(|first| ("Switch to Space 1 – 9".to_string(), Chord::digits(&first)));
+    let space_keys = Chord::glyphs(Command::SelectSpace(Ordinal::Nth(0)))
+        .map(|first| ("Switch to Space 1 – 9".to_string(), Chord::digits(&first)));
     let navigation = shortcut_group(
         &craft,
         "Navigation",
@@ -2299,15 +3306,33 @@ fn shortcuts_body(cx: &Cx, plan: &Plan) -> El {
     let chrome = shortcut_group(
         &craft,
         "Chrome",
-        [bound(Command::ToggleSidebar), bound(Command::ToggleUrlBarPlacement), bound(Command::Downloads), chromium("Settings", "⌘,"), chromium("Developer Tools", "⌥⌘I")],
+        [
+            bound(Command::ToggleSidebar),
+            bound(Command::ToggleUrlBarPlacement),
+            bound(Command::Downloads),
+            chromium("Settings", "⌘,"),
+            chromium("Developer Tools", "⌥⌘I"),
+        ],
     );
     // Two columns of near equal length (nine rows and ten), so every key is
     // on one screen; down one column in reading order on a narrow page.
-    let stacked = |first: El, second: El| column().fill_width().gap(GROUP_GAP - 4.0).child(first).child(second);
+    let stacked = |first: El, second: El| {
+        column()
+            .fill_width()
+            .gap(GROUP_GAP - 4.0)
+            .child(first)
+            .child(second)
+    };
     if plan.two_up {
         pair(plan, stacked(navigation, chrome), stacked(tabs, spaces))
     } else {
-        column().fill_width().gap(GROUP_GAP - 4.0).child(navigation).child(tabs).child(spaces).child(chrome)
+        column()
+            .fill_width()
+            .gap(GROUP_GAP - 4.0)
+            .child(navigation)
+            .child(tabs)
+            .child(spaces)
+            .child(chrome)
     }
 }
 
@@ -2336,12 +3361,22 @@ fn fact_row(label: &str, value: El) -> El {
         .gap(12.0)
         .align(Align::Center)
         .wrap()
-        .child(text(label).font_size(12.5).ink(Ink::Faint).grow().shrink(0.0))
+        .child(
+            text(label)
+                .font_size(12.5)
+                .ink(Ink::Faint)
+                .grow()
+                .shrink(0.0),
+        )
         .child(value)
 }
 
 fn fact_value(value: impl Into<String>) -> El {
-    text(value).font_size(12.5).weight(500.0).ink(Ink::Quiet).truncate()
+    text(value)
+        .font_size(12.5)
+        .weight(500.0)
+        .ink(Ink::Quiet)
+        .truncate()
 }
 
 fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
@@ -2349,7 +3384,15 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
     let bs = &model.browser_settings;
     let dark = craft.dark;
 
-    let engine_card = |key_id: &'static str, name: &str, standing: &str, icon: &str, about: &str, traits: [&str; 3], badge: El, footer_line: String, active_dot: bool| {
+    let engine_card = |key_id: &'static str,
+                       name: &str,
+                       standing: &str,
+                       icon: &str,
+                       about: &str,
+                       traits: [&str; 3],
+                       badge: El,
+                       footer_line: String,
+                       active_dot: bool| {
         let head = row()
             .fill_width()
             .gap(12.0)
@@ -2360,7 +3403,13 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                     .grow()
                     .min_width(0.0)
                     .gap(2.0)
-                    .child(text(name).font_size(15.0).weight(600.0).ink(Ink::Primary).truncate())
+                    .child(
+                        text(name)
+                            .font_size(15.0)
+                            .weight(600.0)
+                            .ink(Ink::Primary)
+                            .truncate(),
+                    )
                     .child(text(standing).font_size(12.0).ink(Ink::Faint).truncate()),
             )
             .child(badge);
@@ -2370,7 +3419,13 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
             .gap(7.0)
             .align(Align::Center)
             .child(live_dot(&craft, active_dot))
-            .child(text(footer_line).font_size(12.0).weight(500.0).ink(Ink::Quiet).truncate());
+            .child(
+                text(footer_line)
+                    .font_size(12.0)
+                    .weight(500.0)
+                    .ink(Ink::Quiet)
+                    .truncate(),
+            );
         let body = column()
             .fill_width()
             .grow()
@@ -2378,12 +3433,34 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
             .padding_sides([15.0, 14.0, 15.0, 13.0])
             .gap(12.0)
             .child(head)
-            .child(text(about).font_size(12.5).line_height(1.42).ink(Ink::Quiet).wrap())
-            .child(row().fill_width().gap(6.0).wrap().children(traits.into_iter().map(|t| trait_chip(&craft, t))))
+            .child(
+                text(about)
+                    .font_size(12.5)
+                    .line_height(1.42)
+                    .ink(Ink::Quiet)
+                    .wrap(),
+            )
+            .child(
+                row()
+                    .fill_width()
+                    .gap(6.0)
+                    .wrap()
+                    .children(traits.into_iter().map(|t| trait_chip(&craft, t))),
+            )
             .child(el().grow().decorative())
-            .child(el().fill_width().height(1.0).hairline_sides([true, false, false, false], craft.rule()).decorative())
+            .child(
+                el().fill_width()
+                    .height(1.0)
+                    .hairline_sides([true, false, false, false], craft.rule())
+                    .decorative(),
+            )
             .child(footer);
-        card(&craft).key(key_id).grow().shrink(1.0).min_width(0.0).child(body)
+        card(&craft)
+            .key(key_id)
+            .grow()
+            .shrink(1.0)
+            .min_width(0.0)
+            .child(body)
     };
 
     let chromium_card = engine_card(
@@ -2447,15 +3524,29 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                         .grow()
                         .min_width(0.0)
                         .gap(2.0)
-                        .child(text(host_display.clone()).font_size(13.5).weight(550.0).ink(Ink::Primary).truncate())
-                        .child(text(origin.clone()).font(Font::Mono).font_size(11.5).ink(Ink::Faint).truncate()),
+                        .child(
+                            text(host_display.clone())
+                                .font_size(13.5)
+                                .weight(550.0)
+                                .ink(Ink::Primary)
+                                .truncate(),
+                        )
+                        .child(
+                            text(origin.clone())
+                                .font(Font::Mono)
+                                .font_size(11.5)
+                                .ink(Ink::Faint)
+                                .truncate(),
+                        ),
                 )
                 .child(
                     push_button(&craft, Weight::Quiet, 26.0, button_label("Remove"))
                         .key(format!("settings-webkit-remove-{host_display}"))
                         .label(format!("Remove {host_display} from WebKit"))
                         .focusable()
-                        .on_press(move |_| send_setting(&rm_host, "remove_webkit_origin", &rm_origin)),
+                        .on_press(move |_| {
+                            send_setting(&rm_host, "remove_webkit_origin", &rm_origin)
+                        }),
                 )
         })
         .collect();
@@ -2491,8 +3582,16 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         .radius(8.0)
         .squircle()
         .align(Align::Center)
-        .fill(if dark { Paint::black(0.24) } else { Paint::white(0.65) })
-        .hairline(if dark { Paint::white(0.12) } else { Paint::black(0.12) })
+        .fill(if dark {
+            Paint::black(0.24)
+        } else {
+            Paint::white(0.65)
+        })
+        .hairline(if dark {
+            Paint::white(0.12)
+        } else {
+            Paint::black(0.12)
+        })
         .border_place(BorderPlace::Inside)
         .child(
             field(origin_draft)
@@ -2510,17 +3609,20 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                     }
                 }),
         );
-    let add_btn = when_ready(push_button(&craft, Weight::Raised, 32.0, button_label("Add Site"))
-        .key("settings-webkit-add-site")
-        .label("Add site to Always Open in WebKit")
-        .on_press(move |act| {
-            let val = draft_for_btn.trim().to_string();
-            if !val.is_empty() {
-                send_setting(&add_btn_host, "add_webkit_origin", &val);
-                origin_draft.set(act, String::new());
-                act.focus_key(WEBKIT_ORIGIN_FIELD_KEY);
-            }
-        }), can_add);
+    let add_btn = when_ready(
+        push_button(&craft, Weight::Raised, 32.0, button_label("Add Site"))
+            .key("settings-webkit-add-site")
+            .label("Add site to Always Open in WebKit")
+            .on_press(move |act| {
+                let val = draft_for_btn.trim().to_string();
+                if !val.is_empty() {
+                    send_setting(&add_btn_host, "add_webkit_origin", &val);
+                    origin_draft.set(act, String::new());
+                    act.focus_key(WEBKIT_ORIGIN_FIELD_KEY);
+                }
+            }),
+        can_add,
+    );
 
     let suggestions: Vec<(&str, &str)> = [
         ("Netflix", "https://www.netflix.com"),
@@ -2532,7 +3634,9 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
     .into_iter()
     .filter(|(_, url)| {
         let h = host_of(url);
-        !bs.webkit_origins.iter().any(|o| host_of(o).eq_ignore_ascii_case(h))
+        !bs.webkit_origins
+            .iter()
+            .any(|o| host_of(o).eq_ignore_ascii_case(h))
     })
     .collect();
 
@@ -2540,15 +3644,27 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         .fill_width()
         .padding_xy(14.0, 12.0)
         .gap(10.0)
-        .child(row().fill_width().gap(8.0).align(Align::Center).child(input_box).child(add_btn));
+        .child(
+            row()
+                .fill_width()
+                .gap(8.0)
+                .align(Align::Center)
+                .child(input_box)
+                .child(add_btn),
+        );
 
     if !suggestions.is_empty() {
-        let mut chips = row().fill_width().gap(6.0).wrap().align(Align::Center).child(
-            text("Quick add:")
-                .font_size(11.5)
-                .ink(Ink::Faint)
-                .margin_sides([0.0, 0.0, 2.0, 0.0]),
-        );
+        let mut chips = row()
+            .fill_width()
+            .gap(6.0)
+            .wrap()
+            .align(Align::Center)
+            .child(
+                text("Quick add:")
+                    .font_size(11.5)
+                    .ink(Ink::Faint)
+                    .margin_sides([0.0, 0.0, 2.0, 0.0]),
+            );
         for (label, url) in suggestions {
             let h = host.clone();
             let pill = row()
@@ -2559,16 +3675,38 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
                 .radius(6.5)
                 .squircle()
                 .align(Align::Center)
-                .fill(if dark { Paint::white(0.06) } else { Paint::black(0.05) })
-                .hover(move |s| s.fill(if dark { Paint::white(0.11) } else { Paint::black(0.09) }))
-                .press_scale(0.96).pressed(move |s| s.fill(if dark { Paint::white(0.16) } else { Paint::black(0.13) }))
+                .fill(if dark {
+                    Paint::white(0.06)
+                } else {
+                    Paint::black(0.05)
+                })
+                .hover(move |s| {
+                    s.fill(if dark {
+                        Paint::white(0.11)
+                    } else {
+                        Paint::black(0.09)
+                    })
+                })
+                .press_scale(0.96)
+                .pressed(move |s| {
+                    s.fill(if dark {
+                        Paint::white(0.16)
+                    } else {
+                        Paint::black(0.13)
+                    })
+                })
                 .animate_look(motion::SNAPPY)
                 .cursor(Cursor::Pointer)
                 .role(Role::Button)
                 .label(format!("Always open {label} in WebKit"))
                 .focusable()
                 .on_press(move |_| send_setting(&h, "add_webkit_origin", url))
-                .child(text(format!("+ {label}")).font_size(11.5).weight(500.0).ink(Ink::Quiet));
+                .child(
+                    text(format!("+ {label}"))
+                        .font_size(11.5)
+                        .weight(500.0)
+                        .ink(Ink::Quiet),
+                );
             chips = chips.child(pill);
         }
         add_block = add_block.child(chips);
@@ -2606,7 +3744,11 @@ fn engines_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
         .fill_width()
         .gap(GROUP_GAP)
         .child(group(Some("Two Engines"), cards, None))
-        .child(group(Some("Always Open in WebKit"), rows_to_lose(&craft, 14.0, origin_rows, add_block), Some(&webkit_sites_note)))
+        .child(group(
+            Some("Always Open in WebKit"),
+            rows_to_lose(&craft, 14.0, origin_rows, add_block),
+            Some(&webkit_sites_note),
+        ))
         .child(group(Some("Performance & System"), performance, None))
 }
 
@@ -2617,13 +3759,22 @@ fn send_adblock_user_setting(host: &Rc<Host>, name: &'static str, value: serde_j
     send_setting(host, "adblock_user_setting", payload);
 }
 
-fn adblock_bool_row(craft: &Craft, title: &str, detail: &str, on: bool, ubo_name: &'static str, host: &Rc<Host>) -> El {
+fn adblock_bool_row(
+    craft: &Craft,
+    title: &str,
+    detail: &str,
+    on: bool,
+    ubo_name: &'static str,
+    host: &Rc<Host>,
+) -> El {
     let h = host.clone();
     setting_row(
         title,
         detail,
-        switch(craft, on, title, move |_| send_adblock_user_setting(&h, ubo_name, serde_json::Value::Bool(!on)))
-            .key(format!("settings-adblock-toggle-{ubo_name}")),
+        switch(craft, on, title, move |_| {
+            send_adblock_user_setting(&h, ubo_name, serde_json::Value::Bool(!on))
+        })
+        .key(format!("settings-adblock-toggle-{ubo_name}")),
     )
 }
 
@@ -2675,10 +3826,21 @@ fn adblock_segmented_pills<const N: usize>(
     host: &Rc<Host>,
 ) -> El {
     let host = host.clone();
-    pills(craft, options, active, key_prefix, Pressable::Others, move |_, value| {
-        let value = if numeric { serde_json::Value::from(value.parse::<i64>().unwrap_or(50)) } else { serde_json::Value::from(value) };
-        send_adblock_user_setting(&host, ubo_name, value);
-    })
+    pills(
+        craft,
+        options,
+        active,
+        key_prefix,
+        Pressable::Others,
+        move |_, value| {
+            let value = if numeric {
+                serde_json::Value::from(value.parse::<i64>().unwrap_or(50))
+            } else {
+                serde_json::Value::from(value)
+            };
+            send_adblock_user_setting(&host, ubo_name, value);
+        },
+    )
 }
 
 /// How long the page says how an update ended before it says when the lists
@@ -2687,12 +3849,20 @@ const LIST_OUTCOME_SECS: i64 = 60;
 
 /// What the page says about the filter lists at `now` (Unix seconds), and in
 /// how many seconds that will read differently by itself.
-fn filter_list_status(ab: &crate::state::AdblockSettingsSnapshot, now: i64) -> (String, Option<i64>) {
+fn filter_list_status(
+    ab: &crate::state::AdblockSettingsSnapshot,
+    now: i64,
+) -> (String, Option<i64>) {
     let since = now - ab.update_finished;
-    let standing = (0..LIST_OUTCOME_SECS).contains(&since).then_some(LIST_OUTCOME_SECS - since);
+    let standing = (0..LIST_OUTCOME_SECS)
+        .contains(&since)
+        .then_some(LIST_OUTCOME_SECS - since);
     match (ab.update_outcome.as_str(), standing) {
         _ if ab.is_updating => ("Updating filter lists…".into(), None),
-        ("failed", _) => ("Couldn’t update some lists. Check your connection.".into(), None),
+        ("failed", _) => (
+            "Couldn’t update some lists. Check your connection.".into(),
+            None,
+        ),
         ("updated", Some(left)) => ("Filter lists updated".into(), Some(left)),
         ("current", Some(left)) => ("Already up to date".into(), Some(left)),
         _ if ab.lists_updated <= 0 => ("Filter lists not updated yet".into(), None),
@@ -2700,7 +3870,8 @@ fn filter_list_status(ab: &crate::state::AdblockSettingsSnapshot, now: i64) -> (
             let age = (now - ab.lists_updated).max(0);
             let when = match age {
                 0..60 => "just now".into(),
-                _ => super::library::time_since(ab.lists_updated, now).replace("Yesterday", "yesterday"),
+                _ => super::library::time_since(ab.lists_updated, now)
+                    .replace("Yesterday", "yesterday"),
             };
             let step = if age < 3600 { 60 } else { 3600 };
             (format!("Last updated {when}"), Some(step - age % step))
@@ -2711,25 +3882,46 @@ fn filter_list_status(ab: &crate::state::AdblockSettingsSnapshot, now: i64) -> (
 /// The line under the ad blocker's name that says how its lists are, read
 /// out as it changes. It keeps itself up to date while the page is open.
 fn filter_list_line(cx: &mut Cx, ab: &crate::state::AdblockSettingsSnapshot) -> El {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
     let (line, changes_in) = filter_list_status(ab, now);
     let at = changes_in.map(|seconds| cx.now() + seconds as f64);
     cx.rebuild_at("filter-list-line", at);
-    let ink = if ab.update_outcome == "failed" && !ab.is_updating { Ink::Primary } else { Ink::Faint };
-    text(line.clone()).key("settings-adblock-list-status").font_size(12.0).line_height(1.35).ink(ink).wrap().role(Role::Status).label(line)
+    let ink = if ab.update_outcome == "failed" && !ab.is_updating {
+        Ink::Primary
+    } else {
+        Ink::Faint
+    };
+    text(line.clone())
+        .key("settings-adblock-list-status")
+        .font_size(12.0)
+        .line_height(1.35)
+        .ink(ink)
+        .wrap()
+        .role(Role::Status)
+        .label(line)
 }
 
 fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) -> El {
     let craft = page_craft(cx.theme());
     let dark = craft.dark;
     let ab = &model.browser_settings.adblock;
-    let ext_id = if ab.extension_id.is_empty() { "fkgkibajhfbepljeaefdnfnegdcjomkh" } else { ab.extension_id.as_str() };
+    let ext_id = if ab.extension_id.is_empty() {
+        "fkgkibajhfbepljeaefdnfnegdcjomkh"
+    } else {
+        ab.extension_id.as_str()
+    };
     let ext_base = format!("chrome-extension://{ext_id}");
 
     // --- Status & Extension Lifecycle ---
     let (status_label, status_detail) = if !ab.installed {
         (
-            if ab.bundled_available { "Starting…" } else { "Unavailable" },
+            if ab.bundled_available {
+                "Starting…"
+            } else {
+                "Unavailable"
+            },
             if ab.bundled_available {
                 "Waiting for uBlock Origin to load.".to_string()
             } else {
@@ -2737,9 +3929,21 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
             },
         )
     } else if !ab.enabled {
-        ("Disabled", format!("uBlock Origin {} is installed for “{}” but turned off.", ab.version, model.active_profile_name))
+        (
+            "Disabled",
+            format!(
+                "uBlock Origin {} is installed for “{}” but turned off.",
+                ab.version, model.active_profile_name
+            ),
+        )
     } else if !ab.ready {
-        ("Starting…", format!("uBlock Origin {} is loading its filter lists for “{}”.", ab.version, model.active_profile_name))
+        (
+            "Starting…",
+            format!(
+                "uBlock Origin {} is loading its filter lists for “{}”.",
+                ab.version, model.active_profile_name
+            ),
+        )
     } else {
         let total_selected = ab.filter_lists.iter().filter(|l| l.enabled).count();
         (
@@ -2761,8 +3965,16 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
         let face = row()
             .align(Align::Center)
             .justify(Justify::Center)
-            .child(button_label("Update Filter Lists").opacity(if ab.is_updating { 0.0 } else { 1.0 }))
-            .children(ab.is_updating.then(|| row().inset(0.0).align(Align::Center).justify(Justify::Center).child(button_label("Updating…"))));
+            .child(
+                button_label("Update Filter Lists").opacity(if ab.is_updating { 0.0 } else { 1.0 }),
+            )
+            .children(ab.is_updating.then(|| {
+                row()
+                    .inset(0.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .child(button_label("Updating…"))
+            }));
         let waits = ab.is_updating || !ab.ready;
         header_actions = header_actions.child(
             push_button(&craft, Weight::Raised, 30.0, face)
@@ -2776,15 +3988,26 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
         );
     }
 
-    let status_pill = row()
-        .height(22.0)
-        .padding_xy(9.0, 0.0)
-        .gap(5.0)
-        .radius(11.0)
-        .align(Align::Center)
-        .fill(if dark { Paint::white(0.08) } else { Paint::black(0.06) })
-        .children((ab.installed && ab.enabled && ab.ready).then(|| live_dot(&craft, true)))
-        .child(text(status_label).font_size(11.5).weight(600.0).ink(if ab.enabled && ab.ready { Ink::Primary } else { Ink::Quiet }));
+    let status_pill =
+        row()
+            .height(22.0)
+            .padding_xy(9.0, 0.0)
+            .gap(5.0)
+            .radius(11.0)
+            .align(Align::Center)
+            .fill(if dark {
+                Paint::white(0.08)
+            } else {
+                Paint::black(0.06)
+            })
+            .children((ab.installed && ab.enabled && ab.ready).then(|| live_dot(&craft, true)))
+            .child(text(status_label).font_size(11.5).weight(600.0).ink(
+                if ab.enabled && ab.ready {
+                    Ink::Primary
+                } else {
+                    Ink::Quiet
+                },
+            ));
 
     let list_line = (ab.installed && ab.enabled && ab.ready).then(|| filter_list_line(cx, ab));
     let status_row = row()
@@ -2800,8 +4023,27 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                 .basis(TEXT_LEAST)
                 .min_width(0.0)
                 .gap(4.0)
-                .child(row().fill_width().gap(8.0).align(Align::Center).wrap().child(text("uBlock Origin").font_size(14.5).weight(650.0).ink(Ink::Primary)).child(status_pill))
-                .child(text(status_detail).font_size(12.0).line_height(1.35).ink(Ink::Faint).wrap())
+                .child(
+                    row()
+                        .fill_width()
+                        .gap(8.0)
+                        .align(Align::Center)
+                        .wrap()
+                        .child(
+                            text("uBlock Origin")
+                                .font_size(14.5)
+                                .weight(650.0)
+                                .ink(Ink::Primary),
+                        )
+                        .child(status_pill),
+                )
+                .child(
+                    text(status_detail)
+                        .font_size(12.0)
+                        .line_height(1.35)
+                        .ink(Ink::Faint)
+                        .wrap(),
+                )
                 .children(list_line),
         )
         .child(header_actions);
@@ -2836,7 +4078,11 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
         }
     }
 
-    let mut page_col = column().fill_width().gap(GROUP_GAP).child(group(Some("Built-in Ad Blocker"), rows(&craft, 14.0, lifecycle_rows), None));
+    let mut page_col = column().fill_width().gap(GROUP_GAP).child(group(
+        Some("Built-in Ad Blocker"),
+        rows(&craft, 14.0, lifecycle_rows),
+        None,
+    ));
 
     if !ab.installed || !ab.enabled {
         return page_col;
@@ -2899,7 +4145,15 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
         plan.paired(),
         "uBlock Origin Theme",
         "Appearance used for uBlock Origin’s popup panel, logger and dashboard.",
-        adblock_segmented_pills(&craft, [("auto", "Auto"), ("light", "Light"), ("dark", "Dark")], &ab.ui_theme, "settings-adblock-theme", "uiTheme", false, host),
+        adblock_segmented_pills(
+            &craft,
+            [("auto", "Auto"), ("light", "Light"), ("dark", "Dark")],
+            &ab.ui_theme,
+            "settings-adblock-theme",
+            "uiTheme",
+            false,
+            host,
+        ),
     ));
     general_rows.push(adblock_bool_row(
         &craft,
@@ -2911,7 +4165,10 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
     ));
 
     let media_size_active = ab.large_media_size.to_string();
-    let media_size_detail = format!("Applies when “Block Large Media Elements” is enabled (currently {} KB).", ab.large_media_size);
+    let media_size_detail = format!(
+        "Applies when “Block Large Media Elements” is enabled (currently {} KB).",
+        ab.large_media_size
+    );
     let default_behavior_rows = vec![
         adblock_bool_row(
             &craft,
@@ -2935,7 +4192,13 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
             &media_size_detail,
             adblock_segmented_pills(
                 &craft,
-                [("25", "25 KB"), ("50", "50 KB"), ("100", "100 KB"), ("250", "250 KB"), ("500", "500 KB")],
+                [
+                    ("25", "25 KB"),
+                    ("50", "50 KB"),
+                    ("100", "100 KB"),
+                    ("250", "250 KB"),
+                    ("500", "500 KB"),
+                ],
                 &media_size_active,
                 "settings-adblock-media-size",
                 "largeMediaSize",
@@ -2963,8 +4226,16 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
 
     page_col = page_col.child(pair(
         plan,
-        group(Some("General & Interface"), rows(&craft, 14.0, general_rows), None),
-        group(Some("Default Per-Site Behavior"), rows(&craft, 14.0, default_behavior_rows), Some("These defaults can be overridden per site from the uBlock Origin popup.")),
+        group(
+            Some("General & Interface"),
+            rows(&craft, 14.0, general_rows),
+            None,
+        ),
+        group(
+            Some("Default Per-Site Behavior"),
+            rows(&craft, 14.0, default_behavior_rows),
+            Some("These defaults can be overridden per site from the uBlock Origin popup."),
+        ),
     ));
 
     // --- Filter Lists & Engine ---
@@ -3003,39 +4274,52 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
         ),
     ];
 
-    let search_state = cx.component("settings-adblock-lists", |cx| cx.state("search", String::new));
-    let expanded_group = cx.component("settings-adblock-lists", |cx| cx.state("expanded-group", || String::from("ads")));
-    let import_draft = cx.component("settings-adblock-lists", |cx| cx.state("import-draft", String::new));
+    let search_state = cx.component("settings-adblock-lists", |cx| {
+        cx.state("search", String::new)
+    });
+    let expanded_group = cx.component("settings-adblock-lists", |cx| {
+        cx.state("expanded-group", || String::from("ads"))
+    });
+    let import_draft = cx.component("settings-adblock-lists", |cx| {
+        cx.state("import-draft", String::new)
+    });
     let query = search_state.get(cx);
     let query_lc = query.trim().to_ascii_lowercase();
     let active_expanded = expanded_group.get(cx);
 
-    let search_box = row()
-        .fill_width()
-        .padding_xy(14.0, 10.0)
-        .child(
-            row()
-                .fill_width()
-                .height(32.0)
-                .padding_xy(10.0, 0.0)
-                .gap(8.0)
-                .radius(8.0)
-                .squircle()
-                .align(Align::Center)
-                .fill(if dark { Paint::black(0.24) } else { Paint::white(0.65) })
-                .hairline(if dark { Paint::white(0.12) } else { Paint::black(0.12) })
-                .border_place(BorderPlace::Inside)
-                .child(ico(ph::FUNNEL, 14.0, Ink::Faint))
-                .child(
-                    field(search_state)
-                        .key(ADBLOCK_LIST_SEARCH_KEY)
-                        .grow()
-                        .font_size(12.5)
-                        .focus_ring(false)
-                        .placeholder("Search filter lists (e.g. EasyList, Cookie, Annoyances, Japanese)…")
-                        .label("Search uBlock Origin filter lists"),
-                ),
-        );
+    let search_box = row().fill_width().padding_xy(14.0, 10.0).child(
+        row()
+            .fill_width()
+            .height(32.0)
+            .padding_xy(10.0, 0.0)
+            .gap(8.0)
+            .radius(8.0)
+            .squircle()
+            .align(Align::Center)
+            .fill(if dark {
+                Paint::black(0.24)
+            } else {
+                Paint::white(0.65)
+            })
+            .hairline(if dark {
+                Paint::white(0.12)
+            } else {
+                Paint::black(0.12)
+            })
+            .border_place(BorderPlace::Inside)
+            .child(ico(ph::FUNNEL, 14.0, Ink::Faint))
+            .child(
+                field(search_state)
+                    .key(ADBLOCK_LIST_SEARCH_KEY)
+                    .grow()
+                    .font_size(12.5)
+                    .focus_ring(false)
+                    .placeholder(
+                        "Search filter lists (e.g. EasyList, Cookie, Annoyances, Japanese)…",
+                    )
+                    .label("Search uBlock Origin filter lists"),
+            ),
+    );
 
     let mut list_rows: Vec<El> = filter_engine_rows;
     list_rows.push(search_box);
@@ -3055,7 +4339,11 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                 .min_height(46.0)
                 .padding_xy(14.0, 10.0)
                 .align(Align::Center)
-                .child(text("Waiting for uBlock Origin to report available filter lists…").font_size(12.5).ink(Ink::Quiet)),
+                .child(
+                    text("Waiting for uBlock Origin to report available filter lists…")
+                        .font_size(12.5)
+                        .ink(Ink::Quiet),
+                ),
         );
     } else {
         for group_key in group_order {
@@ -3067,7 +4355,9 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                         && (query_lc.is_empty()
                             || item.title.to_ascii_lowercase().contains(&query_lc)
                             || item.key.to_ascii_lowercase().contains(&query_lc)
-                            || filter_group_label(&item.group).to_ascii_lowercase().contains(&query_lc))
+                            || filter_group_label(&item.group)
+                                .to_ascii_lowercase()
+                                .contains(&query_lc))
                 })
                 .collect();
             if group_items.is_empty() {
@@ -3092,12 +4382,40 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                 .focusable()
                 .on_press(move |act| {
                     let cur = expanded_group.get(act);
-                    expanded_group.set(act, if cur == toggle_group { String::new() } else { toggle_group.clone() });
+                    expanded_group.set(
+                        act,
+                        if cur == toggle_group {
+                            String::new()
+                        } else {
+                            toggle_group.clone()
+                        },
+                    );
                 })
-                .children((plan.measure >= CARDS_BESIDE_FROM).then(|| ico(ph::LIST_CHECKS, 15.0, Ink::Quiet)))
-                .child(text(filter_group_label(&group_key)).font_size(13.0).weight(600.0).ink(Ink::Primary).wrap().grow().basis(0.0).min_width(0.0))
-                .child(text(format!("{enabled_in_group} / {} active", group_items.len())).font_size(11.5).ink(Ink::Faint).shrink(0.0))
-                .child(text(if is_open { "▾" } else { "▸" }).font_size(12.0).ink(Ink::Faint));
+                .children(
+                    (plan.measure >= CARDS_BESIDE_FROM)
+                        .then(|| ico(ph::LIST_CHECKS, 15.0, Ink::Quiet)),
+                )
+                .child(
+                    text(filter_group_label(&group_key))
+                        .font_size(13.0)
+                        .weight(600.0)
+                        .ink(Ink::Primary)
+                        .wrap()
+                        .grow()
+                        .basis(0.0)
+                        .min_width(0.0),
+                )
+                .child(
+                    text(format!("{enabled_in_group} / {} active", group_items.len()))
+                        .font_size(11.5)
+                        .ink(Ink::Faint)
+                        .shrink(0.0),
+                )
+                .child(
+                    text(if is_open { "▾" } else { "▸" })
+                        .font_size(12.0)
+                        .ink(Ink::Faint),
+                );
             list_rows.push(group_header);
 
             if is_open {
@@ -3106,7 +4424,11 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                     let list_key = item.key.clone();
                     let next_enabled = !item.enabled;
                     let stats = if item.entry_count > 0 {
-                        format!("{} / {} rules used", format_thousands(item.entry_used_count), format_thousands(item.entry_count))
+                        format!(
+                            "{} / {} rules used",
+                            format_thousands(item.entry_used_count),
+                            format_thousands(item.entry_count)
+                        )
                     } else if item.is_custom {
                         item.key.clone()
                     } else {
@@ -3121,12 +4443,16 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                                 .key(format!("settings-adblock-remove-list-{}", item.key))
                                 .label(format!("Remove custom filter list {}", item.title))
                                 .focusable()
-                                .on_press(move |_| send_setting(&rm_host, "adblock_remove_filter_list", &rm_key)),
+                                .on_press(move |_| {
+                                    send_setting(&rm_host, "adblock_remove_filter_list", &rm_key)
+                                }),
                         );
                     }
                     trailing = trailing.child(
                         switch(&craft, item.enabled, &item.title, move |_| {
-                            let payload = serde_json::json!({ "key": list_key, "enabled": next_enabled }).to_string();
+                            let payload =
+                                serde_json::json!({ "key": list_key, "enabled": next_enabled })
+                                    .to_string();
                             send_setting(&h, "adblock_toggle_filter_list", payload);
                         })
                         .key(format!("settings-adblock-list-{}", item.key)),
@@ -3142,8 +4468,16 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                                 .grow()
                                 .min_width(0.0)
                                 .gap(2.0)
-                                .child(text(&item.title).font_size(12.5).weight(500.0).ink(Ink::Primary).truncate())
-                                .children((!stats.is_empty()).then(|| text(stats).font_size(11.0).ink(Ink::Faint).truncate())),
+                                .child(
+                                    text(&item.title)
+                                        .font_size(12.5)
+                                        .weight(500.0)
+                                        .ink(Ink::Primary)
+                                        .truncate(),
+                                )
+                                .children((!stats.is_empty()).then(|| {
+                                    text(stats).font_size(11.0).ink(Ink::Faint).truncate()
+                                })),
                         )
                         .child(trailing);
                     list_rows.push(row_el);
@@ -3154,7 +4488,8 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
 
     // Inline import custom filter list URL
     let import_text = import_draft.get(cx);
-    let can_import = import_text.trim().starts_with("https://") || import_text.trim().starts_with("http://");
+    let can_import =
+        import_text.trim().starts_with("https://") || import_text.trim().starts_with("http://");
     let import_submit_host = host.clone();
     let import_btn_host = host.clone();
     let import_val_for_btn = import_text.clone();
@@ -3172,8 +4507,16 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                 .radius(8.0)
                 .squircle()
                 .align(Align::Center)
-                .fill(if dark { Paint::black(0.24) } else { Paint::white(0.65) })
-                .hairline(if dark { Paint::white(0.12) } else { Paint::black(0.12) })
+                .fill(if dark {
+                    Paint::black(0.24)
+                } else {
+                    Paint::white(0.65)
+                })
+                .hairline(if dark {
+                    Paint::white(0.12)
+                } else {
+                    Paint::black(0.12)
+                })
                 .border_place(BorderPlace::Inside)
                 .child(
                     field(import_draft)
@@ -3181,19 +4524,25 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                         .grow()
                         .font_size(12.5)
                         .focus_ring(false)
-                        .placeholder("https://example.com/filters.txt — import custom filter list URL")
+                        .placeholder(
+                            "https://example.com/filters.txt — import custom filter list URL",
+                        )
                         .label("Custom filter list URL to import")
                         .on_submit(move |act| {
                             let val = import_draft.get(act).trim().to_string();
                             if val.starts_with("https://") || val.starts_with("http://") {
-                                send_setting(&import_submit_host, "adblock_import_filter_list", &val);
+                                send_setting(
+                                    &import_submit_host,
+                                    "adblock_import_filter_list",
+                                    &val,
+                                );
                                 import_draft.set(act, String::new());
                             }
                         }),
                 ),
         )
-        .child(
-            when_ready(push_button(&craft, Weight::Raised, 32.0, button_label("Import List"))
+        .child(when_ready(
+            push_button(&craft, Weight::Raised, 32.0, button_label("Import List"))
                 .key("settings-adblock-import-list-btn")
                 .label("Import custom filter list URL")
                 .on_press(move |act| {
@@ -3203,13 +4552,20 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                         import_draft.set(act, String::new());
                         act.focus_key(ADBLOCK_IMPORT_LIST_KEY);
                     }
-                }), can_import),
-        );
+                }),
+            can_import,
+        ));
 
-    page_col = page_col.child(group(Some("Filter Lists & Engine"), rows_to_lose(&craft, 14.0, list_rows, import_row), None));
+    page_col = page_col.child(group(
+        Some("Filter Lists & Engine"),
+        rows_to_lose(&craft, 14.0, list_rows, import_row),
+        None,
+    ));
 
     // --- Trusted Sites (Allowlist) ---
-    let trusted_draft = cx.component("settings-adblock-trusted", |cx| cx.state("draft", String::new));
+    let trusted_draft = cx.component("settings-adblock-trusted", |cx| {
+        cx.state("draft", String::new)
+    });
     let trusted_text = trusted_draft.get(cx);
     let can_add_trusted = !trusted_text.trim().is_empty();
 
@@ -3226,13 +4582,22 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                 .gap(10.0)
                 .align(Align::Center)
                 .child(ico(ph::GLOBE, 15.0, Ink::Quiet))
-                .child(text(directive).font(Font::Mono).font_size(12.5).ink(Ink::Primary).grow().truncate())
+                .child(
+                    text(directive)
+                        .font(Font::Mono)
+                        .font_size(12.5)
+                        .ink(Ink::Primary)
+                        .grow()
+                        .truncate(),
+                )
                 .child(
                     push_button(&craft, Weight::Quiet, 26.0, button_label("Remove"))
                         .key(format!("settings-adblock-trusted-remove-{directive}"))
                         .label(format!("Remove {directive} from trusted sites"))
                         .focusable()
-                        .on_press(move |_| send_setting(&rm_host, "adblock_remove_trusted_site", &rm_val)),
+                        .on_press(move |_| {
+                            send_setting(&rm_host, "adblock_remove_trusted_site", &rm_val)
+                        }),
                 )
         })
         .collect();
@@ -3244,61 +4609,77 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                 .min_height(46.0)
                 .padding_xy(14.0, 10.0)
                 .align(Align::Center)
-                .child(text("No trusted sites configured — uBlock Origin filters every website.").font_size(12.5).ink(Ink::Quiet)),
+                .child(
+                    text("No trusted sites configured — uBlock Origin filters every website.")
+                        .font_size(12.5)
+                        .ink(Ink::Quiet),
+                ),
         );
     }
 
     let add_trusted_submit_host = host.clone();
     let add_trusted_btn_host = host.clone();
     let trusted_for_btn = trusted_text.clone();
-    let add_trusted_row =
-        row()
-            .fill_width()
-            .padding_xy(14.0, 12.0)
-            .gap(8.0)
-            .align(Align::Center)
-            .child(
-                row()
-                    .grow()
-                    .min_width(0.0)
-                    .height(32.0)
-                    .padding_xy(10.0, 0.0)
-                    .radius(8.0)
-                    .squircle()
-                    .align(Align::Center)
-                    .fill(if dark { Paint::black(0.24) } else { Paint::white(0.65) })
-                    .hairline(if dark { Paint::white(0.12) } else { Paint::black(0.12) })
-                    .border_place(BorderPlace::Inside)
-                    .child(
-                        field(trusted_draft)
-                            .key(ADBLOCK_TRUSTED_SITE_KEY)
-                            .grow()
-                            .font_size(12.5)
-                            .focus_ring(false)
-                            .placeholder("example.com — disable uBlock Origin on this domain")
-                            .label("Trusted site domain or directive")
-                            .on_submit(move |act| {
-                                let val = trusted_draft.get(act).trim().to_string();
-                                if !val.is_empty() {
-                                    send_setting(&add_trusted_submit_host, "adblock_add_trusted_site", &val);
-                                    trusted_draft.set(act, String::new());
-                                }
-                            }),
-                    ),
-            )
-            .child(
-                when_ready(push_button(&craft, Weight::Raised, 32.0, button_label("Add Site"))
-                    .key("settings-adblock-add-trusted-site")
-                    .label("Add trusted site to uBlock Origin allowlist")
-                    .on_press(move |act| {
-                        let val = trusted_for_btn.trim().to_string();
-                        if !val.is_empty() {
-                            send_setting(&add_trusted_btn_host, "adblock_add_trusted_site", &val);
-                            trusted_draft.set(act, String::new());
-                            act.focus_key(ADBLOCK_TRUSTED_SITE_KEY);
-                        }
-                    }), can_add_trusted),
-            );
+    let add_trusted_row = row()
+        .fill_width()
+        .padding_xy(14.0, 12.0)
+        .gap(8.0)
+        .align(Align::Center)
+        .child(
+            row()
+                .grow()
+                .min_width(0.0)
+                .height(32.0)
+                .padding_xy(10.0, 0.0)
+                .radius(8.0)
+                .squircle()
+                .align(Align::Center)
+                .fill(if dark {
+                    Paint::black(0.24)
+                } else {
+                    Paint::white(0.65)
+                })
+                .hairline(if dark {
+                    Paint::white(0.12)
+                } else {
+                    Paint::black(0.12)
+                })
+                .border_place(BorderPlace::Inside)
+                .child(
+                    field(trusted_draft)
+                        .key(ADBLOCK_TRUSTED_SITE_KEY)
+                        .grow()
+                        .font_size(12.5)
+                        .focus_ring(false)
+                        .placeholder("example.com — disable uBlock Origin on this domain")
+                        .label("Trusted site domain or directive")
+                        .on_submit(move |act| {
+                            let val = trusted_draft.get(act).trim().to_string();
+                            if !val.is_empty() {
+                                send_setting(
+                                    &add_trusted_submit_host,
+                                    "adblock_add_trusted_site",
+                                    &val,
+                                );
+                                trusted_draft.set(act, String::new());
+                            }
+                        }),
+                ),
+        )
+        .child(when_ready(
+            push_button(&craft, Weight::Raised, 32.0, button_label("Add Site"))
+                .key("settings-adblock-add-trusted-site")
+                .label("Add trusted site to uBlock Origin allowlist")
+                .on_press(move |act| {
+                    let val = trusted_for_btn.trim().to_string();
+                    if !val.is_empty() {
+                        send_setting(&add_trusted_btn_host, "adblock_add_trusted_site", &val);
+                        trusted_draft.set(act, String::new());
+                        act.focus_key(ADBLOCK_TRUSTED_SITE_KEY);
+                    }
+                }),
+            can_add_trusted,
+        ));
 
     page_col = page_col.child(group(
         Some("Trusted Sites"),
@@ -3310,7 +4691,9 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
     let open_ubo = |icon: &str, title: &str, detail: &str, path: &str| {
         let open = host.clone();
         let url = format!("{ext_base}/{path}");
-        surface_card(&craft, icon, title, detail, move |_| open.request(RootRequest::NavigateChromeUrl(url.clone())))
+        surface_card(&craft, icon, title, detail, move |_| {
+            open.request(RootRequest::NavigateChromeUrl(url.clone()))
+        })
     };
     let across = if plan.two_up { 2 } else { 1 };
     page_col = page_col.child(group(
@@ -3319,16 +4702,38 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
             plan,
             across,
             [
-                open_ubo(ph::FILE_TEXT, "My Filters", "Write and manage custom static filter rules.", "dashboard.html#1p-filters.html"),
-                open_ubo(ph::CODE, "My Rules", "Edit permanent and temporary dynamic filtering rules.", "dashboard.html#dyna-rules.html"),
-                open_ubo(ph::TERMINAL, "Network Logger", "Inspect blocked and allowed requests in real time.", "logger-ui.html"),
-                open_ubo(ph::ADVANCED, "Full uBlock Origin Dashboard", "Back up, restore, and edit advanced hidden settings.", "dashboard.html#settings.html"),
+                open_ubo(
+                    ph::FILE_TEXT,
+                    "My Filters",
+                    "Write and manage custom static filter rules.",
+                    "dashboard.html#1p-filters.html",
+                ),
+                open_ubo(
+                    ph::CODE,
+                    "My Rules",
+                    "Edit permanent and temporary dynamic filtering rules.",
+                    "dashboard.html#dyna-rules.html",
+                ),
+                open_ubo(
+                    ph::TERMINAL,
+                    "Network Logger",
+                    "Inspect blocked and allowed requests in real time.",
+                    "logger-ui.html",
+                ),
+                open_ubo(
+                    ph::ADVANCED,
+                    "Full uBlock Origin Dashboard",
+                    "Back up, restore, and edit advanced hidden settings.",
+                    "dashboard.html#settings.html",
+                ),
             ],
         ),
         None,
     ));
 
-    let confirm_reset = cx.component("settings-adblock-data", |cx| cx.state("confirm-reset", || false));
+    let confirm_reset = cx.component("settings-adblock-data", |cx| {
+        cx.state("confirm-reset", || false)
+    });
     let is_confirming = confirm_reset.get(cx);
     let reset_host = host.clone();
     let reset_trailing = if is_confirming {
@@ -3357,21 +4762,42 @@ fn adblocker_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Hos
                     }),
             )
     } else {
-        push_button(&craft, Weight::Quiet, 28.0, button_label("Reset to Defaults…"))
-            .key("settings-adblock-reset")
-            .label("Reset uBlock Origin to default settings")
-            .focusable()
-            .on_press(move |act| {
-                confirm_reset.set(act, true);
-                move_keyboard(act, "settings-adblock-reset-cancel");
-            })
+        push_button(
+            &craft,
+            Weight::Quiet,
+            28.0,
+            button_label("Reset to Defaults…"),
+        )
+        .key("settings-adblock-reset")
+        .label("Reset uBlock Origin to default settings")
+        .focusable()
+        .on_press(move |act| {
+            confirm_reset.set(act, true);
+            move_keyboard(act, "settings-adblock-reset-cancel");
+        })
     };
     let storage_detail = if ab.storage_used_bytes > 0 {
-        format!("uBlock Origin storage used: {}. Resets all filter lists, custom filters and trusted sites.", format_storage_bytes(ab.storage_used_bytes))
+        format!(
+            "uBlock Origin storage used: {}. Resets all filter lists, custom filters and trusted sites.",
+            format_storage_bytes(ab.storage_used_bytes)
+        )
     } else {
-        "Resets all uBlock Origin settings, filter lists, custom filters and trusted sites.".to_string()
+        "Resets all uBlock Origin settings, filter lists, custom filters and trusted sites."
+            .to_string()
     };
-    page_col.child(group(Some("Data & Reset"), rows(&craft, 14.0, [setting_row("Reset uBlock Origin", &storage_detail, reset_trailing)]), None))
+    page_col.child(group(
+        Some("Data & Reset"),
+        rows(
+            &craft,
+            14.0,
+            [setting_row(
+                "Reset uBlock Origin",
+                &storage_detail,
+                reset_trailing,
+            )],
+        ),
+        None,
+    ))
 }
 
 // --- Privacy & Chromium ---------------------------------------------------
@@ -3384,7 +4810,13 @@ const SURFACE_CARD_HEIGHT: f32 = 78.0;
 pub(crate) const CHROMIUM_SETTINGS: &str = "chrome://settings/?chromium=1";
 
 /// One of Chromium's own pages, as a card that opens it.
-fn surface_card(craft: &Craft, icon: &str, title: &str, detail: &str, on_press: impl Fn(&mut Act) + 'static) -> El {
+fn surface_card(
+    craft: &Craft,
+    icon: &str,
+    title: &str,
+    detail: &str,
+    on_press: impl Fn(&mut Act) + 'static,
+) -> El {
     let c = *craft;
     let card = row()
         .height(SURFACE_CARD_HEIGHT)
@@ -3395,10 +4827,14 @@ fn surface_card(craft: &Craft, icon: &str, title: &str, detail: &str, on_press: 
         .squircle();
     glass(card, craft)
         .hover(move |s| s.fill(pane_hover(&c)))
-        .press_scale(0.99).pressed(move |s| s.fill(pane_press(&c)))
+        .press_scale(0.99)
+        .pressed(move |s| s.fill(pane_press(&c)))
         .animate_look(motion::SNAPPY)
         .cursor(Cursor::Pointer)
-        .key(format!("settings-card-{}", title.to_lowercase().replace(' ', "-")))
+        .key(format!(
+            "settings-card-{}",
+            title.to_lowercase().replace(' ', "-")
+        ))
         .role(Role::Link)
         .label(title)
         .focusable()
@@ -3409,8 +4845,21 @@ fn surface_card(craft: &Craft, icon: &str, title: &str, detail: &str, on_press: 
                 .grow()
                 .min_width(0.0)
                 .gap(3.0)
-                .child(text(title).font_size(13.5).weight(600.0).ink(Ink::Primary).truncate())
-                .child(text(detail).font_size(12.0).line_height(1.35).ink(Ink::Faint).wrap().max_lines(2)),
+                .child(
+                    text(title)
+                        .font_size(13.5)
+                        .weight(600.0)
+                        .ink(Ink::Primary)
+                        .truncate(),
+                )
+                .child(
+                    text(detail)
+                        .font_size(12.0)
+                        .line_height(1.35)
+                        .ink(Ink::Faint)
+                        .wrap()
+                        .max_lines(2),
+                ),
         )
         .child(mark(Mark::Out, 14.0, Ink::Faint))
 }
@@ -3419,7 +4868,10 @@ const DNS_SERVERS: &str = "dns_over_https_templates";
 
 /// The key of the text field in the [`proxy_url_row`] keyed `key_prefix`.
 fn address_field_key(key_prefix: &str) -> String {
-    format!("{PROFILE_FIELD_PREFIX}{}", key_prefix.trim_start_matches("settings-"))
+    format!(
+        "{PROFILE_FIELD_PREFIX}{}",
+        key_prefix.trim_start_matches("settings-")
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3461,8 +4913,16 @@ fn proxy_url_row(
         .radius(8.0)
         .squircle()
         .align(Align::Center)
-        .fill(if dark { Paint::black(0.24) } else { Paint::white(0.65) })
-        .hairline(if dark { Paint::white(0.12) } else { Paint::black(0.12) })
+        .fill(if dark {
+            Paint::black(0.24)
+        } else {
+            Paint::white(0.65)
+        })
+        .hairline(if dark {
+            Paint::white(0.12)
+        } else {
+            Paint::black(0.12)
+        })
         .border_place(BorderPlace::Inside)
         .child(
             field(draft)
@@ -3486,19 +4946,22 @@ fn proxy_url_row(
                 }),
         );
 
-    let save_btn = when_ready(push_button(craft, Weight::Raised, 32.0, button_label("Save"))
-        .key(format!("{key_prefix}-save"))
-        .label(format!("Save {title}"))
-        .on_press(move |act| {
-            let val = draft_for_save.trim().to_string();
-            if !val.is_empty() {
-                send_setting(&save_host, setting_key, &val);
-                if !dns {
-                    draft.set(act, String::new());
-                    act.focus_key(&field_key);
+    let save_btn = when_ready(
+        push_button(craft, Weight::Raised, 32.0, button_label("Save"))
+            .key(format!("{key_prefix}-save"))
+            .label(format!("Save {title}"))
+            .on_press(move |act| {
+                let val = draft_for_save.trim().to_string();
+                if !val.is_empty() {
+                    send_setting(&save_host, setting_key, &val);
+                    if !dns {
+                        draft.set(act, String::new());
+                        act.focus_key(&field_key);
+                    }
                 }
-            }
-        }), can_save);
+            }),
+        can_save,
+    );
 
     let mut controls = row()
         .fill_width()
@@ -3551,11 +5014,20 @@ const DNS_PRESETS: [(&str, &str); 4] = [
 
 /// Secure DNS. The raised choice is the one in force: Custom only opens the
 /// servers, and is in force once one of them is.
-fn secure_dns_group(cx: &mut Cx, plan: &Plan, craft: &Craft, bs: &BrowserSettingsSnapshot, host: &Rc<Host>) -> El {
+fn secure_dns_group(
+    cx: &mut Cx,
+    plan: &Plan,
+    craft: &Craft,
+    bs: &BrowserSettingsSnapshot,
+    host: &Rc<Host>,
+) -> El {
     let dark = craft.dark;
     let draft = cx.component("settings-privacy", |cx| cx.state("doh-draft", String::new));
     let opened = cx.component("settings-privacy", |cx| cx.state("doh-opened", || false));
-    let (mode, server) = (bs.dns_over_https_mode.as_str(), bs.dns_over_https_templates.as_str());
+    let (mode, server) = (
+        bs.dns_over_https_mode.as_str(),
+        bs.dns_over_https_templates.as_str(),
+    );
     let (custom, locked) = (mode == "secure", bs.dns_over_https_locked);
     let choosing = opened.get(cx) && !custom && !locked;
 
@@ -3568,13 +5040,24 @@ fn secure_dns_group(cx: &mut Cx, plan: &Plan, craft: &Craft, bs: &BrowserSetting
         Pressable::Others
     };
     let pick_host = host.clone();
-    let modes = pills(craft, [("automatic", "Automatic"), ("secure", "Custom"), ("off", "Off")], mode, "settings-doh-mode", pressable, move |act, value| {
-        opened.set(act, value == "secure");
-        if value != "secure" {
-            draft.set(act, String::new());
-            send_setting(&pick_host, "dns_over_https_mode", value);
-        }
-    });
+    let modes = pills(
+        craft,
+        [
+            ("automatic", "Automatic"),
+            ("secure", "Custom"),
+            ("off", "Off"),
+        ],
+        mode,
+        "settings-doh-mode",
+        pressable,
+        move |act, value| {
+            opened.set(act, value == "secure");
+            if value != "secure" {
+                draft.set(act, String::new());
+                send_setting(&pick_host, "dns_over_https_mode", value);
+            }
+        },
+    );
     let detail = if locked {
         "This Mac is managed or has parental controls, and they decide this."
     } else if choosing && mode == "off" {
@@ -3584,7 +5067,12 @@ fn secure_dns_group(cx: &mut Cx, plan: &Plan, craft: &Craft, bs: &BrowserSetting
     } else {
         "Encrypt DNS lookups to protect browsing destinations from local network observers."
     };
-    let mode_row = choice_row(plan.measure, "DNS-over-HTTPS Mode", detail, if locked { modes.opacity(0.5) } else { modes });
+    let mode_row = choice_row(
+        plan.measure,
+        "DNS-over-HTTPS Mode",
+        detail,
+        if locked { modes.opacity(0.5) } else { modes },
+    );
 
     let servers = ((custom && !locked) || choosing).then(|| {
         let mut presets = row().gap(6.0).wrap();
@@ -3655,17 +5143,29 @@ fn secure_dns_group(cx: &mut Cx, plan: &Plan, craft: &Craft, bs: &BrowserSetting
     group(
         Some("Secure DNS (DNS-over-HTTPS)"),
         rows(craft, 14.0, [Some(mode_row), servers].into_iter().flatten()),
-        Some("Applies browser-wide across profiles. Automatic uses your system resolver with DoH upgrade when supported."),
+        Some(
+            "Applies browser-wide across profiles. Automatic uses your system resolver with DoH upgrade when supported.",
+        ),
     )
 }
 
-fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>, section: ModelHandle<SettingsSection>) -> El {
+fn privacy_body(
+    cx: &mut Cx,
+    plan: &Plan,
+    model: &SettingsModel,
+    host: &Rc<Host>,
+    section: ModelHandle<SettingsSection>,
+) -> El {
     let craft = page_craft(cx.theme());
     let bs = &model.browser_settings;
     let ab = &bs.adblock;
 
-    let comp_proxy_draft = cx.component("settings-privacy", |cx| cx.state("comp-proxy-draft", String::new));
-    let ext_proxy_draft = cx.component("settings-privacy", |cx| cx.state("ext-proxy-draft", String::new));
+    let comp_proxy_draft = cx.component("settings-privacy", |cx| {
+        cx.state("comp-proxy-draft", String::new)
+    });
+    let ext_proxy_draft = cx.component("settings-privacy", |cx| {
+        cx.state("ext-proxy-draft", String::new)
+    });
 
     let protection = rows(
         &craft,
@@ -3876,7 +5376,9 @@ fn privacy_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>
 
     let page = |icon: &str, title: &str, detail: &str, url: &'static str| {
         let open = host.clone();
-        surface_card(&craft, icon, title, detail, move |_| open.request(RootRequest::NavigateChromeUrl(url.to_string())))
+        surface_card(&craft, icon, title, detail, move |_| {
+            open.request(RootRequest::NavigateChromeUrl(url.to_string()))
+        })
     };
     let across = if plan.two_up { 2 } else { 1 };
     column()
@@ -3942,20 +5444,64 @@ fn update_status(cx: &mut Cx, craft: &Craft, model: &SettingsModel, host: &Rc<Ho
     use crate::state::UpdatePhase::*;
     let notice = model.update.as_ref();
     let (title, detail, command) = match notice.map(|n| n.phase) {
-        None => ("Updates unavailable", "This build does not run the automatic updater.", None),
-        Some(Idle) => ("Software updates", "Check for a newer version of Tangent.", Some(("Check for updates", "check"))),
-        Some(Checking) => ("Checking for updates…", "Looking for the latest version of Tangent.", None),
-        Some(Installed) => ("Tangent updated", "The update was installed.", Some(("Check again", "check"))),
-        Some(UpToDate) => ("Tangent is up to date", "You have the latest version.", Some(("Check again", "check"))),
-        Some(Error) => ("Update failed", "Tangent couldn’t complete the update.", Some(("Try again", "check"))),
-        Some(Available) => ("Update available", "", Some(("Download update", "download"))),
+        None => (
+            "Updates unavailable",
+            "This build does not run the automatic updater.",
+            None,
+        ),
+        Some(Idle) => (
+            "Software updates",
+            "Check for a newer version of Tangent.",
+            Some(("Check for updates", "check")),
+        ),
+        Some(Checking) => (
+            "Checking for updates…",
+            "Looking for the latest version of Tangent.",
+            None,
+        ),
+        Some(Installed) => (
+            "Tangent updated",
+            "The update was installed.",
+            Some(("Check again", "check")),
+        ),
+        Some(UpToDate) => (
+            "Tangent is up to date",
+            "You have the latest version.",
+            Some(("Check again", "check")),
+        ),
+        Some(Error) => (
+            "Update failed",
+            "Tangent couldn’t complete the update.",
+            Some(("Try again", "check")),
+        ),
+        Some(Available) => (
+            "Update available",
+            "",
+            Some(("Download update", "download")),
+        ),
         Some(Downloading(_)) => ("Downloading update", "", None),
         Some(Preparing) => ("Preparing update", "You can keep browsing.", None),
-        Some(Ready) => ("Update ready", "Restart now or install when you quit Tangent.", Some(("Restart now", "restart"))),
+        Some(Ready) => (
+            "Update ready",
+            "Restart now or install when you quit Tangent.",
+            Some(("Restart now", "restart")),
+        ),
         Some(Restarting) => ("Restarting to update…", "Finishing the update.", None),
-        Some(WaitingForQuit) => ("Waiting for Tangent to quit", "Finish any quit prompts. If you cancelled, you can try again.", Some(("Retry quit", "retry-quit"))),
-        Some(QuitRequested) => ("Quit requested again", "If Tangent stays open, quit with ⌘Q to finish updating.", None),
-        Some(RestartFailed) => ("Update interrupted", "Check for updates again to continue.", Some(("Check again", "check"))),
+        Some(WaitingForQuit) => (
+            "Waiting for Tangent to quit",
+            "Finish any quit prompts. If you cancelled, you can try again.",
+            Some(("Retry quit", "retry-quit")),
+        ),
+        Some(QuitRequested) => (
+            "Quit requested again",
+            "If Tangent stays open, quit with ⌘Q to finish updating.",
+            None,
+        ),
+        Some(RestartFailed) => (
+            "Update interrupted",
+            "Check for updates again to continue.",
+            Some(("Check again", "check")),
+        ),
     };
     let mut info = row_text(title, detail);
     let mut trailing = row().align(Align::Center).gap(8.);
@@ -3966,26 +5512,66 @@ fn update_status(cx: &mut Cx, craft: &Craft, model: &SettingsModel, host: &Rc<Ho
         }
         if let Downloading(value) = n.phase {
             if let Some(percent) = value {
-                trailing = trailing.child(text(format!("{percent}%")).weight(600.).ink(Ink::Primary));
+                trailing =
+                    trailing.child(text(format!("{percent}%")).weight(600.).ink(Ink::Primary));
             }
-            bar = Some(update::progress(cx, "settings-update-progress", value, title));
+            bar = Some(update::progress(
+                cx,
+                "settings-update-progress",
+                value,
+                title,
+            ));
         } else if n.phase == Preparing {
-            bar = Some(update::progress(cx, "settings-update-progress", None, title));
+            bar = Some(update::progress(
+                cx,
+                "settings-update-progress",
+                None,
+                title,
+            ));
         }
         if let Some((label, request)) = command {
             let enabled = !matches!(request, "check" | "download") || n.can_check;
-            trailing = trailing.child(push_button(craft, Weight::Raised, 32., button_label(label))
-                .disabled(!enabled)
-                .cursor(if enabled { Cursor::Pointer } else { Cursor::Default })
-                .opacity(if enabled { 1. } else { 0.5 })
-                .key("settings-update-action").focusable().label(label).on_press(update::action(host, n, request)));
+            trailing = trailing.child(
+                push_button(craft, Weight::Raised, 32., button_label(label))
+                    .disabled(!enabled)
+                    .cursor(if enabled {
+                        Cursor::Pointer
+                    } else {
+                        Cursor::Default
+                    })
+                    .opacity(if enabled { 1. } else { 0.5 })
+                    .key("settings-update-action")
+                    .focusable()
+                    .label(label)
+                    .on_press(update::action(host, n, request)),
+            );
         }
     }
-    let status = column().key("settings-update-status").fill_width().padding_xy(14., 12.).gap(10.)
-        .child(row().fill_width().align(Align::Center).gap(12.).child(info).child(trailing))
+    let status = column()
+        .key("settings-update-status")
+        .fill_width()
+        .padding_xy(14., 12.)
+        .gap(10.)
+        .child(
+            row()
+                .fill_width()
+                .align(Align::Center)
+                .gap(12.)
+                .child(info)
+                .child(trailing),
+        )
         .children(bar);
-    let notes = link_row(craft, ph::ABOUT, "Release notes", "See what’s new in Tangent.", None, Mark::Out, update::notes(host))
-        .key("settings-update-notes").focusable();
+    let notes = link_row(
+        craft,
+        ph::ABOUT,
+        "Release notes",
+        "See what’s new in Tangent.",
+        None,
+        Mark::Out,
+        update::notes(host),
+    )
+    .key("settings-update-notes")
+    .focusable();
     group(Some("Updates"), rows(craft, 14., [status, notes]), None)
 }
 
@@ -3997,7 +5583,12 @@ fn about_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) 
         .min_width(0.0)
         .gap(if roomy { 5.0 } else { 3.0 })
         .child(super::brand::wordmark(if roomy { 34. } else { 24. }))
-        .child(super::brand::copy(TAGLINE).font_size(if roomy { 13.5 } else { 12.5 }).ink(Ink::Faint).truncate());
+        .child(
+            super::brand::copy(TAGLINE)
+                .font_size(if roomy { 13.5 } else { 12.5 })
+                .ink(Ink::Faint)
+                .truncate(),
+        );
     let identity = row()
         .fill_width()
         .padding(if roomy { 24.0 } else { 16.0 })
@@ -4017,18 +5608,39 @@ fn about_body(cx: &mut Cx, plan: &Plan, model: &SettingsModel, host: &Rc<Host>) 
         &craft,
         14.0,
         [
-            setting_row("Bug Report", "This build, its engines and the session's size, ready to paste.", diagnostics_button(cx, &model.about, "settings-copy-diagnostics").focusable()),
-            setting_row("About Tangent", "The compact sheet the Tangent menu opens.", about_sheet),
+            setting_row(
+                "Bug Report",
+                "This build, its engines and the session's size, ready to paste.",
+                diagnostics_button(cx, &model.about, "settings-copy-diagnostics").focusable(),
+            ),
+            setting_row(
+                "About Tangent",
+                "The compact sheet the Tangent menu opens.",
+                about_sheet,
+            ),
         ],
     );
 
-    let session = format!("{} · {} · {}", counted(model.spaces.len(), "space", "spaces"), counted(model.about.tab_count, "open tab", "open tabs"), counted(model.saved_tabs, "saved tab", "saved tabs"));
+    let session = format!(
+        "{} · {} · {}",
+        counted(model.spaces.len(), "space", "spaces"),
+        counted(model.about.tab_count, "open tab", "open tabs"),
+        counted(model.saved_tabs, "saved tab", "saved tabs")
+    );
     column()
         .fill_width()
         .gap(GROUP_GAP)
         .child(rows(&craft, 14.0, [identity]))
         .child(update_status(cx, &craft, model, host))
-        .child(pair(plan, group(Some("Build"), build_card(&craft, &model.about), Some(&session)), group(Some("Diagnostics"), report, None)))
+        .child(pair(
+            plan,
+            group(
+                Some("Build"),
+                build_card(&craft, &model.about),
+                Some(&session),
+            ),
+            group(Some("Diagnostics"), report, None),
+        ))
 }
 
 /// The build as the About sheet's spec card states it, set in the page's
@@ -4039,24 +5651,49 @@ fn build_card(craft: &Craft, about: &AboutModel) -> El {
         .gap(6.0)
         .align(Align::Center)
         .role(Role::Group)
-        .label(if about.webkit_active { "WebKit FairPlay is drawing this tab" } else { "WebKit FairPlay is ready" })
+        .label(if about.webkit_active {
+            "WebKit FairPlay is drawing this tab"
+        } else {
+            "WebKit FairPlay is ready"
+        })
         .child(live_dot(craft, about.webkit_active))
         .child(fact_value("WebKit FairPlay"))
-        .child(text(if about.webkit_active { "Active" } else { "Ready" }).font_size(12.5).ink(Ink::Faint));
-    let engines = column().gap(5.0).align(Align::End).child(fact_value(format!("Chromium {CHROMIUM_MAJOR}"))).child(fairplay);
+        .child(
+            text(if about.webkit_active {
+                "Active"
+            } else {
+                "Ready"
+            })
+            .font_size(12.5)
+            .ink(Ink::Faint),
+        );
+    let engines = column()
+        .gap(5.0)
+        .align(Align::End)
+        .child(fact_value(format!("Chromium {CHROMIUM_MAJOR}")))
+        .child(fairplay);
     let machine = match std::env::consts::ARCH {
         "aarch64" => "arm64",
         other => other,
     };
     let arch = format!("{} · {machine}", about.arch);
-    let mono = Span { font: Some(Font::Mono), ..Span::new(arch.len() - machine.len()..arch.len()) };
+    let mono = Span {
+        font: Some(Font::Mono),
+        ..Span::new(arch.len() - machine.len()..arch.len())
+    };
     rows(
         craft,
         14.0,
         [
             fact_row("Engines", engines),
             fact_row("Renderer", fact_value("Secant · Metal")),
-            fact_row("Architecture", rich_text(arch, vec![mono]).font_size(12.5).weight(500.0).ink(Ink::Quiet)),
+            fact_row(
+                "Architecture",
+                rich_text(arch, vec![mono])
+                    .font_size(12.5)
+                    .weight(500.0)
+                    .ink(Ink::Quiet),
+            ),
         ],
     )
 }
@@ -4067,16 +5704,38 @@ fn build_card(craft: &Craft, about: &AboutModel) -> El {
 /// the rail has room for it. Alone in its tab the page has no toolbar, so
 /// this bare head moves the window as a title bar does.
 fn rail_head(cx: &Cx, plan: &Plan, has_top_bar: bool) -> El {
-    let head = row().key("settings-rail-head").fill_width().height(RAIL_HEAD).gap(9.0).align(Align::Center);
+    let head = row()
+        .key("settings-rail-head")
+        .fill_width()
+        .height(RAIL_HEAD)
+        .gap(9.0)
+        .align(Align::Center);
     let head = if plan.compact {
         head.justify(Justify::Center).child(emblem(cx, 22.0))
     } else {
-        head.padding_xy(8.0, 0.0).child(emblem(cx, 22.0)).child(text("Settings").font_size(15.0).weight(650.0).letter_spacing(-0.2).ink(Ink::Primary))
+        head.padding_xy(8.0, 0.0).child(emblem(cx, 22.0)).child(
+            text("Settings")
+                .font_size(15.0)
+                .weight(650.0)
+                .letter_spacing(-0.2)
+                .ink(Ink::Primary),
+        )
     };
-    if has_top_bar { head } else { head.window_drag() }
+    if has_top_bar {
+        head
+    } else {
+        head.window_drag()
+    }
 }
 
-fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: SettingsSection, section: ModelHandle<SettingsSection>) -> El {
+fn rail(
+    cx: &Cx,
+    craft: &Craft,
+    plan: &Plan,
+    has_top_bar: bool,
+    active: SettingsSection,
+    section: ModelHandle<SettingsSection>,
+) -> El {
     let c = *craft;
     let compact = plan.compact;
     let item = |which: SettingsSection| {
@@ -4090,7 +5749,11 @@ fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: Settings
         let ink = if on { Ink::Primary } else { Ink::Quiet };
         let icon = which.rail_icon(ink).key("icon");
         let face = if compact {
-            row().inset(0.0).align(Align::Center).justify(Justify::Center).child(icon)
+            row()
+                .inset(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .child(icon)
         } else {
             row()
                 .inset(0.0)
@@ -4098,7 +5761,13 @@ fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: Settings
                 .gap(10.0)
                 .align(Align::Center)
                 .child(icon)
-                .child(text(which.title()).key("title").font_size(13.0).weight(500.0).ink(ink))
+                .child(
+                    text(which.title())
+                        .key("title")
+                        .font_size(13.0)
+                        .weight(500.0)
+                        .ink(ink),
+                )
         };
         let mut item = stack()
             .key(format!("settings-nav-{}", which.slug()))
@@ -4121,7 +5790,8 @@ fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: Settings
         if compact {
             // An icon alone is named under the pointer.
             let theme = cx.theme().clone();
-            item = item.tooltip(move || secant_kit::tooltip(&theme, which.title()).layer(Place::TOOLTIP));
+            item = item
+                .tooltip(move || secant_kit::tooltip(&theme, which.title()).layer(Place::TOOLTIP));
         }
         item.children(plate).child(face)
     };
@@ -4141,17 +5811,39 @@ fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: Settings
         if compact {
             // No room for a heading: a rule parts the groups instead.
             if index > 0 {
-                nav = nav.child(row().fill_width().padding_xy(8.0, 9.0).child(el().grow().height(1.0).hairline_sides([true, false, false, false], c.rule())).decorative());
+                nav = nav.child(
+                    row()
+                        .fill_width()
+                        .padding_xy(8.0, 9.0)
+                        .child(
+                            el().grow()
+                                .height(1.0)
+                                .hairline_sides([true, false, false, false], c.rule()),
+                        )
+                        .decorative(),
+                );
             }
         } else {
             // The room is the row's: a text box draws its line at its own corner.
             nav = nav.child(
                 row()
                     .padding_sides([10.0, if index == 0 { 2.0 } else { 18.0 }, 0.0, 7.0])
-                    .child(text(heading).font_size(11.0).weight(600.0).letter_spacing(0.3).ink(Ink::Faint)),
+                    .child(
+                        text(heading)
+                            .font_size(11.0)
+                            .weight(600.0)
+                            .letter_spacing(0.3)
+                            .ink(Ink::Faint),
+                    ),
             );
         }
-        nav = nav.child(column().fill_width().shrink(0.0).gap(2.0).children(sections.iter().map(|&which| item(which))));
+        nav = nav.child(
+            column()
+                .fill_width()
+                .shrink(0.0)
+                .gap(2.0)
+                .children(sections.iter().map(|&which| item(which))),
+        );
     }
 
     // A shade of the plate, not a colour of its own: the space's gradient
@@ -4164,26 +5856,45 @@ fn rail(cx: &Cx, craft: &Craft, plan: &Plan, has_top_bar: bool, active: Settings
         .gap(if compact { 8.0 } else { 10.0 })
         .fill(rail_tint(c.dark))
         .hairline_sides([false, true, false, false], c.rule())
-        .child(row().fill_width().padding_xy(side, 0.0).child(rail_head(cx, plan, has_top_bar)))
+        .child(
+            row()
+                .fill_width()
+                .padding_xy(side, 0.0)
+                .child(rail_head(cx, plan, has_top_bar)),
+        )
         .child(nav)
 }
 
 /// The rail's shade over the plate: darker on a dark space, a breath of
 /// frost on a light one, never enough to hide the colour under it.
 pub(super) fn rail_tint(dark: bool) -> Paint {
-    if dark { Paint::black(0.12) } else { Paint::white(0.22) }
+    if dark {
+        Paint::black(0.12)
+    } else {
+        Paint::white(0.22)
+    }
 }
 
 /// The page's corners: all four its own when it is the whole island, the
 /// lower two under a split's bar.
 pub(super) fn page_radii(has_top_bar: bool) -> [f32; 4] {
-    if has_top_bar { [0.0, 0.0, PANEL_RADIUS, PANEL_RADIUS] } else { [PANEL_RADIUS; 4] }
+    if has_top_bar {
+        [0.0, 0.0, PANEL_RADIUS, PANEL_RADIUS]
+    } else {
+        [PANEL_RADIUS; 4]
+    }
 }
 
 /// Tangent Settings as a page: clear glass over its pane, with nothing
 /// painted (and no press taken) anywhere else in the window, so the
 /// sidebar beside it stays live.
-pub(crate) fn element(cx: &mut Cx, model: &SettingsModel, host: &Rc<Host>, window_w: f32, window_h: f32) -> El {
+pub(crate) fn element(
+    cx: &mut Cx,
+    model: &SettingsModel,
+    host: &Rc<Host>,
+    window_w: f32,
+    window_h: f32,
+) -> El {
     let craft = page_craft(cx.theme());
     let plan = Plan::of(model.island, window_w, window_h);
     let section = cx.model::<SettingsSection>();
@@ -4198,18 +5909,46 @@ pub(crate) fn element(cx: &mut Cx, model: &SettingsModel, host: &Rc<Host>, windo
         .key("settings-header")
         .fill_width()
         .justify(Justify::Center)
-        .padding_sides([plan.gutter, if roomy { 26.0 } else { 20.0 }, plan.gutter, if roomy { 20.0 } else { 14.0 }])
-        .hairline_sides([false, false, true, false], if under_header { craft.rule() } else { Paint::Clear })
+        .padding_sides([
+            plan.gutter,
+            if roomy { 26.0 } else { 20.0 },
+            plan.gutter,
+            if roomy { 20.0 } else { 14.0 },
+        ])
+        .hairline_sides(
+            [false, false, true, false],
+            if under_header {
+                craft.rule()
+            } else {
+                Paint::Clear
+            },
+        )
         .animate_look(motion::SNAPPY)
         .child(
             column()
                 .width(plan.measure)
                 .gap(5.0)
-                .child(text(active.title()).font_size(if roomy { 27.0 } else { 22.0 }).weight(660.0).letter_spacing(-0.4).ink(Ink::Primary))
-                .child(text(active.subtitle(model.private)).font_size(13.0).line_height(1.35).ink(Ink::Faint).wrap()),
+                .child(
+                    text(active.title())
+                        .font_size(if roomy { 27.0 } else { 22.0 })
+                        .weight(660.0)
+                        .letter_spacing(-0.4)
+                        .ink(Ink::Primary),
+                )
+                .child(
+                    text(active.subtitle(model.private))
+                        .font_size(13.0)
+                        .line_height(1.35)
+                        .ink(Ink::Faint)
+                        .wrap(),
+                ),
         );
     // With no toolbar over it, the header's bare room moves the window too.
-    let header = if model.has_top_bar { header } else { header.window_drag() };
+    let header = if model.has_top_bar {
+        header
+    } else {
+        header.window_drag()
+    };
 
     let body = match active {
         SettingsSection::General => general_body(cx, &plan, model, host),
@@ -4230,22 +5969,54 @@ pub(crate) fn element(cx: &mut Cx, model: &SettingsModel, host: &Rc<Host>, windo
         .align(Align::Center)
         .padding_sides([plan.gutter, 4.0, plan.gutter, 40.0])
         .scroll()
-        .child(column().key("settings-measure").width(plan.measure).keeps_focus_inside().child(body));
-    let detail = column().grow().min_width(0.0).fill_height().child(header).child(scroll);
+        .child(
+            column()
+                .key("settings-measure")
+                .width(plan.measure)
+                .keeps_focus_inside()
+                .child(body),
+        );
+    let detail = column()
+        .grow()
+        .min_width(0.0)
+        .fill_height()
+        .child(header)
+        .child(scroll);
 
     let [x, y, width, height] = plan.rect;
     let radii = page_radii(model.has_top_bar);
     // The light along the page's own top edge; under a split's bar the bar
     // has that edge, and the page only its sides and foot.
-    let rim = el().key("rim").inset(0.0).radii(radii).squircle().border_place(BorderPlace::Inside).decorative().pass_through();
+    let rim = el()
+        .key("rim")
+        .inset(0.0)
+        .radii(radii)
+        .squircle()
+        .border_place(BorderPlace::Inside)
+        .decorative()
+        .pass_through();
     let rim = if model.has_top_bar {
-        rim.hairline_sides([false, true, true, true], if craft.dark { Paint::white(0.05) } else { Paint::white(0.45) })
+        rim.hairline_sides(
+            [false, true, true, true],
+            if craft.dark {
+                Paint::white(0.05)
+            } else {
+                Paint::white(0.45)
+            },
+        )
     } else {
         rim.hairline(page_rim(craft.dark))
     };
     // Alone in its tab there is no toolbar to hold: a quiet strip along the
     // top edge moves the window, over margin that has nothing to press.
-    let drag = (!model.has_top_bar).then(|| el().key(DRAG_STRIP_KEY).left(0.0).top(0.0).right(0.0).height(DRAG_STRIP).window_drag());
+    let drag = (!model.has_top_bar).then(|| {
+        el().key(DRAG_STRIP_KEY)
+            .left(0.0)
+            .top(0.0)
+            .right(0.0)
+            .height(DRAG_STRIP)
+            .window_drag()
+    });
     let page = column()
         .key(PANEL)
         .left(x)
@@ -4260,7 +6031,13 @@ pub(crate) fn element(cx: &mut Cx, model: &SettingsModel, host: &Rc<Host>, windo
         .role(Role::Group)
         .label("Tangent Settings")
         .page_keys(scroll_key)
-        .child(row().grow().fill_width().child(rail(cx, &craft, &plan, model.has_top_bar, active, section)).child(detail))
+        .child(
+            row()
+                .grow()
+                .fill_width()
+                .child(rail(cx, &craft, &plan, model.has_top_bar, active, section))
+                .child(detail),
+        )
         .children(drag)
         .child(rim);
 
@@ -4289,12 +6066,22 @@ mod tests {
     /// The page island of `window` beside a sidebar `sidebar` wide, as
     /// [`SettingsModel::capture`] takes it.
     fn island(window: (f32, f32), sidebar: f32) -> [f32; 4] {
-        let (left, top, right, bottom) = crate::state::island_edges(window.0, window.1, sidebar, 0.0);
+        let (left, top, right, bottom) =
+            crate::state::island_edges(window.0, window.1, sidebar, 0.0);
         [left, top, right - left, bottom - top]
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn space(n: u128, name: &str, icon: &str, profile_key: &str, profile: &str, active: bool, tabs: usize, palette: usize) -> SettingsSpace {
+    fn space(
+        n: u128,
+        name: &str,
+        icon: &str,
+        profile_key: &str,
+        profile: &str,
+        active: bool,
+        tabs: usize,
+        palette: usize,
+    ) -> SettingsSpace {
         SettingsSpace {
             id: Uuid::from_u128(n),
             name: name.into(),
@@ -4317,9 +6104,27 @@ mod tests {
             has_top_bar: false,
             visit: None,
             spaces: vec![
-                space(1, "Work", "phosphor:briefcase", WORK_KEY, "Studio", true, 12, 0),
+                space(
+                    1,
+                    "Work",
+                    "phosphor:briefcase",
+                    WORK_KEY,
+                    "Studio",
+                    true,
+                    12,
+                    0,
+                ),
                 space(2, "Personal", "🌿", PERSONAL_KEY, "Personal", false, 7, 2),
-                space(3, "Reading", "phosphor:book-open", PERSONAL_KEY, "Personal", false, 1, 3),
+                space(
+                    3,
+                    "Reading",
+                    "phosphor:book-open",
+                    PERSONAL_KEY,
+                    "Personal",
+                    false,
+                    1,
+                    3,
+                ),
             ],
             profiles: vec![
                 SettingsProfile {
@@ -4355,15 +6160,31 @@ mod tests {
             private: false,
             browser_settings: BrowserSettingsSnapshot::default(),
             update: None,
-            about: AboutModel { channel: super::super::secant_about::Channel::Stable, version: "0.1.0".into(), build: None, arch: "Apple Silicon", webkit_active: false, space_count: 3, tab_count: 20 },
+            about: AboutModel {
+                channel: super::super::secant_about::Channel::Stable,
+                version: "0.1.0".into(),
+                build: None,
+                arch: "Apple Silicon",
+                webkit_active: false,
+                space_count: 3,
+                tab_count: 20,
+            },
         }
     }
 
     /// A desktop for the window's glass to show: a soft, many-hued wallpaper
     /// (the About sheet's), pressed through as the real one is.
     fn desktop(dark: bool) -> El {
-        let tone = |l: f32, h: f32| Paint::Raw(Oklch::new(if dark { l * 0.42 } else { l }, 0.07, h), 1.0);
-        el().inset(0.0).fill(Gradient::linear(130.0).stop(0.0, tone(0.80, 245.0)).stop(0.55, tone(0.86, 60.0)).stop(1.0, tone(0.74, 195.0))).pass_through()
+        let tone =
+            |l: f32, h: f32| Paint::Raw(Oklch::new(if dark { l * 0.42 } else { l }, 0.07, h), 1.0);
+        el().inset(0.0)
+            .fill(
+                Gradient::linear(130.0)
+                    .stop(0.0, tone(0.80, 245.0))
+                    .stop(0.55, tone(0.86, 60.0))
+                    .stop(1.0, tone(0.74, 195.0)),
+            )
+            .pass_through()
     }
 
     /// The Settings tab in a split, beside `host` (front when `page_front`),
@@ -4371,8 +6192,22 @@ mod tests {
     fn split(page_front: bool) -> SettingsModel {
         let [x, y, width, height] = island(WINDOW, SIDEBAR);
         let half = ((width - 8.0) / 2.0).floor();
-        let front = if page_front { FrontTab::Page { host: "netflix.com".into(), web: true } } else { FrontTab::Settings { beside: Some("netflix.com".into()) } };
-        SettingsModel { island: [x + width - half, y + 40.0, half, height - 40.0], has_top_bar: true, front, ..model() }
+        let front = if page_front {
+            FrontTab::Page {
+                host: "netflix.com".into(),
+                web: true,
+            }
+        } else {
+            FrontTab::Settings {
+                beside: Some("netflix.com".into()),
+            }
+        };
+        SettingsModel {
+            island: [x + width - half, y + 40.0, half, height - 40.0],
+            has_top_bar: true,
+            front,
+            ..model()
+        }
     }
 
     /// The page in a window of `window` over what the window really is
@@ -4384,10 +6219,26 @@ mod tests {
         let dark = spec.appearance == Appearance::Dark;
         let mut ui = crate::frame::brand::ui(spec, move |cx| {
             // The frame and the plate are the window's, not things to press.
-            let frame = el().inset(0.0).fill(frame_gradient(&*cx, if dark { 0.82 } else { 0.72 })).pass_through();
+            let frame = el()
+                .inset(0.0)
+                .fill(frame_gradient(&*cx, if dark { 0.82 } else { 0.72 }))
+                .pass_through();
             let [x, y, width, height] = Plan::of(model.island, window.0, window.1).rect;
-            let plate = el().left(x).top(y).size(width, height).radii(page_radii(model.has_top_bar)).squircle().fill(page_plate(&*cx)).pass_through();
-            stack().fill_width().fill_height().child(desktop(dark)).child(frame).child(plate).child(element(cx, &model, &view_host, window.0, window.1))
+            let plate = el()
+                .left(x)
+                .top(y)
+                .size(width, height)
+                .radii(page_radii(model.has_top_bar))
+                .squircle()
+                .fill(page_plate(&*cx))
+                .pass_through();
+            stack()
+                .fill_width()
+                .fill_height()
+                .child(desktop(dark))
+                .child(frame)
+                .child(plate)
+                .child(element(cx, &model, &view_host, window.0, window.1))
         });
         ui.frame_at(window.0, window.1, 10.0);
         (ui, host)
@@ -4398,7 +6249,14 @@ mod tests {
     }
 
     fn small() -> (Ui, Rc<Host>) {
-        page_in(PALETTES[0].spec(Appearance::Dark), SettingsModel { island: island(SMALL, SIDEBAR), ..model() }, SMALL)
+        page_in(
+            PALETTES[0].spec(Appearance::Dark),
+            SettingsModel {
+                island: island(SMALL, SIDEBAR),
+                ..model()
+            },
+            SMALL,
+        )
     }
 
     fn click(ui: &mut Ui, window: (f32, f32), x: f32, y: f32) {
@@ -4409,12 +6267,16 @@ mod tests {
     }
 
     fn press(ui: &mut Ui, label: &str) {
-        let (x, y) = ui.find_label(label).unwrap_or_else(|| panic!("no element labelled {label:?}"));
+        let (x, y) = ui
+            .find_label(label)
+            .unwrap_or_else(|| panic!("no element labelled {label:?}"));
         click(ui, WINDOW, x, y);
     }
 
     fn press_key_in(ui: &mut Ui, window: (f32, f32), key: &str) {
-        let [x, y, width, height] = ui.rect_of_key(key).unwrap_or_else(|| panic!("no element keyed {key:?}"));
+        let [x, y, width, height] = ui
+            .rect_of_key(key)
+            .unwrap_or_else(|| panic!("no element keyed {key:?}"));
         click(ui, window, x + width / 2.0, y + height / 2.0);
     }
 
@@ -4432,7 +6294,8 @@ mod tests {
     }
 
     fn rect(ui: &Ui, key: &str) -> [f32; 4] {
-        ui.rect_of_key(key).unwrap_or_else(|| panic!("no element keyed {key:?}"))
+        ui.rect_of_key(key)
+            .unwrap_or_else(|| panic!("no element keyed {key:?}"))
     }
 
     /// Whether the tree holds an element labelled `label`, in view or not.
@@ -4468,7 +6331,10 @@ mod tests {
 
     #[test]
     fn every_section_is_on_the_rail_once() {
-        let listed: Vec<_> = SettingsSection::GROUPS.iter().flat_map(|(_, sections)| sections.iter().copied()).collect();
+        let listed: Vec<_> = SettingsSection::GROUPS
+            .iter()
+            .flat_map(|(_, sections)| sections.iter().copied())
+            .collect();
         assert_eq!(listed, SECTIONS);
     }
 
@@ -4483,18 +6349,33 @@ mod tests {
             assert_eq!(x + w / 2.0, left + width / 2.0);
         }
         let title_x = |row| wide.rect_of_key_in(row, "title").unwrap()[0];
-        assert_eq!(title_x("settings-nav-search"), title_x("settings-nav-general"));
+        assert_eq!(
+            title_x("settings-nav-search"),
+            title_x("settings-nav-general")
+        );
     }
 
     #[test]
     fn every_section_builds_clean_in_every_theme() {
         for (name, spec) in themes() {
             let (mut ui, _) = page(spec, model());
-            assert_eq!(rect(&ui, PANEL), island(WINDOW, SIDEBAR), "{name}: the page is the island");
+            assert_eq!(
+                rect(&ui, PANEL),
+                island(WINDOW, SIDEBAR),
+                "{name}: the page is the island"
+            );
             for section in SECTIONS {
                 open(&mut ui, section);
-                assert!(ui.diagnostics().is_empty(), "{name} {section:?}: {:?}", ui.diagnostics());
-                assert!(ui.rect_of_key(&format!("settings-scroll-{}", section.slug())).is_some(), "{name}: {section:?} is shown");
+                assert!(
+                    ui.diagnostics().is_empty(),
+                    "{name} {section:?}: {:?}",
+                    ui.diagnostics()
+                );
+                assert!(
+                    ui.rect_of_key(&format!("settings-scroll-{}", section.slug()))
+                        .is_some(),
+                    "{name}: {section:?} is shown"
+                );
             }
         }
     }
@@ -4505,12 +6386,33 @@ mod tests {
     #[test]
     fn the_plan_follows_the_island() {
         let pinned = Plan::of(island(WINDOW, SIDEBAR), WINDOW.0, WINDOW.1);
-        assert_eq!(pinned, Plan { rect: [220.0, 8.0, 1212.0, 884.0], compact: false, gutter: 44.0, measure: 904.0, two_up: true });
+        assert_eq!(
+            pinned,
+            Plan {
+                rect: [220.0, 8.0, 1212.0, 884.0],
+                compact: false,
+                gutter: 44.0,
+                measure: 904.0,
+                two_up: true
+            }
+        );
         // The sidebar put away: the island is the window less its gutter.
         let hidden = Plan::of(island(WINDOW, 8.0), WINDOW.0, WINDOW.1);
-        assert_eq!((hidden.rect, hidden.measure, hidden.two_up), ([8.0, 8.0, 1424.0, 884.0], MEASURE_MAX, true));
+        assert_eq!(
+            (hidden.rect, hidden.measure, hidden.two_up),
+            ([8.0, 8.0, 1424.0, 884.0], MEASURE_MAX, true)
+        );
         let narrow = Plan::of(island(SMALL, SIDEBAR), SMALL.0, SMALL.1);
-        assert_eq!((narrow.compact, narrow.rail(), narrow.gutter, narrow.measure, narrow.two_up), (true, RAIL_COMPACT, 28.0, 564.0, false));
+        assert_eq!(
+            (
+                narrow.compact,
+                narrow.rail(),
+                narrow.gutter,
+                narrow.measure,
+                narrow.two_up
+            ),
+            (true, RAIL_COMPACT, 28.0, 564.0, false)
+        );
         // No island (a model made without a window): the window less its gutter.
         let bare = Plan::of([0.0; 4], 1000.0, 700.0);
         assert_eq!(bare.rect, [8.0, 8.0, 984.0, 684.0]);
@@ -4526,16 +6428,28 @@ mod tests {
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
         assert_eq!(rect(&ui, PANEL), [220.0, 8.0, 1212.0, 884.0]);
         assert!(ui.rect_of_key(BACKDROP).is_none(), "a page has no scrim");
-        assert!(ui.rect_of_key("settings-bar").is_none() && !labelled(&ui, "Close Settings"), "a tab has no modal bar");
+        assert!(
+            ui.rect_of_key("settings-bar").is_none() && !labelled(&ui, "Close Settings"),
+            "a tab has no modal bar"
+        );
         assert_eq!(rect(&ui, "settings-rail")[2], RAIL_WIDTH);
         let head = rect(&ui, "settings-rail-head");
-        assert!(head[1] >= 8.0 + DRAG_STRIP && head[0] >= 220.0, "the page's name heads its rail: {head:?}");
+        assert!(
+            head[1] >= 8.0 + DRAG_STRIP && head[0] >= 220.0,
+            "the page's name heads its rail: {head:?}"
+        );
         for (x, y) in [(110.0, 450.0), (110.0, 20.0), (4.0, 896.0), (1436.0, 450.0)] {
             ui.input(Input::PointerMove { x, y });
-            assert!(!ui.input(Input::PointerDown { x, y }).yes(), "a press at {x},{y} is beside the page");
+            assert!(
+                !ui.input(Input::PointerDown { x, y }).yes(),
+                "a press at {x},{y} is beside the page"
+            );
             ui.input(Input::PointerUp { x, y });
             ui.frame(WINDOW.0, WINDOW.1, 1.0 / 60.0);
-            assert!(host.take_requests().is_empty(), "a press beside the page asks for nothing");
+            assert!(
+                host.take_requests().is_empty(),
+                "a press beside the page asks for nothing"
+            );
         }
         // A press on the page's bare glass is the page's, and asks nothing.
         let [x, y, width, height] = rect(&ui, "settings-rail");
@@ -4543,7 +6457,14 @@ mod tests {
         assert!(host.take_requests().is_empty());
 
         // Without an island the page takes the window less its gutter.
-        let (ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), SettingsModel { island: [0.0; 4], ..model() }, (1000.0, 700.0));
+        let (ui, _) = page_in(
+            PALETTES[0].spec(Appearance::Dark),
+            SettingsModel {
+                island: [0.0; 4],
+                ..model()
+            },
+            (1000.0, 700.0),
+        );
         assert_eq!(rect(&ui, PANEL), [8.0, 8.0, 984.0, 684.0]);
     }
 
@@ -4556,18 +6477,33 @@ mod tests {
         let [x, y, width, height] = rect(&ui, DRAG_STRIP_KEY);
         assert_eq!([x, y, width, height], [220.0, 8.0, 1212.0, DRAG_STRIP]);
         for at in [x + 30.0, x + width / 2.0, x + width - 30.0] {
-            assert!(ui.window_drag_at(at, y + DRAG_STRIP / 2.0), "the strip moves the window at {at}");
+            assert!(
+                ui.window_drag_at(at, y + DRAG_STRIP / 2.0),
+                "the strip moves the window at {at}"
+            );
         }
         let [hx, hy, hw, hh] = rect(&ui, "settings-rail-head");
-        assert!(ui.window_drag_at(hx + hw - 10.0, hy + hh / 2.0), "so does the rail's bare head");
+        assert!(
+            ui.window_drag_at(hx + hw - 10.0, hy + hh / 2.0),
+            "so does the rail's bare head"
+        );
         let [nx, ny, nw, nh] = rect(&ui, "settings-nav-spaces");
-        assert!(!ui.window_drag_at(nx + nw / 2.0, ny + nh / 2.0), "a rail item is pressed, not dragged");
+        assert!(
+            !ui.window_drag_at(nx + nw / 2.0, ny + nh / 2.0),
+            "a rail item is pressed, not dragged"
+        );
         for key in ["settings-nav-general", "settings-layout-pinned"] {
-            assert!(rect(&ui, key)[1] >= y + DRAG_STRIP, "{key} is clear of the strip");
+            assert!(
+                rect(&ui, key)[1] >= y + DRAG_STRIP,
+                "{key} is clear of the strip"
+            );
         }
 
         let (ui, _) = page(PALETTES[0].spec(Appearance::Dark), split(false));
-        assert!(ui.rect_of_key(DRAG_STRIP_KEY).is_none(), "a split's bar moves the window");
+        assert!(
+            ui.rect_of_key(DRAG_STRIP_KEY).is_none(),
+            "a split's bar moves the window"
+        );
         let [hx, hy, hw, hh] = rect(&ui, "settings-rail-head");
         assert!(!ui.window_drag_at(hx + hw - 10.0, hy + hh / 2.0));
         assert_eq!(rect(&ui, PANEL), split(false).island);
@@ -4577,13 +6513,20 @@ mod tests {
     /// content keeps to its measure in the middle of the room.
     #[test]
     fn the_page_widens_when_the_sidebar_goes() {
-        let hidden = SettingsModel { island: island(WINDOW, 8.0), sidebar_collapsed: true, ..model() };
+        let hidden = SettingsModel {
+            island: island(WINDOW, 8.0),
+            sidebar_collapsed: true,
+            ..model()
+        };
         let (ui, _) = page(PALETTES[0].spec(Appearance::Dark), hidden);
         assert_eq!(rect(&ui, PANEL), [8.0, 8.0, 1424.0, 884.0]);
         let [x, _, width, _] = rect(&ui, "settings-measure");
         assert_eq!(width, MEASURE_MAX);
         let room = (8.0 + RAIL_WIDTH, 8.0 + 1424.0);
-        assert!((x - room.0 - (room.1 - x - width)).abs() <= 1.0, "the measure is centred beside the rail");
+        assert!(
+            (x - room.0 - (room.1 - x - width)).abs() <= 1.0,
+            "the measure is centred beside the rail"
+        );
     }
 
     /// On a laptop's window the sections are set two across and need no
@@ -4593,32 +6536,73 @@ mod tests {
     fn a_wide_page_sets_its_groups_two_across() {
         let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), model());
         let fold = 8.0 + 884.0;
-        let (controls, jumps) = (rect(&ui, "settings-general-controls"), rect(&ui, "settings-general-jumps"));
-        assert_eq!(controls[1], jumps[1], "the controls and the jumps share a line");
+        let (controls, jumps) = (
+            rect(&ui, "settings-general-controls"),
+            rect(&ui, "settings-general-jumps"),
+        );
+        assert_eq!(
+            controls[1], jumps[1],
+            "the controls and the jumps share a line"
+        );
         assert!(jumps[0] >= controls[0] + controls[2], "side by side");
         assert!((controls[2] - jumps[2]).abs() <= 0.5, "in equal columns");
-        assert!(controls[1] + controls[3] < fold && jumps[1] + jumps[3] < fold, "General ends above the fold: {controls:?} {jumps:?}");
-        let (pinned, autohide) = (rect(&ui, "settings-layout-pinned"), rect(&ui, "settings-layout-autohide"));
-        assert!(pinned[2] > 400.0 && (pinned[2] - autohide[2]).abs() <= 0.5, "the layout cards take the width: {pinned:?}");
+        assert!(
+            controls[1] + controls[3] < fold && jumps[1] + jumps[3] < fold,
+            "General ends above the fold: {controls:?} {jumps:?}"
+        );
+        let (pinned, autohide) = (
+            rect(&ui, "settings-layout-pinned"),
+            rect(&ui, "settings-layout-autohide"),
+        );
+        assert!(
+            pinned[2] > 400.0 && (pinned[2] - autohide[2]).abs() <= 0.5,
+            "the layout cards take the width: {pinned:?}"
+        );
 
         open(&mut ui, SettingsSection::Shortcuts);
         let key = |ui: &Ui, group: &str| rect(ui, &format!("settings-keys-{group}"));
-        let (navigation, tabs, spaces, chrome) = (key(&ui, "navigation"), key(&ui, "tabssplits"), key(&ui, "spaces"), key(&ui, "chrome"));
-        assert_eq!(navigation[1], tabs[1], "Navigation and Tabs & Splits head the two columns");
+        let (navigation, tabs, spaces, chrome) = (
+            key(&ui, "navigation"),
+            key(&ui, "tabssplits"),
+            key(&ui, "spaces"),
+            key(&ui, "chrome"),
+        );
+        assert_eq!(
+            navigation[1], tabs[1],
+            "Navigation and Tabs & Splits head the two columns"
+        );
         assert!(tabs[0] > navigation[0] && chrome[0] == navigation[0] && spaces[0] == tabs[0]);
         for group in [navigation, tabs, spaces, chrome] {
-            assert!(group[1] + group[3] < fold, "every shortcut is on the one screen: {group:?}");
+            assert!(
+                group[1] + group[3] < fold,
+                "every shortcut is on the one screen: {group:?}"
+            );
         }
 
         open(&mut ui, SettingsSection::Engines);
-        let (chromium, webkit) = (rect(&ui, "settings-engine-chromium"), rect(&ui, "settings-engine-webkit"));
-        assert!(chromium[1] == webkit[1] && chromium[3] == webkit[3] && webkit[0] > chromium[0], "the engines stand side by side, the same height");
+        let (chromium, webkit) = (
+            rect(&ui, "settings-engine-chromium"),
+            rect(&ui, "settings-engine-webkit"),
+        );
+        assert!(
+            chromium[1] == webkit[1] && chromium[3] == webkit[3] && webkit[0] > chromium[0],
+            "the engines stand side by side, the same height"
+        );
 
         open(&mut ui, SettingsSection::Spaces);
         let card = |ui: &Ui, n: u128| rect(ui, &format!("settings-space-{}", Uuid::from_u128(n)));
         let (first, second, third) = (card(&ui, 1), card(&ui, 2), card(&ui, 3));
-        assert!(first[1] == second[1] && second[0] > first[0] && third[1] > first[1] && third[0] == first[0], "spaces are a grid of two");
-        assert!((first[2] - third[2]).abs() <= 0.5, "a lone last card keeps the width of the rest");
+        assert!(
+            first[1] == second[1]
+                && second[0] > first[0]
+                && third[1] > first[1]
+                && third[0] == first[0],
+            "spaces are a grid of two"
+        );
+        assert!(
+            (first[2] - third[2]).abs() <= 0.5,
+            "a lone last card keeps the width of the rest"
+        );
     }
 
     /// A narrow page keeps every section: the rail folds to its icons, the
@@ -4629,13 +6613,26 @@ mod tests {
         let panel = rect(&ui, PANEL);
         assert_eq!(panel, island(SMALL, SIDEBAR));
         assert_eq!(rect(&ui, "settings-rail")[2], RAIL_COMPACT);
-        let (controls, jumps) = (rect(&ui, "settings-general-controls"), rect(&ui, "settings-general-jumps"));
-        assert!(controls[0] == jumps[0] && jumps[1] > controls[1] + controls[3] - 0.5, "the jumps go under the controls");
+        let (controls, jumps) = (
+            rect(&ui, "settings-general-controls"),
+            rect(&ui, "settings-general-jumps"),
+        );
+        assert!(
+            controls[0] == jumps[0] && jumps[1] > controls[1] + controls[3] - 0.5,
+            "the jumps go under the controls"
+        );
         for section in SECTIONS {
             open_in(&mut ui, SMALL, section);
-            assert!(ui.diagnostics().is_empty(), "{section:?}: {:?}", ui.diagnostics());
+            assert!(
+                ui.diagnostics().is_empty(),
+                "{section:?}: {:?}",
+                ui.diagnostics()
+            );
             let [x, _, width, _] = rect(&ui, "settings-measure");
-            assert!(x >= panel[0] + RAIL_COMPACT && x + width <= panel[0] + panel[2], "{section:?} keeps inside the page: {x} {width}");
+            assert!(
+                x >= panel[0] + RAIL_COMPACT && x + width <= panel[0] + panel[2],
+                "{section:?} keeps inside the page: {x} {width}"
+            );
         }
         assert!(host.take_requests().is_empty());
     }
@@ -4646,16 +6643,35 @@ mod tests {
     fn the_sidebar_controls_ask_for_the_real_toggles() {
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
         press(&mut ui, "Pinned sidebar");
-        assert!(host.take_requests().is_empty(), "the layout already chosen asks for nothing");
+        assert!(
+            host.take_requests().is_empty(),
+            "the layout already chosen asks for nothing"
+        );
         press(&mut ui, "Auto-Hide sidebar");
-        assert!(matches!(host.take_requests()[..], [RootRequest::ToggleSidebarAutoHide]));
+        assert!(matches!(
+            host.take_requests()[..],
+            [RootRequest::ToggleSidebarAutoHide]
+        ));
         press_key(&mut ui, "settings-switch-show-sidebar");
-        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::ToggleSidebar)]));
+        assert!(matches!(
+            host.take_requests()[..],
+            [RootRequest::Command(Command::ToggleSidebar)]
+        ));
 
-        let hidden = SettingsModel { sidebar_collapsed: true, sidebar_autohide: true, ..model() };
+        let hidden = SettingsModel {
+            sidebar_collapsed: true,
+            sidebar_autohide: true,
+            ..model()
+        };
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), hidden);
         press(&mut ui, "Pinned sidebar");
-        assert!(matches!(host.take_requests()[..], [RootRequest::ToggleSidebarAutoHide, RootRequest::Command(Command::ToggleSidebar)]));
+        assert!(matches!(
+            host.take_requests()[..],
+            [
+                RootRequest::ToggleSidebarAutoHide,
+                RootRequest::Command(Command::ToggleSidebar)
+            ]
+        ));
     }
 
     #[test]
@@ -4664,27 +6680,53 @@ mod tests {
         press(&mut ui, "Top Bar URL bar");
         assert!(host.take_requests().is_empty(), "already in Top Bar mode");
         press(&mut ui, "Sidebar URL bar");
-        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::ToggleUrlBarPlacement)]));
+        assert!(matches!(
+            host.take_requests()[..],
+            [RootRequest::Command(Command::ToggleUrlBarPlacement)]
+        ));
 
-        let in_sidebar = SettingsModel { sidebar_url_bar: true, ..model() };
+        let in_sidebar = SettingsModel {
+            sidebar_url_bar: true,
+            ..model()
+        };
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), in_sidebar);
         press(&mut ui, "Sidebar URL bar");
-        assert!(host.take_requests().is_empty(), "already in Sidebar URL Bar mode");
+        assert!(
+            host.take_requests().is_empty(),
+            "already in Sidebar URL Bar mode"
+        );
         press(&mut ui, "Top Bar URL bar");
-        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::ToggleUrlBarPlacement)]));
+        assert!(matches!(
+            host.take_requests()[..],
+            [RootRequest::Command(Command::ToggleUrlBarPlacement)]
+        ));
     }
 
     /// The theme picker and the jumps open over the page, which is a tab
     /// and stays where it is.
     #[test]
     fn every_archive_choice_is_a_press_away_by_pointer_and_keyboard() {
-        let choices = [("12", "12 hours"), ("24", "24 hours"), ("168", "7 days"), ("720", "30 days"), ("0", "Never")];
+        let choices = [
+            ("12", "12 hours"),
+            ("24", "24 hours"),
+            ("168", "7 days"),
+            ("720", "30 days"),
+            ("0", "Never"),
+        ];
         let on = |hours: i32| SettingsModel {
-            browser_settings: BrowserSettingsSnapshot { archive_after_hours: hours, ..Default::default() },
+            browser_settings: BrowserSettingsSnapshot {
+                archive_after_hours: hours,
+                ..Default::default()
+            },
             island: island(SMALL, SIDEBAR),
             ..model()
         };
-        let asked = |value: &str| vec![RootRequest::BrowserSettingAction { key: "archive_after_hours".into(), value: value.into() }];
+        let asked = |value: &str| {
+            vec![RootRequest::BrowserSettingAction {
+                key: "archive_after_hours".into(),
+                value: value.into(),
+            }]
+        };
         for (value, label) in choices {
             let current = if value == "12" { 24 } else { 12 };
             let (mut ui, host) = page_in(PALETTES[0].spec(Appearance::Dark), on(current), SMALL);
@@ -4697,15 +6739,26 @@ mod tests {
             press_key_in(&mut ui, SMALL, &key);
             assert_eq!(host.take_requests(), asked(value));
             for _ in 0..200 {
-                ui.input(Input::KeyDown { key: secant::Key::Tab, modifiers: secant::Modifiers::NONE, repeat: false });
+                ui.input(Input::KeyDown {
+                    key: secant::Key::Tab,
+                    modifiers: secant::Modifiers::NONE,
+                    repeat: false,
+                });
                 ui.settle(SMALL.0, SMALL.1, 1.0 / 60.0, 4);
                 if ui.focused_key() == Some(&key) {
                     break;
                 }
             }
             assert_eq!(ui.focused_key(), Some(key.as_str()), "Tab reaches {label}");
-            ui.input(Input::KeyDown { key: secant::Key::Enter, modifiers: secant::Modifiers::NONE, repeat: false });
-            ui.input(Input::KeyUp { key: secant::Key::Enter, modifiers: secant::Modifiers::NONE });
+            ui.input(Input::KeyDown {
+                key: secant::Key::Enter,
+                modifiers: secant::Modifiers::NONE,
+                repeat: false,
+            });
+            ui.input(Input::KeyUp {
+                key: secant::Key::Enter,
+                modifiers: secant::Modifiers::NONE,
+            });
             ui.settle(SMALL.0, SMALL.1, 1.0 / 60.0, 4);
             assert_eq!(host.take_requests(), asked(value));
         }
@@ -4721,15 +6774,42 @@ mod tests {
     fn no_choice_is_cut_off_in_the_smallest_window() {
         for sidebar in [SIDEBAR, 300.0] {
             let place = island(LEAST, sidebar);
-            let model = SettingsModel { island: place, ..model() };
+            let model = SettingsModel {
+                island: place,
+                ..model()
+            };
             let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), model, LEAST);
             for (section, group, choices) in [
-                (SettingsSection::General, "settings-startup", &["restore", "landing"][..]),
-                (SettingsSection::General, "settings-archive", &["12", "24", "168", "720", "0"]),
-                (SettingsSection::General, "settings-zoom", &["75", "90", "100", "110", "125", "150"]),
-                (SettingsSection::Privacy, "settings-doh-mode", &["automatic", "secure", "off"]),
-                (SettingsSection::AdBlocker, "settings-adblock-theme", &["auto", "light", "dark"]),
-                (SettingsSection::AdBlocker, "settings-adblock-media-size", &["25", "50", "100", "250", "500"]),
+                (
+                    SettingsSection::General,
+                    "settings-startup",
+                    &["restore", "landing"][..],
+                ),
+                (
+                    SettingsSection::General,
+                    "settings-archive",
+                    &["12", "24", "168", "720", "0"],
+                ),
+                (
+                    SettingsSection::General,
+                    "settings-zoom",
+                    &["75", "90", "100", "110", "125", "150"],
+                ),
+                (
+                    SettingsSection::Privacy,
+                    "settings-doh-mode",
+                    &["automatic", "secure", "off"],
+                ),
+                (
+                    SettingsSection::AdBlocker,
+                    "settings-adblock-theme",
+                    &["auto", "light", "dark"],
+                ),
+                (
+                    SettingsSection::AdBlocker,
+                    "settings-adblock-media-size",
+                    &["25", "50", "100", "250", "500"],
+                ),
             ] {
                 ui.provide(section);
                 ui.settle(LEAST.0, LEAST.1, 1.0 / 60.0, 90);
@@ -4738,8 +6818,14 @@ mod tests {
                     assert!(ui.focus_key(&key), "{key} takes the keyboard focus");
                     ui.settle(LEAST.0, LEAST.1, 1.0 / 60.0, 90);
                     let [x, y, width, height] = ui.rect_of_key(&key).unwrap();
-                    assert!(x >= place[0] && x + width <= place[0] + place[2] - 20.0, "{key} is cut off beside a sidebar of {sidebar}");
-                    assert!(y >= place[1] && y + height <= place[1] + place[3], "{key} is out of sight");
+                    assert!(
+                        x >= place[0] && x + width <= place[0] + place[2] - 20.0,
+                        "{key} is cut off beside a sidebar of {sidebar}"
+                    );
+                    assert!(
+                        y >= place[1] && y + height <= place[1] + place[3],
+                        "{key} is out of sight"
+                    );
                 }
             }
         }
@@ -4755,25 +6841,52 @@ mod tests {
         let mut busy = model();
         busy.browser_settings.adblock.cloud_storage_supported = true;
         busy.browser_settings.adblock.update_outcome = "failed".into();
-        busy.browser_settings.download_dir = "/Volumes/A long disk name/Downloads from the browser".into();
+        busy.browser_settings.download_dir =
+            "/Volumes/A long disk name/Downloads from the browser".into();
         busy.browser_settings.dns_over_https_mode = "secure".into();
         busy.browser_settings.dns_over_https_templates = "https://dns.quad9.net/dns-query".into();
         assert!(Plan::of(island(TWO_UP, 200.0), TWO_UP.0, TWO_UP.1).two_up);
         let mut squeezed = Vec::new();
-        for (window, sidebar) in [(LEAST, SIDEBAR), (LEAST, 300.0), (SMALL, SIDEBAR), ((1100.0, 733.0), 184.0), ((1100.0, 733.0), 8.0), (TWO_UP, 200.0), (WINDOW, SIDEBAR)] {
+        for (window, sidebar) in [
+            (LEAST, SIDEBAR),
+            (LEAST, 300.0),
+            (SMALL, SIDEBAR),
+            ((1100.0, 733.0), 184.0),
+            ((1100.0, 733.0), 8.0),
+            (TWO_UP, 200.0),
+            (WINDOW, SIDEBAR),
+        ] {
             for model in [model(), private.clone(), busy.clone()] {
-                let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), SettingsModel { island: island(window, sidebar), ..model }, window);
+                let (mut ui, _) = page_in(
+                    PALETTES[0].spec(Appearance::Dark),
+                    SettingsModel {
+                        island: island(window, sidebar),
+                        ..model
+                    },
+                    window,
+                );
                 for section in SECTIONS {
                     ui.provide(section);
                     ui.settle(window.0, window.1, 1.0 / 60.0, 90);
                     let tree = ui.tree_json();
-                    let texts: Vec<_> = tree["nodes"].as_array().unwrap().iter().filter(|node| node["text"].is_string()).collect();
+                    let texts: Vec<_> = tree["nodes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|node| node["text"].is_string())
+                        .collect();
                     assert!(texts.len() > 5, "{section:?} is read");
                     for node in texts {
-                        let (width, height) = (node["rect"][2].as_f64().unwrap(), node["rect"][3].as_f64().unwrap());
+                        let (width, height) = (
+                            node["rect"][2].as_f64().unwrap(),
+                            node["rect"][3].as_f64().unwrap(),
+                        );
                         // More than one line, and none of them has room.
                         if height > 30.0 && width < SENSIBLE {
-                            squeezed.push(format!("{window:?} beside {sidebar}, {section:?}: {width} x {height} {}", node["text"]));
+                            squeezed.push(format!(
+                                "{window:?} beside {sidebar}, {section:?}: {width} x {height} {}",
+                                node["text"]
+                            ));
                         }
                     }
                 }
@@ -4787,21 +6900,45 @@ mod tests {
     #[test]
     fn no_text_leaves_its_place_in_any_window() {
         let mut full = model();
-        full.browser_settings.adblock.filter_lists = ["ads", "privacy", "malware", "multipurpose", "social"]
-            .map(|group| crate::state::AdblockFilterList { key: group.into(), title: group.into(), group: group.into(), ..Default::default() })
-            .into();
+        full.browser_settings.adblock.filter_lists =
+            ["ads", "privacy", "malware", "multipurpose", "social"]
+                .map(|group| crate::state::AdblockFilterList {
+                    key: group.into(),
+                    title: group.into(),
+                    group: group.into(),
+                    ..Default::default()
+                })
+                .into();
         full.browser_settings.dns_over_https_mode = "secure".into();
         full.browser_settings.dns_over_https_templates = "https://dns.quad9.net/dns-query".into();
         let mut wrong = Vec::new();
-        for (window, sidebar) in [(LEAST, SIDEBAR), (LEAST, 300.0), (SMALL, SIDEBAR), (TWO_UP, 200.0), (WINDOW, SIDEBAR)] {
-            let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), SettingsModel { island: island(window, sidebar), ..full.clone() }, window);
+        for (window, sidebar) in [
+            (LEAST, SIDEBAR),
+            (LEAST, 300.0),
+            (SMALL, SIDEBAR),
+            (TWO_UP, 200.0),
+            (WINDOW, SIDEBAR),
+        ] {
+            let (mut ui, _) = page_in(
+                PALETTES[0].spec(Appearance::Dark),
+                SettingsModel {
+                    island: island(window, sidebar),
+                    ..full.clone()
+                },
+                window,
+            );
             for section in SECTIONS {
                 ui.provide(section);
                 ui.settle(window.0, window.1, 1.0 / 60.0, 90);
                 let tree = ui.tree_json();
                 let nodes = tree["nodes"].as_array().unwrap();
-                let place = |node: &serde_json::Value| std::array::from_fn::<f64, 4, _>(|i| node["rect"][i].as_f64().unwrap());
-                let boxes: std::collections::HashMap<_, _> = nodes.iter().map(|node| (node["path"].as_str().unwrap(), place(node))).collect();
+                let place = |node: &serde_json::Value| {
+                    std::array::from_fn::<f64, 4, _>(|i| node["rect"][i].as_f64().unwrap())
+                };
+                let boxes: std::collections::HashMap<_, _> = nodes
+                    .iter()
+                    .map(|node| (node["path"].as_str().unwrap(), place(node)))
+                    .collect();
                 let [page_x, _, page, _] = rect(&ui, PANEL).map(f64::from);
                 let mut before: Option<(&serde_json::Value, [f64; 4])> = None;
                 for node in nodes.iter().filter(|node| node["text"].is_string()) {
@@ -4809,15 +6946,27 @@ mod tests {
                     let parent = node["path"].as_str().unwrap().rsplit_once('/').unwrap().0;
                     let [left, _, room, _] = boxes[parent];
                     if node["spills"] == true || x < left - 1.0 || x + width > left + room + 1.0 {
-                        wrong.push(format!("{window:?} beside {sidebar}, {section:?}: {} leaves its column", node["text"]));
+                        wrong.push(format!(
+                            "{window:?} beside {sidebar}, {section:?}: {} leaves its column",
+                            node["text"]
+                        ));
                     }
                     if x < page_x || x + width > page_x + page - 10.0 {
-                        wrong.push(format!("{window:?} beside {sidebar}, {section:?}: {} leaves the page", node["text"]));
+                        wrong.push(format!(
+                            "{window:?} beside {sidebar}, {section:?}: {} leaves the page",
+                            node["text"]
+                        ));
                     }
                     if let Some((other, [ox, oy, owidth, oheight])) = before
-                        && x < ox + owidth - 1.0 && ox < x + width - 1.0 && y < oy + oheight - 1.0 && oy < y + height - 1.0
+                        && x < ox + owidth - 1.0
+                        && ox < x + width - 1.0
+                        && y < oy + oheight - 1.0
+                        && oy < y + height - 1.0
                     {
-                        wrong.push(format!("{window:?} beside {sidebar}, {section:?}: {} runs into {}", other["text"], node["text"]));
+                        wrong.push(format!(
+                            "{window:?} beside {sidebar}, {section:?}: {} runs into {}",
+                            other["text"], node["text"]
+                        ));
                     }
                     before = Some((node, [x, y, width, height]));
                 }
@@ -4837,9 +6986,16 @@ mod tests {
         settings.dns_over_https_mode = "secure".into();
         settings.dns_over_https_templates = "https://dns.example/query".into();
         settings.webkit_origins = vec!["https://video.example".into()];
-        settings.search_engines.push(crate::state::SearchEngineOption {
-            id: "custom:1".into(), name: "Wiki".into(), keyword: "wiki".into(), url_hint: "wiki.example".into(), is_default: false, is_custom: true,
-        });
+        settings
+            .search_engines
+            .push(crate::state::SearchEngineOption {
+                id: "custom:1".into(),
+                name: "Wiki".into(),
+                keyword: "wiki".into(),
+                url_hint: "wiki.example".into(),
+                is_default: false,
+                is_custom: true,
+            });
         let adblock = &mut settings.adblock;
         adblock.cloud_storage_supported = true;
         adblock.cname_uncloak_supported = true;
@@ -4847,21 +7003,47 @@ mod tests {
         adblock.no_large_media = true;
         adblock.trusted_sites = vec!["trusted.example".into()];
         adblock.filter_lists.push(crate::state::AdblockFilterList {
-            key: "https://lists.example/own.txt".into(), title: "Own list".into(), group: "custom".into(), enabled: true, is_custom: true, ..adblock.filter_lists[0].clone()
+            key: "https://lists.example/own.txt".into(),
+            title: "Own list".into(),
+            group: "custom".into(),
+            enabled: true,
+            is_custom: true,
+            ..adblock.filter_lists[0].clone()
         });
         let mut missed = Vec::new();
         for (window, compact) in [(WINDOW, false), (LEAST, true)] {
-            let model = SettingsModel { island: island(window, SIDEBAR), ..full.clone() };
+            let model = SettingsModel {
+                island: island(window, SIDEBAR),
+                ..full.clone()
+            };
             let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), model, window);
-            for section in SettingsSection::GROUPS.into_iter().flat_map(|(_, sections)| sections.iter().copied()) {
+            for section in SettingsSection::GROUPS
+                .into_iter()
+                .flat_map(|(_, sections)| sections.iter().copied())
+            {
                 open_in(&mut ui, window, section);
-                missed.extend(missed_by_tab(&mut ui, window).into_iter().map(|control| format!("{section:?}, compact {compact}: {control}")));
+                missed.extend(
+                    missed_by_tab(&mut ui, window)
+                        .into_iter()
+                        .map(|control| format!("{section:?}, compact {compact}: {control}")),
+                );
                 if section == SettingsSection::AdBlocker && ui.focus_key("settings-adblock-reset") {
-                    ui.input(Input::KeyDown { key: secant::Key::Enter, modifiers: secant::Modifiers::NONE, repeat: false });
-                    ui.input(Input::KeyUp { key: secant::Key::Enter, modifiers: secant::Modifiers::NONE });
+                    ui.input(Input::KeyDown {
+                        key: secant::Key::Enter,
+                        modifiers: secant::Modifiers::NONE,
+                        repeat: false,
+                    });
+                    ui.input(Input::KeyUp {
+                        key: secant::Key::Enter,
+                        modifiers: secant::Modifiers::NONE,
+                    });
                     ui.settle(window.0, window.1, 1.0 / 60.0, 30);
                     assert!(ui.rect_of_key("settings-adblock-reset-confirm").is_some());
-                    missed.extend(missed_by_tab(&mut ui, window).into_iter().map(|control| format!("Reset, compact {compact}: {control}")));
+                    missed.extend(
+                        missed_by_tab(&mut ui, window)
+                            .into_iter()
+                            .map(|control| format!("Reset, compact {compact}: {control}")),
+                    );
                 }
             }
         }
@@ -4873,7 +7055,14 @@ mod tests {
     fn every_section_can_be_reached_in_a_low_window() {
         for window in [LEAST, (1200.0, 400.0)] {
             let place = island(window, SIDEBAR);
-            let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), SettingsModel { island: place, ..model() }, window);
+            let (mut ui, _) = page_in(
+                PALETTES[0].spec(Appearance::Dark),
+                SettingsModel {
+                    island: place,
+                    ..model()
+                },
+                window,
+            );
             let foot = place[1] + place[3];
             let inside = |ui: &Ui| {
                 let [_, y, _, height] = rect(ui, "settings-nav-about");
@@ -4882,13 +7071,28 @@ mod tests {
             assert!(!inside(&ui), "{window:?} is low enough to try it");
             let [x, y, ..] = rect(&ui, "settings-nav-general");
             for _ in 0..10 {
-                ui.input(Input::Scroll { x: x + 10.0, y: y + 10.0, dx: 0.0, dy: -1.0, precise: false, phase: ScrollPhase::Wheel });
+                ui.input(Input::Scroll {
+                    x: x + 10.0,
+                    y: y + 10.0,
+                    dx: 0.0,
+                    dy: -1.0,
+                    precise: false,
+                    phase: ScrollPhase::Wheel,
+                });
                 ui.settle(window.0, window.1, 1.0 / 60.0, 30);
             }
-            assert!(inside(&ui), "{window:?}: {:?}", rect(&ui, "settings-nav-about"));
+            assert!(
+                inside(&ui),
+                "{window:?}: {:?}",
+                rect(&ui, "settings-nav-about")
+            );
             press_key_in(&mut ui, window, "settings-nav-about");
             assert_eq!(*ui.read::<SettingsSection>(), SettingsSection::About);
-            assert_eq!(rect(&ui, "settings-rail-head")[1], place[1] + RAIL_TOP, "the emblem stays");
+            assert_eq!(
+                rect(&ui, "settings-rail-head")[1],
+                place[1] + RAIL_TOP,
+                "the emblem stays"
+            );
         }
         // With room for all of them it holds still.
         let (ui, _) = page(PALETTES[0].spec(Appearance::Dark), model());
@@ -4914,7 +7118,9 @@ mod tests {
             }
             let tree = ui.tree_json();
             for node in tree["nodes"].as_array().unwrap() {
-                if node["role"].as_str().is_some_and(|role| role.to_lowercase().contains("field") || role.to_lowercase().contains("input")) {
+                if node["role"].as_str().is_some_and(|role| {
+                    role.to_lowercase().contains("field") || role.to_lowercase().contains("input")
+                }) {
                     let key = node["path"].as_str().unwrap().rsplit('/').next().unwrap();
                     assert!(key.starts_with(PROFILE_FIELD_PREFIX), "{section:?}: {key}");
                     found.push(key.to_string());
@@ -4930,20 +7136,50 @@ mod tests {
     fn the_page_says_how_a_list_update_ended() {
         const NOW: i64 = 1_766_480_000;
         let status = |outcome: &str, finished: i64, updated: i64, is_updating: bool| {
-            let ab = crate::state::AdblockSettingsSnapshot { update_outcome: outcome.into(), update_finished: finished, lists_updated: updated, is_updating, ..Default::default() };
+            let ab = crate::state::AdblockSettingsSnapshot {
+                update_outcome: outcome.into(),
+                update_finished: finished,
+                lists_updated: updated,
+                is_updating,
+                ..Default::default()
+            };
             let (line, left) = filter_list_status(&ab, NOW);
             (line, left.unwrap_or(0))
         };
         let is = |line: &str, left: i64| (line.to_string(), left);
-        assert_eq!(status("", 0, 0, false), is("Filter lists not updated yet", 0));
-        assert_eq!(status("", 0, NOW - 7205, false), is("Last updated 2 hours ago", 3595));
-        assert_eq!(status("failed", NOW - 9000, NOW - 7205, true), is("Updating filter lists…", 0));
-        assert_eq!(status("updated", NOW - 10, NOW - 11, false), is("Filter lists updated", 50));
-        assert_eq!(status("current", NOW, NOW - 7205, false), is("Already up to date", 60));
+        assert_eq!(
+            status("", 0, 0, false),
+            is("Filter lists not updated yet", 0)
+        );
+        assert_eq!(
+            status("", 0, NOW - 7205, false),
+            is("Last updated 2 hours ago", 3595)
+        );
+        assert_eq!(
+            status("failed", NOW - 9000, NOW - 7205, true),
+            is("Updating filter lists…", 0)
+        );
+        assert_eq!(
+            status("updated", NOW - 10, NOW - 11, false),
+            is("Filter lists updated", 50)
+        );
+        assert_eq!(
+            status("current", NOW, NOW - 7205, false),
+            is("Already up to date", 60)
+        );
         // Then it says since when, and a failure stands until something changes.
-        assert_eq!(status("updated", NOW - 60, NOW - 61, false), is("Last updated 1 minute ago", 59));
-        assert_eq!(status("current", NOW - 60, NOW - 5, false), is("Last updated just now", 55));
-        assert_eq!(status("failed", NOW - 9000, 0, false), is("Couldn’t update some lists. Check your connection.", 0));
+        assert_eq!(
+            status("updated", NOW - 60, NOW - 61, false),
+            is("Last updated 1 minute ago", 59)
+        );
+        assert_eq!(
+            status("current", NOW - 60, NOW - 5, false),
+            is("Last updated just now", 55)
+        );
+        assert_eq!(
+            status("failed", NOW - 9000, 0, false),
+            is("Couldn’t update some lists. Check your connection.", 0)
+        );
     }
 
     /// Nothing moves while the lists update, and the button waits.
@@ -4959,12 +7195,24 @@ mod tests {
             (ui, host)
         };
         let ((mut rest, rest_host), (mut busy, busy_host)) = (shown(false), shown(true));
-        for key in ["settings-adblock-update-lists", "settings-adblock-toggle-collapseBlocked"] {
+        for key in [
+            "settings-adblock-update-lists",
+            "settings-adblock-toggle-collapseBlocked",
+        ] {
             assert_eq!(rect(&rest, key), rect(&busy, key), "{key} stays put");
         }
         assert!(labelled(&busy, "Updating filter lists…"));
-        let (sent, waits) = (vec![RootRequest::BrowserSettingAction { key: "adblock_update_lists".into(), value: "true".into() }], vec![]);
-        for (ui, host, expected, focuses) in [(&mut rest, rest_host, sent, true), (&mut busy, busy_host, waits, false)] {
+        let (sent, waits) = (
+            vec![RootRequest::BrowserSettingAction {
+                key: "adblock_update_lists".into(),
+                value: "true".into(),
+            }],
+            vec![],
+        );
+        for (ui, host, expected, focuses) in [
+            (&mut rest, rest_host, sent, true),
+            (&mut busy, busy_host, waits, false),
+        ] {
             press_key_in(ui, (1100.0, 733.0), "settings-adblock-update-lists");
             assert_eq!(host.take_requests(), expected);
             assert_eq!(ui.focus_key("settings-adblock-update-lists"), focuses);
@@ -4975,9 +7223,19 @@ mod tests {
     #[ignore = "writes PNGs; run on demand"]
     fn filter_list_pngs() {
         let mut gpu = secant::gpu::Headless::new().unwrap();
-        for (name, spec) in themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str())) {
-            for (size, window, sidebar) in [("usual", TWO_UP, 200.0), ("least", LEAST, SIDEBAR), ("tight", LEAST, 300.0)] {
-                for (state, outcome, is_updating) in [("rest", "", false), ("busy", "", true), ("failed", "failed", false)] {
+        for (name, spec) in
+            themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str()))
+        {
+            for (size, window, sidebar) in [
+                ("usual", TWO_UP, 200.0),
+                ("least", LEAST, SIDEBAR),
+                ("tight", LEAST, 300.0),
+            ] {
+                for (state, outcome, is_updating) in [
+                    ("rest", "", false),
+                    ("busy", "", true),
+                    ("failed", "failed", false),
+                ] {
                     let mut m = model();
                     m.island = island(window, sidebar);
                     m.browser_settings.adblock.update_outcome = outcome.into();
@@ -4990,7 +7248,12 @@ mod tests {
                         assert!(ui.focus_key("settings-adblock-media-size-50"));
                         ui.settle(window.0, window.1, 1.0 / 60.0, 90);
                     }
-                    snapshot(&mut gpu, &ui, window, &format!("lists-{size}-{state}-{name}"));
+                    snapshot(
+                        &mut gpu,
+                        &ui,
+                        window,
+                        &format!("lists-{size}-{state}-{name}"),
+                    );
                 }
             }
         }
@@ -4999,17 +7262,32 @@ mod tests {
     /// Chromium writes the times as numbers with a fraction.
     #[test]
     fn list_times_arrive_as_chromium_writes_them() {
-        let ab: crate::state::AdblockSettingsSnapshot = serde_json::from_str(r#"{"update_outcome":"current","update_finished":1766480000.0,"lists_updated":0}"#).unwrap();
-        assert_eq!((ab.update_outcome.as_str(), ab.update_finished, ab.lists_updated), ("current", 1_766_480_000, 0));
+        let ab: crate::state::AdblockSettingsSnapshot = serde_json::from_str(
+            r#"{"update_outcome":"current","update_finished":1766480000.0,"lists_updated":0}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                ab.update_outcome.as_str(),
+                ab.update_finished,
+                ab.lists_updated
+            ),
+            ("current", 1_766_480_000, 0)
+        );
     }
 
     #[test]
     #[ignore = "Set TANGENT_SECANT_PNG_DIR to inspect the archive setting"]
     fn archive_setting_pngs() {
         let mut gpu = secant::gpu::Headless::new().unwrap();
-        for (name, spec) in themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str())) {
+        for (name, spec) in
+            themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str()))
+        {
             let small = SettingsModel {
-                browser_settings: BrowserSettingsSnapshot { archive_after_hours: 12, ..Default::default() },
+                browser_settings: BrowserSettingsSnapshot {
+                    archive_after_hours: 12,
+                    ..Default::default()
+                },
                 island: island(SMALL, SIDEBAR),
                 ..model()
             };
@@ -5018,11 +7296,23 @@ mod tests {
             ui.settle(SMALL.0, SMALL.1, 1.0 / 60.0, 90);
             snapshot(&mut gpu, &ui, SMALL, &format!("archive-setting-{name}"));
             for (width, sidebar) in [("least", SIDEBAR), ("tight", 300.0)] {
-                let least = SettingsModel { island: island(LEAST, sidebar), ..model() };
-                let (mut ui, _) = page_in(themes().find(|(other, _)| *other == name).unwrap().1, least, LEAST);
+                let least = SettingsModel {
+                    island: island(LEAST, sidebar),
+                    ..model()
+                };
+                let (mut ui, _) = page_in(
+                    themes().find(|(other, _)| *other == name).unwrap().1,
+                    least,
+                    LEAST,
+                );
                 assert!(ui.focus_key("settings-archive-0"));
                 ui.settle(LEAST.0, LEAST.1, 1.0 / 60.0, 90);
-                snapshot(&mut gpu, &ui, LEAST, &format!("archive-setting-{width}-{name}"));
+                snapshot(
+                    &mut gpu,
+                    &ui,
+                    LEAST,
+                    &format!("archive-setting-{width}-{name}"),
+                );
             }
         }
     }
@@ -5031,18 +7321,33 @@ mod tests {
     fn general_links_open_over_the_page() {
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
         press(&mut ui, "Customize Space Theme");
-        assert!(matches!(host.take_requests()[..], [RootRequest::OpenThemePicker]));
+        assert!(matches!(
+            host.take_requests()[..],
+            [RootRequest::OpenThemePicker]
+        ));
         press(&mut ui, "Tangent Account");
-        assert_eq!(host.take_requests(), vec![RootRequest::BrowserSettingAction {
-            key: "tangent_account".into(),
-            value: String::new(),
-        }]);
+        assert_eq!(
+            host.take_requests(),
+            vec![RootRequest::BrowserSettingAction {
+                key: "tangent_account".into(),
+                value: String::new(),
+            }]
+        );
         press(&mut ui, "Spaces Overview");
-        assert!(matches!(host.take_requests()[..], [RootRequest::OpenLibrary(LibrarySection::Spaces)]));
+        assert!(matches!(
+            host.take_requests()[..],
+            [RootRequest::OpenLibrary(LibrarySection::Spaces)]
+        ));
         press(&mut ui, "Downloads & Media");
-        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::Downloads)]));
+        assert!(matches!(
+            host.take_requests()[..],
+            [RootRequest::Command(Command::Downloads)]
+        ));
         press(&mut ui, "History");
-        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::History)]));
+        assert!(matches!(
+            host.take_requests()[..],
+            [RootRequest::Command(Command::History)]
+        ));
     }
 
     #[test]
@@ -5051,14 +7356,25 @@ mod tests {
         let sides = [(WINDOW, SIDEBAR), (SMALL, SIDEBAR), ((520., 700.), 8.)];
         for (window, sidebar) in sides {
             for private in [false, true] {
-                let shown = SettingsModel { island: island(window, sidebar), private, ..model() };
+                let shown = SettingsModel {
+                    island: island(window, sidebar),
+                    private,
+                    ..model()
+                };
                 let (mut ui, host) = page_in(PALETTES[0].spec(Appearance::Dark), shown, window);
                 for _ in 0..12 {
                     let y = ui.rect_of_key(KEY).map_or(f32::MAX, |r| r[1] + r[3]);
                     if y < window.1 - 40. {
                         break;
                     }
-                    ui.input(Input::Scroll { x: window.0 - 60., y: window.1 / 2., dx: 0., dy: -160., precise: true, phase: secant::ScrollPhase::Wheel });
+                    ui.input(Input::Scroll {
+                        x: window.0 - 60.,
+                        y: window.1 / 2.,
+                        dx: 0.,
+                        dy: -160.,
+                        precise: true,
+                        phase: secant::ScrollPhase::Wheel,
+                    });
                     ui.settle(window.0, window.1, 1. / 60., 60);
                 }
                 let [x, _, width, _] = rect(&ui, KEY);
@@ -5080,22 +7396,40 @@ mod tests {
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
         open(&mut ui, SettingsSection::Spaces);
         press(&mut ui, "Switch to Personal");
-        assert!(matches!(host.take_requests()[..], [RootRequest::SwitchSpace(id)] if id == Uuid::from_u128(2)), "switching keeps the tab");
+        assert!(
+            matches!(host.take_requests()[..], [RootRequest::SwitchSpace(id)] if id == Uuid::from_u128(2)),
+            "switching keeps the tab"
+        );
         press(&mut ui, "New Space");
-        assert!(matches!(host.take_requests()[..], [RootRequest::Command(Command::NewSpace)]));
+        assert!(matches!(
+            host.take_requests()[..],
+            [RootRequest::Command(Command::NewSpace)]
+        ));
         press(&mut ui, "Customize Space Theme");
-        assert!(matches!(host.take_requests()[..], [RootRequest::OpenThemePicker]));
+        assert!(matches!(
+            host.take_requests()[..],
+            [RootRequest::OpenThemePicker]
+        ));
     }
 
     #[test]
     fn an_incognito_window_has_no_space_to_add_or_theme() {
-        let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), SettingsModel { private: true, ..model() });
+        let (mut ui, _) = page(
+            PALETTES[0].spec(Appearance::Dark),
+            SettingsModel {
+                private: true,
+                ..model()
+            },
+        );
         for section in [SettingsSection::Spaces, SettingsSection::General] {
             open(&mut ui, section);
             assert!(ui.rect_of_key("settings-new-space").is_none());
             assert!(ui.rect_of_key("settings-open-theme").is_none());
         }
-        assert!(labelled(&ui, "An Incognito window always has its own look."));
+        assert!(labelled(
+            &ui,
+            "An Incognito window always has its own look."
+        ));
     }
 
     /// The catalog's spaces are listed for an Incognito window too, but it can
@@ -5106,9 +7440,16 @@ mod tests {
         use crate::state::{BROWSER, ProfileOption};
         let (_frame, state) = test_frame::mount(sidebar_seed);
         BROWSER.with_borrow_mut(|browser| {
-            browser.profiles = [(WORK_KEY, "Studio"), (PERSONAL_KEY, "Personal"), (SANDBOX_KEY, "Sandbox")]
-                .map(|(key, name)| ProfileOption { key: key.into(), name: name.into() })
-                .into();
+            browser.profiles = [
+                (WORK_KEY, "Studio"),
+                (PERSONAL_KEY, "Personal"),
+                (SANDBOX_KEY, "Sandbox"),
+            ]
+            .map(|(key, name)| ProfileOption {
+                key: key.into(),
+                name: name.into(),
+            })
+            .into();
             for space in &mut browser.spaces {
                 space.profile_id = WORK_KEY.into();
             }
@@ -5119,23 +7460,50 @@ mod tests {
         assert_eq!(regular.spaces.len(), everywhere);
         assert!(!regular.private);
 
-        state.borrow_mut().install_incognito_seal(Uuid::from_u128(0xACE));
+        state
+            .borrow_mut()
+            .install_incognito_seal(Uuid::from_u128(0xACE));
         state.borrow_mut().browser_settings.profile_key = PERSONAL_KEY.into();
         let private = SettingsModel::capture(&state.borrow());
         assert!(private.private);
         assert_eq!(private.about.space_count, 1);
-        assert!(matches!(&private.spaces[..], [space] if space.active && space.name == "Incognito" && space.profile_name == "Personal"));
-        assert_eq!((private.active_space_name.as_str(), private.active_profile_name.as_str()), ("Incognito", "Personal"));
-        let assigned = |model: &SettingsModel| model.profiles.iter().map(|profile| profile.space_ids.len()).collect::<Vec<_>>();
+        assert!(
+            matches!(&private.spaces[..], [space] if space.active && space.name == "Incognito" && space.profile_name == "Personal")
+        );
+        assert_eq!(
+            (
+                private.active_space_name.as_str(),
+                private.active_profile_name.as_str()
+            ),
+            ("Incognito", "Personal")
+        );
+        let assigned = |model: &SettingsModel| {
+            model
+                .profiles
+                .iter()
+                .map(|profile| profile.space_ids.len())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(assigned(&private), assigned(&regular));
 
-        let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), SettingsModel { island: island(WINDOW, SIDEBAR), has_top_bar: false, ..private });
+        let (mut ui, host) = page(
+            PALETTES[0].spec(Appearance::Dark),
+            SettingsModel {
+                island: island(WINDOW, SIDEBAR),
+                has_top_bar: false,
+                ..private
+            },
+        );
         for section in [SettingsSection::Spaces, SettingsSection::Profiles] {
             open(&mut ui, section);
             let tree = ui.tree_json();
             for node in tree["nodes"].as_array().unwrap() {
                 let label = node["label"].as_str().unwrap_or_default();
-                assert!(!label.starts_with("Switch to") && !label.starts_with("Assign"), "{label} is offered in {}", section.title());
+                assert!(
+                    !label.starts_with("Switch to") && !label.starts_with("Assign"),
+                    "{label} is offered in {}",
+                    section.title()
+                );
             }
         }
         // A profile with spaces isn't offered for deletion for want of them here.
@@ -5169,7 +7537,9 @@ mod tests {
 
         // Create a profile via inline creator
         press(&mut ui, "New Profile");
-        ui.input(Input::Commit { text: "Studio".into() });
+        ui.input(Input::Commit {
+            text: "Studio".into(),
+        });
         ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 2);
         press(&mut ui, "Create Profile");
         assert!(matches!(
@@ -5179,7 +7549,9 @@ mod tests {
 
         // Rename an existing profile via inline editor (focus_key selects all text for instant replacement)
         press(&mut ui, "Rename Studio");
-        ui.input(Input::Commit { text: "Client Work".into() });
+        ui.input(Input::Commit {
+            text: "Client Work".into(),
+        });
         ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 2);
         press(&mut ui, "Save name");
         assert!(matches!(
@@ -5191,7 +7563,11 @@ mod tests {
         // Escape cancels inline profile creation without sending a request
         press(&mut ui, "New Profile");
         assert!(ui.rect_of_key("settings-profile-creator").is_some());
-        ui.input(Input::KeyDown { key: Key::Escape, modifiers: Modifiers::NONE, repeat: false });
+        ui.input(Input::KeyDown {
+            key: Key::Escape,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        });
         ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 2);
         assert!(ui.rect_of_key("settings-profile-creator").is_none());
         assert!(host.take_requests().is_empty());
@@ -5243,7 +7619,11 @@ mod tests {
 
     /// The page over a model the test can change, as the host does; then it
     /// bumps [`Changed`].
-    fn live(section: SettingsSection, model: SettingsModel, window: (f32, f32)) -> (Ui, Rc<Host>, Rc<std::cell::RefCell<SettingsModel>>) {
+    fn live(
+        section: SettingsSection,
+        model: SettingsModel,
+        window: (f32, f32),
+    ) -> (Ui, Rc<Host>, Rc<std::cell::RefCell<SettingsModel>>) {
         let (host, model) = (host(), Rc::new(std::cell::RefCell::new(model)));
         let (view_host, view_model) = (host.clone(), model.clone());
         let mut ui = crate::frame::brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
@@ -5256,8 +7636,15 @@ mod tests {
     }
 
     fn strike(ui: &mut Ui, key: secant::Key) {
-        ui.input(Input::KeyDown { key, modifiers: secant::Modifiers::NONE, repeat: false });
-        ui.input(Input::KeyUp { key, modifiers: secant::Modifiers::NONE });
+        ui.input(Input::KeyDown {
+            key,
+            modifiers: secant::Modifiers::NONE,
+            repeat: false,
+        });
+        ui.input(Input::KeyUp {
+            key,
+            modifiers: secant::Modifiers::NONE,
+        });
         ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 30);
     }
 
@@ -5274,10 +7661,34 @@ mod tests {
     fn a_button_that_waits_for_a_field_is_disabled_until_then() {
         use SettingsSection as S;
         for (section, opener, button, field, words) in [
-            (S::Engines, "", "settings-webkit-add-site", WEBKIT_ORIGIN_FIELD_KEY, "one.test"),
-            (S::AdBlocker, "", "settings-adblock-import-list-btn", ADBLOCK_IMPORT_LIST_KEY, "https://one.test/a.txt"),
-            (S::AdBlocker, "", "settings-adblock-add-trusted-site", ADBLOCK_TRUSTED_SITE_KEY, "one.test"),
-            (S::Profiles, "settings-new-profile", "settings-profile-create-submit", NEW_PROFILE_FIELD_KEY, "Work"),
+            (
+                S::Engines,
+                "",
+                "settings-webkit-add-site",
+                WEBKIT_ORIGIN_FIELD_KEY,
+                "one.test",
+            ),
+            (
+                S::AdBlocker,
+                "",
+                "settings-adblock-import-list-btn",
+                ADBLOCK_IMPORT_LIST_KEY,
+                "https://one.test/a.txt",
+            ),
+            (
+                S::AdBlocker,
+                "",
+                "settings-adblock-add-trusted-site",
+                ADBLOCK_TRUSTED_SITE_KEY,
+                "one.test",
+            ),
+            (
+                S::Profiles,
+                "settings-new-profile",
+                "settings-profile-create-submit",
+                NEW_PROFILE_FIELD_KEY,
+                "Work",
+            ),
         ] {
             let (mut ui, host, _) = live(section, model(), WINDOW);
             if !opener.is_empty() {
@@ -5285,7 +7696,15 @@ mod tests {
                 strike(&mut ui, secant::Key::Enter);
                 assert_eq!(ui.focused_key(), Some(field));
             }
-            let node = |ui: &Ui| ui.tree_json()["nodes"].as_array().unwrap().iter().find(|node| node["path"].as_str().unwrap().ends_with(button)).unwrap().clone();
+            let node = |ui: &Ui| {
+                ui.tree_json()["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|node| node["path"].as_str().unwrap().ends_with(button))
+                    .unwrap()
+                    .clone()
+            };
             assert_eq!(node(&ui)["disabled"], true, "{button}");
             assert!(!ui.focus_key(button), "{button} takes no focus");
             ui.focus_key(field);
@@ -5306,15 +7725,40 @@ mod tests {
         m.browser_settings.webkit_origins = vec![site("a"), site("b"), site("c")];
         let (mut ui, host, model) = live(SettingsSection::Engines, m, WINDOW);
         let set = |ui: &mut Ui, sites: &[&str]| {
-            model.borrow_mut().browser_settings.webkit_origins = sites.iter().map(|name| if name.contains('.') { format!("https://{name}") } else { site(name) }).collect();
+            model.borrow_mut().browser_settings.webkit_origins = sites
+                .iter()
+                .map(|name| {
+                    if name.contains('.') {
+                        format!("https://{name}")
+                    } else {
+                        site(name)
+                    }
+                })
+                .collect();
             ui.update::<Changed>(|changed| changed.0 += 1);
             ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 30);
         };
         for (button, left, goes_to) in [
-            ("settings-webkit-remove-b.test", &["a", "c"][..], "settings-webkit-remove-c.test"),
-            ("settings-webkit-remove-c.test", &["a"], "settings-webkit-remove-a.test"),
-            ("settings-webkit-remove-a.test", &[], WEBKIT_ORIGIN_FIELD_KEY),
-            ("settings-webkit-quick-netflix.com", &["www.netflix.com"], "settings-webkit-quick-tv.apple.com"),
+            (
+                "settings-webkit-remove-b.test",
+                &["a", "c"][..],
+                "settings-webkit-remove-c.test",
+            ),
+            (
+                "settings-webkit-remove-c.test",
+                &["a"],
+                "settings-webkit-remove-a.test",
+            ),
+            (
+                "settings-webkit-remove-a.test",
+                &[],
+                WEBKIT_ORIGIN_FIELD_KEY,
+            ),
+            (
+                "settings-webkit-quick-netflix.com",
+                &["www.netflix.com"],
+                "settings-webkit-quick-tv.apple.com",
+            ),
         ] {
             assert!(ui.focus_key(button), "{button}");
             strike(&mut ui, secant::Key::Enter);
@@ -5335,8 +7779,16 @@ mod tests {
         m.browser_settings.adblock.trusted_sites = vec!["a.test".into(), "b.test".into()];
         let (mut ui, _, model) = live(SettingsSection::AdBlocker, m, WINDOW);
         for (button, left, goes_to) in [
-            ("settings-adblock-trusted-remove-a.test", vec!["b.test".to_string()], "settings-adblock-trusted-remove-b.test"),
-            ("settings-adblock-trusted-remove-b.test", vec![], ADBLOCK_TRUSTED_SITE_KEY),
+            (
+                "settings-adblock-trusted-remove-a.test",
+                vec!["b.test".to_string()],
+                "settings-adblock-trusted-remove-b.test",
+            ),
+            (
+                "settings-adblock-trusted-remove-b.test",
+                vec![],
+                ADBLOCK_TRUSTED_SITE_KEY,
+            ),
         ] {
             assert!(ui.focus_key(button), "{button}");
             model.borrow_mut().browser_settings.adblock.trusted_sites = left;
@@ -5353,10 +7805,30 @@ mod tests {
         let rename = format!("settings-profile-rename-{WORK_KEY}");
         let cancel_rename = format!("settings-profile-cancel-{WORK_KEY}");
         for (section, opener, first, close) in [
-            (S::Search, "settings-add-search-engine", NEW_ENGINE_NAME_KEY, "settings-search-engine-cancel"),
-            (S::Profiles, "settings-new-profile", NEW_PROFILE_FIELD_KEY, "settings-profile-create-cancel"),
-            (S::Profiles, &rename, RENAME_PROFILE_FIELD_KEY, &cancel_rename),
-            (S::AdBlocker, "settings-adblock-reset", "settings-adblock-reset-cancel", "settings-adblock-reset-cancel"),
+            (
+                S::Search,
+                "settings-add-search-engine",
+                NEW_ENGINE_NAME_KEY,
+                "settings-search-engine-cancel",
+            ),
+            (
+                S::Profiles,
+                "settings-new-profile",
+                NEW_PROFILE_FIELD_KEY,
+                "settings-profile-create-cancel",
+            ),
+            (
+                S::Profiles,
+                &rename,
+                RENAME_PROFILE_FIELD_KEY,
+                &cancel_rename,
+            ),
+            (
+                S::AdBlocker,
+                "settings-adblock-reset",
+                "settings-adblock-reset-cancel",
+                "settings-adblock-reset-cancel",
+            ),
         ] {
             let (mut ui, ..) = live(section, model(), WINDOW);
             assert!(ui.focus_key(opener), "{opener}");
@@ -5379,7 +7851,10 @@ mod tests {
     #[test]
     fn the_keyboard_scrolls_every_section_in_a_low_window() {
         let window = (1000.0, 500.0);
-        let low = || SettingsModel { island: island(window, SIDEBAR), ..model() };
+        let low = || SettingsModel {
+            island: island(window, SIDEBAR),
+            ..model()
+        };
         for section in SECTIONS {
             let (mut ui, ..) = live(section, low(), window);
             let area = format!("settings-scroll-{}", section.slug());
@@ -5389,7 +7864,11 @@ mod tests {
             }
             assert!(ui.focus_key(&format!("settings-nav-{}", section.slug())));
             let mut at = |key: secant::Key| {
-                ui.input(Input::KeyDown { key, modifiers: secant::Modifiers::NONE, repeat: false });
+                ui.input(Input::KeyDown {
+                    key,
+                    modifiers: secant::Modifiers::NONE,
+                    repeat: false,
+                });
                 ui.settle(window.0, window.1, 1.0 / 60.0, 240);
                 ui.scroll_state(&area).unwrap().offset
             };
@@ -5400,7 +7879,14 @@ mod tests {
             assert!(at(secant::Key::Up) < max);
             assert!(at(secant::Key::Home) < 1.0);
         }
-        assert!(live(SettingsSection::Shortcuts, low(), window).0.scroll_state("settings-scroll-shortcuts").unwrap().max > 100.0);
+        assert!(
+            live(SettingsSection::Shortcuts, low(), window)
+                .0
+                .scroll_state("settings-scroll-shortcuts")
+                .unwrap()
+                .max
+                > 100.0
+        );
     }
 
     /// The page shows the command table's own keys, and no row for a
@@ -5408,20 +7894,47 @@ mod tests {
     #[test]
     fn shortcuts_are_read_from_the_command_table() {
         assert_eq!(Chord::glyphs(Command::ToggleSidebar).as_deref(), Some("⌘S"));
-        assert_eq!(Chord::bound(Command::Downloads).expect("bound").caps, ["⇧", "⌘", "J"]);
+        assert_eq!(
+            Chord::bound(Command::Downloads).expect("bound").caps,
+            ["⇧", "⌘", "J"]
+        );
         assert_eq!(Chord::digits("⌃1").caps, ["⌃", "1 – 9"]);
-        assert_eq!(Chord::bound(Command::NextTab).expect("bound").caps, ["⌃", "tab"], "Tab's cap is lettered");
-        assert_eq!(Chord::glyphs(Command::CopyCurrentUrl).as_deref(), Some("⇧⌘C"));
-        assert!(bound(Command::NewSpace).is_none(), "an unbound command gets no row");
+        assert_eq!(
+            Chord::bound(Command::NextTab).expect("bound").caps,
+            ["⌃", "tab"],
+            "Tab's cap is lettered"
+        );
+        assert_eq!(
+            Chord::glyphs(Command::CopyCurrentUrl).as_deref(),
+            Some("⇧⌘C")
+        );
+        assert!(
+            bound(Command::NewSpace).is_none(),
+            "an unbound command gets no row"
+        );
         let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), model());
         open(&mut ui, SettingsSection::Shortcuts);
-        for label in ["Toggle Sidebar, ⌘S", "Switch URL Bar Placement, ⇧⌘D", "Copy Current URL, ⇧⌘C", "Show History, ⌘Y", "Switch to Space 1 – 9, ⌃1 – 9", "New Tab, ⌘T"] {
+        for label in [
+            "Toggle Sidebar, ⌘S",
+            "Switch URL Bar Placement, ⇧⌘D",
+            "Copy Current URL, ⇧⌘C",
+            "Show History, ⌘Y",
+            "Switch to Space 1 – 9, ⌃1 – 9",
+            "New Tab, ⌘T",
+        ] {
             assert!(labelled(&ui, label), "no shortcut row {label:?}");
         }
     }
 
     fn scroll_settings(ui: &mut Ui, dy: f32) {
-        ui.input(Input::Scroll { x: 800.0, y: 450.0, dx: 0.0, dy, precise: true, phase: ScrollPhase::Wheel });
+        ui.input(Input::Scroll {
+            x: 800.0,
+            y: 450.0,
+            dx: 0.0,
+            dy,
+            precise: true,
+            phase: ScrollPhase::Wheel,
+        });
         ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 90);
     }
 
@@ -5436,17 +7949,29 @@ mod tests {
             ("Payment Methods", SavedData::Payments),
         ] {
             press(&mut ui, title);
-            assert_eq!(host.take_requests(), vec![RootRequest::Command(Command::SavedData(kind))]);
+            assert_eq!(
+                host.take_requests(),
+                vec![RootRequest::Command(Command::SavedData(kind))]
+            );
         }
-        for key in ["offer_save_passwords", "autofill_addresses", "autofill_payments"] {
+        for key in [
+            "offer_save_passwords",
+            "autofill_addresses",
+            "autofill_payments",
+        ] {
             press_key(&mut ui, &format!("settings-toggle-{key}"));
-            assert!(matches!(&host.take_requests()[..], [RootRequest::BrowserSettingAction { key: actual, .. }] if actual == key));
+            assert!(
+                matches!(&host.take_requests()[..], [RootRequest::BrowserSettingAction { key: actual, .. }] if actual == key)
+            );
         }
     }
 
     #[test]
     fn privacy_cards_open_chromiums_pages() {
-        assert!(!is_tangent_settings_url(CHROMIUM_SETTINGS), "Chromium's settings must not open this page again");
+        assert!(
+            !is_tangent_settings_url(CHROMIUM_SETTINGS),
+            "Chromium's settings must not open this page again"
+        );
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
         open(&mut ui, SettingsSection::Privacy);
         scroll_settings(&mut ui, -2400.0);
@@ -5458,7 +7983,10 @@ mod tests {
             ("Full Chromium Settings", CHROMIUM_SETTINGS),
         ] {
             press(&mut ui, label);
-            assert!(matches!(&host.take_requests()[..], [RootRequest::NavigateChromeUrl(opened)] if opened == url), "{label}");
+            assert!(
+                matches!(&host.take_requests()[..], [RootRequest::NavigateChromeUrl(opened)] if opened == url),
+                "{label}"
+            );
         }
     }
 
@@ -5466,21 +7994,55 @@ mod tests {
     fn about_keeps_the_updater_when_the_sidebar_notice_is_dismissed() {
         use crate::state::{UpdateNotice, UpdatePhase::*};
         let spec = PALETTES[0].spec(Appearance::Dark);
-        for phase in [None, Some(Idle), Some(Checking), Some(UpToDate), Some(Error),
-                      Some(Available), Some(Downloading(None)), Some(Downloading(Some(47))),
-                      Some(Preparing), Some(Ready), Some(Restarting), Some(WaitingForQuit),
-                      Some(QuitRequested), Some(RestartFailed), Some(Installed)] {
+        for phase in [
+            None,
+            Some(Idle),
+            Some(Checking),
+            Some(UpToDate),
+            Some(Error),
+            Some(Available),
+            Some(Downloading(None)),
+            Some(Downloading(Some(47))),
+            Some(Preparing),
+            Some(Ready),
+            Some(Restarting),
+            Some(WaitingForQuit),
+            Some(QuitRequested),
+            Some(RestartFailed),
+            Some(Installed),
+        ] {
             let update = phase.map(|phase| UpdateNotice {
-                phase, build: "42".into(), version: "1.2.0".into(),
-                automatic_downloads: Some(true), sidebar_visible: false, can_check: true,
+                phase,
+                build: "42".into(),
+                version: "1.2.0".into(),
+                automatic_downloads: Some(true),
+                sidebar_visible: false,
+                can_check: true,
             });
             let (mut ui, _) = page(spec, SettingsModel { update, ..model() });
             open(&mut ui, SettingsSection::About);
             assert!(ui.rect_of_key("settings-update-status").is_some());
             assert!(ui.rect_of_key("brand-wordmark").is_some());
             assert!(ui.find_label("Release notes").is_some());
-            assert_eq!(ui.rect_of_key("settings-update-progress").is_some(), matches!(phase, Some(Downloading(_) | Preparing)));
-            assert_eq!(ui.rect_of_key("settings-update-action").is_some(), matches!(phase, Some(Idle | Error | UpToDate | Available | Ready | WaitingForQuit | RestartFailed | Installed)));
+            assert_eq!(
+                ui.rect_of_key("settings-update-progress").is_some(),
+                matches!(phase, Some(Downloading(_) | Preparing))
+            );
+            assert_eq!(
+                ui.rect_of_key("settings-update-action").is_some(),
+                matches!(
+                    phase,
+                    Some(
+                        Idle | Error
+                            | UpToDate
+                            | Available
+                            | Ready
+                            | WaitingForQuit
+                            | RestartFailed
+                            | Installed
+                    )
+                )
+            );
             if phase == Some(Ready) {
                 assert!(ui.find_label("Restart now").is_some());
             }
@@ -5491,12 +8053,25 @@ mod tests {
     fn about_busy_sparkle_disables_only_checks_and_downloads() {
         use super::super::{HostBridge, test_frame};
         use crate::state::{UpdateNotice, UpdatePhase::*};
-        for phase in [Idle, UpToDate, Installed, Error, Available, RestartFailed, Ready, WaitingForQuit] {
+        for phase in [
+            Idle,
+            UpToDate,
+            Installed,
+            Error,
+            Available,
+            RestartFailed,
+            Ready,
+            WaitingForQuit,
+        ] {
             let (_, state) = test_frame::mount(|_| {});
             let host = Host::new(state.clone(), HostBridge::for_window(state));
             let update = Some(UpdateNotice {
-                phase, build: "12".into(), version: "1.2".into(),
-                automatic_downloads: Some(true), sidebar_visible: false, can_check: false,
+                phase,
+                build: "12".into(),
+                version: "1.2".into(),
+                automatic_downloads: Some(true),
+                sidebar_visible: false,
+                can_check: false,
             });
             let m = SettingsModel { update, ..model() };
             let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| {
@@ -5519,13 +8094,26 @@ mod tests {
     fn about_sends_the_displayed_operation_for_the_offered_build() {
         use super::super::{HostBridge, test_frame};
         use crate::state::{UpdateNotice, UpdatePhase::*};
-        for (phase, build, action) in [(Idle, "", "check"), (Error, "", "check"), (Installed, "12", "check"),
-                                       (UpToDate, "", "check"), (Available, "12", "download"), (Ready, "12", "restart"),
-                                       (WaitingForQuit, "12", "retry-quit"), (RestartFailed, "12", "check")] {
+        for (phase, build, action) in [
+            (Idle, "", "check"),
+            (Error, "", "check"),
+            (Installed, "12", "check"),
+            (UpToDate, "", "check"),
+            (Available, "12", "download"),
+            (Ready, "12", "restart"),
+            (WaitingForQuit, "12", "retry-quit"),
+            (RestartFailed, "12", "check"),
+        ] {
             let (_, state) = test_frame::mount(|_| {});
             let host = Host::new(state.clone(), HostBridge::for_window(state));
-            let update = Some(UpdateNotice { phase, build: build.into(), version: "1.2.0".into(),
-                automatic_downloads: Some(true), sidebar_visible: false, can_check: true });
+            let update = Some(UpdateNotice {
+                phase,
+                build: build.into(),
+                version: "1.2.0".into(),
+                automatic_downloads: Some(true),
+                sidebar_visible: false,
+                can_check: true,
+            });
             let m = SettingsModel { update, ..model() };
             let mut ui = Ui::new(PALETTES[0].spec(Appearance::Light), move |cx| {
                 let craft = page_craft(cx.theme());
@@ -5534,16 +8122,34 @@ mod tests {
             ui.frame_at(520., 220., 0.);
             test_frame::take_events();
             press_key_in(&mut ui, (520., 220.), "settings-update-action");
-            assert_eq!(test_frame::take_events(), [format!(r#"{{"type":"update_notice","build":"{build}","action":"{action}"}}"#)]);
+            assert_eq!(
+                test_frame::take_events(),
+                [format!(
+                    r#"{{"type":"update_notice","build":"{build}","action":"{action}"}}"#
+                )]
+            );
             ui.blur();
             for expected in ["settings-update-action", "settings-update-notes"] {
-                ui.input(Input::KeyDown { key: Key::Tab, modifiers: Modifiers::NONE, repeat: false });
+                ui.input(Input::KeyDown {
+                    key: Key::Tab,
+                    modifiers: Modifiers::NONE,
+                    repeat: false,
+                });
                 ui.frame_at(520., 220., ui.now() + 0.1);
                 assert_eq!(ui.focused_key(), Some(expected));
             }
-            ui.input(Input::KeyDown { key: Key::Char(' '), modifiers: Modifiers::NONE, repeat: false });
+            ui.input(Input::KeyDown {
+                key: Key::Char(' '),
+                modifiers: Modifiers::NONE,
+                repeat: false,
+            });
             ui.frame_at(520., 220., ui.now() + 0.1);
-            assert_eq!(test_frame::take_events(), [r#"{"type":"navigate","target":"new_tab","input":"https://tangent.place/release-notes/"}"#]);
+            assert_eq!(
+                test_frame::take_events(),
+                [
+                    r#"{"type":"navigate","target":"new_tab","input":"https://tangent.place/release-notes/"}"#
+                ]
+            );
         }
     }
 
@@ -5552,11 +8158,28 @@ mod tests {
     fn about_update_pngs() {
         use crate::state::{UpdateNotice, UpdatePhase::*};
         let mut gpu = secant::gpu::Headless::new().unwrap();
-        for (phase, name) in [(Available, "available"), (Downloading(Some(47)), "progress"), (Ready, "ready")] {
-            let update = Some(UpdateNotice { phase, build: "42".into(), version: "1.2.0".into(),
-                automatic_downloads: Some(true), sidebar_visible: false, can_check: true });
-            let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark),
-                SettingsModel { update, island: island(SMALL, SIDEBAR), ..model() }, SMALL);
+        for (phase, name) in [
+            (Available, "available"),
+            (Downloading(Some(47)), "progress"),
+            (Ready, "ready"),
+        ] {
+            let update = Some(UpdateNotice {
+                phase,
+                build: "42".into(),
+                version: "1.2.0".into(),
+                automatic_downloads: Some(true),
+                sidebar_visible: false,
+                can_check: true,
+            });
+            let (mut ui, _) = page_in(
+                PALETTES[0].spec(Appearance::Dark),
+                SettingsModel {
+                    update,
+                    island: island(SMALL, SIDEBAR),
+                    ..model()
+                },
+                SMALL,
+            );
             open_in(&mut ui, SMALL, SettingsSection::About);
             snapshot(&mut gpu, &ui, SMALL, &format!("about-update-{name}"));
         }
@@ -5567,17 +8190,30 @@ mod tests {
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model());
         open(&mut ui, SettingsSection::About);
         press(&mut ui, "Copy version");
-        assert_eq!(super::super::pasteboard::read(), Some(model().about.summary()));
-        assert!(ui.rect_of_key_in("settings-version-pill", "copied").is_some(), "the pill confirms");
+        assert_eq!(
+            super::super::pasteboard::read(),
+            Some(model().about.summary())
+        );
+        assert!(
+            ui.rect_of_key_in("settings-version-pill", "copied")
+                .is_some(),
+            "the pill confirms"
+        );
         press(&mut ui, "Copy Diagnostics");
-        assert_eq!(super::super::pasteboard::read(), Some(model().about.diagnostics()));
+        assert_eq!(
+            super::super::pasteboard::read(),
+            Some(model().about.diagnostics())
+        );
         press(&mut ui, "Open About Tangent");
         assert!(matches!(host.take_requests()[..], [RootRequest::OpenAbout]));
     }
 
     #[test]
     fn a_host_is_named_without_its_scheme_or_path() {
-        assert_eq!(host_of("https://www.netflix.com/watch/1?t=2"), "netflix.com");
+        assert_eq!(
+            host_of("https://www.netflix.com/watch/1?t=2"),
+            "netflix.com"
+        );
         assert_eq!(host_of("chrome://settings/privacy"), "settings");
         assert_eq!(host_of("example.org"), "example.org");
     }
@@ -5589,12 +8225,18 @@ mod tests {
         press(&mut ui, "Use Kagi as default search engine");
         assert_eq!(
             host.take_requests(),
-            vec![RootRequest::BrowserSettingAction { key: "default_search_engine".into(), value: "curated:kagi".into() }]
+            vec![RootRequest::BrowserSettingAction {
+                key: "default_search_engine".into(),
+                value: "curated:kagi".into()
+            }]
         );
         press_key(&mut ui, "settings-toggle-search_suggest_enabled");
         assert_eq!(
             host.take_requests(),
-            vec![RootRequest::BrowserSettingAction { key: "search_suggest_enabled".into(), value: "true".into() }]
+            vec![RootRequest::BrowserSettingAction {
+                key: "search_suggest_enabled".into(),
+                value: "true".into()
+            }]
         );
     }
 
@@ -5612,11 +8254,18 @@ mod tests {
         let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), model());
         open(&mut ui, SettingsSection::Privacy);
         press_key_in_view(&mut ui, "settings-doh-mode-secure");
-        let rect = |key: &str| ui.rect_of_key(key).unwrap_or_else(|| panic!("no element keyed {key:?}"));
+        let rect = |key: &str| {
+            ui.rect_of_key(key)
+                .unwrap_or_else(|| panic!("no element keyed {key:?}"))
+        };
         let [left, ..] = rect("settings-doh-preset-Cloudflare");
         let [x, _, width, _] = rect("settings-toggle-https_only_mode");
         let mut above = 0.0;
-        for row in ["settings-doh-template", "settings-proxy-components", "settings-proxy-extensions"] {
+        for row in [
+            "settings-doh-template",
+            "settings-proxy-components",
+            "settings-proxy-extensions",
+        ] {
             let [field, ..] = rect(&address_field_key(row));
             let [save, top, wide, tall] = rect(&format!("{row}-save"));
             // The field's own padding is ten points.
@@ -5635,12 +8284,18 @@ mod tests {
         press_key(&mut ui, "settings-toggle-https_only_mode");
         assert_eq!(
             host.take_requests(),
-            vec![RootRequest::BrowserSettingAction { key: "https_only_mode".into(), value: "false".into() }]
+            vec![RootRequest::BrowserSettingAction {
+                key: "https_only_mode".into(),
+                value: "false".into()
+            }]
         );
         press_key(&mut ui, "settings-toggle-block_third_party_cookies");
         assert_eq!(
             host.take_requests(),
-            vec![RootRequest::BrowserSettingAction { key: "block_third_party_cookies".into(), value: "false".into() }]
+            vec![RootRequest::BrowserSettingAction {
+                key: "block_third_party_cookies".into(),
+                value: "false".into()
+            }]
         );
         for key in [
             "global_privacy_control",
@@ -5653,7 +8308,10 @@ mod tests {
             press_key(&mut ui, &format!("settings-toggle-{key}"));
             assert_eq!(
                 host.take_requests(),
-                vec![RootRequest::BrowserSettingAction { key: key.into(), value: "false".into() }]
+                vec![RootRequest::BrowserSettingAction {
+                    key: key.into(),
+                    value: "false".into()
+                }]
             );
         }
     }
@@ -5662,7 +8320,12 @@ mod tests {
     #[test]
     fn secure_dns_says_what_is_in_force_until_a_server_is_picked() {
         const QUAD9: &str = "https://dns.quad9.net/dns-query";
-        let sent = |key: &str, value: &str| vec![RootRequest::BrowserSettingAction { key: key.into(), value: value.into() }];
+        let sent = |key: &str, value: &str| {
+            vec![RootRequest::BrowserSettingAction {
+                key: key.into(),
+                value: value.into(),
+            }]
+        };
         let dns = |mode: &str, server: &str| {
             let mut m = model();
             m.browser_settings.dns_over_https_mode = mode.into();
@@ -5674,7 +8337,10 @@ mod tests {
         let servers = |ui: &Ui| ui.rect_of_key("settings-doh-servers").is_some();
         let says = |ui: &Ui, words: &str| ui.tree_json().to_string().contains(words);
 
-        for (mode, line) in [("automatic", "Until then, Automatic stays on."), ("off", "Until then, Secure DNS stays off.")] {
+        for (mode, line) in [
+            ("automatic", "Until then, Automatic stays on."),
+            ("off", "Until then, Secure DNS stays off."),
+        ] {
             let (mut ui, host) = dns(mode, "");
             assert!(!servers(&ui), "{mode}");
             press_key_in_view(&mut ui, "settings-doh-mode-secure");
@@ -5713,13 +8379,23 @@ mod tests {
         let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), m);
         open(&mut ui, SettingsSection::Privacy);
         press_key_in_view(&mut ui, "settings-doh-mode-secure");
-        assert!(ui.rect_of_key("settings-doh-refused").is_none(), "not before it is typed here");
+        assert!(
+            ui.rect_of_key("settings-doh-refused").is_none(),
+            "not before it is typed here"
+        );
         press_key_in_view(&mut ui, &address_field_key("settings-doh-template"));
-        ui.input(Input::Commit { text: "dns.example".into() });
+        ui.input(Input::Commit {
+            text: "dns.example".into(),
+        });
         ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 2);
         press_key_in_view(&mut ui, "settings-doh-template-save");
-        assert!(matches!(&host.take_requests()[..], [RootRequest::BrowserSettingAction { key, value }] if key == DNS_SERVERS && value == "dns.example"));
-        assert!(ui.rect_of_key("settings-doh-refused").is_some(), "what was typed stays, with the reason");
+        assert!(
+            matches!(&host.take_requests()[..], [RootRequest::BrowserSettingAction { key, value }] if key == DNS_SERVERS && value == "dns.example")
+        );
+        assert!(
+            ui.rect_of_key("settings-doh-refused").is_some(),
+            "what was typed stays, with the reason"
+        );
     }
 
     #[test]
@@ -5727,9 +8403,15 @@ mod tests {
         const SWITCH: &str = "settings-toggle-safe_browsing";
         let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), model());
         open(&mut ui, SettingsSection::Privacy);
-        assert!(ui.rect_of_key(SWITCH).is_none(), "a build with no server to ask has no switch");
+        assert!(
+            ui.rect_of_key(SWITCH).is_none(),
+            "a build with no server to ask has no switch"
+        );
         let shown = ui.tree_json().to_string();
-        assert!(!shown.contains(SAFE_BROWSING_TITLE) && !shown.contains("Safe Browsing"), "nor a word about it");
+        assert!(
+            !shown.contains(SAFE_BROWSING_TITLE) && !shown.contains("Safe Browsing"),
+            "nor a word about it"
+        );
         for (on, next) in [(true, "false"), (false, "true")] {
             for locked in [false, true] {
                 let mut model = model();
@@ -5738,8 +8420,14 @@ mod tests {
                 let (mut ui, host) = page(PALETTES[0].spec(Appearance::Dark), model);
                 open(&mut ui, SettingsSection::Privacy);
                 let shown = ui.tree_json().to_string();
-                assert!(shown.contains(SAFE_BROWSING_LIMITS), "the limits are said before anyone turns it on");
-                assert_eq!(shown.contains("An extension or your organization controls this."), locked);
+                assert!(
+                    shown.contains(SAFE_BROWSING_LIMITS),
+                    "the limits are said before anyone turns it on"
+                );
+                assert_eq!(
+                    shown.contains("An extension or your organization controls this."),
+                    locked
+                );
                 let Some([_, y, _, _]) = ui.rect_of_key(SWITCH) else {
                     assert!(locked, "the switch is missing");
                     continue;
@@ -5749,7 +8437,10 @@ mod tests {
                 press_key(&mut ui, SWITCH);
                 assert_eq!(
                     host.take_requests(),
-                    vec![RootRequest::BrowserSettingAction { key: "safe_browsing".into(), value: next.into() }]
+                    vec![RootRequest::BrowserSettingAction {
+                        key: "safe_browsing".into(),
+                        value: next.into()
+                    }]
                 );
             }
         }
@@ -5760,12 +8451,16 @@ mod tests {
     #[ignore = "writes PNGs; run on demand"]
     fn safe_browsing_pngs() {
         let mut gpu = secant::gpu::Headless::new().expect("a GPU");
-        for (name, spec) in themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str())) {
+        for (name, spec) in
+            themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str()))
+        {
             let mut model = model();
             model.browser_settings.safe_browsing = Some(true);
             let (mut ui, _) = page(spec, model);
             open(&mut ui, SettingsSection::Privacy);
-            let [_, y, _, _] = ui.rect_of_key("settings-toggle-safe_browsing").expect("the switch");
+            let [_, y, _, _] = ui
+                .rect_of_key("settings-toggle-safe_browsing")
+                .expect("the switch");
             scroll_settings(&mut ui, 300.0 - y);
             ui.input(Input::PointerLeave);
             ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 120);
@@ -5785,17 +8480,27 @@ mod tests {
         const SWITCH: &str = "settings-toggle-send_crash_reports";
         const FAILED: &str = "Tangent couldn’t change this. Try again.";
         let (ui, _) = shown(None);
-        assert!(ui.rect_of_key(SWITCH).is_none(), "a build with nowhere to send them has no switch");
+        assert!(
+            ui.rect_of_key(SWITCH).is_none(),
+            "a build with nowhere to send them has no switch"
+        );
         for (always_send, next) in [(false, "true"), (true, "false")] {
             for setting_failed in [false, true] {
-                let (mut ui, host) = shown(Some(CrashReports { always_send, setting_failed, ..CrashReports::default() }));
+                let (mut ui, host) = shown(Some(CrashReports {
+                    always_send,
+                    setting_failed,
+                    ..CrashReports::default()
+                }));
                 let [_, y, _, _] = ui.rect_of_key(SWITCH).expect("the switch");
                 scroll_settings(&mut ui, 260.0 - y);
                 assert_eq!(ui.tree_json().to_string().contains(FAILED), setting_failed);
                 press_key(&mut ui, SWITCH);
                 assert_eq!(
                     host.take_requests(),
-                    vec![RootRequest::BrowserSettingAction { key: "send_crash_reports".into(), value: next.into() }]
+                    vec![RootRequest::BrowserSettingAction {
+                        key: "send_crash_reports".into(),
+                        value: next.into()
+                    }]
                 );
             }
         }
@@ -5811,7 +8516,11 @@ mod tests {
         open(&mut ui, SettingsSection::Privacy);
         assert!(rect(&ui, SWITCH)[1] > WINDOW.1, "it starts below the fold");
         for _ in 0..200 {
-            ui.input(Input::KeyDown { key: secant::Key::Tab, modifiers: secant::Modifiers::NONE, repeat: false });
+            ui.input(Input::KeyDown {
+                key: secant::Key::Tab,
+                modifiers: secant::Modifiers::NONE,
+                repeat: false,
+            });
             ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 4);
             if ui.focused_key() == Some(SWITCH) {
                 break;
@@ -5821,10 +8530,23 @@ mod tests {
         ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 90);
         let [_, y, _, height] = rect(&ui, SWITCH);
         assert!(y >= 0.0 && y + height <= WINDOW.1, "it is in view");
-        ui.input(Input::KeyDown { key: secant::Key::Enter, modifiers: secant::Modifiers::NONE, repeat: false });
-        ui.input(Input::KeyUp { key: secant::Key::Enter, modifiers: secant::Modifiers::NONE });
+        ui.input(Input::KeyDown {
+            key: secant::Key::Enter,
+            modifiers: secant::Modifiers::NONE,
+            repeat: false,
+        });
+        ui.input(Input::KeyUp {
+            key: secant::Key::Enter,
+            modifiers: secant::Modifiers::NONE,
+        });
         ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 4);
-        assert_eq!(host.take_requests(), [RootRequest::BrowserSettingAction { key: "send_crash_reports".into(), value: "true".into() }]);
+        assert_eq!(
+            host.take_requests(),
+            [RootRequest::BrowserSettingAction {
+                key: "send_crash_reports".into(),
+                value: "true".into()
+            }]
+        );
     }
 
     /// The Privacy page at its crash switch, light and dark, to PNG.
@@ -5832,17 +8554,29 @@ mod tests {
     #[ignore = "writes PNGs; run on demand"]
     fn crash_switch_pngs() {
         let mut gpu = secant::gpu::Headless::new().expect("a GPU");
-        for (name, spec) in themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str())) {
+        for (name, spec) in
+            themes().filter(|(name, _)| ["midnight-dark", "linen-light"].contains(&name.as_str()))
+        {
             for (state, always_send) in [("off", false), ("on", true)] {
                 let mut model = model();
-                model.browser_settings.crash_reports = Some(CrashReports { always_send, ..CrashReports::default() });
+                model.browser_settings.crash_reports = Some(CrashReports {
+                    always_send,
+                    ..CrashReports::default()
+                });
                 let (mut ui, _) = page(spec, model);
                 open(&mut ui, SettingsSection::Privacy);
-                let [_, y, _, _] = ui.rect_of_key("settings-toggle-send_crash_reports").expect("the switch");
+                let [_, y, _, _] = ui
+                    .rect_of_key("settings-toggle-send_crash_reports")
+                    .expect("the switch");
                 scroll_settings(&mut ui, 300.0 - y);
                 ui.input(Input::PointerLeave);
                 ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 120);
-                snapshot(&mut gpu, &ui, WINDOW, &format!("crash-switch-{state}-{name}"));
+                snapshot(
+                    &mut gpu,
+                    &ui,
+                    WINDOW,
+                    &format!("crash-switch-{state}-{name}"),
+                );
             }
         }
     }
@@ -5883,7 +8617,10 @@ mod tests {
         press_key(&mut ui, "settings-toggle-adblock_enabled");
         assert_eq!(
             host.take_requests(),
-            vec![RootRequest::BrowserSettingAction { key: "adblock_enabled".into(), value: "false".into() }]
+            vec![RootRequest::BrowserSettingAction {
+                key: "adblock_enabled".into(),
+                value: "false".into()
+            }]
         );
 
         press_key(&mut ui, "settings-adblock-toggle-collapseBlocked");
@@ -5907,7 +8644,10 @@ mod tests {
         press_key(&mut ui, "settings-adblock-update-lists");
         assert_eq!(
             host.take_requests(),
-            vec![RootRequest::BrowserSettingAction { key: "adblock_update_lists".into(), value: "true".into() }]
+            vec![RootRequest::BrowserSettingAction {
+                key: "adblock_update_lists".into(),
+                value: "true".into()
+            }]
         );
 
         scroll_settings(&mut ui, -750.0);
@@ -5921,7 +8661,10 @@ mod tests {
         );
 
         scroll_settings(&mut ui, -750.0);
-        press_key(&mut ui, "settings-adblock-trusted-remove-chrome-extension-scheme");
+        press_key(
+            &mut ui,
+            "settings-adblock-trusted-remove-chrome-extension-scheme",
+        );
         assert_eq!(
             host.take_requests(),
             vec![RootRequest::BrowserSettingAction {
@@ -5941,7 +8684,10 @@ mod tests {
         let (mut ui, _) = page(PALETTES[0].spec(Appearance::Dark), m);
         open(&mut ui, SettingsSection::AdBlocker);
         assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
-        assert!(ui.rect_of_key("settings-adblock-toggle-collapseBlocked").is_none());
+        assert!(
+            ui.rect_of_key("settings-adblock-toggle-collapseBlocked")
+                .is_none()
+        );
         assert!(ui.rect_of_key("settings-adblock-reinstall").is_none());
     }
 
@@ -5953,29 +8699,73 @@ mod tests {
     #[test]
     #[ignore = "writes PNGs; run on demand"]
     fn settings_pngs() {
-        let wanted = std::env::var("TANGENT_SECANT_PNG_THEMES").unwrap_or_else(|_| "midnight-dark,linen-light".into());
+        let wanted = std::env::var("TANGENT_SECANT_PNG_THEMES")
+            .unwrap_or_else(|_| "midnight-dark,linen-light".into());
         let mut gpu = secant::gpu::Headless::new().expect("a GPU");
-        let mut shoot = |name: &str, spec: ThemeSpec, model: SettingsModel, window: (f32, f32), tag: &str| {
-            let (mut ui, _) = page_in(spec, model, window);
-            for section in SECTIONS {
-                open_in(&mut ui, window, section);
-                ui.input(Input::PointerLeave);
-                ui.settle(window.0, window.1, 1.0 / 60.0, 120);
-                snapshot(&mut gpu, &ui, window, &format!("settings-{name}{tag}-{}", section.slug()));
-            }
-        };
-        let picked: Vec<_> = themes().filter(|(name, _)| wanted.split(',').any(|want| want.trim() == name)).collect();
+        let mut shoot =
+            |name: &str, spec: ThemeSpec, model: SettingsModel, window: (f32, f32), tag: &str| {
+                let (mut ui, _) = page_in(spec, model, window);
+                for section in SECTIONS {
+                    open_in(&mut ui, window, section);
+                    ui.input(Input::PointerLeave);
+                    ui.settle(window.0, window.1, 1.0 / 60.0, 120);
+                    snapshot(
+                        &mut gpu,
+                        &ui,
+                        window,
+                        &format!("settings-{name}{tag}-{}", section.slug()),
+                    );
+                }
+            };
+        let picked: Vec<_> = themes()
+            .filter(|(name, _)| wanted.split(',').any(|want| want.trim() == name))
+            .collect();
         for (name, spec) in &picked {
             shoot(name, *spec, model(), WINDOW, "");
         }
         if let Some((name, spec)) = picked.first() {
-            shoot(name, *spec, SettingsModel { island: island(SMALL, SIDEBAR), ..model() }, SMALL, "-small");
+            shoot(
+                name,
+                *spec,
+                SettingsModel {
+                    island: island(SMALL, SIDEBAR),
+                    ..model()
+                },
+                SMALL,
+                "-small",
+            );
             for sidebar in [SIDEBAR, 300.0] {
-                shoot(name, *spec, SettingsModel { island: island(LEAST, sidebar), ..model() }, LEAST, &format!("-least{sidebar}"));
+                shoot(
+                    name,
+                    *spec,
+                    SettingsModel {
+                        island: island(LEAST, sidebar),
+                        ..model()
+                    },
+                    LEAST,
+                    &format!("-least{sidebar}"),
+                );
             }
-            shoot(name, *spec, SettingsModel { island: island(WINDOW, 8.0), sidebar_collapsed: true, ..model() }, WINDOW, "-wide");
+            shoot(
+                name,
+                *spec,
+                SettingsModel {
+                    island: island(WINDOW, 8.0),
+                    sidebar_collapsed: true,
+                    ..model()
+                },
+                WINDOW,
+                "-wide",
+            );
             shoot(name, *spec, split(false), WINDOW, "-split");
-            let on_webkit = SettingsModel { page_engine: PageEngine::WebKit, about: AboutModel { webkit_active: true, ..model().about }, ..split(true) };
+            let on_webkit = SettingsModel {
+                page_engine: PageEngine::WebKit,
+                about: AboutModel {
+                    webkit_active: true,
+                    ..model().about
+                },
+                ..split(true)
+            };
             shoot(name, *spec, on_webkit, WINDOW, "-webkit");
         }
     }

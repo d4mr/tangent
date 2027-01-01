@@ -3,8 +3,6 @@
 //! The current shape accepts `phosphor:*`, unnamespaced Unicode emoji, or
 //! empty. Unknown namespaces are invalid and render nothing.
 
-
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpaceIconValue<'a> {
     Phosphor(&'a str),

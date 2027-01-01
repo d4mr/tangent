@@ -55,10 +55,15 @@ fn site_controls_parse_into_typed_facts_and_hostile_values_fail_closed() {
 fn site_controls_carry_their_opening_and_a_tagged_control() {
     use crate::host_event::{HostEvent, SiteControlAction};
     assert_eq!(
-        HostEvent::SiteControlsOpened { generation: 7 }.to_json().unwrap(),
+        HostEvent::SiteControlsOpened { generation: 7 }
+            .to_json()
+            .unwrap(),
         r#"{"type":"site_controls_opened","generation":7}"#
     );
-    let control = HostEvent::SiteControl { generation: 7, control: SiteControlAction::Permission { row: 2 } };
+    let control = HostEvent::SiteControl {
+        generation: 7,
+        control: SiteControlAction::Permission { row: 2 },
+    };
     assert_eq!(
         control.to_json().unwrap(),
         r#"{"type":"site_control","generation":7,"control":{"kind":"permission","row":2}}"#

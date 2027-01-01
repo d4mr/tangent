@@ -1048,7 +1048,9 @@ pub(super) fn preview(
 }
 #[cfg(test)]
 mod tests {
-    use super::super::secant_about::tests::{host, missed_by_tab, over_wallpaper, snapshot, themes};
+    use super::super::secant_about::tests::{
+        host, missed_by_tab, over_wallpaper, snapshot, themes,
+    };
     use super::*;
 
     fn build(spec: ThemeSpec, model: Model, size: (f32, f32)) -> (Ui, Rc<Host>) {

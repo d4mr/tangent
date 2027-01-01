@@ -26,8 +26,18 @@ use uuid::Uuid;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum OverviewEvent {
     /// Go to `space` and show `item` there, then close the Library.
-    Go { space: Uuid, item: Option<OverviewItem> },
-    MoveTab { source: Uuid, row: TabMenuTarget, space: Uuid, profile: String, before: InsertBefore, favorite: bool },
+    Go {
+        space: Uuid,
+        item: Option<OverviewItem>,
+    },
+    MoveTab {
+        source: Uuid,
+        row: TabMenuTarget,
+        space: Uuid,
+        profile: String,
+        before: InsertBefore,
+        favorite: bool,
+    },
     /// Start the create-space draft (the bottom bar's + path).
     NewSpace,
 }
@@ -53,15 +63,17 @@ pub(super) struct SpacesOverviewState {
 
 /// A press on a tab row, and the drag it becomes past a few pixels.
 #[derive(Clone)]
-struct TabDrag {
-}
+struct TabDrag {}
 
 /// The stage's accessible name.
 #[cfg(test)]
 pub(super) const OVERVIEW_LABEL: &str = "Spaces";
 
 /// `reveal` is a 0..1 fraction, so it rests much closer in than pixels do.
-const REVEAL_SPRING: SpringConfig = SpringConfig { rest: 0.002, ..LAYOUT_SPRING };
+const REVEAL_SPRING: SpringConfig = SpringConfig {
+    rest: 0.002,
+    ..LAYOUT_SPRING
+};
 
 struct ColumnData {
     space: Space,
@@ -139,9 +151,20 @@ impl SpacesOverviewState {
     pub(crate) fn projection(&self, keys: bool) -> Option<OverviewProjection> {
         let (wanted, stage, panel_width) = {
             let state = self.state.borrow();
-            let wanted = state.library.as_ref().is_some_and(|lib| lib.section == LibrarySection::Spaces && lib.is_open());
-            let active = state.active_space_id.and_then(|id| state.presented_space(id)).map(|space| space.theme).unwrap_or_default();
-            (wanted, super::secant_overlay::theme_spec(&opaque(&active)), f32::from(state.effective_sidebar_width()))
+            let wanted = state
+                .library
+                .as_ref()
+                .is_some_and(|lib| lib.section == LibrarySection::Spaces && lib.is_open());
+            let active = state
+                .active_space_id
+                .and_then(|id| state.presented_space(id))
+                .map(|space| space.theme)
+                .unwrap_or_default();
+            (
+                wanted,
+                super::secant_overlay::theme_spec(&opaque(&active)),
+                f32::from(state.effective_sidebar_width()),
+            )
         };
         if !wanted && !self.is_visible() {
             return None;
@@ -157,7 +180,10 @@ impl SpacesOverviewState {
                     name: column.space.name.clone(),
                     icon,
                     profile_name: crate::state::BROWSER.with_borrow(|browser| {
-                        super::space_ftux::profile_display_name(&browser.profiles, &column.space.profile_id)
+                        super::space_ftux::profile_display_name(
+                            &browser.profiles,
+                            &column.space.profile_id,
+                        )
                     }),
                     profile_key: column.space.profile_id,
                     current: column.current,
@@ -166,18 +192,33 @@ impl SpacesOverviewState {
                     rows: column
                         .rows
                         .into_iter()
-                        .map(|row| OverviewRowProjection { anchor: row.anchor, favorite: row.favorite, title: row.title, favicon: row.favicon, item: row.item, movable: row.movable, folder: row.folder, active: row.active })
+                        .map(|row| OverviewRowProjection {
+                            anchor: row.anchor,
+                            favorite: row.favorite,
+                            title: row.title,
+                            favicon: row.favicon,
+                            item: row.item,
+                            movable: row.movable,
+                            folder: row.folder,
+                            active: row.active,
+                        })
                         .collect(),
                 }
             })
             .collect();
-        let can_create = !self.state.borrow().seal.refuses_durable() && super::space_ftux::validated_default_profile().is_some();
-        Some(OverviewProjection { wanted, can_create, takes_keys: keys && wanted, panel_width, stage, columns })
+        let can_create = !self.state.borrow().seal.refuses_durable()
+            && super::space_ftux::validated_default_profile().is_some();
+        Some(OverviewProjection {
+            wanted,
+            can_create,
+            takes_keys: keys && wanted,
+            panel_width,
+            stage,
+            columns,
+        })
     }
 
-    pub(super) fn new(
-        state: Rc<RefCell<WindowState>>,
-    ) -> Self {
+    pub(super) fn new(state: Rc<RefCell<WindowState>>) -> Self {
         SpacesOverviewState {
             state,
             reveal: Spring::at(0.0),
@@ -194,7 +235,9 @@ impl SpacesOverviewState {
             return false;
         }
         let reduced = self.clock.reduced();
-        let moving = self.reveal.step(std::time::Instant::now(), REVEAL_SPRING, reduced);
+        let moving = self
+            .reveal
+            .step(std::time::Instant::now(), REVEAL_SPRING, reduced);
         if !moving {
             self.clock.finish();
         }
@@ -214,9 +257,12 @@ impl SpacesOverviewState {
     /// Follow the Library: aim the spring at the stage's wanted state, and
     /// start each visit from a fresh cursor and scroll.
     pub(super) fn follow(&mut self) {
-        let wanted = self.state.borrow().library.as_ref().is_some_and(|lib| {
-            lib.section == LibrarySection::Spaces && lib.is_open()
-        });
+        let wanted = self
+            .state
+            .borrow()
+            .library
+            .as_ref()
+            .is_some_and(|lib| lib.section == LibrarySection::Spaces && lib.is_open());
         let target = if wanted { 1.0 } else { 0.0 };
         if target == self.reveal_target {
             return;
@@ -261,7 +307,10 @@ impl SpacesOverviewState {
                     .filter(|saved| saved.space_id() == space.id && saved.is_favorite)
                     .collect();
                 favorites.sort_by_key(|saved| saved.favorite_index);
-                let mut rows: Vec<Entry> = favorites.into_iter().map(|s| saved_entry(s, false)).collect();
+                let mut rows: Vec<Entry> = favorites
+                    .into_iter()
+                    .map(|s| saved_entry(s, false))
+                    .collect();
                 if !state.seal.refuses_durable() {
                     rows.extend(
                         state
@@ -272,7 +321,8 @@ impl SpacesOverviewState {
                                 // A saved split is one item: its first pane's
                                 // row, which the host opens as the split.
                                 Some(split) => Entry {
-                                    title: state.saved_split_title(&state.saved_tabs[row.index], &split),
+                                    title: state
+                                        .saved_split_title(&state.saved_tabs[row.index], &split),
                                     anchor: state.saved_tabs[row.index].key().uuid(),
                                     movable: false,
                                     ..saved_entry(&state.saved_tabs[split.panes[0]], false)
@@ -285,7 +335,11 @@ impl SpacesOverviewState {
                 rows.extend(state.today_tabs(space.id).map(|tab| Entry {
                     anchor: tab.key.uuid(),
                     favorite: false,
-                    title: if tab.title.is_empty() { tab.url.clone() } else { tab.title.clone() },
+                    title: if tab.title.is_empty() {
+                        tab.url.clone()
+                    } else {
+                        tab.title.clone()
+                    },
                     favicon: tab.favicon_png.clone(),
                     item: Some(OverviewItem::Tab(tab.key.clone())),
                     movable: tab.split_group == 0 && !tab.in_other_window,
@@ -301,7 +355,6 @@ impl SpacesOverviewState {
             })
             .collect()
     }
-
 }
 
 /// A space's theme with its glass removed: the overview stands over the page
@@ -311,4 +364,3 @@ fn opaque(space: &crate::theme::SpaceTheme) -> Theme {
     solid.translucency = 0.0;
     Theme::resolve(&solid)
 }
-

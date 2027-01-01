@@ -84,9 +84,14 @@ fn lead_glyph(which: &str) -> Icon {
     let stroke = |d: &str| Path::parse(d).expect("a valid glyph path").stroke(STROKE);
     let dot = |x: f32, y: f32| Path::circle(x, y, 1.1).fill();
     let shapes = match which {
-        crate::icons::USER_ROUND => vec![Path::circle(12.0, 8.0, 5.0).stroke(STROKE), stroke("M20 21a8 8 0 0 0-16 0")],
+        crate::icons::USER_ROUND => vec![
+            Path::circle(12.0, 8.0, 5.0).stroke(STROKE),
+            stroke("M20 21a8 8 0 0 0-16 0"),
+        ],
         _ => vec![
-            stroke("M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"),
+            stroke(
+                "M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z",
+            ),
             dot(13.5, 6.5),
             dot(17.5, 10.5),
             dot(6.5, 12.5),
@@ -100,11 +105,16 @@ fn lead_glyph(which: &str) -> Icon {
 fn space_icon(value: &str, size: f32) -> El {
     use crate::space_icon::SpaceIconValue;
     let shape = match crate::space_icon::parse(value) {
-        SpaceIconValue::Emoji(emoji) => return text(emoji.to_string()).font_size(size).decorative(),
+        SpaceIconValue::Emoji(emoji) => {
+            return text(emoji.to_string()).font_size(size).decorative();
+        }
         SpaceIconValue::Phosphor(name) => phosphor(name),
         SpaceIconValue::Empty => None,
     };
-    icon(&shape.unwrap_or_else(|| glyph(Glyph::Globe))).size(size, size).ink(Ink::Primary).decorative()
+    icon(&shape.unwrap_or_else(|| glyph(Glyph::Globe)))
+        .size(size, size)
+        .ink(Ink::Primary)
+        .decorative()
 }
 
 /// Act as the primary button goes down, without taking the press from the host.
@@ -134,7 +144,14 @@ fn on_down(el: El, handler: impl Fn(&mut Act) + 'static) -> El {
 
 /// Put the padding inside the field so a press anywhere on the visible
 /// well reaches the editor. The draft leaves room for a separate icon.
-pub(super) fn name_input(value: State<String>, key: &str, label: &str, size: f32, left: f32, right: f32) -> El {
+pub(super) fn name_input(
+    value: State<String>,
+    key: &str,
+    label: &str,
+    size: f32,
+    left: f32,
+    right: f32,
+) -> El {
     let height = crate::components::BUTTON_HEIGHT;
     let inset = (height - size * secant::text::LINE_HEIGHT) / 2.0;
     field(value)
@@ -150,7 +167,13 @@ pub(super) fn name_input(value: State<String>, key: &str, label: &str, size: f32
 /// The sheet's push button, in the kit button's look (a sheen for the primary,
 /// the surface wash for the other) but, like a macOS button, not focused by a
 /// press: the kit button is.
-fn sheet_button(cx: &Cx, label: &str, primary: bool, enabled: bool, handler: impl Fn(&mut Act) + 'static) -> El {
+fn sheet_button(
+    cx: &Cx,
+    label: &str,
+    primary: bool,
+    enabled: bool,
+    handler: impl Fn(&mut Act) + 'static,
+) -> El {
     let height = crate::components::BUTTON_HEIGHT;
     let theme = cx.kit_theme().clone();
     let el = row()
@@ -162,9 +185,22 @@ fn sheet_button(cx: &Cx, label: &str, primary: bool, enabled: bool, handler: imp
         .squircle()
         .role(Role::Button)
         .label(label.to_string());
-    let el = if primary { el.finish_elevated(cx, Finish::Sheen, theme.accent, 0) } else { secant_kit::in_surface(el, &theme) };
-    let el = el.child(text(label.to_string()).font_size(13.0).weight(600.0).ink(Ink::Primary));
-    if enabled { on_down(el.cursor(Cursor::Pointer).press_scale(0.98), handler) } else { el.disabled(true).opacity(0.45) }
+    let el = if primary {
+        el.finish_elevated(cx, Finish::Sheen, theme.accent, 0)
+    } else {
+        secant_kit::in_surface(el, &theme)
+    };
+    let el = el.child(
+        text(label.to_string())
+            .font_size(13.0)
+            .weight(600.0)
+            .ink(Ink::Primary),
+    );
+    if enabled {
+        on_down(el.cursor(Cursor::Pointer).press_scale(0.98), handler)
+    } else {
+        el.disabled(true).opacity(0.45)
+    }
 }
 
 /// The sheet: the draft's column, in the sidebar's room above the rail.
@@ -195,29 +231,48 @@ pub(crate) fn element(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>) -> El {
             .border_place(BorderPlace::Inside)
             .local_states()
             .animate_look(motion::SNAPPY);
-        if editable { well.hover(move |s| s.fill(g.well_hover)) } else { well }
+        if editable {
+            well.hover(move |s| s.fill(g.well_hover))
+        } else {
+            well
+        }
     };
     let lead = |which: &str| {
         row()
             .width(model.row_height - 2.0 * model.md)
             .justify(Justify::Center)
-            .child(icon(&lead_glyph(which)).size(model.glyph, model.glyph).ink(Ink::Quiet).decorative())
+            .child(
+                icon(&lead_glyph(which))
+                    .size(model.glyph, model.glyph)
+                    .ink(Ink::Quiet)
+                    .decorative(),
+            )
     };
 
     // The name row: the icon button, then the bare field.
-    let name = cx.state(&format!("space-draft-name-{}", draft.generation), String::new);
+    let name = cx.state(
+        &format!("space-draft-name-{}", draft.generation),
+        String::new,
+    );
     let (edit, submit, discard) = (host.clone(), host.clone(), host.clone());
-    let name_field = name_input(name, FIELD, ftux::DRAFT_NAME_PLACEHOLDER, model.text, model.xs, model.md)
-        .grow()
-        .disabled(draft.submitting)
-        .on_edit(move |_, value| edit.request(RootRequest::Draft(DraftPress::Name(value.to_string()))))
-        .on_submit(move |_| submit.request(RootRequest::Draft(DraftPress::Submit)))
-        // Escape discards the draft, as the root's does (the nearest shortcut
-        // wins), and the keyboard goes with the field.
-        .shortcut_through("escape", move |act| {
-            act.blur();
-            discard.request(RootRequest::Draft(DraftPress::Cancel));
-        });
+    let name_field = name_input(
+        name,
+        FIELD,
+        ftux::DRAFT_NAME_PLACEHOLDER,
+        model.text,
+        model.xs,
+        model.md,
+    )
+    .grow()
+    .disabled(draft.submitting)
+    .on_edit(move |_, value| edit.request(RootRequest::Draft(DraftPress::Name(value.to_string()))))
+    .on_submit(move |_| submit.request(RootRequest::Draft(DraftPress::Submit)))
+    // Escape discards the draft, as the root's does (the nearest shortcut
+    // wins), and the keyboard goes with the field.
+    .shortcut_through("escape", move |act| {
+        act.blur();
+        discard.request(RootRequest::Draft(DraftPress::Cancel));
+    });
     let side = model.row_height - model.sm;
     let mut chooser = stack()
         .size(side, side)
@@ -226,10 +281,21 @@ pub(crate) fn element(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>) -> El {
         .role(Role::Button)
         .label(ftux::DRAFT_ICON_LABEL)
         .disabled(!editable)
-        .child(column().fill_width().fill_height().align(Align::Center).justify(Justify::Center).child(space_icon(&draft.icon, model.glyph)));
+        .child(
+            column()
+                .fill_width()
+                .fill_height()
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .child(space_icon(&draft.icon, model.glyph)),
+        );
     if editable {
         chooser = on_down(
-            chooser.cursor(Cursor::Pointer).hover(move |s| s.fill(wash.rest)).pressed(move |s| s.fill(wash.press)).press_scale(0.95),
+            chooser
+                .cursor(Cursor::Pointer)
+                .hover(move |s| s.fill(wash.rest))
+                .pressed(move |s| s.fill(wash.press))
+                .press_scale(0.95),
             ask(DraftPress::IconPicker),
         );
     }
@@ -252,7 +318,14 @@ pub(crate) fn element(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>) -> El {
         .value(draft.profile.clone())
         .expanded(menu_open)
         .disabled(!editable)
-        .child(text(draft.profile.clone()).font_size(model.text).ink(Ink::Primary).shrink(1.0).min_width(0.0).truncate())
+        .child(
+            text(draft.profile.clone())
+                .font_size(model.text)
+                .ink(Ink::Primary)
+                .shrink(1.0)
+                .min_width(0.0)
+                .truncate(),
+        )
         .child(
             icon(&glyph(Glyph::ChevronDown))
                 .size(model.caption, model.caption)
@@ -271,7 +344,9 @@ pub(crate) fn element(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>) -> El {
         profile_row = on_pointer(profile_row.cursor(Cursor::Pointer), toggle);
     }
     if menu_open {
-        profile_row = profile_row.fill(g.well_hover).hairline(paint(model.edge_strong));
+        profile_row = profile_row
+            .fill(g.well_hover)
+            .hairline(paint(model.edge_strong));
     }
     let info_side = model.row_height - model.lg;
     let mut info = stack()
@@ -285,36 +360,81 @@ pub(crate) fn element(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>) -> El {
                 .fill_height()
                 .align(Align::Center)
                 .justify(Justify::Center)
-                .child(icon(&glyph(Glyph::Info)).size(model.text, model.text).ink(Ink::Faint).decorative()),
+                .child(
+                    icon(&glyph(Glyph::Info))
+                        .size(model.text, model.text)
+                        .ink(Ink::Faint)
+                        .decorative(),
+                ),
         );
     if editable {
         // Its press is its own: the row's menu does not open under it.
-        info = info.cursor(Cursor::Pointer).hover(move |s| s.fill(wash.rest)).on_press_down(|_| {});
+        info = info
+            .cursor(Cursor::Pointer)
+            .hover(move |s| s.fill(wash.rest))
+            .on_press_down(|_| {});
     }
     // The kit's note wraps to the row width, even in a narrow sidebar.
-    let note = hover_note(cx, INFO_NOTE, ftux::DRAFT_PROFILE_INFO, model.row_height + model.sm);
+    let note = hover_note(
+        cx,
+        INFO_NOTE,
+        ftux::DRAFT_PROFILE_INFO,
+        model.row_height + model.sm,
+    );
     let profile = stack()
         .fill_width()
         .height(model.row_height)
         .child(profile_row.child(picker).child(note.on(info)))
-        .children(if editable && !menu_open { note.note() } else { None });
+        .children(if editable && !menu_open {
+            note.note()
+        } else {
+            None
+        });
 
     let mut theme_row = field_row("space-draft-theme")
         .role(Role::Button)
         .label(ftux::DRAFT_THEME_LABEL)
         .disabled(!editable)
         .child(lead(crate::icons::PALETTE))
-        .child(text(ftux::DRAFT_THEME_LABEL).font_size(model.text).ink(Ink::Primary).truncate().grow())
+        .child(
+            text(ftux::DRAFT_THEME_LABEL)
+                .font_size(model.text)
+                .ink(Ink::Primary)
+                .truncate()
+                .grow(),
+        )
         // The theme this space will wear, as a swatch of its frame.
-        .child(el().size(model.glyph, model.glyph).radius(model.glyph / 2.0).fill(paint(draft.swatch)).hairline(paint(model.edge_strong)).decorative());
+        .child(
+            el().size(model.glyph, model.glyph)
+                .radius(model.glyph / 2.0)
+                .fill(paint(draft.swatch))
+                .hairline(paint(model.edge_strong))
+                .decorative(),
+        );
     if editable {
-        theme_row = on_down(theme_row.cursor(Cursor::Pointer).pressed(move |s| s.fill(g.row_press)).press_scale(0.985), ask(DraftPress::ThemePicker));
+        theme_row = on_down(
+            theme_row
+                .cursor(Cursor::Pointer)
+                .pressed(move |s| s.fill(g.row_press))
+                .press_scale(0.985),
+            ask(DraftPress::ThemePicker),
+        );
     }
 
     let can_create = draft.interactive && draft.can_submit && !draft.submitting;
-    let create_label = if draft.submitting { ftux::DRAFT_CREATING_LABEL } else { ftux::DRAFT_CREATE_LABEL };
+    let create_label = if draft.submitting {
+        ftux::DRAFT_CREATING_LABEL
+    } else {
+        ftux::DRAFT_CREATE_LABEL
+    };
     let create = sheet_button(cx, create_label, true, can_create, ask(DraftPress::Submit));
-    let cancel = sheet_button(cx, ftux::DRAFT_CANCEL_LABEL, false, editable, ask(DraftPress::Cancel));
+    let cancel = sheet_button(
+        cx,
+        ftux::DRAFT_CANCEL_LABEL,
+        false,
+        editable,
+        ask(DraftPress::Cancel),
+    );
 
     let mut column = column()
         .key("space-draft")
@@ -328,7 +448,12 @@ pub(crate) fn element(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>) -> El {
         .scroll()
         .align(Align::Center)
         .padding_sides([0.0, model.xl * 3.0, 0.0, model.lg])
-        .child(text(ftux::DRAFT_TITLE).font_size(model.title).weight(700.0).ink(Ink::Primary))
+        .child(
+            text(ftux::DRAFT_TITLE)
+                .font_size(model.title)
+                .weight(700.0)
+                .ink(Ink::Primary),
+        )
         .child(el().height(model.sm))
         .child(
             text(ftux::DRAFT_SUBTITLE)
@@ -340,9 +465,22 @@ pub(crate) fn element(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>) -> El {
                 .max_width(model.xl * 14.0),
         )
         .child(el().height(model.xl + model.lg))
-        .child(column().fill_width().gap(model.md).child(name_row).child(profile).child(theme_row));
+        .child(
+            column()
+                .fill_width()
+                .gap(model.md)
+                .child(name_row)
+                .child(profile)
+                .child(theme_row),
+        );
     if let Some(error) = &draft.error {
-        column = column.child(el().height(model.md)).child(text(error.clone()).font_size(model.caption).ink(paint(model.error_ink)).wrap().fill_width());
+        column = column.child(el().height(model.md)).child(
+            text(error.clone())
+                .font_size(model.caption)
+                .ink(paint(model.error_ink))
+                .wrap()
+                .fill_width(),
+        );
     }
     column
         .child(el().grow().min_height(model.xl))
@@ -357,7 +495,11 @@ pub(crate) fn element(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>) -> El {
 pub(crate) fn menu_layer(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>) -> Option<El> {
     let (open, arrival) = model.draft.menu?;
     let [x, y, w, h] = model.anchor?;
-    Some(profile_menu(cx, model, host, open, arrival).offset(x, y + h + model.sm).width(w))
+    Some(
+        profile_menu(cx, model, host, open, arrival)
+            .offset(x, y + h + model.sm)
+            .width(w),
+    )
 }
 
 /// The profile menu: each profile (the chosen one checked), then New
@@ -381,11 +523,22 @@ fn profile_menu(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>, open: bool, ar
             .pressed(move |s| s.fill(wash.press))
             .animate_look(motion::SNAPPY)
             .on_press_down(move |_| host.request(RootRequest::Draft(press.clone())))
-            .child(text(label).font_size(crate::components::MENU_ROW_TEXT).ink(ink).truncate().grow());
+            .child(
+                text(label)
+                    .font_size(crate::components::MENU_ROW_TEXT)
+                    .ink(ink)
+                    .truncate()
+                    .grow(),
+            );
         if let Some(chosen) = chosen {
             row = row.selected(chosen);
             if chosen {
-                row = row.fill(wash.rest).child(icon(&glyph(Glyph::Check)).size(model.caption, model.caption).ink(Ink::Quiet).decorative());
+                row = row.fill(wash.rest).child(
+                    icon(&glyph(Glyph::Check))
+                        .size(model.caption, model.caption)
+                        .ink(Ink::Quiet)
+                        .decorative(),
+                );
             }
         }
         row
@@ -401,7 +554,12 @@ fn profile_menu(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>, open: bool, ar
         .role(Role::Menu)
         .label(ftux::DRAFT_PROFILE_MENU_LABEL);
     for (key, name, chosen) in &model.draft.profiles {
-        menu = menu.child(item(name.clone(), Some(*chosen), DraftPress::PickProfile(key.clone()), Ink::Primary));
+        menu = menu.child(item(
+            name.clone(),
+            Some(*chosen),
+            DraftPress::PickProfile(key.clone()),
+            Ink::Primary,
+        ));
     }
     let rule = glaze(cx).rule;
     menu = menu
@@ -409,21 +567,36 @@ fn profile_menu(cx: &mut Cx, model: &DraftModel, host: &Rc<Host>, open: bool, ar
             row()
                 .fill_width()
                 .padding_xy(model.md, model.sm)
-                .child(el().grow().height(1.0).hairline_sides([true, false, false, false], rule))
+                .child(
+                    el().grow()
+                        .height(1.0)
+                        .hairline_sides([true, false, false, false], rule),
+                )
                 .decorative(),
         )
-        .child(item(ftux::DRAFT_NEW_PROFILE_LABEL.to_string(), None, DraftPress::NewProfile, Ink::Quiet));
+        .child(item(
+            ftux::DRAFT_NEW_PROFILE_LABEL.to_string(),
+            None,
+            DraftPress::NewProfile,
+            Ink::Quiet,
+        ));
     // It drops in from above the row as it arrives, as the house panels do.
     if arrival < 1.0 {
-        menu = menu.opacity(arrival).translate(0.0, -model.sm * (1.0 - arrival));
+        menu = menu
+            .opacity(arrival)
+            .translate(0.0, -model.sm * (1.0 - arrival));
     }
-    if open { menu } else { menu.disabled(true).pass_through() }
+    if open {
+        menu
+    } else {
+        menu.disabled(true).pass_through()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::secant_about::tests::{host, themes};
+    use super::*;
 
     fn draft() -> DraftModel {
         let theme = Theme::default_dark();
@@ -433,7 +606,10 @@ mod tests {
                 name: String::new(),
                 icon: String::new(),
                 profile: "Work".into(),
-                profiles: vec![("work".into(), "Work".into(), true), ("home".into(), "Home".into(), false)],
+                profiles: vec![
+                    ("work".into(), "Work".into(), true),
+                    ("home".into(), "Home".into(), false),
+                ],
                 menu: None,
                 interactive: true,
                 submitting: false,
@@ -455,7 +631,11 @@ mod tests {
             let wells = keys.map(|key| ui.rect_of_key(key).unwrap());
             let fills = |ui: &Ui| {
                 wells.map(|rect| {
-                    let well = ui.scene().quads().find(|q| q.rect == rect).expect("field well");
+                    let well = ui
+                        .scene()
+                        .quads()
+                        .find(|q| q.rect == rect)
+                        .expect("field well");
                     assert!(well.squircle && well.radii == [FIELD_RADIUS; 4]);
                     well.color[3]
                 })
@@ -466,11 +646,20 @@ mod tests {
             ui.frame(255.0, 700.0, 0.5);
             assert_eq!(fills(&ui), rest, "the empty sidebar is not a field");
             for (i, [x, y, w, h]) in wells.into_iter().enumerate() {
-                ui.input(Input::PointerMove { x: x + w / 2.0, y: y + h / 2.0 });
+                ui.input(Input::PointerMove {
+                    x: x + w / 2.0,
+                    y: y + h / 2.0,
+                });
                 ui.frame(255.0, 700.0, 0.5);
                 let hovered = fills(&ui);
                 for j in 0..keys.len() {
-                    assert_eq!((hovered[j] - rest[j]).abs() > 0.01, i == j, "hovering {} affects {}", keys[i], keys[j]);
+                    assert_eq!(
+                        (hovered[j] - rest[j]).abs() > 0.01,
+                        i == j,
+                        "hovering {} affects {}",
+                        keys[i],
+                        keys[j]
+                    );
                 }
             }
         }
@@ -485,10 +674,16 @@ mod tests {
             let mut model = model.clone();
             model.anchor = *cx.read::<Option<[f32; 4]>>();
             model.draft.menu = model.anchor.map(|_| (true, 1.0));
-            stack().fill_width().fill_height().child(element(cx, &model, &host)).children(menu_layer(cx, &model, &host))
+            stack()
+                .fill_width()
+                .fill_height()
+                .child(element(cx, &model, &host))
+                .children(menu_layer(cx, &model, &host))
         });
         // The narrowest sidebar is 160 points, with 8 points of inset on each side.
-        let tick = |ui: &mut Ui| { ui.frame(144.0, 700.0, 0.016); };
+        let tick = |ui: &mut Ui| {
+            ui.frame(144.0, 700.0, 0.016);
+        };
         tick(&mut ui);
         let [left, top, width, height] = ui.rect_of_key(PROFILE_ROW).unwrap();
         assert_eq!((width, height), (144.0, crate::components::BUTTON_HEIGHT));
@@ -505,7 +700,11 @@ mod tests {
         let menu = ui.rect_of_key(MENU).unwrap();
         assert_eq!((menu[0], menu[2]), (left, width));
         assert!(menu[1] >= top + height);
-        let rule = ui.scene().quads().find(|q| q.rect[1] > menu[1] && q.rect[3] == 1.0).expect("menu rule");
+        let rule = ui
+            .scene()
+            .quads()
+            .find(|q| q.rect[1] > menu[1] && q.rect[3] == 1.0)
+            .expect("menu rule");
         assert!(rule.rect[0] > left && rule.rect[0] + rule.rect[2] < left + width);
     }
 
@@ -524,7 +723,12 @@ mod tests {
                 theme.appearance = crate::theme::Appearance::Light;
             }
             let theme = Theme::resolve(&theme);
-            let profile = ProfileSheetProjection { generation: 1, creating: false, name_empty: true, error: None };
+            let profile = ProfileSheetProjection {
+                generation: 1,
+                creating: false,
+                name_empty: true,
+                error: None,
+            };
             let sheet = ProfileSheetModel::capture(profile, &theme);
             let model = DraftModel::capture(draft().draft, &theme);
             let host = host();

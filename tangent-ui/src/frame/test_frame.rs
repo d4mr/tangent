@@ -48,7 +48,9 @@ pub(super) fn tab(n: usize) -> Tab {
 
 /// A frame on [`SPACE`] after `seed` fills its state, in an active window,
 /// with its first frame advanced.
-pub(super) fn mount(seed: impl FnOnce(&mut WindowState)) -> (BrowserFrame, Rc<RefCell<WindowState>>) {
+pub(super) fn mount(
+    seed: impl FnOnce(&mut WindowState),
+) -> (BrowserFrame, Rc<RefCell<WindowState>>) {
     take_events();
     BROWSER.with(|browser| {
         browser.borrow_mut().spaces = vec![Space {

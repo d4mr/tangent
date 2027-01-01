@@ -50,5 +50,10 @@ pub(crate) fn element(cx: &mut Cx, model: &ExtensionPopupProjection, host: &Rc<H
         .press_keeps_focus()
         .on_press_down(|_| {})
         .child(el().key(PAGE).size(model.page_w, model.page_h).decorative());
-    stack().key("extension-popup-layer").fill_width().fill_height().child(backdrop).child(panel)
+    stack()
+        .key("extension-popup-layer")
+        .fill_width()
+        .fill_height()
+        .child(backdrop)
+        .child(panel)
 }

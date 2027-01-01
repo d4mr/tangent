@@ -80,7 +80,10 @@ impl Capture {
 
 /// The dot's left and top inside a row at `depth`.
 fn dot_origin(depth: u8) -> (f32, f32) {
-    (ROW_LEAD + INDENT * f32::from(depth) + ICON - DOT + DOT_OVERHANG, (ROW_HEIGHT + ICON) / 2.0 - DOT + DOT_OVERHANG)
+    (
+        ROW_LEAD + INDENT * f32::from(depth) + ICON - DOT + DOT_OVERHANG,
+        (ROW_HEIGHT + ICON) / 2.0 - DOT + DOT_OVERHANG,
+    )
 }
 
 /// The dot's centre inside a row at `depth`.
@@ -99,7 +102,12 @@ pub(super) fn on_row(cx: &Cx, row: El, capture: Capture, depth: u8, says: &[&str
     let Some(label) = capture.label() else {
         return row;
     };
-    let description = says.iter().copied().chain([label.as_str()]).collect::<Vec<_>>().join(", ");
+    let description = says
+        .iter()
+        .copied()
+        .chain([label.as_str()])
+        .collect::<Vec<_>>()
+        .join(", ");
     let theme = cx.kit_theme().clone();
     let (left, top) = dot_origin(depth);
     row.description(description).child(
@@ -120,7 +128,10 @@ pub(super) fn top_bar_pill(cx: &Cx, capture: Capture) -> Option<El> {
     let label = capture.label()?;
     let theme = cx.kit_theme().clone();
     let tip = label.clone();
-    let (fill, rim) = (Paint::Raw(theme.accent, if theme.dark { 0.30 } else { 0.18 }), Paint::Raw(theme.accent, 0.35));
+    let (fill, rim) = (
+        Paint::Raw(theme.accent, if theme.dark { 0.30 } else { 0.18 }),
+        Paint::Raw(theme.accent, 0.35),
+    );
     Some(
         row()
             .key("capture")
@@ -137,7 +148,12 @@ pub(super) fn top_bar_pill(cx: &Cx, capture: Capture) -> Option<El> {
             .role(Role::Status)
             .label(label)
             .tooltip(move || secant_kit::tooltip(&theme, tip.clone()).layer(Place::TOOLTIP))
-            .children(capture.glyphs().into_iter().map(|mark| icon(&glyph(mark)).size(14.0, 14.0).ink(Ink::Primary).decorative())),
+            .children(capture.glyphs().into_iter().map(|mark| {
+                icon(&glyph(mark))
+                    .size(14.0, 14.0)
+                    .ink(Ink::Primary)
+                    .decorative()
+            })),
     )
 }
 
@@ -148,8 +164,16 @@ mod tests {
     #[test]
     fn the_bits_are_the_headers() {
         let header = include_str!("../../include/tangent_gpui.h");
-        for (name, bit) in [("CAMERA", CAMERA), ("MICROPHONE", MICROPHONE), ("SCREEN", SCREEN), ("MIRRORED", MIRRORED)] {
-            assert!(header.contains(&format!("#define TANGENT_TAB_CAPTURE_{name} {bit}")), "{name} = {bit}");
+        for (name, bit) in [
+            ("CAMERA", CAMERA),
+            ("MICROPHONE", MICROPHONE),
+            ("SCREEN", SCREEN),
+            ("MIRRORED", MIRRORED),
+        ] {
+            assert!(
+                header.contains(&format!("#define TANGENT_TAB_CAPTURE_{name} {bit}")),
+                "{name} = {bit}"
+            );
         }
     }
 
@@ -178,9 +202,18 @@ mod tests {
     #[test]
     fn combined_captures_are_all_named() {
         let said = |flags| Capture::new(flags).label().expect("active");
-        assert_eq!(said(CAMERA | MICROPHONE), "Using your camera and microphone");
-        assert_eq!(said(CAMERA | SCREEN), "Using your camera, sharing your screen");
-        assert_eq!(said(MICROPHONE | SCREEN), "Using your microphone, sharing your screen");
+        assert_eq!(
+            said(CAMERA | MICROPHONE),
+            "Using your camera and microphone"
+        );
+        assert_eq!(
+            said(CAMERA | SCREEN),
+            "Using your camera, sharing your screen"
+        );
+        assert_eq!(
+            said(MICROPHONE | SCREEN),
+            "Using your microphone, sharing your screen"
+        );
         assert_eq!(
             said(CAMERA | MICROPHONE | SCREEN | MIRRORED),
             "Using your camera and microphone, sharing your screen, this tab is being shared"
@@ -189,7 +222,14 @@ mod tests {
 
     #[test]
     fn each_kind_of_capture_has_one_mark() {
-        assert_eq!(Capture::new(CAMERA | MICROPHONE).glyphs(), [Glyph::Camera, Glyph::Mic]);
-        assert_eq!(Capture::new(SCREEN | MIRRORED).glyphs(), [Glyph::Share], "both are sharing");
+        assert_eq!(
+            Capture::new(CAMERA | MICROPHONE).glyphs(),
+            [Glyph::Camera, Glyph::Mic]
+        );
+        assert_eq!(
+            Capture::new(SCREEN | MIRRORED).glyphs(),
+            [Glyph::Share],
+            "both are sharing"
+        );
     }
 }

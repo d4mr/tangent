@@ -8,7 +8,11 @@ use std::time::{Duration, Instant};
 fn run(spring: &mut Spring, start: Instant, frames: u32, config: SpringConfig) -> Vec<f32> {
     (1..=frames)
         .map(|frame| {
-            spring.step(start + Duration::from_micros(8_333 * u64::from(frame)), config, false);
+            spring.step(
+                start + Duration::from_micros(8_333 * u64::from(frame)),
+                config,
+                false,
+            );
             spring.value()
         })
         .collect()
@@ -25,8 +29,15 @@ fn a_retargeted_spring_turns_around_from_where_it_is() {
     // Reversed: it keeps travelling the way it was going for a moment, then
     // comes back. A restart would move toward 0 at once.
     spring.set_target(0.0);
-    spring.step(start + Duration::from_micros(8_333 * 7), LAYOUT_SPRING, false);
-    assert!(spring.value() > last, "the reversal dropped the spring's velocity");
+    spring.step(
+        start + Duration::from_micros(8_333 * 7),
+        LAYOUT_SPRING,
+        false,
+    );
+    assert!(
+        spring.value() > last,
+        "the reversal dropped the spring's velocity"
+    );
 }
 
 #[test]
@@ -36,7 +47,11 @@ fn a_stalled_frame_does_not_fling_the_spring() {
     spring.set_target(100.0);
     spring.step(start, LAYOUT_SPRING, false);
     spring.step(start + Duration::from_secs(10), LAYOUT_SPRING, false);
-    assert!(spring.value() < 100.0, "ten seconds integrated at once: {}", spring.value());
+    assert!(
+        spring.value() < 100.0,
+        "ten seconds integrated at once: {}",
+        spring.value()
+    );
 }
 
 #[test]
@@ -56,6 +71,10 @@ fn a_spring_comes_exactly_to_rest_and_critical_damping_never_overshoots() {
     spring.set_target(100.0);
     let out = run(&mut spring, start, 120, critical);
     assert!(out.iter().all(|value| *value <= 100.0), "overshot: {out:?}");
-    assert!(spring.is_at_rest(), "still moving after a second: {}", spring.value());
+    assert!(
+        spring.is_at_rest(),
+        "still moving after a second: {}",
+        spring.value()
+    );
     assert_eq!(spring.value(), 100.0);
 }

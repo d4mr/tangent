@@ -46,25 +46,36 @@ pub(crate) fn rect(entry: &WindowEntry) -> Option<[f32; 4]> {
 /// The focused field is a password: the host gives it no input context, so
 /// no input method or candidate window ever sees what is typed.
 pub(crate) fn secure(entry: &WindowEntry) -> bool {
-    read(entry, |ui| ui.focused_key().map(super::secant_surfaces::is_password_field)).unwrap_or(false)
+    read(entry, |ui| {
+        ui.focused_key()
+            .map(super::secant_surfaces::is_password_field)
+    })
+    .unwrap_or(false)
 }
 
 pub(crate) fn range(entry: &WindowEntry, which: u32) -> Option<(u32, u32)> {
     let (location, length) = read(entry, |ui| match which {
         SELECTION => ui.focused_field_selection_utf16(),
         MARKED => ui.focused_field_marked_utf16(),
-        WHOLE => ui.focused_field_substring_utf16(0, usize::MAX).map(|text| (0, text.encode_utf16().count())),
+        WHOLE => ui
+            .focused_field_substring_utf16(0, usize::MAX)
+            .map(|text| (0, text.encode_utf16().count())),
         _ => None,
     })?;
     Some((u32::try_from(location).ok()?, u32::try_from(length).ok()?))
 }
 
 pub(crate) fn substring(entry: &WindowEntry, location: u32, length: u32) -> Option<Vec<u16>> {
-    read(entry, |ui| ui.focused_field_substring_utf16(location as usize, length as usize)).map(|text| text.encode_utf16().collect())
+    read(entry, |ui| {
+        ui.focused_field_substring_utf16(location as usize, length as usize)
+    })
+    .map(|text| text.encode_utf16().collect())
 }
 
 pub(crate) fn select(entry: &WindowEntry, location: u32, length: u32) -> bool {
-    edit(entry, |root| root.select_text(location as usize, length as usize))
+    edit(entry, |root| {
+        root.select_text(location as usize, length as usize)
+    })
 }
 
 pub(crate) fn commit(entry: &WindowEntry, text: &str) -> bool {
@@ -72,7 +83,12 @@ pub(crate) fn commit(entry: &WindowEntry, text: &str) -> bool {
 }
 
 pub(crate) fn compose(entry: &WindowEntry, text: &str, selection: Option<(u32, u32)>) -> bool {
-    edit(entry, |root| root.compose_text(text, selection.map(|(location, length)| (location as usize, length as usize))))
+    edit(entry, |root| {
+        root.compose_text(
+            text,
+            selection.map(|(location, length)| (location as usize, length as usize)),
+        )
+    })
 }
 
 /// Accept the composition; its length in UTF-16 units.

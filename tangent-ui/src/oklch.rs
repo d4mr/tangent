@@ -239,7 +239,11 @@ pub fn constrain(l: f32, s: f32, h_deg: f32) -> Oklch {
     let l = l.clamp(PUCK_L_MIN, PUCK_L_MAX);
     let h_deg = h_deg.rem_euclid(360.0);
     let color = secant::color::constrain(l, s, h_deg);
-    Oklch { l, c: color.c, h_deg }
+    Oklch {
+        l,
+        c: color.c,
+        h_deg,
+    }
 }
 
 // --- The seed lightness band -------------------------------------------------
@@ -302,7 +306,13 @@ impl ManifoldSeed {
                 right = l;
             }
         }
-        [lo, hi].into_iter().fold(left, |best, l| if c_max(l, self.h_deg) > c_max(best, self.h_deg) { l } else { best })
+        [lo, hi].into_iter().fold(left, |best, l| {
+            if c_max(l, self.h_deg) > c_max(best, self.h_deg) {
+                l
+            } else {
+                best
+            }
+        })
     }
 
     /// The concrete, always-in-gamut color at this position.
@@ -694,7 +704,11 @@ mod tests {
         let light = seed_for_appearance(seed, 0.70, Appearance::Light);
         let expected_u = (0.22 - DARK_BAND.0) / (DARK_BAND.1 - DARK_BAND.0);
         let expected_l = LIGHT_BAND.1 - expected_u * (LIGHT_BAND.1 - LIGHT_BAND.0);
-        assert!((light.l - expected_l).abs() < 0.001, "L {} vs {expected_l}", light.l);
+        assert!(
+            (light.l - expected_l).abs() < 0.001,
+            "L {} vs {expected_l}",
+            light.l
+        );
         assert!(light.l >= LIGHT_BAND.0 && light.l <= LIGHT_BAND.1);
 
         // The projection is a band bijection: toggling back restores depth.
@@ -716,7 +730,8 @@ mod tests {
             "mid-band seed in Light mode must lift to LIGHT_BAND.0, got {}",
             lifted_light.l
         );
-        let dead_zone_dark = seed_for_appearance(constrain(0.68, 0.80, 265.0), 0.80, Appearance::Dark);
+        let dead_zone_dark =
+            seed_for_appearance(constrain(0.68, 0.80, 265.0), 0.80, Appearance::Dark);
         assert!(
             (dead_zone_dark.l - DARK_SAFE_MAX).abs() < 1e-5,
             "dead-zone seed in Dark mode must clamp to DARK_SAFE_MAX, got {}",
@@ -792,16 +807,32 @@ mod tests {
     #[test]
     fn neutral_seeds_take_the_ink_as_accent() {
         for dark in [false, true] {
-            let at = |c: f32| accent(Oklch { l: 0.5, c, h_deg: 80.0 }, dark);
+            let at = |c: f32| {
+                accent(
+                    Oklch {
+                        l: 0.5,
+                        c,
+                        h_deg: 80.0,
+                    },
+                    dark,
+                )
+            };
             let ink = at(ACCENT_NEUTRAL_C.0);
             assert!(ink.c < 1e-4, "neutral accent kept chroma {}", ink.c);
             assert!((ink.l - if dark { 0.92 } else { 0.22 }).abs() < 1e-4);
-            assert!(at(ACCENT_NEUTRAL_C.1).c > 0.08, "the band's top is the lifted hue");
+            assert!(
+                at(ACCENT_NEUTRAL_C.1).c > 0.08,
+                "the band's top is the lifted hue"
+            );
             let mut prev = at(0.0);
             for step in 1..=60 {
                 let next = at(step as f32 * 0.001);
                 let jump = (next.l - prev.l).abs() + (next.c - prev.c).abs();
-                assert!(jump < 0.06, "accent snapped by {jump} at c={}", step as f32 * 0.001);
+                assert!(
+                    jump < 0.06,
+                    "accent snapped by {jump} at c={}",
+                    step as f32 * 0.001
+                );
                 prev = next;
             }
         }

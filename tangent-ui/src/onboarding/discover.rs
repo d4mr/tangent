@@ -45,7 +45,10 @@ pub fn discover_browsers_in(app_support: &Path) -> DiscoverySnapshot {
 
     // 2. Chromium-family browsers (Local State + per-profile Bookmarks/DB probes)
     let chromium_roots = [
-        (BrowserKind::Chrome, app_support.join("Google").join("Chrome")),
+        (
+            BrowserKind::Chrome,
+            app_support.join("Google").join("Chrome"),
+        ),
         (BrowserKind::Dia, app_support.join("Dia").join("User Data")),
         (
             BrowserKind::Brave,
@@ -100,11 +103,11 @@ fn file_present_nonempty(path: &Path) -> bool {
 }
 
 fn probe_chromium_profile_files(profile_dir: &Path) -> (usize, bool, bool, bool) {
-    let bookmarks_count = match read_bounded_utf8(&profile_dir.join("Bookmarks"), MAX_BOOKMARKS_BYTES)
-    {
-        BoundedRead::Ok(text) => count_chromium_bookmarks_json(&text),
-        _ => 0,
-    };
+    let bookmarks_count =
+        match read_bounded_utf8(&profile_dir.join("Bookmarks"), MAX_BOOKMARKS_BYTES) {
+            BoundedRead::Ok(text) => count_chromium_bookmarks_json(&text),
+            _ => 0,
+        };
     let has_history = file_present_nonempty(&profile_dir.join("History"));
     let has_logins = file_present_nonempty(&profile_dir.join("Login Data"))
         || file_present_nonempty(&profile_dir.join("Login Data For Account"));
@@ -146,11 +149,9 @@ fn count_bookmark_node(node: &Value, depth: usize) -> usize {
             .get("children")
             .and_then(Value::as_array)
             .map(|children| {
-                children
-                    .iter()
-                    .fold(0usize, |acc, child| {
-                        acc.saturating_add(count_bookmark_node(child, depth + 1))
-                    })
+                children.iter().fold(0usize, |acc, child| {
+                    acc.saturating_add(count_bookmark_node(child, depth + 1))
+                })
             })
             .unwrap_or(0),
         _ => 0,
@@ -201,11 +202,7 @@ fn parse_chromium_local_state(text: &str) -> Result<Vec<(String, String)>, Strin
     Ok(profiles)
 }
 
-fn discover_chromium_family(
-    browser: BrowserKind,
-    root: &Path,
-    snapshot: &mut DiscoverySnapshot,
-) {
+fn discover_chromium_family(browser: BrowserKind, root: &Path, snapshot: &mut DiscoverySnapshot) {
     if !root.exists() {
         return;
     }
@@ -339,10 +336,7 @@ fn parse_arc_storable_sidebar(text: &str) -> Result<ArcSidebarSummary, String> {
                 };
                 let id = item.get("id").and_then(Value::as_str);
                 let parent = item.get("parentID").and_then(Value::as_str);
-                let is_tab = item
-                    .get("data")
-                    .and_then(|d| d.get("tab"))
-                    .is_some();
+                let is_tab = item.get("data").and_then(|d| d.get("tab")).is_some();
                 if let Some(parent_id) = parent {
                     if is_tab {
                         *parent_tab_counts.entry(parent_id.to_string()).or_insert(0) += 1;
@@ -384,11 +378,12 @@ fn parse_arc_storable_sidebar(text: &str) -> Result<ArcSidebarSummary, String> {
             let mut iter = top_apps.iter();
             while let Some(first) = iter.next() {
                 if let Some(key_obj) = first.as_object()
-                    && let Some(container_id) = iter.next().and_then(Value::as_str) {
-                        let profile_dir = extract_arc_profile_dir(key_obj);
-                        let count = count_under(container_id);
-                        *summary.favorites_by_profile.entry(profile_dir).or_insert(0) += count;
-                    }
+                    && let Some(container_id) = iter.next().and_then(Value::as_str)
+                {
+                    let profile_dir = extract_arc_profile_dir(key_obj);
+                    let count = count_under(container_id);
+                    *summary.favorites_by_profile.entry(profile_dir).or_insert(0) += count;
+                }
             }
         }
 
@@ -417,9 +412,11 @@ fn parse_arc_storable_sidebar(text: &str) -> Result<ArcSidebarSummary, String> {
             if let Some(cids) = space.get("containerIDs").and_then(Value::as_array) {
                 for cid in cids {
                     if let Some(id_str) = cid.as_str()
-                        && id_str != "pinned" && id_str != "unpinned" {
-                            saved_items = saved_items.saturating_add(count_under(id_str));
-                        }
+                        && id_str != "pinned"
+                        && id_str != "unpinned"
+                    {
+                        saved_items = saved_items.saturating_add(count_under(id_str));
+                    }
                 }
             }
 
@@ -457,9 +454,10 @@ fn extract_arc_profile_dir(profile_obj: &serde_json::Map<String, Value>) -> Stri
             .and_then(|inner| inner.get("directoryBasename"))
             .and_then(Value::as_str)
             .or_else(|| custom.get("_0").and_then(Value::as_str))
-            && !dir.trim().is_empty() {
-                return dir.trim().to_string();
-            }
+        && !dir.trim().is_empty()
+    {
+        return dir.trim().to_string();
+    }
     "Default".to_string()
 }
 
@@ -579,9 +577,10 @@ fn parse_gecko_profiles_ini(root: &Path, text: &str) -> Vec<(String, String, Pat
                 current = Some(HashMap::new());
             }
         } else if let Some(sec) = current.as_mut()
-            && let Some((k, v)) = line.split_once('=') {
-                sec.insert(k.trim().to_string(), v.trim().to_string());
-            }
+            && let Some((k, v)) = line.split_once('=')
+        {
+            sec.insert(k.trim().to_string(), v.trim().to_string());
+        }
     }
     if let Some(sec) = current.take() {
         sections.push(sec);
@@ -592,10 +591,7 @@ fn parse_gecko_profiles_ini(root: &Path, text: &str) -> Vec<(String, String, Pat
         let Some(raw_path) = sec.get("Path") else {
             continue;
         };
-        let is_relative = sec
-            .get("IsRelative")
-            .map(|v| v == "1")
-            .unwrap_or(true);
+        let is_relative = sec.get("IsRelative").map(|v| v == "1").unwrap_or(true);
         let profile_path = if is_relative {
             root.join(raw_path)
         } else {
@@ -808,12 +804,20 @@ mod tests {
         assert_eq!(arc_personal.categories.spaces[0].saved_items, 2);
         assert_eq!(arc_personal.categories.favorites_count, 1);
 
-        let arc_work = snap.sources.iter().find(|s| s.id == "arc:Profile 1").unwrap();
+        let arc_work = snap
+            .sources
+            .iter()
+            .find(|s| s.id == "arc:Profile 1")
+            .unwrap();
         assert_eq!(arc_work.display_name, "Work");
         assert_eq!(arc_work.categories.spaces.len(), 1);
         assert_eq!(arc_work.categories.spaces[0].title, "Design");
 
-        let chrome_def = snap.sources.iter().find(|s| s.id == "chrome:Default").unwrap();
+        let chrome_def = snap
+            .sources
+            .iter()
+            .find(|s| s.id == "chrome:Default")
+            .unwrap();
         // javascript: bookmark is excluded; only http/https count.
         assert_eq!(chrome_def.categories.bookmarks_count, 2);
 
@@ -837,7 +841,10 @@ mod tests {
 
         let snap = discover_browsers_in(&root);
         assert_eq!(snap.sources.len(), 1);
-        assert!(matches!(snap.sources[0].access, AccessState::Corrupt { .. }));
+        assert!(matches!(
+            snap.sources[0].access,
+            AccessState::Corrupt { .. }
+        ));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -220,7 +220,10 @@ pub enum HostEvent {
     DownloadsOpen {
         id: u32,
     },
-    UpdateNotice { build: String, action: String },
+    UpdateNotice {
+        build: String,
+        action: String,
+    },
     DownloadsOpened,
     DownloadsQuery {
         query: String,
@@ -311,7 +314,9 @@ pub enum HostEvent {
         refresh: bool,
     },
     /// Signed inset in points. Positive opens the left side, negative the right.
-    SplitPreview { offset: i32 },
+    SplitPreview {
+        offset: i32,
+    },
     ZoomReset,
 
     // --- History ---
@@ -714,9 +719,17 @@ pub enum HostEvent {
         space_id: String,
     },
     /// `import_only`: an import opened from Settings, not first setup.
-    OnboardingPresented { import_only: bool },
-    OnboardingImport { request: crate::onboarding::transfer::Request },
-    OnboardingFinished { skipped: bool, search: Option<crate::onboarding::SearchChoice>, import_only: bool },
+    OnboardingPresented {
+        import_only: bool,
+    },
+    OnboardingImport {
+        request: crate::onboarding::transfer::Request,
+    },
+    OnboardingFinished {
+        skipped: bool,
+        search: Option<crate::onboarding::SearchChoice>,
+        import_only: bool,
+    },
     SpaceThemeChanged {
         space_id: String,
         /// Seed colors as `"#rrggbb"` strings.
@@ -968,12 +981,28 @@ mod tests {
             r#"{"type":"downloads_show_more"}"#
         );
         assert_eq!(
-            HostEvent::HistoryQuery { target: tab_target(), text: "a".into(), generation: 2, more: false, archived: false }.to_json().unwrap(),
+            HostEvent::HistoryQuery {
+                target: tab_target(),
+                text: "a".into(),
+                generation: 2,
+                more: false,
+                archived: false
+            }
+            .to_json()
+            .unwrap(),
             r#"{"type":"history_query","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"text":"a","generation":2}"#,
             "a first page is the event it always was"
         );
         assert_eq!(
-            HostEvent::HistoryQuery { target: tab_target(), text: "a".into(), generation: 2, more: true, archived: false }.to_json().unwrap(),
+            HostEvent::HistoryQuery {
+                target: tab_target(),
+                text: "a".into(),
+                generation: 2,
+                more: true,
+                archived: false
+            }
+            .to_json()
+            .unwrap(),
             r#"{"type":"history_query","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"text":"a","generation":2,"more":true}"#
         );
     }
@@ -1022,7 +1051,9 @@ mod tests {
         assert_eq!(
             HostEvent::TabMovedToSpace {
                 source_space_id: "33333333-3333-4333-8333-333333333333".into(),
-                row: TabMenuTarget::Live { target: tab_target() },
+                row: TabMenuTarget::Live {
+                    target: tab_target()
+                },
                 destination_profile: "Default".into(),
                 before: InsertBefore::APPEND,
                 space_id: "22222222-2222-4222-8222-222222222222".into(),
@@ -1101,7 +1132,11 @@ mod tests {
             r#"{"type":"split_ratio_committed","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"ratio":0.25}"#
         );
         assert_eq!(
-            HostEvent::SplitSwap { target: tab_target() }.to_json().unwrap(),
+            HostEvent::SplitSwap {
+                target: tab_target()
+            }
+            .to_json()
+            .unwrap(),
             r#"{"type":"split_swap","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
         );
         assert_eq!(
@@ -1266,9 +1301,15 @@ mod tests {
             (crate::surfaces::SurfaceAction::Done, "done"),
         ] {
             assert_eq!(
-                HostEvent::SurfaceAction { id: "9".into(), action, choices: vec![], credentials: None, query: None }
-                    .to_json()
-                    .unwrap(),
+                HostEvent::SurfaceAction {
+                    id: "9".into(),
+                    action,
+                    choices: vec![],
+                    credentials: None,
+                    query: None
+                }
+                .to_json()
+                .unwrap(),
                 format!(r#"{{"type":"surface_action","id":"9","action":"{wire}"}}"#)
             );
         }
@@ -1311,7 +1352,11 @@ mod tests {
             r#"{"type":"saved_folder_context_requested","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"}}"#
         );
         assert_eq!(
-            HostEvent::SavedSplitUnsaved { target: saved_target() }.to_json().unwrap(),
+            HostEvent::SavedSplitUnsaved {
+                target: saved_target()
+            }
+            .to_json()
+            .unwrap(),
             r#"{"type":"saved_split_unsaved","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"}}"#
         );
         assert_eq!(
@@ -1342,15 +1387,25 @@ mod tests {
             r#"{"type":"saved_folder_icon_changed","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"value":"phosphor:folder"}"#
         );
         assert_eq!(
-            HostEvent::ConfirmAnswered { id: 7, confirmed: true, checked: false, text: None }
-                .to_json()
-                .unwrap(),
+            HostEvent::ConfirmAnswered {
+                id: 7,
+                confirmed: true,
+                checked: false,
+                text: None
+            }
+            .to_json()
+            .unwrap(),
             r#"{"type":"confirm_answered","id":7,"confirmed":true,"checked":false}"#
         );
         assert_eq!(
-            HostEvent::ConfirmAnswered { id: 7, confirmed: true, checked: false, text: Some("A\"da".into()) }
-                .to_json()
-                .unwrap(),
+            HostEvent::ConfirmAnswered {
+                id: 7,
+                confirmed: true,
+                checked: false,
+                text: Some("A\"da".into())
+            }
+            .to_json()
+            .unwrap(),
             r#"{"type":"confirm_answered","id":7,"confirmed":true,"checked":false,"text":"A\"da"}"#
         );
         assert_eq!(
@@ -1486,9 +1541,12 @@ mod tests {
             r#"{"type":"favorite_demoted","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
         );
         assert_eq!(
-            HostEvent::KeyboardClaimChanged { claimed: true, keyboard_only: false }
-                .to_json()
-                .unwrap(),
+            HostEvent::KeyboardClaimChanged {
+                claimed: true,
+                keyboard_only: false
+            }
+            .to_json()
+            .unwrap(),
             r#"{"type":"keyboard_claim_changed","claimed":true}"#
         );
         assert_eq!(

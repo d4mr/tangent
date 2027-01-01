@@ -20,7 +20,9 @@ fn a_closed_panel_stays_mounted_for_its_exit_but_takes_no_input() {
     assert!(presence.is_mounted());
     let from = presence.visibility();
     assert!((from - shown).abs() < 0.1, "jumped from {shown} to {from}");
-    std::thread::sleep(std::time::Duration::from_millis(anim::PANEL_EXIT_MS as u64 + 20));
+    std::thread::sleep(std::time::Duration::from_millis(
+        anim::PANEL_EXIT_MS as u64 + 20,
+    ));
     assert!(!presence.is_mounted() && !presence.is_moving());
 }
 

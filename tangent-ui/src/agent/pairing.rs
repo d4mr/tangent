@@ -95,7 +95,11 @@ impl std::fmt::Display for StoreError {
                 path.display()
             ),
             Self::Write(path, why) => {
-                write!(f, "agent pairings at {} cannot be saved ({why})", path.display())
+                write!(
+                    f,
+                    "agent pairings at {} cannot be saved ({why})",
+                    path.display()
+                )
             }
         }
     }
@@ -117,7 +121,10 @@ pub struct PairingStore {
 
 impl PairingStore {
     pub fn path_in(user_data: &Path) -> PathBuf {
-        user_data.join("Tangent").join("agent").join("pairings.json")
+        user_data
+            .join("Tangent")
+            .join("agent")
+            .join("pairings.json")
     }
 
     pub fn load(path: PathBuf) -> Result<Self, StoreError> {
@@ -274,7 +281,10 @@ mod tests {
     fn pairings_survive_a_restart() {
         let (dir, mut store) = temp_store();
         let claude = identity("Claude", Some("TEAM1"), Some("aa"));
-        let grant = store.grant(&claude, "profile-a", false, 1).unwrap().unwrap();
+        let grant = store
+            .grant(&claude, "profile-a", false, 1)
+            .unwrap()
+            .unwrap();
         let reloaded = PairingStore::load(store.path.clone()).unwrap();
         assert_eq!(reloaded.find(&claude), Some(&grant));
         assert_eq!(reloaded.grants().len(), 1);
@@ -316,15 +326,22 @@ mod tests {
             identity("A", Some("T"), Some("cd")).key().as_deref(),
             Some("team:T:com.example.A")
         );
-        assert_eq!(identity("A", None, Some("cd")).key().as_deref(), Some("cdhash:cd"));
+        assert_eq!(
+            identity("A", None, Some("cd")).key().as_deref(),
+            Some("cdhash:cd")
+        );
         assert_eq!(identity("A", None, None).key(), None);
         let (dir, mut store) = temp_store();
         assert_eq!(
-            store.grant(&identity("A", None, None), "p", false, 1).unwrap(),
+            store
+                .grant(&identity("A", None, None), "p", false, 1)
+                .unwrap(),
             Err(GrantRefusal::NoIdentity)
         );
         assert_eq!(
-            store.grant(&identity("A", Some("T"), None), "p", true, 1).unwrap(),
+            store
+                .grant(&identity("A", Some("T"), None), "p", true, 1)
+                .unwrap(),
             Err(GrantRefusal::SealedProfile)
         );
         assert!(store.grants().is_empty());
@@ -349,7 +366,9 @@ mod tests {
         let path = PairingStore::path_in(&dir);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"{not json").unwrap();
-        let err = PairingStore::load(path.clone()).err().expect("corrupt store fails");
+        let err = PairingStore::load(path.clone())
+            .err()
+            .expect("corrupt store fails");
         assert!(err.to_string().contains("remove the file"), "{err}");
         fs::write(&path, br#"{"version":99,"grants":[]}"#).unwrap();
         assert!(PairingStore::load(path).is_err());

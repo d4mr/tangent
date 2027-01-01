@@ -14,12 +14,18 @@ fn reading_list_extent(len: usize, show_all: bool) -> (usize, Option<usize>) {
     if show_all {
         return (len, None);
     }
-    (READING_LIST_CAP.min(len), Some(len.saturating_sub(READING_LIST_CAP)).filter(|more| *more > 0))
+    (
+        READING_LIST_CAP.min(len),
+        Some(len.saturating_sub(READING_LIST_CAP)).filter(|more| *more > 0),
+    )
 }
 
 /// A row's mark-read control, named for what a press does.
 pub(super) fn reading_mark_label(title: &str, is_read: bool) -> String {
-    format!("Mark {title} as {}", if is_read { "unread" } else { "read" })
+    format!(
+        "Mark {title} as {}",
+        if is_read { "unread" } else { "read" }
+    )
 }
 
 pub(super) fn reading_remove_label(title: &str) -> String {
@@ -30,8 +36,16 @@ pub(super) fn reading_remove_label(title: &str) -> String {
 /// the host's first letter.
 fn reading_row_text(entry: &crate::state::ReadingListEntry) -> (String, String, String) {
     let host = format_url(&entry.url);
-    let title = if entry.title.is_empty() { entry.url.clone() } else { entry.title.clone() };
-    let monogram = host.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    let title = if entry.title.is_empty() {
+        entry.url.clone()
+    } else {
+        entry.title.clone()
+    };
+    let monogram = host
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_default();
     (title, host, monogram)
 }
 
@@ -87,7 +101,13 @@ impl SidebarState {
             .take(visible)
             .map(|entry| {
                 let (title, host, monogram) = reading_row_text(entry);
-                ReadingListRow { url: entry.url.clone(), title, host, monogram, is_read: entry.is_read }
+                ReadingListRow {
+                    url: entry.url.clone(),
+                    title,
+                    host,
+                    monogram,
+                    is_read: entry.is_read,
+                }
             })
             .collect();
         Some(ReadingListProjection {
@@ -104,5 +124,4 @@ impl SidebarState {
             ReadingListPress::ShowAll => self.show_all_reading_list(),
         }
     }
-
 }

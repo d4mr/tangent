@@ -87,11 +87,21 @@ pub fn parse_command(frame: &[u8]) -> Result<Command, ParseError> {
         return fail(None, INVALID_REQUEST, "Message must be an object");
     };
     let Some(id) = object.get("id").and_then(Value::as_u64) else {
-        return fail(None, INVALID_REQUEST, "Message must have a non-negative integer 'id'");
+        return fail(
+            None,
+            INVALID_REQUEST,
+            "Message must have a non-negative integer 'id'",
+        );
     };
     let method = match object.remove("method") {
         Some(Value::String(m)) if !m.is_empty() && m.len() <= MAX_METHOD_LEN => m,
-        _ => return fail(Some(id), INVALID_REQUEST, "Message must have a string 'method'"),
+        _ => {
+            return fail(
+                Some(id),
+                INVALID_REQUEST,
+                "Message must have a string 'method'",
+            );
+        }
     };
     let params = match object.remove("params") {
         None | Some(Value::Null) => Map::new(),
@@ -119,7 +129,10 @@ pub fn encode(message: &Value) -> Vec<u8> {
 }
 
 pub fn result(id: u64, session_id: Option<&str>, result: Value) -> Value {
-    with_session(serde_json::json!({ "id": id, "result": result }), session_id)
+    with_session(
+        serde_json::json!({ "id": id, "result": result }),
+        session_id,
+    )
 }
 
 pub fn error(id: Option<u64>, session_id: Option<&str>, code: i64, message: &str) -> Value {
@@ -152,7 +165,9 @@ mod tests {
     fn frames_split_on_nul_across_reads() {
         let mut d = Decoder::new();
         assert!(d.push(b"{\"id\":1").unwrap().is_empty());
-        let frames = d.push(b",\"method\":\"A.b\"}\0{\"id\":2,\"method\":\"C.d\"}\0{").unwrap();
+        let frames = d
+            .push(b",\"method\":\"A.b\"}\0{\"id\":2,\"method\":\"C.d\"}\0{")
+            .unwrap();
         assert_eq!(frames.len(), 2);
         assert_eq!(parse_command(&frames[0]).unwrap().id, 1);
         assert_eq!(parse_command(&frames[1]).unwrap().method, "C.d");
@@ -175,15 +190,28 @@ mod tests {
     fn malformed_commands_are_errors_with_their_id_when_known() {
         assert_eq!(parse_command(b"nope").unwrap_err().code, PARSE_ERROR);
         assert_eq!(parse_command(b"[1]").unwrap_err().id, None);
-        assert_eq!(parse_command(b"{\"id\":-1,\"method\":\"A.b\"}").unwrap_err().id, None);
-        assert_eq!(parse_command(b"{\"id\":1.5,\"method\":\"A.b\"}").unwrap_err().id, None);
+        assert_eq!(
+            parse_command(b"{\"id\":-1,\"method\":\"A.b\"}")
+                .unwrap_err()
+                .id,
+            None
+        );
+        assert_eq!(
+            parse_command(b"{\"id\":1.5,\"method\":\"A.b\"}")
+                .unwrap_err()
+                .id,
+            None
+        );
         let e = parse_command(b"{\"id\":3,\"method\":7}").unwrap_err();
         assert_eq!((e.id, e.code), (Some(3), INVALID_REQUEST));
         let e = parse_command(b"{\"id\":3,\"method\":\"A.b\",\"params\":[]}").unwrap_err();
         assert_eq!(e.id, Some(3));
         let e = parse_command(b"{\"id\":3,\"method\":\"A.b\",\"sessionId\":5}").unwrap_err();
         assert_eq!(e.id, Some(3));
-        let long = format!("{{\"id\":3,\"method\":\"{}\"}}", "a".repeat(MAX_METHOD_LEN + 1));
+        let long = format!(
+            "{{\"id\":3,\"method\":\"{}\"}}",
+            "a".repeat(MAX_METHOD_LEN + 1)
+        );
         assert_eq!(parse_command(long.as_bytes()).unwrap_err().id, Some(3));
     }
 

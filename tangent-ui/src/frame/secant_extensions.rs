@@ -23,9 +23,7 @@ use super::secant_about::{
     recessed,
 };
 use super::secant_favicons;
-use super::secant_settings::{
-    glass, page_craft, page_radii, page_rim, rail_tint, switch,
-};
+use super::secant_settings::{glass, page_craft, page_radii, page_rim, rail_tint, switch};
 use super::secant_sidebar::{Host, RootRequest};
 use crate::state::{BROWSER, InstalledExtension, WindowState};
 
@@ -76,17 +74,32 @@ impl Plan {
         let rect = if island[2] > 0.0 && island[3] > 0.0 {
             island
         } else {
-            [8.0, 8.0, (window_w - 16.0).max(320.0), (window_h - 16.0).max(240.0)]
+            [
+                8.0,
+                8.0,
+                (window_w - 16.0).max(320.0),
+                (window_h - 16.0).max(240.0),
+            ]
         };
         let compact = rect[2] < RAIL_FULL_FROM;
         let detail = rect[2] - if compact { RAIL_COMPACT } else { RAIL_WIDTH };
         let gutter = (detail * 0.045).clamp(20.0, 44.0).round();
         let measure = (detail - 2.0 * gutter).clamp(160.0, MEASURE_MAX);
-        Plan { rect, compact, gutter, measure, two_up: measure >= TWO_UP_FROM }
+        Plan {
+            rect,
+            compact,
+            gutter,
+            measure,
+            two_up: measure >= TWO_UP_FROM,
+        }
     }
 
     fn rail(&self) -> f32 {
-        if self.compact { RAIL_COMPACT } else { RAIL_WIDTH }
+        if self.compact {
+            RAIL_COMPACT
+        } else {
+            RAIL_WIDTH
+        }
     }
 }
 
@@ -155,7 +168,10 @@ impl ExtensionsModel {
             let sidebar_w: f32 = state.effective_sidebar_width().into();
             let (left, top, right, bottom) =
                 crate::state::island_edges(state.width as f32, state.height as f32, sidebar_w, 0.0);
-            ([left, top, (right - left).max(0.0), (bottom - top).max(0.0)], false)
+            (
+                [left, top, (right - left).max(0.0), (bottom - top).max(0.0)],
+                false,
+            )
         });
         let active_space_id = state.active_space_id;
         let profile_name = BROWSER.with(|b| {
@@ -164,7 +180,9 @@ impl ExtensionsModel {
                 .spaces
                 .iter()
                 .find(|sp| Some(sp.id) == active_space_id)
-                .map(|sp| super::space_ftux::profile_display_name(&browser.profiles, &sp.profile_id))
+                .map(|sp| {
+                    super::space_ftux::profile_display_name(&browser.profiles, &sp.profile_id)
+                })
                 .unwrap_or_else(|| "Profile".to_string())
         });
         Self {
@@ -177,7 +195,10 @@ impl ExtensionsModel {
     }
 
     fn count_for(&self, filter: ExtensionsFilter) -> usize {
-        self.extensions.iter().filter(|ext| filter.matches(ext)).count()
+        self.extensions
+            .iter()
+            .filter(|ext| filter.matches(ext))
+            .count()
     }
 }
 
@@ -220,7 +241,11 @@ fn icon_action_button(
 ) -> El {
     let c = *craft;
     let theme = cx.theme().clone();
-    let ink: Paint = if active { Tok::Accent.into() } else { Ink::Quiet.into() };
+    let ink: Paint = if active {
+        Tok::Accent.into()
+    } else {
+        Ink::Quiet.into()
+    };
     let base = row()
         .key(key)
         .size(28.0, 28.0)
@@ -239,13 +264,15 @@ fn icon_action_button(
     let styled = if active {
         raised(base, craft)
             .hover(move |s| s.fill(c.plate_hover))
-            .press_scale(0.96).pressed(move |s| s.fill(c.plate_press))
+            .press_scale(0.96)
+            .pressed(move |s| s.fill(c.plate_press))
     } else {
         base.fill(c.wash.rest)
             .hairline(c.wash.rim)
             .border_place(BorderPlace::Inside)
             .hover(move |s| s.fill(c.wash.hover))
-            .press_scale(0.96).pressed(move |s| s.fill(c.wash.press))
+            .press_scale(0.96)
+            .pressed(move |s| s.fill(c.wash.press))
     };
     styled.animate_look(motion::SNAPPY)
 }
@@ -262,10 +289,20 @@ fn extension_icon(craft: &Craft, ext: &InstalledExtension) -> El {
             .clip()
             .align(Align::Center)
             .justify(Justify::Center)
-            .fill(if craft.dark { Paint::white(0.08) } else { Paint::white(0.75) })
+            .fill(if craft.dark {
+                Paint::white(0.08)
+            } else {
+                Paint::white(0.75)
+            })
             .hairline(craft.card_rim)
             .border_place(BorderPlace::Inside)
-            .child(image(&bmp).size(32.0, 32.0).fit(Fit::Contain).radius(6.0).decorative())
+            .child(
+                image(&bmp)
+                    .size(32.0, 32.0)
+                    .fit(Fit::Contain)
+                    .radius(6.0)
+                    .decorative(),
+            )
             .decorative()
     } else {
         recessed(
@@ -277,16 +314,29 @@ fn extension_icon(craft: &Craft, ext: &InstalledExtension) -> El {
                 .justify(Justify::Center),
             craft,
         )
-        .child(icon(&glyph(Glyph::Puzzle)).size(20.0, 20.0).ink(Ink::Quiet).decorative())
+        .child(
+            icon(&glyph(Glyph::Puzzle))
+                .size(20.0, 20.0)
+                .ink(Ink::Quiet)
+                .decorative(),
+        )
         .decorative()
     };
-    if ext.enabled { tile } else { tile.opacity(0.55) }
+    if ext.enabled {
+        tile
+    } else {
+        tile.opacity(0.55)
+    }
 }
 
 /// A subtle pill badge (e.g. `Unpacked` or version).
 fn badge_pill(craft: &Craft, label: &str, accent: bool) -> El {
     let fill = if accent {
-        if craft.dark { Paint::white(0.11) } else { Paint::black(0.06) }
+        if craft.dark {
+            Paint::white(0.11)
+        } else {
+            Paint::black(0.06)
+        }
     } else {
         craft.wash.rest
     };
@@ -300,7 +350,13 @@ fn badge_pill(craft: &Craft, label: &str, accent: bool) -> El {
         .fill(fill)
         .hairline(craft.wash.rim)
         .border_place(BorderPlace::Inside)
-        .child(text(label).font_size(10.5).line_height(1.0).weight(550.0).ink(if accent { Ink::Quiet } else { Ink::Faint }))
+        .child(
+            text(label)
+                .font_size(10.5)
+                .line_height(1.0)
+                .weight(550.0)
+                .ink(if accent { Ink::Quiet } else { Ink::Faint }),
+        )
         .decorative()
 }
 
@@ -313,7 +369,11 @@ fn extension_card(
     host: &Rc<Host>,
 ) -> El {
     let id = ext.id.clone();
-    let display_name = if ext.name.trim().is_empty() { "Unnamed extension".to_string() } else { ext.name.clone() };
+    let display_name = if ext.name.trim().is_empty() {
+        "Unnamed extension".to_string()
+    } else {
+        ext.name.clone()
+    };
     let version = if ext.version.is_empty() {
         String::new()
     } else {
@@ -331,10 +391,13 @@ fn extension_card(
     let next_enabled = !ext.enabled;
     let toggle_label = format!("Toggle {display_name}");
     let mut toggle = switch(craft, ext.enabled, &toggle_label, move |_| {
-        send(&toggle_host, ExtensionActionRequest::SetEnabled {
-            id: toggle_id.clone(),
-            enabled: next_enabled,
-        });
+        send(
+            &toggle_host,
+            ExtensionActionRequest::SetEnabled {
+                id: toggle_id.clone(),
+                enabled: next_enabled,
+            },
+        );
     })
     .key(format!("ext-toggle-{id}"));
     if !ext.can_disable {
@@ -350,12 +413,14 @@ fn extension_card(
             text(display_name.clone())
                 .font_size(14.0)
                 .weight(600.0)
-                .ink(if ext.enabled { Ink::Primary } else { Ink::Quiet })
+                .ink(if ext.enabled {
+                    Ink::Primary
+                } else {
+                    Ink::Quiet
+                })
                 .truncate(),
         )
-        .children((!version.is_empty()).then(|| {
-            text(version).font_size(11.5).ink(Ink::Faint)
-        }))
+        .children((!version.is_empty()).then(|| text(version).font_size(11.5).ink(Ink::Faint)))
         .children(ext.is_unpacked.then(|| badge_pill(craft, "Unpacked", true)));
 
     let identity = column()
@@ -396,7 +461,8 @@ fn extension_card(
             .align(Align::Center)
             .fill(c.well)
             .hover(move |s| s.fill(c.well_hover))
-            .press_scale(0.985).pressed(move |s| s.fill(c.wash.press))
+            .press_scale(0.985)
+            .pressed(move |s| s.fill(c.wash.press))
             .animate_look(motion::SNAPPY)
             .cursor(Cursor::Pointer)
             .role(Role::Button)
@@ -406,13 +472,25 @@ fn extension_card(
                 super::pasteboard::write(&id_to_copy);
                 copied_at.set(act, act.now());
             })
-            .child(text("Copy extension ID").font_size(11.0).ink(Ink::Quiet).grow().min_width(0.0).truncate())
+            .child(
+                text("Copy extension ID")
+                    .font_size(11.0)
+                    .ink(Ink::Quiet)
+                    .grow()
+                    .min_width(0.0)
+                    .truncate(),
+            )
             .child(if is_copied {
                 row()
                     .gap(3.0)
                     .align(Align::Center)
                     .child(mark(Mark::Check, 11.0, Tok::Accent))
-                    .child(text("Copied").font_size(10.5).weight(550.0).ink(Tok::Accent))
+                    .child(
+                        text("Copied")
+                            .font_size(10.5)
+                            .weight(550.0)
+                            .ink(Tok::Accent),
+                    )
             } else {
                 mark(Mark::Copy, 11.0, Ink::Faint)
             })
@@ -435,7 +513,10 @@ fn extension_card(
     .label(format!("Details for {display_name}"))
     .focusable()
     .on_press(move |_| {
-        send(&details_host, ExtensionActionRequest::OpenUrl(details_url.clone()));
+        send(
+            &details_host,
+            ExtensionActionRequest::OpenUrl(details_url.clone()),
+        );
     });
 
     let remove_btn = ext.can_uninstall.then(|| {
@@ -446,14 +527,21 @@ fn extension_card(
             .label(format!("Remove {display_name}"))
             .focusable()
             .on_press(move |_| {
-                send(&remove_host, ExtensionActionRequest::Remove(remove_id.clone()));
+                send(
+                    &remove_host,
+                    ExtensionActionRequest::Remove(remove_id.clone()),
+                );
             })
     });
 
     let pin_btn = (ext.enabled && ext.can_pin).then(|| {
         let pin_host = host.clone();
         let pin_id = id.clone();
-        let label = if ext.pinned { "Unpin from toolbar" } else { "Pin to toolbar" };
+        let label = if ext.pinned {
+            "Unpin from toolbar"
+        } else {
+            "Pin to toolbar"
+        };
         icon_action_button(
             cx,
             craft,
@@ -478,7 +566,10 @@ fn extension_card(
             Glyph::Reload,
             false,
             move |_| {
-                send(&reload_host, ExtensionActionRequest::Reload(reload_id.clone()));
+                send(
+                    &reload_host,
+                    ExtensionActionRequest::Reload(reload_id.clone()),
+                );
             },
         )
     });
@@ -488,8 +579,20 @@ fn extension_card(
         .align(Align::Center)
         .justify(Justify::Between)
         .gap(8.0)
-        .child(row().gap(6.0).align(Align::Center).child(details_btn).children(remove_btn))
-        .child(row().gap(6.0).align(Align::Center).children(pin_btn).children(reload_btn));
+        .child(
+            row()
+                .gap(6.0)
+                .align(Align::Center)
+                .child(details_btn)
+                .children(remove_btn),
+        )
+        .child(
+            row()
+                .gap(6.0)
+                .align(Align::Center)
+                .children(pin_btn)
+                .children(reload_btn),
+        );
 
     let upper = column()
         .fill_width()
@@ -546,7 +649,10 @@ fn empty_state(
     let (title, detail, glyph_kind) = if has_query {
         (
             "No matching extensions",
-            format!("Nothing matched “{}”. Try another name or clear your search.", query.trim()),
+            format!(
+                "Nothing matched “{}”. Try another name or clear your search.",
+                query.trim()
+            ),
             Glyph::Search,
         )
     } else {
@@ -601,7 +707,10 @@ fn empty_state(
             .label("Open Chrome Web Store")
             .focusable()
             .on_press(move |_| {
-                send(&store_host, ExtensionActionRequest::OpenUrl(CHROME_WEB_STORE_URL.into()));
+                send(
+                    &store_host,
+                    ExtensionActionRequest::OpenUrl(CHROME_WEB_STORE_URL.into()),
+                );
             }),
         );
         if developer_mode {
@@ -646,7 +755,12 @@ fn empty_state(
                         .justify(Justify::Center),
                     craft,
                 )
-                .child(icon(&glyph(glyph_kind)).size(20.0, 20.0).ink(Ink::Quiet).decorative())
+                .child(
+                    icon(&glyph(glyph_kind))
+                        .size(20.0, 20.0)
+                        .ink(Ink::Quiet)
+                        .decorative(),
+                )
                 .decorative(),
             )
             .child(
@@ -680,17 +794,19 @@ fn rail_head(cx: &Cx, plan: &Plan, has_top_bar: bool) -> El {
     let head = if plan.compact {
         head.justify(Justify::Center).child(emblem(cx, 22.0))
     } else {
-        head.padding_xy(8.0, 0.0)
-            .child(emblem(cx, 22.0))
-            .child(
-                text("Extensions")
-                    .font_size(15.0)
-                    .weight(650.0)
-                    .letter_spacing(-0.2)
-                    .ink(Ink::Primary),
-            )
+        head.padding_xy(8.0, 0.0).child(emblem(cx, 22.0)).child(
+            text("Extensions")
+                .font_size(15.0)
+                .weight(650.0)
+                .letter_spacing(-0.2)
+                .ink(Ink::Primary),
+        )
     };
-    if has_top_bar { head } else { head.window_drag() }
+    if has_top_bar {
+        head
+    } else {
+        head.window_drag()
+    }
 }
 
 fn rail(
@@ -714,7 +830,11 @@ fn rail(
         });
         let ink = if on { Ink::Primary } else { Ink::Quiet };
         let face = if compact {
-            row().inset(0.0).align(Align::Center).justify(Justify::Center).child(ico(which.icon(), 16.0, ink))
+            row()
+                .inset(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .child(ico(which.icon(), 16.0, ink))
         } else {
             row()
                 .inset(0.0)
@@ -766,88 +886,120 @@ fn rail(
         item.children(plate).child(face)
     };
 
-    let link_item = |slug: &'static str, title: &'static str, icon_name: &'static str, url: &'static str| {
-        let open = host.clone();
-        let face = if compact {
-            row()
-                .inset(0.0)
-                .align(Align::Center)
-                .justify(Justify::Center)
-                .child(ico(icon_name, 16.0, Ink::Quiet))
-        } else {
-            row()
-                .inset(0.0)
-                .padding_xy(10.0, 0.0)
-                .gap(10.0)
-                .align(Align::Center)
-                .child(ico(icon_name, 16.0, Ink::Quiet))
-                .child(
-                    text(title)
-                        .font_size(13.0)
-                        .weight(450.0)
-                        .ink(Ink::Quiet)
-                        .grow()
-                        .min_width(0.0)
-                        .truncate(),
-                )
-                .child(mark(Mark::Out, 11.0, Ink::Faint))
+    let link_item =
+        |slug: &'static str, title: &'static str, icon_name: &'static str, url: &'static str| {
+            let open = host.clone();
+            let face = if compact {
+                row()
+                    .inset(0.0)
+                    .align(Align::Center)
+                    .justify(Justify::Center)
+                    .child(ico(icon_name, 16.0, Ink::Quiet))
+            } else {
+                row()
+                    .inset(0.0)
+                    .padding_xy(10.0, 0.0)
+                    .gap(10.0)
+                    .align(Align::Center)
+                    .child(ico(icon_name, 16.0, Ink::Quiet))
+                    .child(
+                        text(title)
+                            .font_size(13.0)
+                            .weight(450.0)
+                            .ink(Ink::Quiet)
+                            .grow()
+                            .min_width(0.0)
+                            .truncate(),
+                    )
+                    .child(mark(Mark::Out, 11.0, Ink::Faint))
+            };
+            let mut item = stack()
+                .key(format!("extensions-link-{slug}"))
+                .fill_width()
+                .height(32.0)
+                .radius(8.0)
+                .squircle()
+                .cursor(Cursor::Pointer)
+                .role(Role::Link)
+                .label(title)
+                .hover(move |s| s.fill(c.wash.rest))
+                .pressed(move |s| s.fill(c.wash.hover))
+                .animate_look(motion::SNAPPY)
+                .focusable()
+                .on_press(move |_| send(&open, ExtensionActionRequest::OpenUrl(url.into())));
+            if compact {
+                let theme = cx.theme().clone();
+                item =
+                    item.tooltip(move || secant_kit::tooltip(&theme, title).layer(Place::TOOLTIP));
+            }
+            item.child(face)
         };
-        let mut item = stack()
-            .key(format!("extensions-link-{slug}"))
-            .fill_width()
-            .height(32.0)
-            .radius(8.0)
-            .squircle()
-            .cursor(Cursor::Pointer)
-            .role(Role::Link)
-            .label(title)
-            .hover(move |s| s.fill(c.wash.rest))
-            .pressed(move |s| s.fill(c.wash.hover))
-            .animate_look(motion::SNAPPY)
-            .focusable()
-            .on_press(move |_| send(&open, ExtensionActionRequest::OpenUrl(url.into())));
-        if compact {
-            let theme = cx.theme().clone();
-            item = item.tooltip(move || secant_kit::tooltip(&theme, title).layer(Place::TOOLTIP));
-        }
-        item.child(face)
-    };
 
     let visible_filters = ExtensionsFilter::ALL
         .into_iter()
         .filter(|&f| f != ExtensionsFilter::Unpacked || has_unpacked);
 
-    let mut nav = column().fill_width().role(Role::TabList).label("Extension filters");
+    let mut nav = column()
+        .fill_width()
+        .role(Role::TabList)
+        .label("Extension filters");
     if !compact {
         nav = nav.child(
-            row()
-                .padding_sides([10.0, 2.0, 0.0, 7.0])
-                .child(text("Library").font_size(11.0).weight(600.0).letter_spacing(0.3).ink(Ink::Faint)),
-        );
-    }
-    nav = nav.child(column().fill_width().gap(2.0).children(visible_filters.map(filter_item)));
-
-    if compact {
-        nav = nav.child(
-            row()
-                .fill_width()
-                .padding_xy(8.0, 9.0)
-                .child(el().grow().height(1.0).hairline_sides([true, false, false, false], c.rule()))
-                .decorative(),
-        );
-    } else {
-        nav = nav.child(
-            row()
-                .padding_sides([10.0, 18.0, 0.0, 7.0])
-                .child(text("Tools").font_size(11.0).weight(600.0).letter_spacing(0.3).ink(Ink::Faint)),
+            row().padding_sides([10.0, 2.0, 0.0, 7.0]).child(
+                text("Library")
+                    .font_size(11.0)
+                    .weight(600.0)
+                    .letter_spacing(0.3)
+                    .ink(Ink::Faint),
+            ),
         );
     }
     nav = nav.child(
         column()
             .fill_width()
             .gap(2.0)
-            .child(link_item("shortcuts", "Keyboard Shortcuts", ph::SHORTCUTS, SHORTCUTS_URL))
-            .child(link_item("web-store", "Chrome Web Store", ph::STOREFRONT, CHROME_WEB_STORE_URL)),
+            .children(visible_filters.map(filter_item)),
+    );
+
+    if compact {
+        nav = nav.child(
+            row()
+                .fill_width()
+                .padding_xy(8.0, 9.0)
+                .child(
+                    el().grow()
+                        .height(1.0)
+                        .hairline_sides([true, false, false, false], c.rule()),
+                )
+                .decorative(),
+        );
+    } else {
+        nav = nav.child(
+            row().padding_sides([10.0, 18.0, 0.0, 7.0]).child(
+                text("Tools")
+                    .font_size(11.0)
+                    .weight(600.0)
+                    .letter_spacing(0.3)
+                    .ink(Ink::Faint),
+            ),
+        );
+    }
+    nav = nav.child(
+        column()
+            .fill_width()
+            .gap(2.0)
+            .child(link_item(
+                "shortcuts",
+                "Keyboard Shortcuts",
+                ph::SHORTCUTS,
+                SHORTCUTS_URL,
+            ))
+            .child(link_item(
+                "web-store",
+                "Chrome Web Store",
+                ph::STOREFRONT,
+                CHROME_WEB_STORE_URL,
+            )),
     );
 
     let profile_footer = (!compact).then(|| {
@@ -869,7 +1021,11 @@ fn rail(
         .key("extensions-rail")
         .width(plan.rail())
         .fill_height()
-        .padding_sides(if compact { [8.0, RAIL_TOP, 8.0, 12.0] } else { [12.0, RAIL_TOP, 12.0, 12.0] })
+        .padding_sides(if compact {
+            [8.0, RAIL_TOP, 8.0, 12.0]
+        } else {
+            [12.0, RAIL_TOP, 12.0, 12.0]
+        })
         .gap(if compact { 8.0 } else { 10.0 })
         .fill(rail_tint(c.dark))
         .hairline_sides([false, true, false, false], c.rule())
@@ -893,7 +1049,10 @@ pub(crate) fn element(
     let craft = page_craft(cx.theme());
     let plan = Plan::of(model.island, window_w, window_h);
     let (filter_state, query_state) = cx.component("extensions", |cx| {
-        (cx.state("filter", || ExtensionsFilter::All), cx.state("query", String::new))
+        (
+            cx.state("filter", || ExtensionsFilter::All),
+            cx.state("query", String::new),
+        )
     });
     let mut active = filter_state.get(cx);
     let has_unpacked = model.developer_mode || model.count_for(ExtensionsFilter::Unpacked) > 0;
@@ -919,7 +1078,10 @@ pub(crate) fn element(
     let dev_host = host.clone();
     let next_dev = !model.developer_mode;
     let dev_switch = switch(&craft, model.developer_mode, "Developer mode", move |_| {
-        send(&dev_host, ExtensionActionRequest::SetDeveloperMode(next_dev));
+        send(
+            &dev_host,
+            ExtensionActionRequest::SetDeveloperMode(next_dev),
+        );
     })
     .key("extensions-dev-mode-switch");
 
@@ -931,7 +1093,12 @@ pub(crate) fn element(
             .radius(10.0)
             .squircle()
             .align(Align::Center)
-            .child(text("Developer mode").font_size(12.5).weight(500.0).ink(Ink::Primary))
+            .child(
+                text("Developer mode")
+                    .font_size(12.5)
+                    .weight(500.0)
+                    .ink(Ink::Primary),
+            )
             .child(dev_switch),
         &craft,
     );
@@ -939,7 +1106,11 @@ pub(crate) fn element(
     let title_row = if plan.measure < 350.0 {
         column().fill_width().gap(8.0)
     } else {
-        row().fill_width().align(Align::Center).justify(Justify::Between).gap(12.0)
+        row()
+            .fill_width()
+            .align(Align::Center)
+            .justify(Justify::Between)
+            .gap(12.0)
     };
     let title_row = title_row
         .child(
@@ -954,7 +1125,13 @@ pub(crate) fn element(
                         .letter_spacing(-0.4)
                         .ink(Ink::Primary),
                 )
-                .child(text(subtitle).font_size(13.0).line_height(1.35).ink(Ink::Faint).truncate()),
+                .child(
+                    text(subtitle)
+                        .font_size(13.0)
+                        .line_height(1.35)
+                        .ink(Ink::Faint)
+                        .truncate(),
+                ),
         )
         .child(dev_pill);
 
@@ -971,13 +1148,18 @@ pub(crate) fn element(
             .role(Role::Button)
             .label("Clear search")
             .hover(move |s| s.fill(c.wash.hover))
-            .press_scale(0.94).pressed(move |s| s.fill(c.wash.press))
+            .press_scale(0.94)
+            .pressed(move |s| s.fill(c.wash.press))
             .focusable()
             .on_press(move |act| query_state.set(act, String::new()))
             .child(mark(Mark::Close, 11.0, Ink::Faint))
     });
 
-    let search_row = if !roomy && model.developer_mode { row().fill_width() } else { row().grow() };
+    let search_row = if !roomy && model.developer_mode {
+        row().fill_width()
+    } else {
+        row().grow()
+    };
     let search_well = recessed(
         search_row
             .min_width(160.0)
@@ -989,7 +1171,12 @@ pub(crate) fn element(
             .align(Align::Center),
         &craft,
     )
-    .child(icon(&glyph(Glyph::Search)).size(14.0, 14.0).ink(Ink::Faint).decorative())
+    .child(
+        icon(&glyph(Glyph::Search))
+            .size(14.0, 14.0)
+            .ink(Ink::Faint)
+            .decorative(),
+    )
     .child(
         field(query_state)
             .key(SEARCH_FIELD)
@@ -1042,7 +1229,11 @@ pub(crate) fn element(
         .focusable()
         .on_press(move |_| send(&update_host, ExtensionActionRequest::UpdateAll));
 
-        row().gap(8.0).align(Align::Center).child(load_btn).child(update_btn)
+        row()
+            .gap(8.0)
+            .align(Align::Center)
+            .child(load_btn)
+            .child(update_btn)
     });
 
     let toolbar = if roomy || dev_buttons.is_none() {
@@ -1070,7 +1261,14 @@ pub(crate) fn element(
             plan.gutter,
             if roomy { 18.0 } else { 14.0 },
         ])
-        .hairline_sides([false, false, true, false], if under_header { craft.rule() } else { Paint::Clear })
+        .hairline_sides(
+            [false, false, true, false],
+            if under_header {
+                craft.rule()
+            } else {
+                Paint::Clear
+            },
+        )
         .animate_look(motion::SNAPPY)
         .child(
             column()
@@ -1079,7 +1277,11 @@ pub(crate) fn element(
                 .child(title_row)
                 .child(toolbar),
         );
-    let header = if model.has_top_bar { header } else { header.window_drag() };
+    let header = if model.has_top_bar {
+        header
+    } else {
+        header.window_drag()
+    };
 
     // Filtered extension list
     let filtered: Vec<&InstalledExtension> = model
@@ -1089,7 +1291,14 @@ pub(crate) fn element(
         .collect();
 
     let body = if filtered.is_empty() {
-        empty_state(&craft, active, &query, query_state, model.developer_mode, host)
+        empty_state(
+            &craft,
+            active,
+            &query,
+            query_state,
+            model.developer_mode,
+            host,
+        )
     } else {
         let across = if plan.two_up { 2 } else { 1 };
         let cards: Vec<El> = filtered
@@ -1106,8 +1315,19 @@ pub(crate) fn element(
         .align(Align::Center)
         .padding_sides([plan.gutter, 6.0, plan.gutter, 40.0])
         .scroll()
-        .child(column().key("extensions-measure").width(plan.measure).keeps_focus_inside().child(body));
-    let detail = column().grow().min_width(0.0).fill_height().child(header).child(scroll);
+        .child(
+            column()
+                .key("extensions-measure")
+                .width(plan.measure)
+                .keeps_focus_inside()
+                .child(body),
+        );
+    let detail = column()
+        .grow()
+        .min_width(0.0)
+        .fill_height()
+        .child(header)
+        .child(scroll);
 
     let [x, y, width, height] = plan.rect;
     let radii = page_radii(model.has_top_bar);
@@ -1120,12 +1340,24 @@ pub(crate) fn element(
         .decorative()
         .pass_through();
     let rim = if model.has_top_bar {
-        rim.hairline_sides([false, true, true, true], if craft.dark { Paint::white(0.05) } else { Paint::white(0.45) })
+        rim.hairline_sides(
+            [false, true, true, true],
+            if craft.dark {
+                Paint::white(0.05)
+            } else {
+                Paint::white(0.45)
+            },
+        )
     } else {
         rim.hairline(page_rim(craft.dark))
     };
     let drag = (!model.has_top_bar).then(|| {
-        el().key(DRAG_STRIP_KEY).left(0.0).top(0.0).right(0.0).height(DRAG_STRIP).window_drag()
+        el().key(DRAG_STRIP_KEY)
+            .left(0.0)
+            .top(0.0)
+            .right(0.0)
+            .height(DRAG_STRIP)
+            .window_drag()
     });
 
     let page = column()
@@ -1165,11 +1397,18 @@ mod tests {
     const SIDEBAR: f32 = 220.0;
 
     fn island(window: (f32, f32), sidebar: f32) -> [f32; 4] {
-        let (left, top, right, bottom) = crate::state::island_edges(window.0, window.1, sidebar, 0.0);
+        let (left, top, right, bottom) =
+            crate::state::island_edges(window.0, window.1, sidebar, 0.0);
         [left, top, right - left, bottom - top]
     }
 
-    fn ext(id: &str, name: &str, enabled: bool, pinned: bool, is_unpacked: bool) -> InstalledExtension {
+    fn ext(
+        id: &str,
+        name: &str,
+        enabled: bool,
+        pinned: bool,
+        is_unpacked: bool,
+    ) -> InstalledExtension {
         InstalledExtension {
             id: id.into(),
             name: name.into(),
@@ -1192,7 +1431,10 @@ mod tests {
             profile_name: "Personal".into(),
             developer_mode: dev_mode,
             extensions: vec![
-                InstalledExtension { can_uninstall: false, ..ext("ublock123", "uBlock Origin", true, false, false) },
+                InstalledExtension {
+                    can_uninstall: false,
+                    ..ext("ublock123", "uBlock Origin", true, false, false)
+                },
                 ext("darkreader456", "Dark Reader", false, false, false),
                 ext("devext789", "Tangent Test Extension", true, false, true),
             ],
@@ -1207,7 +1449,13 @@ mod tests {
             stack()
                 .fill_width()
                 .fill_height()
-                .child(el().left(x).top(y).size(w, h).fill(page_plate(cx)).pass_through())
+                .child(
+                    el().left(x)
+                        .top(y)
+                        .size(w, h)
+                        .fill(page_plate(cx))
+                        .pass_through(),
+                )
                 .child(element(cx, &model, &view_host, window.0, window.1))
         });
         ui.frame(window.0, window.1, 1.0 / 60.0);
@@ -1215,7 +1463,8 @@ mod tests {
     }
 
     fn rect(ui: &Ui, key: &str) -> [f32; 4] {
-        ui.rect_of_key(key).unwrap_or_else(|| panic!("no element keyed {key:?}"))
+        ui.rect_of_key(key)
+            .unwrap_or_else(|| panic!("no element keyed {key:?}"))
     }
 
     fn press_key(ui: &mut Ui, window: (f32, f32), key: &str) {
@@ -1228,8 +1477,15 @@ mod tests {
     }
 
     fn key(ui: &mut Ui, window: (f32, f32), key: Key) {
-        ui.input(Input::KeyDown { key, modifiers: Modifiers::NONE, repeat: false });
-        ui.input(Input::KeyUp { key, modifiers: Modifiers::NONE });
+        ui.input(Input::KeyDown {
+            key,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        });
+        ui.input(Input::KeyUp {
+            key,
+            modifiers: Modifiers::NONE,
+        });
         ui.frame(window.0, window.1, 1.0 / 60.0);
     }
 
@@ -1246,15 +1502,24 @@ mod tests {
                 assert!(ui.rect_of_key("ext-remove-ublock123").is_none());
                 assert!(ui.rect_of_key("ext-remove-darkreader456").is_some());
                 let mut expected = vec![
-                    "extensions-nav-all", "extensions-nav-enabled", "extensions-nav-disabled",
-                    "extensions-link-shortcuts", "extensions-link-web-store",
-                    "extensions-dev-mode-switch", SEARCH_FIELD,
-                    "ext-toggle-ublock123", "ext-details-ublock123",
+                    "extensions-nav-all",
+                    "extensions-nav-enabled",
+                    "extensions-nav-disabled",
+                    "extensions-link-shortcuts",
+                    "extensions-link-web-store",
+                    "extensions-dev-mode-switch",
+                    SEARCH_FIELD,
+                    "ext-toggle-ublock123",
+                    "ext-details-ublock123",
                 ];
                 if enabled {
                     expected.push("ext-pin-ublock123");
                 }
-                expected.extend(["ext-toggle-darkreader456", "ext-details-darkreader456", "ext-remove-darkreader456"]);
+                expected.extend([
+                    "ext-toggle-darkreader456",
+                    "ext-details-darkreader456",
+                    "ext-remove-darkreader456",
+                ]);
                 if enabled {
                     expected.push("ext-pin-darkreader456");
                 }
@@ -1305,30 +1570,61 @@ mod tests {
         assert!(!nodes.iter().any(|node| node["text"] == "ublock123"));
         assert!(ui.focus_key("ext-id-ublock123"));
         key(&mut ui, WINDOW, Key::Enter);
-        assert_eq!(super::super::pasteboard::read().as_deref(), Some("ublock123"));
-        assert!(ui.tree_json()["nodes"].as_array().unwrap().iter().any(|node| node["text"] == "Copied"));
+        assert_eq!(
+            super::super::pasteboard::read().as_deref(),
+            Some("ublock123")
+        );
+        assert!(
+            ui.tree_json()["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|node| node["text"] == "Copied")
+        );
     }
 
     #[test]
     fn rail_counts_and_empty_state_actions() {
-        let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), sample_model(true), WINDOW);
+        let (mut ui, _) = page_in(
+            PALETTES[0].spec(Appearance::Dark),
+            sample_model(true),
+            WINDOW,
+        );
         for (filter, count) in ExtensionsFilter::ALL.into_iter().zip([3, 2, 1, 1]) {
             let label = format!("{} ({count})", filter.title());
             assert!(ui.find_label(&label).is_some(), "{label}");
-            press_key(&mut ui, WINDOW, &format!("extensions-nav-{}", filter.slug()));
-            let shown = ["ublock123", "darkreader456", "devext789"].iter()
-                .filter(|id| ui.rect_of_key(&format!("ext-card-{id}")).is_some()).count();
+            press_key(
+                &mut ui,
+                WINDOW,
+                &format!("extensions-nav-{}", filter.slug()),
+            );
+            let shown = ["ublock123", "darkreader456", "devext789"]
+                .iter()
+                .filter(|id| ui.rect_of_key(&format!("ext-card-{id}")).is_some())
+                .count();
             assert_eq!(shown, count);
         }
-        let model = ExtensionsModel { extensions: vec![], ..sample_model(true) };
+        let model = ExtensionsModel {
+            extensions: vec![],
+            ..sample_model(true)
+        };
         let (mut ui, host) = page_in(PALETTES[0].spec(Appearance::Light), model, WINDOW);
         for (control, request) in [
-            ("extensions-empty-store", ExtensionActionRequest::OpenUrl(CHROME_WEB_STORE_URL.into())),
-            ("extensions-empty-load-unpacked", ExtensionActionRequest::LoadUnpacked),
+            (
+                "extensions-empty-store",
+                ExtensionActionRequest::OpenUrl(CHROME_WEB_STORE_URL.into()),
+            ),
+            (
+                "extensions-empty-load-unpacked",
+                ExtensionActionRequest::LoadUnpacked,
+            ),
         ] {
             assert!(ui.focus_key(control));
             key(&mut ui, WINDOW, Key::Char(' '));
-            assert_eq!(host.take_requests(), [RootRequest::ExtensionAction(request)]);
+            assert_eq!(
+                host.take_requests(),
+                [RootRequest::ExtensionAction(request)]
+            );
         }
     }
 
@@ -1336,15 +1632,33 @@ mod tests {
     fn narrow_cards_and_developer_controls_fit_and_counts_follow_the_catalog() {
         let window = (600., 400.);
         for appearance in [Appearance::Light, Appearance::Dark] {
-            let model = ExtensionsModel { island: island(window, SIDEBAR), ..sample_model(true) };
-            assert_eq!(ExtensionsFilter::ALL.map(|filter| model.count_for(filter)), [3, 2, 1, 1]);
+            let model = ExtensionsModel {
+                island: island(window, SIDEBAR),
+                ..sample_model(true)
+            };
+            assert_eq!(
+                ExtensionsFilter::ALL.map(|filter| model.count_for(filter)),
+                [3, 2, 1, 1]
+            );
             let (ui, _) = page_in(PALETTES[0].spec(appearance), model, window);
             let [x, _, w, _] = rect(&ui, PANEL);
-            for control in ["extensions-dev-mode-switch", SEARCH_FIELD, "extensions-load-unpacked", "extensions-update-all",
-                            "ext-toggle-devext789", "ext-details-devext789", "ext-remove-devext789", "ext-pin-devext789",
-                            "ext-reload-devext789", "ext-id-devext789"] {
+            for control in [
+                "extensions-dev-mode-switch",
+                SEARCH_FIELD,
+                "extensions-load-unpacked",
+                "extensions-update-all",
+                "ext-toggle-devext789",
+                "ext-details-devext789",
+                "ext-remove-devext789",
+                "ext-pin-devext789",
+                "ext-reload-devext789",
+                "ext-id-devext789",
+            ] {
                 let [left, _, width, _] = rect(&ui, control);
-                assert!(left >= x && width > 0. && left + width <= x + w, "{control} {left} {width} outside {x} {w}");
+                assert!(
+                    left >= x && width > 0. && left + width <= x + w,
+                    "{control} {left} {width} outside {x} {w}"
+                );
             }
             assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
         }
@@ -1352,11 +1666,21 @@ mod tests {
 
     #[test]
     fn escape_clears_only_the_focused_windows_search() {
-        let (mut first, _) = page_in(PALETTES[0].spec(Appearance::Light), sample_model(false), WINDOW);
-        let (mut second, _) = page_in(PALETTES[0].spec(Appearance::Dark), sample_model(false), WINDOW);
+        let (mut first, _) = page_in(
+            PALETTES[0].spec(Appearance::Light),
+            sample_model(false),
+            WINDOW,
+        );
+        let (mut second, _) = page_in(
+            PALETTES[0].spec(Appearance::Dark),
+            sample_model(false),
+            WINDOW,
+        );
         for ui in [&mut first, &mut second] {
             assert!(ui.focus_key(SEARCH_FIELD));
-            ui.input(Input::Commit { text: "dArK".into() });
+            ui.input(Input::Commit {
+                text: "dArK".into(),
+            });
             ui.frame(WINDOW.0, WINDOW.1, 0.1);
             assert!(ui.rect_of_key("ext-card-ublock123").is_none());
         }
@@ -1372,7 +1696,11 @@ mod tests {
         for (name, spec) in themes() {
             for dev in [false, true] {
                 let (ui, _) = page_in(spec, sample_model(dev), WINDOW);
-                assert!(ui.diagnostics().is_empty(), "{name} dev={dev}: {:?}", ui.diagnostics());
+                assert!(
+                    ui.diagnostics().is_empty(),
+                    "{name} dev={dev}: {:?}",
+                    ui.diagnostics()
+                );
                 assert_eq!(rect(&ui, PANEL), island(WINDOW, SIDEBAR));
             }
         }
@@ -1389,7 +1717,9 @@ mod tests {
         let mut ui = crate::frame::brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| {
             let gone = cx.read::<Gone>().0.clone();
             let mut model = sample_model(false);
-            model.extensions.retain(|ext| !gone.contains(&ext.id.as_str()));
+            model
+                .extensions
+                .retain(|ext| !gone.contains(&ext.id.as_str()));
             element(cx, &model, &view_host, WINDOW.0, WINDOW.1)
         });
         ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 30);
@@ -1397,22 +1727,40 @@ mod tests {
             assert!(ui.focus_key(&format!("ext-remove-{id}")), "{id}");
             ui.update::<Gone>(|gone| gone.0.push(id));
             ui.settle(WINDOW.0, WINDOW.1, 1.0 / 60.0, 30);
-            assert!(ui.focused_path().is_some_and(|path| path.contains(&format!("ext-card-{next}"))), "after {id}: {:?}", ui.focused_path());
+            assert!(
+                ui.focused_path()
+                    .is_some_and(|path| path.contains(&format!("ext-card-{next}"))),
+                "after {id}: {:?}",
+                ui.focused_path()
+            );
         }
     }
 
     #[test]
     fn wide_page_lays_cards_two_across_and_narrow_stacks_one_across() {
-        let (ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), sample_model(false), WINDOW);
+        let (ui, _) = page_in(
+            PALETTES[0].spec(Appearance::Dark),
+            sample_model(false),
+            WINDOW,
+        );
         let a = rect(&ui, "ext-card-ublock123");
         let b = rect(&ui, "ext-card-darkreader456");
         let c = rect(&ui, "ext-card-devext789");
         assert_eq!(a[1], b[1], "first two cards sit side by side");
         assert!(b[0] > a[0]);
-        assert!(c[1] > a[1] && c[0] == a[0], "third card starts the second row");
-        assert!((a[2] - c[2]).abs() <= 0.5, "lone last card keeps equal column width");
+        assert!(
+            c[1] > a[1] && c[0] == a[0],
+            "third card starts the second row"
+        );
+        assert!(
+            (a[2] - c[2]).abs() <= 0.5,
+            "lone last card keeps equal column width"
+        );
 
-        let narrow_model = ExtensionsModel { island: island(SMALL, SIDEBAR), ..sample_model(false) };
+        let narrow_model = ExtensionsModel {
+            island: island(SMALL, SIDEBAR),
+            ..sample_model(false)
+        };
         let (small_ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), narrow_model, SMALL);
         assert_eq!(rect(&small_ui, "extensions-rail")[2], RAIL_COMPACT);
         let sa = rect(&small_ui, "ext-card-ublock123");
@@ -1423,7 +1771,11 @@ mod tests {
 
     #[test]
     fn card_and_toolbar_actions_emit_real_requests() {
-        let (mut ui, host) = page_in(PALETTES[0].spec(Appearance::Dark), sample_model(true), WINDOW);
+        let (mut ui, host) = page_in(
+            PALETTES[0].spec(Appearance::Dark),
+            sample_model(true),
+            WINDOW,
+        );
 
         // Toggle enable switch (ublock123 is currently enabled -> request enabled: false)
         press_key(&mut ui, WINDOW, "ext-toggle-ublock123");
@@ -1464,17 +1816,23 @@ mod tests {
         press_key(&mut ui, WINDOW, "extensions-load-unpacked");
         assert!(matches!(
             host.take_requests().as_slice(),
-            [RootRequest::ExtensionAction(ExtensionActionRequest::LoadUnpacked)]
+            [RootRequest::ExtensionAction(
+                ExtensionActionRequest::LoadUnpacked
+            )]
         ));
         press_key(&mut ui, WINDOW, "extensions-update-all");
         assert!(matches!(
             host.take_requests().as_slice(),
-            [RootRequest::ExtensionAction(ExtensionActionRequest::UpdateAll)]
+            [RootRequest::ExtensionAction(
+                ExtensionActionRequest::UpdateAll
+            )]
         ));
         press_key(&mut ui, WINDOW, "extensions-dev-mode-switch");
         assert!(matches!(
             host.take_requests().as_slice(),
-            [RootRequest::ExtensionAction(ExtensionActionRequest::SetDeveloperMode(false))]
+            [RootRequest::ExtensionAction(
+                ExtensionActionRequest::SetDeveloperMode(false)
+            )]
         ));
 
         // Rail tools: Keyboard shortcuts & Chrome Web Store
@@ -1494,12 +1852,17 @@ mod tests {
     fn tab_reaches_every_control() {
         let mut missed = Vec::new();
         for (window, developer) in [(WINDOW, true), (SMALL, false)] {
-            let model = ExtensionsModel { island: island(window, SIDEBAR), ..sample_model(developer) };
+            let model = ExtensionsModel {
+                island: island(window, SIDEBAR),
+                ..sample_model(developer)
+            };
             let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), model, window);
             missed.extend(missed_by_tab(&mut ui, window));
             // The empty state and the clear buttons.
             assert!(ui.focus_key(SEARCH_FIELD));
-            ui.input(Input::Commit { text: "zzzz".into() });
+            ui.input(Input::Commit {
+                text: "zzzz".into(),
+            });
             ui.frame(window.0, window.1, 1.0 / 60.0);
             assert!(ui.rect_of_key("extensions-empty-state").is_some());
             missed.extend(missed_by_tab(&mut ui, window));
@@ -1509,7 +1872,11 @@ mod tests {
 
     #[test]
     fn rail_filters_and_live_search_narrow_cards() {
-        let (mut ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), sample_model(false), WINDOW);
+        let (mut ui, _) = page_in(
+            PALETTES[0].spec(Appearance::Dark),
+            sample_model(false),
+            WINDOW,
+        );
         assert!(ui.rect_of_key("ext-card-ublock123").is_some());
         assert!(ui.rect_of_key("ext-card-darkreader456").is_some());
 
@@ -1521,13 +1888,17 @@ mod tests {
         // Back to All, then type a search query
         press_key(&mut ui, WINDOW, "extensions-nav-all");
         assert!(ui.focus_key(SEARCH_FIELD));
-        ui.input(Input::Commit { text: "ublock".into() });
+        ui.input(Input::Commit {
+            text: "ublock".into(),
+        });
         ui.frame(WINDOW.0, WINDOW.1, 1.0 / 60.0);
         assert!(ui.rect_of_key("ext-card-ublock123").is_some());
         assert!(ui.rect_of_key("ext-card-darkreader456").is_none());
 
         // Non-matching query shows empty state and Clear search restores all
-        ui.input(Input::Commit { text: "zzzz".into() });
+        ui.input(Input::Commit {
+            text: "zzzz".into(),
+        });
         ui.frame(WINDOW.0, WINDOW.1, 1.0 / 60.0);
         assert!(ui.rect_of_key("extensions-empty-state").is_some());
         press_key(&mut ui, WINDOW, "extensions-clear-search");
@@ -1537,12 +1908,19 @@ mod tests {
 
     #[test]
     fn frameless_page_has_drag_strip_and_split_page_omits_it() {
-        let (ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), sample_model(false), WINDOW);
+        let (ui, _) = page_in(
+            PALETTES[0].spec(Appearance::Dark),
+            sample_model(false),
+            WINDOW,
+        );
         let strip = rect(&ui, DRAG_STRIP_KEY);
         assert_eq!(strip[3], DRAG_STRIP);
         assert!(ui.window_drag_at(strip[0] + 40.0, strip[1] + DRAG_STRIP / 2.0));
 
-        let split = ExtensionsModel { has_top_bar: true, ..sample_model(false) };
+        let split = ExtensionsModel {
+            has_top_bar: true,
+            ..sample_model(false)
+        };
         let (split_ui, _) = page_in(PALETTES[0].spec(Appearance::Dark), split, WINDOW);
         assert!(split_ui.rect_of_key(DRAG_STRIP_KEY).is_none());
     }
@@ -1558,7 +1936,10 @@ mod tests {
             "about:blank#tangent-extensions",
         ] {
             assert!(is_tangent_extensions_url(root), "root {root} should match");
-            assert!(is_secant_native_page_url(root), "root {root} should be native");
+            assert!(
+                is_secant_native_page_url(root),
+                "root {root} should be native"
+            );
         }
         for sub in [
             "chrome://extensions/?id=abcdef",
@@ -1567,7 +1948,10 @@ mod tests {
             "tangent://extensions/shortcuts",
             "chrome://extensions/?chromium=1",
         ] {
-            assert!(!is_tangent_extensions_url(sub), "subpath {sub} must stay in Chromium");
+            assert!(
+                !is_tangent_extensions_url(sub),
+                "subpath {sub} must stay in Chromium"
+            );
         }
     }
 }

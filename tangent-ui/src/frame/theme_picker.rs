@@ -152,8 +152,16 @@ pub(crate) enum ThemePress {
     AddSeed,
     RemoveSeed,
     /// A drag starting on `control`, whose window rect is `rect`.
-    Begin { control: ThemeControl, rect: (f32, f32, f32, f32), x: f32, y: f32 },
-    Move { x: f32, y: f32 },
+    Begin {
+        control: ThemeControl,
+        rect: (f32, f32, f32, f32),
+        x: f32,
+        y: f32,
+    },
+    Move {
+        x: f32,
+        y: f32,
+    },
     End,
     Dismiss,
 }
@@ -309,7 +317,11 @@ use crate::oklch::hue_delta;
 
 /// The strength at the disc's rim.
 fn full_strength(appearance: Appearance) -> f32 {
-    if appearance.is_dark() { 1.0 } else { secant::color::LIGHT_FULL }
+    if appearance.is_dark() {
+        1.0
+    } else {
+        secant::color::LIGHT_FULL
+    }
 }
 
 /// The highest depth a pick gives one of `count` linked colours. Full gradients
@@ -344,7 +356,10 @@ fn starting_l(appearance: Appearance) -> f32 {
 /// from, and whether the depth was set by hand. A preset, the depth every
 /// space starts from and one a pick gave were not. Colours are stored rounded.
 fn stored_depth(theme: &SpaceTheme, first: SeedPos) -> (f32, bool) {
-    if PRESETS.iter().any(|preset| theme.approx_eq(&preset.space_theme())) {
+    if PRESETS
+        .iter()
+        .any(|preset| theme.approx_eq(&preset.space_theme()))
+    {
         return (first.l, false);
     }
     let band = FieldBand::for_appearance(theme.appearance);
@@ -353,7 +368,13 @@ fn stored_depth(theme: &SpaceTheme, first: SeedPos) -> (f32, bool) {
     // One colour may be left of several.
     let picked = [1, UI_MAX_SEEDS].into_iter().any(|count| {
         let hi = highest_l(theme.appearance, count);
-        near(followed_l(&first, theme.appearance, start, band.min_l(), hi))
+        near(followed_l(
+            &first,
+            theme.appearance,
+            start,
+            band.min_l(),
+            hi,
+        ))
     });
     (start, !near(start) && !picked)
 }
@@ -362,12 +383,24 @@ fn stored_depth(theme: &SpaceTheme, first: SeedPos) -> (f32, bool) {
 /// active seed, bounded as a group by the first seed to reach `min_l..=max_l`,
 /// so every pairwise delta-L survives without pushing any seed into the
 /// split-polarity dead zone.
-fn translate_linked_depth_in_band(seeds: &mut [SeedPos], active: usize, requested_l: f32, min_l: f32, max_l: f32) {
+fn translate_linked_depth_in_band(
+    seeds: &mut [SeedPos],
+    active: usize,
+    requested_l: f32,
+    min_l: f32,
+    max_l: f32,
+) {
     let Some(anchor) = seeds.get(active).copied() else {
         return;
     };
-    let lo = seeds.iter().map(|seed| min_l - seed.l).fold(f32::NEG_INFINITY, f32::max);
-    let hi = seeds.iter().map(|seed| max_l - seed.l).fold(f32::INFINITY, f32::min);
+    let lo = seeds
+        .iter()
+        .map(|seed| min_l - seed.l)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let hi = seeds
+        .iter()
+        .map(|seed| max_l - seed.l)
+        .fold(f32::INFINITY, f32::min);
     let delta = if lo <= hi {
         (requested_l - anchor.l).clamp(lo, hi)
     } else {
@@ -380,18 +413,36 @@ fn translate_linked_depth_in_band(seeds: &mut [SeedPos], active: usize, requeste
 
 #[cfg(test)]
 fn translate_linked_depth(seeds: &mut [SeedPos], active: usize, requested_l: f32) {
-    translate_linked_depth_in_band(seeds, active, requested_l, oklch::PUCK_L_MIN, oklch::PUCK_L_MAX);
+    translate_linked_depth_in_band(
+        seeds,
+        active,
+        requested_l,
+        oklch::PUCK_L_MIN,
+        oklch::PUCK_L_MAX,
+    );
 }
 
 /// Move a linked arrangement across the disc toward the active seed's new
 /// (s, h): one group-bounded `s` delta (every pairwise delta-s survives) and
 /// one shortest-arc hue rotation (hue is circular, so nothing is lost).
-fn translate_linked_colour(seeds: &mut [SeedPos], active: usize, requested_s: f32, requested_h: f32, full: f32) {
+fn translate_linked_colour(
+    seeds: &mut [SeedPos],
+    active: usize,
+    requested_s: f32,
+    requested_h: f32,
+    full: f32,
+) {
     let Some(anchor) = seeds.get(active).copied() else {
         return;
     };
-    let lo = seeds.iter().map(|seed| -seed.s).fold(f32::NEG_INFINITY, f32::max);
-    let hi = seeds.iter().map(|seed| full - seed.s).fold(f32::INFINITY, f32::min);
+    let lo = seeds
+        .iter()
+        .map(|seed| -seed.s)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let hi = seeds
+        .iter()
+        .map(|seed| full - seed.s)
+        .fold(f32::INFINITY, f32::min);
     let s_delta = (requested_s - anchor.s).clamp(lo, hi);
     let h_delta = hue_delta(requested_h, anchor.h_deg);
     for seed in seeds {
@@ -439,15 +490,11 @@ fn knob_display_angle(g: f32) -> f32 {
     }
 }
 
-
 impl BrowserFrame {
     /// Host-driven space-menu entry point. It names the menu's target space, so
     /// an inactive rail item can be themed without changing viewport
     /// presentation.
-    pub(crate) fn open_theme_picker_for_space(
-        &mut self,
-        space_id: uuid::Uuid,
-    ) {
+    pub(crate) fn open_theme_picker_for_space(&mut self, space_id: uuid::Uuid) {
         self.theme_picker.open_for_space(space_id);
     }
 
@@ -479,12 +526,18 @@ struct FieldBand {
 impl FieldBand {
     fn for_appearance(appearance: Appearance) -> Self {
         if appearance.is_dark() {
-            Self { centre: oklch::DARK_BAND.0, rim: oklch::DARK_SAFE_MAX }
+            Self {
+                centre: oklch::DARK_BAND.0,
+                rim: oklch::DARK_SAFE_MAX,
+            }
         } else {
             // Stay inside LIGHT_BAND (0.72..=0.93) so Light mode can never drop
             // into the mid-band split-polarity zone, where Secant flips to
             // white icons on dark glass while the text stays black.
-            Self { centre: oklch::LIGHT_BAND.1, rim: oklch::LIGHT_BAND.0 }
+            Self {
+                centre: oklch::LIGHT_BAND.1,
+                rim: oklch::LIGHT_BAND.0,
+            }
         }
     }
 
@@ -622,7 +675,11 @@ impl ThemePickerState {
         let chip_stops: Vec<(f32, crate::ui_types::Hsla)> = if preview.frame_stops.len() < 2 {
             vec![(0.0, preview.frame_base)]
         } else {
-            preview.window_offsets().into_iter().zip(preview.frame_stops.iter().copied()).collect()
+            preview
+                .window_offsets()
+                .into_iter()
+                .zip(preview.frame_stops.iter().copied())
+                .collect()
         };
         let active = working.active_pos();
         let depth = FieldBand::for_appearance(space_theme.appearance).radius(active.l);
@@ -633,7 +690,13 @@ impl ThemePickerState {
                 Some((l, rim)) if *l == disc_l => rim.clone(),
                 _ => {
                     let rim: Rc<[crate::ui_types::Hsla]> = (0..DISC_STOPS)
-                        .map(|n| disc_tint(1.0, std::f32::consts::TAU * n as f32 / DISC_STOPS as f32, disc_l))
+                        .map(|n| {
+                            disc_tint(
+                                1.0,
+                                std::f32::consts::TAU * n as f32 / DISC_STOPS as f32,
+                                disc_l,
+                            )
+                        })
                         .collect();
                     *cached = Some((disc_l, rim.clone()));
                     rim
@@ -723,8 +786,16 @@ impl ThemePickerState {
             ThemePress::ToggleLink => self.toggle_seed_link(),
             ThemePress::AddSeed => self.add_seed(),
             ThemePress::RemoveSeed => self.remove_last_seed(),
-            ThemePress::Begin { control, rect: (x0, y0, w, h), x, y } => {
-                let bounds = crate::ui_types::Bounds::new(crate::ui_types::point(px(x0), px(y0)), crate::ui_types::size(px(w), px(h)));
+            ThemePress::Begin {
+                control,
+                rect: (x0, y0, w, h),
+                x,
+                y,
+            } => {
+                let bounds = crate::ui_types::Bounds::new(
+                    crate::ui_types::point(px(x0), px(y0)),
+                    crate::ui_types::size(px(w), px(h)),
+                );
                 let at = crate::ui_types::point(px(x), px(y));
                 {
                     let mut probes = self.bounds.borrow_mut();
@@ -742,7 +813,9 @@ impl ThemePickerState {
                     ThemeControl::Glass => self.begin_glass_drag(PickerDrag::Translucency, at),
                 }
             }
-            ThemePress::Move { x, y } => self.move_picker_drag(crate::ui_types::point(px(x), px(y))),
+            ThemePress::Move { x, y } => {
+                self.move_picker_drag(crate::ui_types::point(px(x), px(y)))
+            }
             ThemePress::End => self.end_picker_drag(),
             ThemePress::Dismiss => self.close(),
         }
@@ -1021,7 +1094,9 @@ impl ThemePickerState {
         self.bridge.emit(HostEvent::Haptic {
             pattern: HapticPattern::LevelChange,
         });
-        let before = self.target_space_theme().map_or(appearance, |theme| theme.appearance);
+        let before = self
+            .target_space_theme()
+            .map_or(appearance, |theme| theme.appearance);
         if let Some(working) = self.working.as_mut() {
             // An untouched theme keeps its depth across; a picked colour is
             // as strong in the other appearance.
@@ -1034,7 +1109,11 @@ impl ThemePickerState {
                 }
                 pos.s = pos.s.min(full_strength(appearance));
             }
-            working.quiet_l = if picked { starting_l(appearance) } else { working.active_pos().l };
+            working.quiet_l = if picked {
+                starting_l(appearance)
+            } else {
+                working.active_pos().l
+            };
             if picked {
                 let linked = std::mem::replace(&mut working.linked, true);
                 working.follow_depth(appearance);
@@ -1435,7 +1514,6 @@ impl ThemePickerState {
             self.emit_active_space_theme(id, &theme);
         }
     }
-
 }
 
 impl ThemePickerState {

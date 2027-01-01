@@ -265,8 +265,15 @@ fn control(cx: &mut Cx, part: Part, sky: &Bitmap) -> El {
 /// The native sheet finds an icon by its place, so both lists go together.
 #[test]
 fn the_icons_are_in_the_native_order() {
-    let sheet = include_str!("../../../tangent-chromium/browser/sync/tangent_account_sheet_mac.inc");
-    let names = sheet.split_once("enum class AccountIcon {").unwrap().1.split_once('}').unwrap().0;
+    let sheet =
+        include_str!("../../../tangent-chromium/browser/sync/tangent_account_sheet_mac.inc");
+    let names = sheet
+        .split_once("enum class AccountIcon {")
+        .unwrap()
+        .1
+        .split_once('}')
+        .unwrap()
+        .0;
     let native: Vec<&str> = names.split(',').map(str::trim).collect();
     assert_eq!(native, ICONS.map(|(which, _)| format!("{which:?}")));
 }
@@ -332,7 +339,10 @@ fn render_account_controls() {
                 previous = Some(sheet.rgba.len());
                 sheet.height += height;
                 sheet.rgba.extend(rgba);
-                if matches!(part, Part::Field | Part::Focus | Part::Card | Part::Laptop | Part::Icons(_)) {
+                if matches!(
+                    part,
+                    Part::Field | Part::Focus | Part::Card | Part::Laptop | Part::Icons(_)
+                ) {
                     break;
                 }
             }

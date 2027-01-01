@@ -104,10 +104,18 @@ fn mark(installed: bool, lift: f32, seed: Seed, dark: bool) -> El {
 // Keep highlights in gamut so clipping never brightens the button under white type.
 fn tone(seed: Seed, l: f32, c: f32, shift: f32) -> Oklch {
     let hue = (seed.h_deg + shift).rem_euclid(360.);
-    Oklch::new(l, (c * seed.s.sqrt()).min(secant::color::gamut_max_chroma(l, hue)), hue)
+    Oklch::new(
+        l,
+        (c * seed.s.sqrt()).min(secant::color::gamut_max_chroma(l, hue)),
+        hue,
+    )
 }
 
-pub(crate) fn action(host: &Rc<Host>, notice: &UpdateNotice, action: &'static str) -> impl Fn(&mut Act) + 'static {
+pub(crate) fn action(
+    host: &Rc<Host>,
+    notice: &UpdateNotice,
+    action: &'static str,
+) -> impl Fn(&mut Act) + 'static {
     let host = host.clone();
     let build = notice.build.clone();
     move |_| {
@@ -142,7 +150,15 @@ fn background(seed: Seed, dark: bool) -> Gradient {
 }
 
 fn close_action(host: &Rc<Host>, notice: &UpdateNotice) -> impl Fn(&mut Act) + 'static {
-    action(host, notice, if notice.phase == UpdatePhase::Installed { "acknowledge" } else { "dismiss" })
+    action(
+        host,
+        notice,
+        if notice.phase == UpdatePhase::Installed {
+            "acknowledge"
+        } else {
+            "dismiss"
+        },
+    )
 }
 
 fn escape_key(
@@ -191,7 +207,12 @@ fn dismiss(host: &Rc<Host>, notice: &UpdateNotice, theme: &Theme) -> El {
         .align(Align::Center)
         .justify(Justify::Center)
         .press_scale(0.93)
-        .child(icon(&glyph(Glyph::Close)).size(13., 13.).ink(Ink::Quiet).decorative())
+        .child(
+            icon(&glyph(Glyph::Close))
+                .size(13., 13.)
+                .ink(Ink::Quiet)
+                .decorative(),
+        )
         .on_press(close_action(host, notice))
 }
 
@@ -203,7 +224,9 @@ pub(crate) fn progress(cx: &mut Cx, key: &'static str, percent: Option<u8>, labe
     let now = cx.now();
     let target = f32::from(percent.unwrap_or_default());
     let fill = cx.component(key, |cx| {
-        let state = cx.state("fill", || Rc::new(Cell::new((now, target, target)))).get(cx);
+        let state = cx
+            .state("fill", || Rc::new(Cell::new((now, target, target))))
+            .get(cx);
         let (start, from, to) = state.get();
         let t = ((now - start) / 0.18).clamp(0., 1.) as f32;
         let current = if t >= 1. {
@@ -248,7 +271,11 @@ pub(crate) fn progress(cx: &mut Cx, key: &'static str, percent: Option<u8>, labe
     } else {
         let moving = !cx.reduced_motion() && !cx.instant();
         cx.animate_while(moving);
-        let t = if moving { (cx.now() * 2.7).sin() as f32 } else { 0. };
+        let t = if moving {
+            (cx.now() * 2.7).sin() as f32
+        } else {
+            0.
+        };
         let center = 0.5 + 0.31 * t;
         track = track.child(
             el().fill_width().height(5.).fill(
@@ -262,26 +289,45 @@ pub(crate) fn progress(cx: &mut Cx, key: &'static str, percent: Option<u8>, labe
     track
 }
 
-fn transfer_header(cx: &mut Cx, title: &str, percent: Option<u8>, remaining: f32, width: f32) -> El {
+fn transfer_header(
+    cx: &mut Cx,
+    title: &str,
+    percent: Option<u8>,
+    remaining: f32,
+    width: f32,
+) -> El {
     // Leave room for “Downloading” and a three-digit percentage beside ×.
     let narrow = width < 210.;
     let brand = mark(false, remaining, cx.theme().spec.seed, cx.theme().dark);
     let brand = if narrow {
-        stack().size(24., 34.).shrink(0.).child(brand.left(-5.).scale(0.7))
+        stack()
+            .size(24., 34.)
+            .shrink(0.)
+            .child(brand.left(-5.).scale(0.7))
     } else {
         brand
     };
-    let mut line = row().fill_width().align(Align::Center).justify(Justify::Between).gap(4.).child(
-        text(title)
-            .key("transfer-title")
-            .shrink(0.)
-            .font_size(if narrow { 11.5 } else { 12. })
-            .weight(620.)
-            .ink(Ink::Primary),
-    );
+    let mut line = row()
+        .fill_width()
+        .align(Align::Center)
+        .justify(Justify::Between)
+        .gap(4.)
+        .child(
+            text(title)
+                .key("transfer-title")
+                .shrink(0.)
+                .font_size(if narrow { 11.5 } else { 12. })
+                .weight(620.)
+                .ink(Ink::Primary),
+        );
     if let Some(value) = percent {
         line = line.child(
-            text(format!("{value}%")).key("transfer-percent").shrink(0.).font_size(11.5).weight(560.).ink(Ink::Quiet),
+            text(format!("{value}%"))
+                .key("transfer-percent")
+                .shrink(0.)
+                .font_size(11.5)
+                .weight(560.)
+                .ink(Ink::Quiet),
         );
     }
     row()
@@ -331,7 +377,13 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
                     .grow()
                     .min_width(0.)
                     .gap(2.)
-                    .child(text(title).weight(620.).font_size(12.).ink(Ink::Primary).truncate())
+                    .child(
+                        text(title)
+                            .weight(620.)
+                            .font_size(12.)
+                            .ink(Ink::Primary)
+                            .truncate(),
+                    )
                     .child(text(detail).font_size(11.).ink(Ink::Quiet).truncate()),
             );
         if notice.phase == UpdatePhase::WaitingForQuit {
@@ -351,7 +403,9 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
                     .on_press(action(host, notice, "retry-quit")),
             );
         }
-        return card.on_key(escape_key(host, notice, None)).child(dismiss(host, notice, theme));
+        return card
+            .on_key(escape_key(host, notice, None))
+            .child(dismiss(host, notice, theme));
     }
     let installed = notice.phase == UpdatePhase::Installed;
     // A recheck, unknown length, byte samples and extraction are one
@@ -370,7 +424,8 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         _ => return el(),
     };
     let state = cx.component(&format!("update-{}-{request}", notice.build), |cx| {
-        cx.state("disclosure", || Rc::new(Disclosure::default())).get(cx)
+        cx.state("disclosure", || Rc::new(Disclosure::default()))
+            .get(cx)
     });
     let now = cx.now();
     let still = cx.reduced_motion() || cx.instant();
@@ -392,7 +447,9 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
     let lift = if still {
         0.0
     } else {
-        age.map_or(0.0, |s| ((s / DWELL).min(1.0) as f32 * std::f32::consts::PI).sin())
+        age.map_or(0.0, |s| {
+            ((s / DWELL).min(1.0) as f32 * std::f32::consts::PI).sin()
+        })
     };
     let available = request != "download" || notice.can_check;
     let flowing = available && !still && reveal > 0. && transfer.is_none();
@@ -413,10 +470,14 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
         // Hand the same line over to the link without drawing two
         // strings on top of each other during the transition.
         caption = caption.opacity((1. - 2. * reveal).max(0.)).child(
-            text(if notice.version.is_empty() { "Tangent".into() } else { format!("Tangent {}", notice.version) })
-                .font_size(11.5)
-                .ink(Ink::Quiet)
-                .truncate(),
+            text(if notice.version.is_empty() {
+                "Tangent".into()
+            } else {
+                format!("Tangent {}", notice.version)
+            })
+            .font_size(11.5)
+            .ink(Ink::Quiet)
+            .truncate(),
         );
     }
     let mut heading = row()
@@ -434,11 +495,23 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
                 .min_width(0.)
                 .gap(1.)
                 .child(if installed {
-                    row().align(Align::Center).gap(4.)
+                    row()
+                        .align(Align::Center)
+                        .gap(4.)
                         .child(crate::frame::brand::wordmark(13.).translate(0., 1.5))
-                        .child(text("updated").font_size(12.25).weight(650.).ink(Ink::Primary).decorative())
+                        .child(
+                            text("updated")
+                                .font_size(12.25)
+                                .weight(650.)
+                                .ink(Ink::Primary)
+                                .decorative(),
+                        )
                 } else {
-                    text(title).font_size(12.25).weight(650.).ink(Ink::Primary).truncate()
+                    text(title)
+                        .font_size(12.25)
+                        .weight(650.)
+                        .ink(Ink::Primary)
+                        .truncate()
                 })
                 .child(caption),
         );
@@ -488,7 +561,11 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
     }
     // The release link is a sibling of the disclosure, with a separate hit
     // target and focus stop. Never nest a link inside the disclosure button.
-    let mut header = stack().grow().min_width(0.).height(COMPACT).child(heading.fill_width());
+    let mut header = stack()
+        .grow()
+        .min_width(0.)
+        .height(COMPACT)
+        .child(heading.fill_width());
     if installed || reveal > 0. {
         let active = installed || enabled;
         let link = row()
@@ -500,22 +577,52 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
             .gap(2.)
             .radius(4.)
             .role(Role::Link)
-            .label(if installed { "Tangent updated. Release notes" } else { "Release notes" })
+            .label(if installed {
+                "Tangent updated. Release notes"
+            } else {
+                "Release notes"
+            })
             .focusable()
             .disabled(!active)
-            .opacity(if installed { 1. } else { (2. * reveal - 1.).max(0.) })
-            .native_cursor(if active { Cursor::Pointer } else { Cursor::Default })
+            .opacity(if installed {
+                1.
+            } else {
+                (2. * reveal - 1.).max(0.)
+            })
+            .native_cursor(if active {
+                Cursor::Pointer
+            } else {
+                Cursor::Default
+            })
             .on_press(notes(host))
             .group("update-link")
             .pressed(|s| s.opacity(0.62))
             .animate_look(secant::motion::SNAPPY)
-            .child(text("Release notes").font_size(11.5).weight(530.).ink(accent))
-            .child(symbol(Glyph::Forward, 14.).rotate(-45.).ink(accent)
-                .group_hover("update-link", |s| s.translate(1., -1.))
-                .animate_look(secant::motion::SNAPPY))
-            .child(el().left(0.).right(16.).bottom(2.).height(1.).fill(accent)
-                .opacity(0.).group_hover("update-link", |s| s.opacity(1.))
-                .animate_look(secant::motion::SNAPPY).decorative().pass_through());
+            .child(
+                text("Release notes")
+                    .font_size(11.5)
+                    .weight(530.)
+                    .ink(accent),
+            )
+            .child(
+                symbol(Glyph::Forward, 14.)
+                    .rotate(-45.)
+                    .ink(accent)
+                    .group_hover("update-link", |s| s.translate(1., -1.))
+                    .animate_look(secant::motion::SNAPPY),
+            )
+            .child(
+                el().left(0.)
+                    .right(16.)
+                    .bottom(2.)
+                    .height(1.)
+                    .fill(accent)
+                    .opacity(0.)
+                    .group_hover("update-link", |s| s.opacity(1.))
+                    .animate_look(secant::motion::SNAPPY)
+                    .decorative()
+                    .pass_through(),
+            );
         header = header.child(link);
     }
     if let Some((status, percent)) = transfer {
@@ -567,7 +674,14 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
             .shrink(0.)
             .padding_xy(9., 0.)
             .opacity(reveal)
-            .translate(0., if transfer.is_some() { -10. * (1. - reveal) } else { 0. })
+            .translate(
+                0.,
+                if transfer.is_some() {
+                    -10. * (1. - reveal)
+                } else {
+                    0.
+                },
+            )
             .gap(6.);
         let checked = notice.automatic_downloads == Some(true);
         // Let the checkbox follow the expanding card, with a short, soft
@@ -598,7 +712,11 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
             .scale(pop)
             .child(
                 symbol(Glyph::Check, 15.)
-                    .ink(if dark { Paint::black(1.) } else { Paint::white(1.) })
+                    .ink(if dark {
+                        Paint::black(1.)
+                    } else {
+                        Paint::white(1.)
+                    })
                     .scale(if checked { 1. } else { 0.5 })
                     .opacity(if checked { 1. } else { 0. })
                     .animate_look(secant::motion::SNAPPY),
@@ -619,13 +737,21 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
             .padding_xy(4., 0.)
             .align(Align::Center)
             .gap(6.)
-            .opacity(if notice.automatic_downloads.is_some() { arrive } else { 0.5 * arrive })
+            .opacity(if notice.automatic_downloads.is_some() {
+                arrive
+            } else {
+                0.5 * arrive
+            })
             .translate(-9. * (1. - arrive), 0.)
             .tooltip(move || secant_kit::tooltip(&tip, setting))
             .role(Role::Checkbox)
             .selected(checked)
             .label(setting)
-            .cursor(if can_toggle { Cursor::Pointer } else { Cursor::Default })
+            .cursor(if can_toggle {
+                Cursor::Pointer
+            } else {
+                Cursor::Default
+            })
             .disabled(!can_toggle)
             .on_press(action(
                 host,
@@ -663,7 +789,11 @@ pub(super) fn element(cx: &mut Cx, width: f32, notice: &UpdateNotice, host: &Rc<
             .focusable()
             .disabled(!enabled || !available)
             .opacity(if available { 1. } else { 0.5 })
-            .cursor(if enabled && available { Cursor::Pointer } else { Cursor::Default })
+            .cursor(if enabled && available {
+                Cursor::Pointer
+            } else {
+                Cursor::Default
+            })
             .justify(Justify::Center)
             .align(Align::Center)
             .gap(5.)
@@ -720,7 +850,13 @@ mod tests {
         scene_with_setting(phase, mode, width, Some(true), true)
     }
 
-    fn scene_with_setting(phase: UpdatePhase, mode: Appearance, width: f32, automatic_downloads: Option<bool>, can_check: bool) -> Ui {
+    fn scene_with_setting(
+        phase: UpdatePhase,
+        mode: Appearance,
+        width: f32,
+        automatic_downloads: Option<bool>,
+        can_check: bool,
+    ) -> Ui {
         let (_, state) = test_frame::mount(|s| {
             s.sidebar_width = width.into();
             s.tabs = vec![test_frame::tab(0)];
@@ -735,9 +871,18 @@ mod tests {
             sidebar_visible: true,
             can_check,
         };
-        let extras = super::super::SidebarExtras { update: Some(notice), favorites_hint_dismissed: true, ..Default::default() };
+        let extras = super::super::SidebarExtras {
+            update: Some(notice),
+            favorites_hint_dismissed: true,
+            ..Default::default()
+        };
         let mut ui = Ui::new(PALETTES[0].spec(mode), move |cx| {
-            stack().fill_width().fill_height().child(super::super::element(cx, &model, &host, None, None, None, &extras))
+            stack()
+                .fill_width()
+                .fill_height()
+                .child(super::super::element(
+                    cx, &model, &host, None, None, None, &extras,
+                ))
         });
         ui.frame_at(width, HEIGHT, 0.);
         ui.frame_at(width, HEIGHT, 0.016);
@@ -749,7 +894,10 @@ mod tests {
 
     fn hover(ui: &mut Ui, width: f32) {
         let [x, y, _, h] = ui.rect_of_key("update-card").unwrap();
-        ui.input(Input::PointerMove { x: x + 57., y: y + h / 2. });
+        ui.input(Input::PointerMove {
+            x: x + 57.,
+            y: y + h / 2.,
+        });
         ui.frame_at(width, HEIGHT, 0.03);
     }
 
@@ -759,13 +907,27 @@ mod tests {
         use crate::frame::{drag_regions, secant_overlay::keyed_geometry};
         let geometry = keyed_geometry(ui);
         let flags = drag_regions::DragRegionUi {
-            enabled: true, sidebar_expanded: true, sidebar_width: width, window: (width, HEIGHT),
+            enabled: true,
+            sidebar_expanded: true,
+            sidebar_width: width,
+            window: (width, HEIGHT),
             ..Default::default()
         };
-        let zones = drag_regions::compute_drag_zones(&drag_regions::layout_from(&flags, &geometry, false));
-        let drags = |x, y| zones.iter().any(|z| x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h);
-        assert!(!drags(x, y), "{key} at {x},{y} starts a window drag: {zones:?}");
-        assert!(drags(x, HEIGHT / 2.), "unused space above the footer must still drag");
+        let zones =
+            drag_regions::compute_drag_zones(&drag_regions::layout_from(&flags, &geometry, false));
+        let drags = |x, y| {
+            zones
+                .iter()
+                .any(|z| x >= z.x && x < z.x + z.w && y >= z.y && y < z.y + z.h)
+        };
+        assert!(
+            !drags(x, y),
+            "{key} at {x},{y} starts a window drag: {zones:?}"
+        );
+        assert!(
+            drags(x, HEIGHT / 2.),
+            "unused space above the footer must still drag"
+        );
     }
 
     fn click(ui: &mut Ui, key: &str) {
@@ -778,7 +940,10 @@ mod tests {
         ui.input(Input::PointerDown { x, y });
         ui.frame(width, HEIGHT, 1. / 60.);
         let [left, top, w, h] = ui.rect_of_key(key).expect(key);
-        assert!(x >= left && x < left + w && y >= top && y < top + h, "{key} moved off the pointer");
+        assert!(
+            x >= left && x < left + w && y >= top && y < top + h,
+            "{key} moved off the pointer"
+        );
         ui.input(Input::PointerUp { x, y });
         ui.settle(width, HEIGHT, 1. / 60., 20);
     }
@@ -809,7 +974,10 @@ mod tests {
         for t in [0.3, 0.6] {
             ui.frame_at(280., 160., t);
         }
-        assert_eq!(ui.rect_of_key("update-card").unwrap()[3], COMPACT + ACTION_HEIGHT);
+        assert_eq!(
+            ui.rect_of_key("update-card").unwrap()[3],
+            COMPACT + ACTION_HEIGHT
+        );
         phase.set(UpdatePhase::Downloading(None));
         ui.frame_at(280., 160., 0.61);
         ui.frame_at(280., 160., 0.67);
@@ -833,7 +1001,10 @@ mod tests {
             let [x, _, w, _] = ui.rect_of_key("transfer-title").unwrap();
             let [p, _, pw, _] = ui.rect_of_key("transfer-percent").unwrap();
             let [close, _, _, _] = ui.rect_of_key("update-dismiss").unwrap();
-            assert!(x + w < p && p + pw <= close, "{x} + {w}, {p} + {pw}, {close}");
+            assert!(
+                x + w < p && p + pw <= close,
+                "{x} + {w}, {p} + {pw}, {close}"
+            );
         }
     }
 
@@ -915,7 +1086,10 @@ mod tests {
     #[test]
     fn idle_time_does_not_count_towards_dwell_and_the_setting_is_not_a_restart() {
         let mut ui = scene(UpdatePhase::Ready, Appearance::Dark, 200.);
-        ui.input(Input::PointerMove { x: 65., y: HEIGHT - 70. });
+        ui.input(Input::PointerMove {
+            x: 65.,
+            y: HEIGHT - 70.,
+        });
         for t in [10.0, 10.18] {
             ui.frame_at(200., HEIGHT, t);
             assert!(ui.rect_of_key("update-action").is_none());
@@ -933,7 +1107,10 @@ mod tests {
 
     #[test]
     fn a_click_opens_without_hover_and_dismissal_only_hides_the_notice() {
-        for (phase, verb) in [(UpdatePhase::Installed, "acknowledge"), (UpdatePhase::Ready, "dismiss")] {
+        for (phase, verb) in [
+            (UpdatePhase::Installed, "acknowledge"),
+            (UpdatePhase::Ready, "dismiss"),
+        ] {
             let mut ui = scene(phase, Appearance::Dark, 200.);
             ui.set_reduced_motion(true);
             if phase == UpdatePhase::Ready {
@@ -943,14 +1120,19 @@ mod tests {
             click(&mut ui, "update-dismiss");
             assert_eq!(
                 test_frame::take_events(),
-                [format!(r#"{{"type":"update_notice","build":"123","action":"{verb}"}}"#)]
+                [format!(
+                    r#"{{"type":"update_notice","build":"123","action":"{verb}"}}"#
+                )]
             );
         }
     }
 
     #[test]
     fn explicit_actions_match_the_offered_build_and_phase() {
-        for (phase, action) in [(UpdatePhase::Available, "download"), (UpdatePhase::Ready, "restart")] {
+        for (phase, action) in [
+            (UpdatePhase::Available, "download"),
+            (UpdatePhase::Ready, "restart"),
+        ] {
             let mut ui = scene(phase, Appearance::Light, 200.);
             ui.set_reduced_motion(true);
             hover(&mut ui, 200.);
@@ -993,8 +1175,14 @@ mod tests {
         driver.dwell(100);
         driver.mouse(1, x, y, 0, 0, 1);
         let events = test_frame::take_events();
-        let updates: Vec<_> = events.iter().filter(|e| e.contains("update_notice")).collect();
-        assert_eq!(updates, [r#"{"type":"update_notice","build":"202612200655","action":"acknowledge"}"#]);
+        let updates: Vec<_> = events
+            .iter()
+            .filter(|e| e.contains("update_notice"))
+            .collect();
+        assert_eq!(
+            updates,
+            [r#"{"type":"update_notice","build":"202612200655","action":"acknowledge"}"#]
+        );
         driver.host(|state| {
             let notice = state.update_notice.as_mut().unwrap();
             notice.phase = UpdatePhase::Idle;
@@ -1009,8 +1197,15 @@ mod tests {
         if key == Key::Tab && ui.focused_key().is_none() {
             // Start at the first card stop, walking through the real rows.
             for _ in 0..40 {
-                ui.input(Input::KeyDown { key, modifiers: Modifiers::NONE, repeat: false });
-                ui.input(Input::KeyUp { key, modifiers: Modifiers::NONE });
+                ui.input(Input::KeyDown {
+                    key,
+                    modifiers: Modifiers::NONE,
+                    repeat: false,
+                });
+                ui.input(Input::KeyUp {
+                    key,
+                    modifiers: Modifiers::NONE,
+                });
                 ui.frame(200., HEIGHT, 1. / 60.);
                 if ui.focused_key().is_some_and(|k| k.starts_with("update-")) {
                     return;
@@ -1018,8 +1213,15 @@ mod tests {
             }
             panic!("Tab never reached the card");
         }
-        ui.input(Input::KeyDown { key, modifiers: Modifiers::NONE, repeat: false });
-        ui.input(Input::KeyUp { key, modifiers: Modifiers::NONE });
+        ui.input(Input::KeyDown {
+            key,
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        });
+        ui.input(Input::KeyUp {
+            key,
+            modifiers: Modifiers::NONE,
+        });
         ui.settle(200., HEIGHT, 1. / 60., 20);
     }
 
@@ -1027,8 +1229,18 @@ mod tests {
     fn tab_return_and_space_follow_the_visible_controls() {
         use UpdatePhase::*;
         for key in [Key::Enter, Key::Char(' ')] {
-            for phase in [Available, Ready, Installed, Downloading(None), Downloading(Some(52)),
-                          Preparing, Restarting, WaitingForQuit, QuitRequested, RestartFailed] {
+            for phase in [
+                Available,
+                Ready,
+                Installed,
+                Downloading(None),
+                Downloading(Some(52)),
+                Preparing,
+                Restarting,
+                WaitingForQuit,
+                QuitRequested,
+                RestartFailed,
+            ] {
                 let mut ui = scene(phase, Appearance::Light, 200.);
                 ui.set_reduced_motion(true);
                 let mut activate = |target, verb| {
@@ -1038,8 +1250,18 @@ mod tests {
                     let events = test_frame::take_events();
                     match verb {
                         "open" => assert!(events.is_empty()),
-                        "notes" => assert_eq!(events, [r#"{"type":"navigate","target":"new_tab","input":"https://tangent.place/release-notes/"}"#]),
-                        _ => assert_eq!(events, [format!(r#"{{"type":"update_notice","build":"123","action":"{verb}"}}"#)]),
+                        "notes" => assert_eq!(
+                            events,
+                            [
+                                r#"{"type":"navigate","target":"new_tab","input":"https://tangent.place/release-notes/"}"#
+                            ]
+                        ),
+                        _ => assert_eq!(
+                            events,
+                            [format!(
+                                r#"{{"type":"update_notice","build":"123","action":"{verb}"}}"#
+                            )]
+                        ),
                     }
                 };
                 match phase {
@@ -1052,10 +1274,24 @@ mod tests {
                     _ => {}
                 }
                 // Hold the host reply to walk the rest of the same tree.
-                activate("update-dismiss", if phase == Installed { "acknowledge" } else { "dismiss" });
+                activate(
+                    "update-dismiss",
+                    if phase == Installed {
+                        "acknowledge"
+                    } else {
+                        "dismiss"
+                    },
+                );
                 if matches!(phase, Available | Ready) {
                     activate("update-automatic", "disable-downloads");
-                    activate("update-action", if phase == Available { "download" } else { "restart" });
+                    activate(
+                        "update-action",
+                        if phase == Available {
+                            "download"
+                        } else {
+                            "restart"
+                        },
+                    );
                 }
             }
         }
@@ -1074,7 +1310,10 @@ mod tests {
             assert_eq!(ui.cursor() == Cursor::Pointer, ready);
             let events = test_frame::take_events();
             if ready {
-                assert_eq!(events, [r#"{"type":"update_notice","build":"123","action":"restart"}"#]);
+                assert_eq!(
+                    events,
+                    [r#"{"type":"update_notice","build":"123","action":"restart"}"#]
+                );
             } else {
                 assert!(events.is_empty());
             }
@@ -1084,23 +1323,33 @@ mod tests {
     #[test]
     fn automatic_checks_gate_the_checkbox_but_never_restart() {
         for setting in [None, Some(false)] {
-            let mut ui = scene_with_setting(UpdatePhase::Ready, Appearance::Dark, 200., setting, true);
+            let mut ui =
+                scene_with_setting(UpdatePhase::Ready, Appearance::Dark, 200., setting, true);
             ui.set_reduced_motion(true);
             keypress(&mut ui, Key::Tab);
             keypress(&mut ui, Key::Enter);
             let [x, y, w, h] = ui.rect_of_key("update-automatic").unwrap();
-            ui.input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+            ui.input(Input::PointerMove {
+                x: x + w / 2.,
+                y: y + h / 2.,
+            });
             assert_eq!(ui.cursor() == Cursor::Pointer, setting.is_some());
             assert_eq!(ui.focus_key("update-automatic"), setting.is_some());
             click(&mut ui, "update-automatic");
             let events = test_frame::take_events();
             if setting.is_some() {
-                assert_eq!(events, [r#"{"type":"update_notice","build":"123","action":"enable-downloads"}"#]);
+                assert_eq!(
+                    events,
+                    [r#"{"type":"update_notice","build":"123","action":"enable-downloads"}"#]
+                );
             } else {
                 assert!(events.is_empty());
             }
             click(&mut ui, "update-action");
-            assert_eq!(test_frame::take_events(), [r#"{"type":"update_notice","build":"123","action":"restart"}"#]);
+            assert_eq!(
+                test_frame::take_events(),
+                [r#"{"type":"update_notice","build":"123","action":"restart"}"#]
+            );
         }
     }
 
@@ -1112,8 +1361,12 @@ mod tests {
         fn offer(state: &mut WindowState) {
             sidebar_seed(state);
             state.update_notice = Some(UpdateNotice {
-                phase: UpdatePhase::Ready, build: "123".into(), version: "1.2".into(),
-                automatic_downloads: Some(true), sidebar_visible: true, can_check: true,
+                phase: UpdatePhase::Ready,
+                build: "123".into(),
+                version: "1.2".into(),
+                automatic_downloads: Some(true),
+                sidebar_visible: true,
+                can_check: true,
             });
         }
         for different in [false, true] {
@@ -1136,7 +1389,10 @@ mod tests {
                 assert!(window.rect_of_key("update-dismiss").is_some());
                 window.host(|s| s.update_notice.as_mut().unwrap().sidebar_visible = false);
                 assert!(window.rect_of_key("update-card").is_none());
-                assert_eq!(window.read(|s| s.update_notice.as_ref().unwrap().phase), UpdatePhase::Ready);
+                assert_eq!(
+                    window.read(|s| s.update_notice.as_ref().unwrap().phase),
+                    UpdatePhase::Ready
+                );
             }
             assert_eq!(first.read(|s| s.active_space_id), left);
             assert_eq!(other.read(|s| s.active_space_id), right);
@@ -1146,8 +1402,18 @@ mod tests {
     #[test]
     fn focused_escape_dismisses_only_after_folding_the_offer() {
         use UpdatePhase::*;
-        for phase in [Available, Ready, Installed, Downloading(None), Downloading(Some(52)),
-                      Preparing, Restarting, WaitingForQuit, QuitRequested, RestartFailed] {
+        for phase in [
+            Available,
+            Ready,
+            Installed,
+            Downloading(None),
+            Downloading(Some(52)),
+            Preparing,
+            Restarting,
+            WaitingForQuit,
+            QuitRequested,
+            RestartFailed,
+        ] {
             let mut ui = scene(phase, Appearance::Light, 200.);
             ui.set_reduced_motion(true);
             keypress(&mut ui, Key::Tab);
@@ -1159,9 +1425,18 @@ mod tests {
                 assert!(test_frame::take_events().is_empty());
             }
             keypress(&mut ui, Key::Escape);
-            let verb = if phase == Installed { "acknowledge" } else { "dismiss" };
-            assert_eq!(test_frame::take_events(),
-                [format!(r#"{{"type":"update_notice","build":"123","action":"{verb}"}}"#)], "{phase:?}");
+            let verb = if phase == Installed {
+                "acknowledge"
+            } else {
+                "dismiss"
+            };
+            assert_eq!(
+                test_frame::take_events(),
+                [format!(
+                    r#"{{"type":"update_notice","build":"123","action":"{verb}"}}"#
+                )],
+                "{phase:?}"
+            );
         }
     }
 
@@ -1199,7 +1474,10 @@ mod tests {
             ui.frame(200., HEIGHT, 1. / 60.);
             ui.input(Input::PointerUp { x, y });
             ui.frame_at(200., HEIGHT, 1.);
-            assert_eq!(test_frame::take_events(), [r#"{"type":"update_notice","build":"123","action":"dismiss"}"#]);
+            assert_eq!(
+                test_frame::take_events(),
+                [r#"{"type":"update_notice","build":"123","action":"dismiss"}"#]
+            );
         }
     }
 
@@ -1209,19 +1487,32 @@ mod tests {
         let mut missing = Vec::new();
         for mode in [Appearance::Light, Appearance::Dark] {
             for (phase, target) in [
-                (Installed, "update-notes"), (Installed, "update-dismiss"),
-                (Available, "update-heading"), (Available, "update-dismiss"),
-                (Available, "update-notes"), (Available, "update-automatic"), (Available, "update-action"),
-                (Ready, "update-heading"), (Ready, "update-dismiss"),
-                (Ready, "update-notes"), (Ready, "update-automatic"), (Ready, "update-action"),
-                (Downloading(None), "update-dismiss"), (Downloading(Some(42)), "update-dismiss"),
-                (Preparing, "update-dismiss"), (Restarting, "update-dismiss"),
-                (WaitingForQuit, "update-retry"), (WaitingForQuit, "update-dismiss"),
-                (QuitRequested, "update-dismiss"), (RestartFailed, "update-dismiss"),
+                (Installed, "update-notes"),
+                (Installed, "update-dismiss"),
+                (Available, "update-heading"),
+                (Available, "update-dismiss"),
+                (Available, "update-notes"),
+                (Available, "update-automatic"),
+                (Available, "update-action"),
+                (Ready, "update-heading"),
+                (Ready, "update-dismiss"),
+                (Ready, "update-notes"),
+                (Ready, "update-automatic"),
+                (Ready, "update-action"),
+                (Downloading(None), "update-dismiss"),
+                (Downloading(Some(42)), "update-dismiss"),
+                (Preparing, "update-dismiss"),
+                (Restarting, "update-dismiss"),
+                (WaitingForQuit, "update-retry"),
+                (WaitingForQuit, "update-dismiss"),
+                (QuitRequested, "update-dismiss"),
+                (RestartFailed, "update-dismiss"),
             ] {
                 let mut ui = scene(phase, mode, 200.);
                 ui.set_reduced_motion(true);
-                if matches!(phase, Available | Ready) && !matches!(target, "update-heading" | "update-dismiss") {
+                if matches!(phase, Available | Ready)
+                    && !matches!(target, "update-heading" | "update-dismiss")
+                {
                     keypress(&mut ui, Key::Tab);
                     keypress(&mut ui, Key::Enter);
                 }
@@ -1233,7 +1524,11 @@ mod tests {
                 ui.input(Input::PointerMove { x, y });
                 ui.settle(200., HEIGHT, 1. / 60., 10);
                 assert_eq!(ui.cursor(), Cursor::Pointer, "{phase:?} {target}");
-                let native = if target == "update-notes" { Cursor::Pointer } else { Cursor::Default };
+                let native = if target == "update-notes" {
+                    Cursor::Pointer
+                } else {
+                    Cursor::Default
+                };
                 assert_eq!(ui.native_cursor_at(x, y), native, "{phase:?} {target}");
                 let hover = ui.scene().clone();
                 ui.input(Input::PointerDown { x, y });
@@ -1271,8 +1566,14 @@ mod tests {
             driver.mouse(kind, x + w / 2., y + h / 2., 0, 0, 1);
         }
         let events = test_frame::take_events();
-        let updates: Vec<_> = events.iter().filter(|e| e.contains("update_notice")).collect();
-        assert_eq!(updates, [r#"{"type":"update_notice","build":"202612200655","action":"restart"}"#]);
+        let updates: Vec<_> = events
+            .iter()
+            .filter(|e| e.contains("update_notice"))
+            .collect();
+        assert_eq!(
+            updates,
+            [r#"{"type":"update_notice","build":"202612200655","action":"restart"}"#]
+        );
     }
 
     #[test]
@@ -1284,16 +1585,29 @@ mod tests {
                 ready.frame_at(width, HEIGHT, t);
             }
             click(&mut ready, "update-action");
-            assert_eq!(test_frame::take_events(), [r#"{"type":"update_notice","build":"123","action":"restart"}"#]);
-            for phase in [UpdatePhase::Restarting, UpdatePhase::WaitingForQuit,
-                          UpdatePhase::QuitRequested, UpdatePhase::RestartFailed] {
+            assert_eq!(
+                test_frame::take_events(),
+                [r#"{"type":"update_notice","build":"123","action":"restart"}"#]
+            );
+            for phase in [
+                UpdatePhase::Restarting,
+                UpdatePhase::WaitingForQuit,
+                UpdatePhase::QuitRequested,
+                UpdatePhase::RestartFailed,
+            ] {
                 let mut ui = scene(phase, Appearance::Dark, width);
                 assert!(ui.rect_of_key("update-action").is_none());
                 assert_eq!(ui.rect_of_key("update-card").unwrap()[3], COMPACT);
-                assert_eq!(ui.rect_of_key("update-retry").is_some(), phase == UpdatePhase::WaitingForQuit);
+                assert_eq!(
+                    ui.rect_of_key("update-retry").is_some(),
+                    phase == UpdatePhase::WaitingForQuit
+                );
                 if phase == UpdatePhase::WaitingForQuit {
                     click(&mut ui, "update-retry");
-                    assert_eq!(test_frame::take_events(), [r#"{"type":"update_notice","build":"123","action":"retry-quit"}"#]);
+                    assert_eq!(
+                        test_frame::take_events(),
+                        [r#"{"type":"update_notice","build":"123","action":"retry-quit"}"#]
+                    );
                 }
             }
         }
@@ -1308,7 +1622,10 @@ mod tests {
             ui.frame_at(260., HEIGHT, t);
         }
         // Leave the pointer in the header, away from the action.
-        ui.input(Input::PointerMove { x: 60., y: HEIGHT - 116. });
+        ui.input(Input::PointerMove {
+            x: 60.,
+            y: HEIGHT - 116.,
+        });
         ui.frame_at(260., HEIGHT, 9.);
         ui.frame_at(260., HEIGHT, 15.);
         assert!(ui.animating());
@@ -1338,7 +1655,10 @@ mod tests {
                 assert!(ax + aw < x);
                 let [tx, _, tw, _] = ui.rect_of_key("update-action-label").unwrap();
                 assert!(tx >= x + 22. && tx + tw <= x + w - 6., "{}", preset.name);
-                assert_eq!(ui.rect_of_key("update-card").unwrap()[3], COMPACT + ACTION_HEIGHT);
+                assert_eq!(
+                    ui.rect_of_key("update-card").unwrap()[3],
+                    COMPACT + ACTION_HEIGHT
+                );
                 assert!(ui.rect_of_key("update-notes").is_some());
             }
         }
@@ -1346,7 +1666,11 @@ mod tests {
 
     #[test]
     fn release_notes_open_a_new_tab_without_a_restart() {
-        for phase in [UpdatePhase::Available, UpdatePhase::Ready, UpdatePhase::Installed] {
+        for phase in [
+            UpdatePhase::Available,
+            UpdatePhase::Ready,
+            UpdatePhase::Installed,
+        ] {
             let mut ui = scene(phase, Appearance::Light, 260.);
             hover(&mut ui, 260.);
             for t in [0.3, 0.6] {
@@ -1360,7 +1684,9 @@ mod tests {
             click(&mut ui, "update-notes");
             assert_eq!(
                 test_frame::take_events(),
-                [r#"{"type":"navigate","target":"new_tab","input":"https://tangent.place/release-notes/"}"#]
+                [
+                    r#"{"type":"navigate","target":"new_tab","input":"https://tangent.place/release-notes/"}"#
+                ]
             );
         }
     }
@@ -1372,9 +1698,15 @@ mod tests {
         let mut gpu = secant::gpu::Headless::new().unwrap();
         for mode in [Appearance::Dark, Appearance::Light] {
             for phase in [
-                UpdatePhase::Available, UpdatePhase::Ready, UpdatePhase::Installed,
-                UpdatePhase::Downloading(None), UpdatePhase::Downloading(Some(47)), UpdatePhase::Preparing,
-                UpdatePhase::Restarting, UpdatePhase::WaitingForQuit, UpdatePhase::QuitRequested,
+                UpdatePhase::Available,
+                UpdatePhase::Ready,
+                UpdatePhase::Installed,
+                UpdatePhase::Downloading(None),
+                UpdatePhase::Downloading(Some(47)),
+                UpdatePhase::Preparing,
+                UpdatePhase::Restarting,
+                UpdatePhase::WaitingForQuit,
+                UpdatePhase::QuitRequested,
                 UpdatePhase::RestartFailed,
             ] {
                 for width in [200., 320.] {

@@ -35,7 +35,10 @@ pub(crate) struct RebindModel {
 
 impl RebindModel {
     pub(crate) fn capture(message: String, theme: &Theme) -> Self {
-        let top = theme.metrics.edge_padding + theme.metrics.top_bar_height + theme.space.md + theme.space.xs;
+        let top = theme.metrics.edge_padding
+            + theme.metrics.top_bar_height
+            + theme.space.md
+            + theme.space.xs;
         Self {
             message,
             top: top.into(),
@@ -74,8 +77,18 @@ pub(crate) fn element(cx: &mut Cx, model: &RebindModel, host: &Rc<Host>) -> El {
         .press_keeps_focus()
         .hover(move |s| s.fill(hover))
         .pressed(move |s| s.fill(press))
-        .child(icon(&glyph(Glyph::Info)).size(MENU_ROW_TEXT, MENU_ROW_TEXT).ink(Ink::Quiet).decorative())
-        .child(text(model.message.clone()).font_size(MENU_ROW_TEXT).truncate().decorative())
+        .child(
+            icon(&glyph(Glyph::Info))
+                .size(MENU_ROW_TEXT, MENU_ROW_TEXT)
+                .ink(Ink::Quiet)
+                .decorative(),
+        )
+        .child(
+            text(model.message.clone())
+                .font_size(MENU_ROW_TEXT)
+                .truncate()
+                .decorative(),
+        )
         .on_press(move |_| dismiss.request(RootRequest::DismissRebindNotice))
 }
 
@@ -88,8 +101,12 @@ mod tests {
     #[test]
     fn every_state_covers_the_page() {
         for appearance in [Appearance::Dark, Appearance::Light] {
-            let theme = SpaceTheme { appearance, ..SpaceTheme::default_dark() };
-            let model = RebindModel::capture("Couldn’t open this tab.".into(), &Theme::resolve(&theme));
+            let theme = SpaceTheme {
+                appearance,
+                ..SpaceTheme::default_dark()
+            };
+            let model =
+                RebindModel::capture("Couldn’t open this tab.".into(), &Theme::resolve(&theme));
             for fill in [model.fill, model.hover, model.press] {
                 assert_eq!(fill.a, 1.0);
             }

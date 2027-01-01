@@ -28,7 +28,8 @@ fn pixel_buffer(width: usize, height: usize) -> CFRetained<CVPixelBuffer> {
 /// A steady frame: the page fills its 2x buffer.
 pub(super) fn frame((x, y, w, h): (f64, f64, f64, f64)) -> ContentFrame {
     let buffer = pixel_buffer(w as usize * 2, h as usize * 2);
-    ContentFrame::new(buffer, (x, y, w, h), (0, 0, w as i32 * 2, h as i32 * 2)).expect("a paintable frame")
+    ContentFrame::new(buffer, (x, y, w, h), (0, 0, w as i32 * 2, h as i32 * 2))
+        .expect("a paintable frame")
 }
 
 /// Mid-resize the buffer keeps its pinned size and viz letterboxes the page
@@ -36,13 +37,23 @@ pub(super) fn frame((x, y, w, h): (f64, f64, f64, f64)) -> ContentFrame {
 #[test]
 fn a_letterboxed_frame_maps_its_content_onto_the_page() {
     let buffer = pixel_buffer(1000, 800);
-    let frame = ContentFrame::new(buffer, (300.0, 50.0, 400.0, 200.0), (0, 150, 1000, 500)).unwrap();
+    let frame =
+        ContentFrame::new(buffer, (300.0, 50.0, 400.0, 200.0), (0, 150, 1000, 500)).unwrap();
     let painted = frame.buffer_bounds(frame.bounds);
     // 1000 buffer px span the 400pt page: 0.4pt per buffer pixel.
-    assert_eq!(painted.size, crate::ui_types::size(crate::ui_types::px(400.0), crate::ui_types::px(320.0)));
+    assert_eq!(
+        painted.size,
+        crate::ui_types::size(crate::ui_types::px(400.0), crate::ui_types::px(320.0))
+    );
     let content_on_screen = crate::ui_types::Bounds::new(
-        crate::ui_types::point(painted.origin.x, painted.origin.y + crate::ui_types::px(150.0 * 0.4)),
-        crate::ui_types::size(crate::ui_types::px(1000.0 * 0.4), crate::ui_types::px(500.0 * 0.4)),
+        crate::ui_types::point(
+            painted.origin.x,
+            painted.origin.y + crate::ui_types::px(150.0 * 0.4),
+        ),
+        crate::ui_types::size(
+            crate::ui_types::px(1000.0 * 0.4),
+            crate::ui_types::px(500.0 * 0.4),
+        ),
     );
     assert_eq!(content_on_screen, frame.bounds);
 }

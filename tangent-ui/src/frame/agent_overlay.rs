@@ -17,8 +17,6 @@ use crate::state::WindowState;
 use crate::theme::Theme;
 use crate::ui_types::Hsla;
 
-
-
 thread_local! {
     static SEEN_GENERATION: Cell<u64> = const { Cell::new(0) };
 }
@@ -56,7 +54,10 @@ pub(crate) fn shapes((w, h): (f64, f64), shown: &TabIndicators) -> Vec<Shape> {
     if let Some(r) = shown.selection.filter(inside_rect) {
         out.push(Shape::Selection(r));
     }
-    if let Some(p) = shown.cursor.filter(|p| p.x >= 0.0 && p.y >= 0.0 && p.x <= w && p.y <= h) {
+    if let Some(p) = shown
+        .cursor
+        .filter(|p| p.x >= 0.0 && p.y >= 0.0 && p.x <= w && p.y <= h)
+    {
         out.push(Shape::Cursor(p));
     }
     out
@@ -122,7 +123,12 @@ impl AgentOverlayPaint {
                 Shape::Cursor(p) => {
                     let half = CURSOR_DIAMETER as f64 / 2.0;
                     Mark {
-                        rect: ((p.x - half) as f32, (p.y - half) as f32, CURSOR_DIAMETER, CURSOR_DIAMETER),
+                        rect: (
+                            (p.x - half) as f32,
+                            (p.y - half) as f32,
+                            CURSOR_DIAMETER,
+                            CURSOR_DIAMETER,
+                        ),
                         pill: true,
                         fill: theme.accent,
                         border: theme.on_accent,
@@ -131,7 +137,10 @@ impl AgentOverlayPaint {
                 }
             })
             .collect();
-        Self { page: Some((page.0 as f32, page.1 as f32, page.2 as f32, page.3 as f32)), marks }
+        Self {
+            page: Some((page.0 as f32, page.1 as f32, page.2 as f32, page.3 as f32)),
+            marks,
+        }
     }
 }
 
@@ -139,8 +148,17 @@ impl AgentOverlayPaint {
 mod tests {
     use super::*;
 
-    fn shown(cursor: Option<Point>, element: Option<Rect>, selection: Option<Rect>) -> TabIndicators {
-        TabIndicators { target_id: "T".into(), cursor, element, selection }
+    fn shown(
+        cursor: Option<Point>,
+        element: Option<Rect>,
+        selection: Option<Rect>,
+    ) -> TabIndicators {
+        TabIndicators {
+            target_id: "T".into(),
+            cursor,
+            element,
+            selection,
+        }
     }
 
     #[test]
@@ -149,13 +167,31 @@ mod tests {
             (100.0, 100.0),
             &shown(
                 Some(Point { x: 150.0, y: 10.0 }),
-                Some(Rect { x: 0.0, y: -50.0, width: 10.0, height: 20.0 }),
-                Some(Rect { x: 90.0, y: 90.0, width: 30.0, height: 30.0 }),
+                Some(Rect {
+                    x: 0.0,
+                    y: -50.0,
+                    width: 10.0,
+                    height: 20.0,
+                }),
+                Some(Rect {
+                    x: 90.0,
+                    y: 90.0,
+                    width: 30.0,
+                    height: 30.0,
+                }),
             ),
         );
         // The selection straddles the edge and is kept (the layer clips it);
         // the cursor and the scrolled-away element are gone.
-        assert_eq!(out, vec![Shape::Selection(Rect { x: 90.0, y: 90.0, width: 30.0, height: 30.0 })]);
+        assert_eq!(
+            out,
+            vec![Shape::Selection(Rect {
+                x: 90.0,
+                y: 90.0,
+                width: 30.0,
+                height: 30.0
+            })]
+        );
     }
 
     #[test]

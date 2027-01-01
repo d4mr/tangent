@@ -82,7 +82,6 @@ impl PopupPlacement {
             self.placement.set(Placement::Open(None));
         }
     }
-
 }
 
 /// The open popup as it is drawn: the panel's top-left, the page's size and
@@ -99,10 +98,17 @@ pub(crate) struct ExtensionPopupProjection {
 
 /// The panel's top-left for a `page`-sized popup whose right edge is `right`,
 /// hanging from `top` under the active bar, kept inside a `viewport`-sized window.
-fn panel_origin(page: Size<Pixels>, right: Pixels, top: Pixels, viewport: Size<Pixels>) -> Point<Pixels> {
+fn panel_origin(
+    page: Size<Pixels>,
+    right: Pixels,
+    top: Pixels,
+    viewport: Size<Pixels>,
+) -> Point<Pixels> {
     let edge = px(2.0 * (1.0 + PAD));
     let (w, h) = (page.width + edge, page.height + edge);
-    let x = (right - w).min(viewport.width - px(MARGIN) - w).max(px(MARGIN));
+    let x = (right - w)
+        .min(viewport.width - px(MARGIN) - w)
+        .max(px(MARGIN));
     let y = top.min(viewport.height - px(MARGIN) - h).max(px(MARGIN));
     point(x, y)
 }
@@ -111,11 +117,7 @@ impl BrowserFrame {
     /// Runs extension action `id`, clicked in the site menu (`right` None:
     /// a popup takes the menu's place) or in the top bar, whose button's
     /// right edge is `right` (a popup hangs under it).
-    pub(in crate::frame) fn run_extension_action(
-        &mut self,
-        id: String,
-        right: Option<Pixels>,
-    ) {
+    pub(in crate::frame) fn run_extension_action(&mut self, id: String, right: Option<Pixels>) {
         self.extension_pending_id = Some(id.clone());
         self.extension_popup_right = right;
         self.emit(HostEvent::ExtensionActionClicked { id });
@@ -141,7 +143,6 @@ impl BrowserFrame {
             self.emit(HostEvent::TransientUiOpened);
         }
     }
-
 }
 
 impl BrowserFrame {
@@ -157,7 +158,10 @@ impl BrowserFrame {
         };
         let right = self.extension_popup_right.unwrap_or(anchor_right);
         // Concentric with the panel: its radius less the border and the pad.
-        (panel_origin(page, right, anchor_top, viewport), (self.theme.radius.panel - px(1.0 + PAD)).max(px(0.0)))
+        (
+            panel_origin(page, right, anchor_top, viewport),
+            (self.theme.radius.panel - px(1.0 + PAD)).max(px(0.0)),
+        )
     }
 
     /// The open popup, for the Secant overlay.
@@ -186,22 +190,42 @@ mod tests {
         // 240x120 page: a 250x130 panel under the top bar, its right edge on
         // the anchor's.
         assert_eq!(
-            panel_origin(size(px(240.0), px(120.0)), px(1186.0), px(SITE_MENU_TOP), window),
+            panel_origin(
+                size(px(240.0), px(120.0)),
+                px(1186.0),
+                px(SITE_MENU_TOP),
+                window
+            ),
             point(px(936.0), px(SITE_MENU_TOP))
         );
         // An anchor near the left edge keeps the margin.
         assert_eq!(
-            panel_origin(size(px(240.0), px(120.0)), px(100.0), px(SITE_MENU_TOP), window),
+            panel_origin(
+                size(px(240.0), px(120.0)),
+                px(100.0),
+                px(SITE_MENU_TOP),
+                window
+            ),
             point(px(MARGIN), px(SITE_MENU_TOP))
         );
         // An anchor past the right edge stays inside it.
         assert_eq!(
-            panel_origin(size(px(240.0), px(120.0)), px(1300.0), px(SITE_MENU_TOP), window),
+            panel_origin(
+                size(px(240.0), px(120.0)),
+                px(1300.0),
+                px(SITE_MENU_TOP),
+                window
+            ),
             point(px(1200.0 - MARGIN - 250.0), px(SITE_MENU_TOP))
         );
         // A page taller than the room under the top bar rises to fit.
         assert_eq!(
-            panel_origin(size(px(240.0), px(600.0)), px(1186.0), px(SITE_MENU_TOP), size(px(1200.0), px(500.0))),
+            panel_origin(
+                size(px(240.0), px(600.0)),
+                px(1186.0),
+                px(SITE_MENU_TOP),
+                size(px(1200.0), px(500.0))
+            ),
             point(px(936.0), px(500.0 - MARGIN - 610.0).max(px(MARGIN)))
         );
     }

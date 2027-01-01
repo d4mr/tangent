@@ -82,7 +82,14 @@ mod tests {
             let target = self.luma_min + (self.luma_max - self.luma_min) * luma;
             let [r, g, b] = lin.map(|c| {
                 let c = luma + (c - luma) * self.saturation;
-                linear_to_srgb((if target < luma { c * target / luma.max(1e-4) } else { c + target - luma }).clamp(0.0, 1.0))
+                linear_to_srgb(
+                    (if target < luma {
+                        c * target / luma.max(1e-4)
+                    } else {
+                        c + target - luma
+                    })
+                    .clamp(0.0, 1.0),
+                )
             });
             Hsla::from(crate::ui_types::Rgba { r, g, b, a: 1.0 }).blend(self.tint)
         }
@@ -228,7 +235,7 @@ mod tests {
 
 #[cfg(test)]
 mod list_row_tests {
-    
+
     use crate::theme::{PRESETS, Theme};
 
     /// What you type is the largest type in its panel, in every space.
@@ -236,8 +243,11 @@ mod list_row_tests {
     fn the_field_outranks_its_rows() {
         for preset in PRESETS {
             let theme = Theme::resolve(&preset.space_theme());
-            assert!(super::field_text(&theme) > crate::ui_types::px(super::MENU_ROW_TEXT), "{}", preset.name);
+            assert!(
+                super::field_text(&theme) > crate::ui_types::px(super::MENU_ROW_TEXT),
+                "{}",
+                preset.name
+            );
         }
     }
-
 }

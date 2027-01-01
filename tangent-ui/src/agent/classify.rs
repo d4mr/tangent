@@ -121,15 +121,11 @@ impl Refusal {
             Self::Apps => "Tangent: installing or launching apps is the user's decision",
             Self::Cast => "Tangent: casting is not available to agents",
             Self::Headless => "Tangent: this command only exists in headless Chromium",
-            Self::CertificateErrors => {
-                "Tangent: agents cannot override certificate errors"
-            }
+            Self::CertificateErrors => "Tangent: agents cannot override certificate errors",
             Self::ProfileWide => {
                 "Tangent: this clears state for the whole profile, not the agent's tabs"
             }
-            Self::Deprecated => {
-                "Tangent: deprecated; use Emulation.setDeviceMetricsOverride"
-            }
+            Self::Deprecated => "Tangent: deprecated; use Emulation.setDeviceMetricsOverride",
             Self::NotYetSupported => "Tangent: not supported by the agent endpoint yet",
             Self::NonFlatSession => {
                 "Tangent: only flat sessions are supported; send with a sessionId instead"
@@ -471,7 +467,13 @@ mod tests {
 
     #[test]
     fn unknown_methods_fail_closed() {
-        for method in ["", "Nope.nothing", "Runtime.evaluateX", "runtime.evaluate", "Runtime."] {
+        for method in [
+            "",
+            "Nope.nothing",
+            "Runtime.evaluateX",
+            "runtime.evaluate",
+            "Runtime.",
+        ] {
             for scope in [Scope::Browser, Scope::Page] {
                 assert_eq!(
                     classify(method, scope),
@@ -526,7 +528,10 @@ mod tests {
             classify("Runtime.evaluate", Scope::Browser),
             Disposition::Refuse(Refusal::NeedsPageSession)
         );
-        assert_eq!(classify("Runtime.evaluate", Scope::Page), Disposition::Forward);
+        assert_eq!(
+            classify("Runtime.evaluate", Scope::Page),
+            Disposition::Forward
+        );
         assert_eq!(
             classify("DOM.setFileInputFiles", Scope::Page),
             Disposition::Upload(UploadOp::FileInput)
@@ -543,7 +548,10 @@ mod tests {
             classify("Target.setAutoAttach", Scope::Browser),
             Disposition::Target(TargetOp::SetAutoAttach)
         );
-        assert_eq!(classify("Target.setAutoAttach", Scope::Page), Disposition::Forward);
+        assert_eq!(
+            classify("Target.setAutoAttach", Scope::Page),
+            Disposition::Forward
+        );
         assert_eq!(
             classify("Page.close", Scope::Page),
             Disposition::Target(TargetOp::PageClose)

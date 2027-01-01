@@ -799,9 +799,8 @@ impl Theme {
             // candidate nearest the target, and only if the surface admits none
             // at all fall back to its most contrasty point.
             let steps = 128;
-            let candidates = (0..=steps).map(|step| {
-                surface_l + (limit - surface_l) * (step as f32 / steps as f32)
-            });
+            let candidates = (0..=steps)
+                .map(|step| surface_l + (limit - surface_l) * (step as f32 / steps as f32));
             let mut best_l = None;
             let mut best_err = f32::INFINITY;
             let mut fallback_l = start.l;
@@ -930,7 +929,11 @@ impl Theme {
 
         Self {
             appearance: input.appearance,
-            backdrop_lightness: if input.appearance == Appearance::Light { 1.0 } else { 0.0 },
+            backdrop_lightness: if input.appearance == Appearance::Light {
+                1.0
+            } else {
+                0.0
+            },
             translucency,
             palette_tint_alpha,
             viewport_top_bg: if input.appearance == Appearance::Light {
@@ -1103,7 +1106,10 @@ impl Theme {
             .enumerate()
             .map(|(i, pair)| {
                 let weight = (self.frame_offsets[i + 1] - self.frame_offsets[i]).max(0.0001);
-                (FrameSlice::Gradient([(pair[0], 0.0), (pair[1], 1.0)]), weight)
+                (
+                    FrameSlice::Gradient([(pair[0], 0.0), (pair[1], 1.0)]),
+                    weight,
+                )
             })
             .collect()
     }
@@ -1122,7 +1128,13 @@ impl Theme {
         self.frame_stops
             .windows(2)
             .zip(offsets.windows(2))
-            .map(|(pair, t)| (t[0], t[1], FrameSlice::Gradient([(pair[0], t[0]), (pair[1], t[1])])))
+            .map(|(pair, t)| {
+                (
+                    t[0],
+                    t[1],
+                    FrameSlice::Gradient([(pair[0], t[0]), (pair[1], t[1])]),
+                )
+            })
             .collect()
     }
 
@@ -1199,7 +1211,10 @@ impl Theme {
     fn finished_stops(&self) -> Vec<(f32, Hsla)> {
         let finish = self.frame_finish;
         if !self.has_gradient() {
-            return vec![(0.0, self.frame_base), (1.0, finish.drifted(self.frame_base, 1.0))];
+            return vec![
+                (0.0, self.frame_base),
+                (1.0, finish.drifted(self.frame_base, 1.0)),
+            ];
         }
         self.window_offsets()
             .into_iter()
@@ -1245,7 +1260,12 @@ impl Theme {
     /// resolve the identical color, the invariant that makes separately-painted
     /// frame regions read as one surface. One full-weight solid entry for a
     /// solid theme.
-    pub fn frame_fill_stack(&self, y0: Pixels, y1: Pixels, window_height: Pixels) -> Vec<(FrameSlice, f32)> {
+    pub fn frame_fill_stack(
+        &self,
+        y0: Pixels,
+        y1: Pixels,
+        window_height: Pixels,
+    ) -> Vec<(FrameSlice, f32)> {
         self.frame_fill_slices(f32::from(y0), f32::from(y1), f32::from(window_height))
     }
 
@@ -1253,7 +1273,12 @@ impl Theme {
     /// color or the two `(color, percentage)` stops of a top-to-bottom Oklab
     /// gradient, with its weight. The one source of the band math, which
     /// each renderer maps to its own paints.
-    pub fn frame_fill_slices(&self, y0: f32, y1: f32, window_height: f32) -> Vec<(FrameSlice, f32)> {
+    pub fn frame_fill_slices(
+        &self,
+        y0: f32,
+        y1: f32,
+        window_height: f32,
+    ) -> Vec<(FrameSlice, f32)> {
         if !self.has_gradient() {
             return vec![(FrameSlice::Solid(self.frame_base), 1.0)];
         }
@@ -1484,7 +1509,10 @@ fn perceptual_knots(seeds: &[Hsla]) -> Vec<Hsla> {
     for pair in seeds.windows(2) {
         let (from, to) = (Oklch::from_hsla(pair[0]), Oklch::from_hsla(pair[1]));
         // Two strong light colours stay as strong between them.
-        let strength = [from, to].map(|end| secant::color::dial(end.l, end.c, end.h_deg)).into_iter().fold(1.0, f32::max);
+        let strength = [from, to]
+            .map(|end| secant::color::dial(end.l, end.c, end.h_deg))
+            .into_iter()
+            .fold(1.0, f32::max);
         for hop in 1..=hops {
             let knot = oklch::lerp(from, to, hop as f32 / hops as f32);
             // Interior knots are SURFACES the user looks at, so they answer to
@@ -1554,7 +1582,13 @@ impl FrameFinish {
             (0 | 1, false) => (135.0, -0.012, 1.03, 10.0),
             _ => (180.0, 0.0, 1.0, 0.0),
         };
-        Self { angle_deg, drift_l, drift_c, drift_h, floor_share: if dark { 1.0 } else { 0.0 } }
+        Self {
+            angle_deg,
+            drift_l,
+            drift_c,
+            drift_h,
+            floor_share: if dark { 1.0 } else { 0.0 },
+        }
     }
 
     fn lerp(from: Self, to: Self, t: f32) -> Self {
@@ -1585,7 +1619,8 @@ impl FrameFinish {
         let base = Oklch::from_hsla(stop);
         let l = (base.l + self.drift_l * along).clamp(0.0, 1.0);
         let h_deg = (base.h_deg + self.drift_h * along).rem_euclid(360.0);
-        let c = (base.c * (1.0 + (self.drift_c - 1.0) * along)).min(oklch::c_max(l, h_deg).max(base.c));
+        let c =
+            (base.c * (1.0 + (self.drift_c - 1.0) * along)).min(oklch::c_max(l, h_deg).max(base.c));
         Oklch { l, c, h_deg }.to_hsla().alpha(stop.a)
     }
 
@@ -1777,7 +1812,11 @@ fn on_accent(accent: Hsla) -> Hsla {
         let i = relative_luminance(ink);
         (i.max(y) + 0.05) / (i.min(y) + 0.05)
     };
-    if contrast(dark) >= contrast(light) { dark } else { light }
+    if contrast(dark) >= contrast(light) {
+        dark
+    } else {
+        light
+    }
 }
 
 /// WCAG relative luminance of an HSL color (0 = black, 1 = white).
@@ -2426,7 +2465,9 @@ mod tests {
                 space.appearance
             );
             let (lo, hi) = crate::frame::secant_overlay::composite_band(&resolved, want_dark);
-            let secant_ink = secant_theme.ink_over(secant::theme::Ink::Primary, lo, hi).color;
+            let secant_ink = secant_theme
+                .ink_over(secant::theme::Ink::Primary, lo, hi)
+                .color;
             let secant_ink_light = secant_ink.l > 0.5;
             assert_eq!(
                 secant_ink_light, want_dark,
@@ -2439,7 +2480,10 @@ mod tests {
             for translucency in [0.0_f32, 0.5, 1.0] {
                 let mut space = preset.space_theme();
                 space.translucency = translucency;
-                check(&format!("preset {} glass={translucency}", preset.name), &space);
+                check(
+                    &format!("preset {} glass={translucency}", preset.name),
+                    &space,
+                );
             }
         }
         // Sweep extreme depths (including legacy mid-band L=0.55 under Light!)
@@ -2610,7 +2654,10 @@ mod tests {
             assert_eq!(layer(0.0, appearance), 0.0);
             for (g, want) in [0.25, 0.50, 0.75, 1.00].into_iter().zip(detents) {
                 let got = layer(g, appearance);
-                assert!((got - want).abs() < 0.0005, "{appearance:?} {g}: {got} != {want}");
+                assert!(
+                    (got - want).abs() < 0.0005,
+                    "{appearance:?} {g}: {got} != {want}"
+                );
             }
         }
         assert_eq!(PRESETS[0].grain, 0.0);
@@ -2621,8 +2668,14 @@ mod tests {
     /// appearance flip.
     #[test]
     fn grain_lerps_across_appearances() {
-        let dark = Theme::resolve(&SpaceTheme { grain: 0.75, ..SpaceTheme::default_dark() });
-        let mut light_in = SpaceTheme { grain: 0.75, ..SpaceTheme::default_dark() };
+        let dark = Theme::resolve(&SpaceTheme {
+            grain: 0.75,
+            ..SpaceTheme::default_dark()
+        });
+        let mut light_in = SpaceTheme {
+            grain: 0.75,
+            ..SpaceTheme::default_dark()
+        };
         light_in.appearance = Appearance::Light;
         let light = Theme::resolve(&light_in);
         let at = |t: f32| Theme::lerp(&dark, &light, t).grain;
@@ -2633,19 +2686,29 @@ mod tests {
     }
 
     fn glass(theme: SpaceTheme, translucency: f32) -> Theme {
-        Theme::resolve(&SpaceTheme { translucency, ..theme })
+        Theme::resolve(&SpaceTheme {
+            translucency,
+            ..theme
+        })
     }
 
     /// `stop` composited over an encoded sRGB backdrop, as 0..=255 channels.
     fn over(stop: Hsla, backdrop: [f32; 3]) -> [f32; 3] {
         let (r, g, b) = hsl_to_rgb(stop.h, stop.s, stop.l);
         let mix = |c: f32, under: f32| (stop.a * c + (1.0 - stop.a) * under) * 255.0;
-        [mix(r, backdrop[0]), mix(g, backdrop[1]), mix(b, backdrop[2])]
+        [
+            mix(r, backdrop[0]),
+            mix(g, backdrop[1]),
+            mix(b, backdrop[2]),
+        ]
     }
 
     fn assert_channels(actual: [f32; 3], expected: [f32; 3], tolerance: f32, what: &str) {
         for (a, e) in actual.iter().zip(expected) {
-            assert!((a - e).abs() <= tolerance, "{what}: {actual:?} vs {expected:?}");
+            assert!(
+                (a - e).abs() <= tolerance,
+                "{what}: {actual:?} vs {expected:?}"
+            );
         }
     }
 
@@ -2664,11 +2727,29 @@ mod tests {
             assert_eq!(paint.angle_deg, 135.0);
             assert_eq!(paint.stops.len(), 2);
             assert_eq!(paint.stops[0], (0.0, theme.frame_base));
-            let (top, bottom) = (Oklch::from_hsla(theme.frame_base), Oklch::from_hsla(paint.stops[1].1));
+            let (top, bottom) = (
+                Oklch::from_hsla(theme.frame_base),
+                Oklch::from_hsla(paint.stops[1].1),
+            );
             assert_eq!(paint.stops[1].0, 1.0);
-            assert!((bottom.l - (top.l + dl)).abs() < 0.002, "L {} from {}", bottom.l, top.l);
-            assert!((oklch::hue_delta(bottom.h_deg, top.h_deg) - dh).abs() < 1.5, "hue {} from {}", bottom.h_deg, top.h_deg);
-            assert!(bottom.c >= top.c * 0.97 && bottom.c <= top.c * 1.05, "C {} from {}", bottom.c, top.c);
+            assert!(
+                (bottom.l - (top.l + dl)).abs() < 0.002,
+                "L {} from {}",
+                bottom.l,
+                top.l
+            );
+            assert!(
+                (oklch::hue_delta(bottom.h_deg, top.h_deg) - dh).abs() < 1.5,
+                "hue {} from {}",
+                bottom.h_deg,
+                top.h_deg
+            );
+            assert!(
+                bottom.c >= top.c * 0.97 && bottom.c <= top.c * 1.05,
+                "C {} from {}",
+                bottom.c,
+                top.c
+            );
         }
     }
 
@@ -2679,7 +2760,11 @@ mod tests {
         let theme = Theme::resolve(&three_seed_theme());
         let paint = theme.frame_paint();
         assert_eq!(paint.angle_deg, 180.0);
-        let expected: Vec<(f32, Hsla)> = theme.window_offsets().into_iter().zip(theme.frame_stops.iter().copied()).collect();
+        let expected: Vec<(f32, Hsla)> = theme
+            .window_offsets()
+            .into_iter()
+            .zip(theme.frame_stops.iter().copied())
+            .collect();
         assert_eq!(paint.stops, expected);
     }
 
@@ -2690,12 +2775,19 @@ mod tests {
     fn the_frame_finish_has_no_pop_across_a_dark_to_light_travel() {
         let from = glass(SpaceTheme::default_dark(), 0.46);
         let to = glass(SpaceTheme::preset_sand(), 0.46);
-        assert_eq!(Theme::lerp(&from, &to, 0.0).frame_paint(), from.frame_paint());
+        assert_eq!(
+            Theme::lerp(&from, &to, 0.0).frame_paint(),
+            from.frame_paint()
+        );
         assert_eq!(Theme::lerp(&from, &to, 1.0).frame_finish, to.frame_finish);
 
         let channels = |t: f32| {
             let paint = Theme::lerp(&from, &to, t).frame_paint();
-            paint.stops.iter().map(|(_, stop)| over(*stop, [0.0; 3])).collect::<Vec<_>>()
+            paint
+                .stops
+                .iter()
+                .map(|(_, stop)| over(*stop, [0.0; 3]))
+                .collect::<Vec<_>>()
         };
         let (before, after) = (channels(0.4999), channels(0.5001));
         for (a, b) in before.iter().zip(&after) {
@@ -2725,13 +2817,20 @@ mod tests {
         let end = Theme::lerp(&flat, &multi, 1.0).frame_paint();
         assert_eq!(end.angle_deg, 180.0);
         assert_close(end.stops[0].1, multi.frame_paint().stops[0].1);
-        assert_close(end.stops.last().unwrap().1, multi.frame_paint().stops.last().unwrap().1);
+        assert_close(
+            end.stops.last().unwrap().1,
+            multi.frame_paint().stops.last().unwrap().1,
+        );
     }
 
     /// The floor the tint solves against is the host's clamp, not a copy.
     #[test]
     fn the_dark_floor_is_the_hosts_clamp() {
-        assert!((dark_backdrop_floor() - 0.00662).abs() < 0.0001, "{}", dark_backdrop_floor());
+        assert!(
+            (dark_backdrop_floor() - 0.00662).abs() < 0.0001,
+            "{}",
+            dark_backdrop_floor()
+        );
     }
 
     /// Midnight at the default glass: exactly its own color over a black
@@ -2747,9 +2846,19 @@ mod tests {
         assert_eq!(tint.a, cover, "the solve keeps the cover");
 
         let floor = dark_backdrop_floor();
-        assert_channels(over(tint, [floor; 3]), [15.0, 15.0, 33.0], 0.5, "over black");
+        assert_channels(
+            over(tint, [floor; 3]),
+            [15.0, 15.0, 33.0],
+            0.5,
+            "over black",
+        );
         let orange = [99.0 / 255.0, 41.0 / 255.0, 0.0];
-        assert_channels(over(tint, orange), [0x34 as f32, 0x1e as f32, 0x20 as f32], 1.0, "over orange");
+        assert_channels(
+            over(tint, orange),
+            [0x34 as f32, 0x1e as f32, 0x20 as f32],
+            1.0,
+            "over orange",
+        );
     }
 
     /// Opaque glass and light themes paint the target itself.
@@ -2773,14 +2882,25 @@ mod tests {
         assert_eq!(card.angle_deg, frame.angle_deg);
         for ((_, under), (_, top)) in frame.stops.iter().zip(&card.stops) {
             let shown = over(*under, [floor; 3]).map(|c| c / 255.0);
-            assert_channels(over(*top, shown), over(*under, [floor; 3]), 0.5, "card on frame");
+            assert_channels(
+                over(*top, shown),
+                over(*under, [floor; 3]),
+                0.5,
+                "card on frame",
+            );
         }
     }
 
     /// The card's grain and the frame's, on one lattice, sum to the frame's.
     #[test]
     fn the_card_grain_does_not_double_the_frames() {
-        let theme = glass(SpaceTheme { grain: 0.5, ..SpaceTheme::default_dark() }, 0.46);
+        let theme = glass(
+            SpaceTheme {
+                grain: 0.5,
+                ..SpaceTheme::default_dark()
+            },
+            0.46,
+        );
         let (frame, card) = (theme.frame_paint().grain, theme.frame_card_paint().grain);
         let cover = theme.frame_base.a;
         assert!(((1.0 - cover) * frame + card - frame).abs() < 1e-6);
@@ -3231,15 +3351,24 @@ mod tests {
         let theme = Theme::resolve(&three_seed_theme());
         let stops = &theme.frame_stops;
         for (i, (segment, _weight)) in theme.sidebar_segments().iter().enumerate() {
-            assert_eq!(*segment, FrameSlice::Gradient([(stops[i], 0.0), (stops[i + 1], 1.0)]));
+            assert_eq!(
+                *segment,
+                FrameSlice::Gradient([(stops[i], 0.0), (stops[i + 1], 1.0)])
+            );
         }
         let offsets = theme.window_offsets();
         for (i, (t0, t1, band)) in theme.fill_bands().into_iter().enumerate() {
             assert_eq!((t0, t1), (offsets[i], offsets[i + 1]));
-            assert_eq!(band, FrameSlice::Gradient([(stops[i], t0), (stops[i + 1], t1)]));
+            assert_eq!(
+                band,
+                FrameSlice::Gradient([(stops[i], t0), (stops[i + 1], t1)])
+            );
         }
         for (fill, _) in theme.frame_fill_stack(px(0.0), px(900.0), px(900.0)) {
-            assert!(matches!(fill, FrameSlice::Gradient(_)), "a frame slice lost its stops");
+            assert!(
+                matches!(fill, FrameSlice::Gradient(_)),
+                "a frame slice lost its stops"
+            );
         }
     }
 
@@ -3663,13 +3792,21 @@ mod resolve_memo_tests {
             name: format!("Space {n}"),
             icon: String::new(),
             profile_id: "Default".into(),
-            theme: SpaceTheme { grain: n as f32 / 40., ..SpaceTheme::default_dark() },
+            theme: SpaceTheme {
+                grain: n as f32 / 40.,
+                ..SpaceTheme::default_dark()
+            },
         };
         let state = WindowState::new(1280., 800., std::ptr::null_mut(), None, None);
         let frame = |appearance: Appearance| {
             BROWSER.with(|browser| {
-                browser.borrow_mut().spaces =
-                    (0..20).map(space).map(|mut space| { space.theme.appearance = appearance; space }).collect();
+                browser.borrow_mut().spaces = (0..20)
+                    .map(space)
+                    .map(|mut space| {
+                        space.theme.appearance = appearance;
+                        space
+                    })
+                    .collect();
             });
             let before = misses();
             assert_eq!(SidebarModel::capture(&state).spaces.len(), 20);
@@ -3678,8 +3815,16 @@ mod resolve_memo_tests {
         assert_eq!(frame(Appearance::Dark), 20);
         assert_eq!(frame(Appearance::Light), 20);
         for step in 0..200 {
-            Theme::resolve(&SpaceTheme { translucency: step as f32 / 200., grain: 0.99, ..SpaceTheme::default_dark() });
-            assert_eq!(frame(Appearance::Dark) + frame(Appearance::Light), 0, "frame {step}");
+            Theme::resolve(&SpaceTheme {
+                translucency: step as f32 / 200.,
+                grain: 0.99,
+                ..SpaceTheme::default_dark()
+            });
+            assert_eq!(
+                frame(Appearance::Dark) + frame(Appearance::Light),
+                0,
+                "frame {step}"
+            );
         }
     }
 }

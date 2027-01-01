@@ -49,7 +49,9 @@ const REBIND_SAMPLE: &str = "Space moved to Work";
 
 impl CatalogFacts {
     pub(crate) fn capture(theme: &crate::theme::Theme) -> Self {
-        Self { rebind: RebindModel::capture(REBIND_SAMPLE.into(), theme) }
+        Self {
+            rebind: RebindModel::capture(REBIND_SAMPLE.into(), theme),
+        }
     }
 }
 
@@ -73,7 +75,13 @@ impl Default for Sandbox {
 
 /// The sandbox's window state: no window, no user data, no callbacks.
 fn sandbox_state() -> Rc<RefCell<WindowState>> {
-    Rc::new(RefCell::new(WindowState::new(1.0, 1.0, std::ptr::null_mut(), None, None)))
+    Rc::new(RefCell::new(WindowState::new(
+        1.0,
+        1.0,
+        std::ptr::null_mut(),
+        None,
+        None,
+    )))
 }
 
 /// What a sandboxed press would have asked the root, in words.
@@ -81,15 +89,18 @@ pub(crate) fn describe(request: &RootRequest) -> Option<String> {
     match request {
         RootRequest::BrowserSettingAction { key, value } if key == "saved_data_action" => {
             let (_, action) = value.split_once('/')?;
-            Some(format!("Autofill · {}", match action {
-                "unlock" => "Unlock passwords",
-                "manage" => "Open editor",
-                _ if action.starts_with("save-address/") => "Save address",
-                "close" => "Close",
-                "lock" => "Lock",
-                _ if action.starts_with("show/") => "Show password",
-                _ => action,
-            }))
+            Some(format!(
+                "Autofill · {}",
+                match action {
+                    "unlock" => "Unlock passwords",
+                    "manage" => "Open editor",
+                    _ if action.starts_with("save-address/") => "Save address",
+                    "close" => "Close",
+                    "lock" => "Lock",
+                    _ if action.starts_with("show/") => "Show password",
+                    _ => action,
+                }
+            ))
         }
         RootRequest::DismissRebindNotice => Some("Dismiss notice".into()),
         _ => None,
@@ -159,16 +170,32 @@ impl CatalogPage {
 
     pub(crate) fn note(self) -> &'static str {
         match self {
-            Self::SignIn => "The native Tangent Account sheet, drawn from its own artwork, copy and layout. Fields take no text and nothing is sent.",
-            Self::Recovery => "The recovery key, shown once, and resetting a forgotten password with it.",
-            Self::Account => "Changing the password, the email address and both keys, and erasing the account.",
-            Self::SignedOut => "Signing out of this Mac, and the sheet when sync is off or Keychain is locked.",
-            Self::Status => "What the signed-in sheet says while sync runs, and when it needs attention.",
-            Self::Deletions => "Uploads pause before deletions reach other devices. The review, and each way it ends.",
+            Self::SignIn => {
+                "The native Tangent Account sheet, drawn from its own artwork, copy and layout. Fields take no text and nothing is sent."
+            }
+            Self::Recovery => {
+                "The recovery key, shown once, and resetting a forgotten password with it."
+            }
+            Self::Account => {
+                "Changing the password, the email address and both keys, and erasing the account."
+            }
+            Self::SignedOut => {
+                "Signing out of this Mac, and the sheet when sync is off or Keychain is locked."
+            }
+            Self::Status => {
+                "What the signed-in sheet says while sync runs, and when it needs attention."
+            }
+            Self::Deletions => {
+                "Uploads pause before deletions reach other devices. The review, and each way it ends."
+            }
             Self::Earlier => "Going back to a moment before something went missing or was changed.",
             Self::Devices => "Signed-in devices with their open tabs, and signing the others out.",
-            Self::Autofill => "Try the manager with sample records. Unlock and reveal actions stay in this gallery.",
-            Self::Notices => "Real chrome elements on a host of the gallery's own: their presses reach no window.",
+            Self::Autofill => {
+                "Try the manager with sample records. Unlock and reveal actions stay in this gallery."
+            }
+            Self::Notices => {
+                "Real chrome elements on a host of the gallery's own: their presses reach no window."
+            }
         }
     }
 
@@ -183,22 +210,46 @@ impl CatalogPage {
 }
 
 /// One page of the catalog, built for `room` points of width.
-pub(crate) fn section(cx: &mut Cx, page: CatalogPage, facts: &CatalogFacts, sandbox: &Rc<Host>, say: &Say, room: f32) -> Section {
+pub(crate) fn section(
+    cx: &mut Cx,
+    page: CatalogPage,
+    facts: &CatalogFacts,
+    sandbox: &Rc<Host>,
+    say: &Say,
+    room: f32,
+) -> Section {
     let dark = cx.theme().dark;
     let (width, cells) = match page {
         CatalogPage::Autofill => return autofill(cx, sandbox, room),
-        CatalogPage::Notices => (SHEET_W, vec![Cell { name: "Profile Rebind Notice".into(), height: NOTICE_H, element: rebind_cell(cx, facts, sandbox) }]),
+        CatalogPage::Notices => (
+            SHEET_W,
+            vec![Cell {
+                name: "Profile Rebind Notice".into(),
+                height: NOTICE_H,
+                element: rebind_cell(cx, facts, sandbox),
+            }],
+        ),
         page => (
             SHEET_W,
             SHOWN
                 .iter()
                 .filter(|(shown, ..)| *shown == page)
                 // Its heading and the room under it.
-                .filter_map(|(_, name, heading)| sheet(name).map(|sheet| Cell { name: heading.to_string(), height: sheet.height + 54.0, element: sheet_element(sheet, dark, say) }))
+                .filter_map(|(_, name, heading)| {
+                    sheet(name).map(|sheet| Cell {
+                        name: heading.to_string(),
+                        height: sheet.height + 54.0,
+                        element: sheet_element(sheet, dark, say),
+                    })
+                })
                 .collect(),
         ),
     };
-    Section { key: page.key(), width, cells }
+    Section {
+        key: page.key(),
+        width,
+        cells,
+    }
 }
 
 impl CatalogPage {
@@ -233,19 +284,32 @@ impl CatalogPage {
 }
 
 /// The Autofill manager's previews: heading, category and status.
-const AUTOFILL_CELLS: [(&str, &str, &str); 4] =
-    [("Locked", "passwords", "locked"), ("Saved passwords", "passwords", "ready"), ("Saved addresses", "addresses", "ready"), ("Payment methods", "payments", "ready")];
+const AUTOFILL_CELLS: [(&str, &str, &str); 4] = [
+    ("Locked", "passwords", "locked"),
+    ("Saved passwords", "passwords", "ready"),
+    ("Saved addresses", "addresses", "ready"),
+    ("Payment methods", "payments", "ready"),
+];
 
 fn autofill(cx: &mut Cx, sandbox: &Rc<Host>, room: f32) -> Section {
     let width = room.clamp(300.0, 1100.0);
     let height = 540.0;
-    let cells = AUTOFILL_CELLS.into_iter().map(|(name, category, status)| Cell {
-        name: name.into(),
-        height,
-        element: super::secant_saved_data::preview(cx, sandbox, category, status, width, height),
-    }).collect();
+    let cells = AUTOFILL_CELLS
+        .into_iter()
+        .map(|(name, category, status)| Cell {
+            name: name.into(),
+            height,
+            element: super::secant_saved_data::preview(
+                cx, sandbox, category, status, width, height,
+            ),
+        })
+        .collect();
     let page = CatalogPage::Autofill;
-    Section { key: page.key(), width, cells }
+    Section {
+        key: page.key(),
+        width,
+        cells,
+    }
 }
 
 // --- Window notices -----------------------------------------------------------
@@ -310,7 +374,9 @@ fn art(dark: bool) -> Option<Bitmap> {
         let mut art = art.borrow_mut();
         let slot = &mut art[dark as usize];
         if slot.is_none() {
-            *slot = Bitmap::from_png(if dark { ART_DARK } else { ART_LIGHT }).map_err(|error| log::error!("account art: {error}")).ok();
+            *slot = Bitmap::from_png(if dark { ART_DARK } else { ART_LIGHT })
+                .map_err(|error| log::error!("account art: {error}"))
+                .ok();
         }
         slot.clone()
     })
@@ -319,7 +385,13 @@ fn art(dark: bool) -> Option<Bitmap> {
 /// The piece of the artwork at `(left, top)`, `width` × `height` points:
 /// what `DrawAccountArt` takes for a view of that size.
 fn piece(dark: bool, left: f32, top: f32, width: f32, height: f32) -> Option<Bitmap> {
-    let key = (dark, left.to_bits(), top.to_bits(), width.to_bits(), height.to_bits());
+    let key = (
+        dark,
+        left.to_bits(),
+        top.to_bits(),
+        width.to_bits(),
+        height.to_bits(),
+    );
     PIECES.with(|pieces| {
         pieces
             .borrow_mut()
@@ -327,15 +399,24 @@ fn piece(dark: bool, left: f32, top: f32, width: f32, height: f32) -> Option<Bit
             .or_insert_with(|| {
                 let art = art(dark)?;
                 let scale = art.width() as f32 / SHEET_W;
-                let (x, y) = ((left * scale).round() as usize, (top * scale).round() as usize);
-                let (w, h) = ((width * scale).round() as usize, (height * scale).round() as usize);
-                if w == 0 || h == 0 || x + w > art.width() as usize || y + h > art.height() as usize {
+                let (x, y) = (
+                    (left * scale).round() as usize,
+                    (top * scale).round() as usize,
+                );
+                let (w, h) = (
+                    (width * scale).round() as usize,
+                    (height * scale).round() as usize,
+                );
+                if w == 0 || h == 0 || x + w > art.width() as usize || y + h > art.height() as usize
+                {
                     return None;
                 }
                 let stride = art.width() as usize * 4;
                 let mut rgba = Vec::with_capacity(w * h * 4);
                 for row in y..y + h {
-                    rgba.extend_from_slice(&art.pixels()[row * stride + x * 4..row * stride + (x + w) * 4]);
+                    rgba.extend_from_slice(
+                        &art.pixels()[row * stride + x * 4..row * stride + (x + w) * 4],
+                    );
                 }
                 Bitmap::from_premultiplied_rgba(w as u32, h as u32, rgba).ok()
             })
@@ -346,14 +427,18 @@ fn piece(dark: bool, left: f32, top: f32, width: f32, height: f32) -> Option<Bit
 /// A piece of one row of the artwork, over its whole box.
 fn art_layer(dark: bool, row: u32, width: f32, height: f32) -> Option<El> {
     let top = PANEL_H + row as f32 * ROW_H + (ROW_H - height) / 2.0;
-    piece(dark, (SHEET_W - width) / 2.0, top, width, height).map(|bitmap| image(&bitmap).inset(0.0).fit(Fit::Stretch).decorative())
+    piece(dark, (SHEET_W - width) / 2.0, top, width, height)
+        .map(|bitmap| image(&bitmap).inset(0.0).fit(Fit::Stretch).decorative())
 }
 
 /// The panel behind a sheet `height` tall: its sky and both pairs of
 /// corners at their own size, the plain middle stretched, as the sheet's
 /// canvas draws it.
 fn panel_art(dark: bool) -> El {
-    let slice = |top: f32, height: f32| piece(dark, 0.0, top, SHEET_W, height).map(|bitmap| image(&bitmap).fit(Fit::Stretch).decorative());
+    let slice = |top: f32, height: f32| {
+        piece(dark, 0.0, top, SHEET_W, height)
+            .map(|bitmap| image(&bitmap).fit(Fit::Stretch).decorative())
+    };
     let foot = 42.0;
     column()
         .inset(0.0)
@@ -371,7 +456,12 @@ fn account_color(dark: bool, light: u32, on_dark: u32) -> Paint {
 
 fn account_color_alpha(dark: bool, light: u32, on_dark: u32, alpha: f32) -> Paint {
     let rgb = if dark { on_dark } else { light };
-    Paint::rgba8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, (alpha * 255.0).round() as u8)
+    Paint::rgba8(
+        (rgb >> 16) as u8,
+        (rgb >> 8) as u8,
+        rgb as u8,
+        (alpha * 255.0).round() as u8,
+    )
 }
 
 const LINK: (u32, u32) = (0x484eac, 0xb8beff);
@@ -415,22 +505,60 @@ enum Is {
         right: bool,
     },
     /// `right` is what stays free after its text.
-    Field { words: String, typed: String, on: bool, centred: bool, right: f32 },
+    Field {
+        words: String,
+        typed: String,
+        on: bool,
+        centred: bool,
+        right: f32,
+    },
     /// Shows or hides what is in a field.
-    Eye { words: String, icon: u32, enabled: bool },
+    Eye {
+        words: String,
+        icon: u32,
+        enabled: bool,
+    },
     /// A button of the artwork: `art` is its first row there.
-    Button { words: String, art: u32, enabled: bool },
+    Button {
+        words: String,
+        art: u32,
+        enabled: bool,
+    },
     /// A whole row of a card.
-    Row { words: String, icon: u32, leaves: bool, leads_on: bool, enabled: bool },
+    Row {
+        words: String,
+        icon: u32,
+        leaves: bool,
+        leads_on: bool,
+        enabled: bool,
+    },
     /// A short link at the end of a field's name.
-    Aside { words: String, enabled: bool },
+    Aside {
+        words: String,
+        enabled: bool,
+    },
     /// Shows or hides the tabs of one device.
-    Tabs { words: String, on: bool },
-    Check { words: String, size: f32, on: bool },
-    Date { words: String },
+    Tabs {
+        words: String,
+        on: bool,
+    },
+    Check {
+        words: String,
+        size: f32,
+        on: bool,
+    },
+    Date {
+        words: String,
+    },
     /// A list on a card, `content` tall, which scrolls when the card isn't.
-    Card { parts: Vec<Piece>, rules: Vec<f32>, content: f32 },
-    Icon { icon: u32 },
+    Card {
+        parts: Vec<Piece>,
+        rules: Vec<f32>,
+        content: f32,
+    },
+    Icon {
+        icon: u32,
+    },
     Laptop,
     Warning,
 }
@@ -438,7 +566,9 @@ enum Is {
 /// Every page the sheet's test goes through, by name.
 fn recorded() -> &'static [Sheet] {
     static PAGES: std::sync::LazyLock<Vec<Sheet>> = std::sync::LazyLock::new(|| {
-        serde_json::from_str(include_str!("account_pages.json")).map_err(|error| log::error!("account pages: {error}")).unwrap_or_default()
+        serde_json::from_str(include_str!("account_pages.json"))
+            .map_err(|error| log::error!("account pages: {error}"))
+            .unwrap_or_default()
     });
     &PAGES
 }
@@ -481,7 +611,11 @@ const SHOWN: [(CatalogPage, &str, &str); 58] = {
         (SignedOut, "signoutunsent", "Sign Out · Changes Not Sent"),
         (SignedOut, "signoutunknown", "Sign Out · Couldn’t Check"),
         (SignedOut, "remove", "Sign Out · Remove Everything"),
-        (SignedOut, "removeunsent", "Sign Out · Remove Unsent Changes"),
+        (
+            SignedOut,
+            "removeunsent",
+            "Sign Out · Remove Unsent Changes",
+        ),
         (SignedOut, "removing", "Sign Out · Removing"),
         (SignedOut, "notremoved", "Sign Out · Nothing Removed"),
         (SignedOut, "signedout", "Sign Out · Done"),
@@ -516,7 +650,11 @@ const SHOWN: [(CatalogPage, &str, &str); 58] = {
 fn said(control: El, words: &str, say: &Say) -> El {
     let say = say.clone();
     let heard = format!("Tangent Account · {words}");
-    control.role(Role::Button).label(words.to_string()).cursor(Cursor::Pointer).on_press(move |act| say(act, heard.clone()))
+    control
+        .role(Role::Button)
+        .label(words.to_string())
+        .cursor(Cursor::Pointer)
+        .on_press(move |act| say(act, heard.clone()))
 }
 
 /// How far a pressed control shrinks: the smaller it is, the more it gives.
@@ -544,27 +682,57 @@ fn link(words: &str, size: f32, width: f32, ink: Paint) -> El {
     stack()
         .decorative()
         .pressed(|s| s.opacity(0.65))
-        .child(text(words.to_string()).font_size(size).weight(500.0).ink(ink).left(4.0).top(3.0))
-        .child(el().left(4.0).top(size + 4.5).size(width, 1.0).decorative().hover(move |s| s.fill(line)))
+        .child(
+            text(words.to_string())
+                .font_size(size)
+                .weight(500.0)
+                .ink(ink)
+                .left(4.0)
+                .top(3.0),
+        )
+        .child(
+            el().left(4.0)
+                .top(size + 4.5)
+                .size(width, 1.0)
+                .decorative()
+                .hover(move |s| s.fill(line)),
+        )
 }
 
 /// The icon at `index` of the artwork, as `DrawAccountIcon` finds it.
 fn sheet_icon(dark: bool, index: u32) -> El {
     let cells = ICON_CELL * ICONS_IN_ROW as f32;
-    let left = (SHEET_W - cells) / 2.0 + ((index % ICONS_IN_ROW) as f32 + 0.5) * ICON_CELL - ICON_SIZE / 2.0;
+    let left = (SHEET_W - cells) / 2.0 + ((index % ICONS_IN_ROW) as f32 + 0.5) * ICON_CELL
+        - ICON_SIZE / 2.0;
     let top = PANEL_H + ((ICONS + index / ICONS_IN_ROW) as f32 + 0.5) * ROW_H - ICON_SIZE / 2.0;
-    stack().size(ICON_SIZE, ICON_SIZE).decorative().children(piece(dark, left, top, ICON_SIZE, ICON_SIZE).map(|bitmap| image(&bitmap).inset(0.0).decorative()))
+    stack().size(ICON_SIZE, ICON_SIZE).decorative().children(
+        piece(dark, left, top, ICON_SIZE, ICON_SIZE)
+            .map(|bitmap| image(&bitmap).inset(0.0).decorative()),
+    )
 }
 
 /// A button of the artwork, with its resting, hovered and pressed pieces and
 /// its title over them.
-fn button(dark: bool, art: u32, [_, _, width, height]: [f32; 4], words: &str, enabled: bool, say: &Say) -> El {
+fn button(
+    dark: bool,
+    art: u32,
+    [_, _, width, height]: [f32; 4],
+    words: &str,
+    enabled: bool,
+    say: &Say,
+) -> El {
     let layer = |state| art_layer(dark, art + state, width, height);
     let rest = layer(0).map(|rest| rest.opacity(if enabled { 1.0 } else { 0.6 }));
     let mut button = stack().children(rest);
     if enabled {
         button = button
-            .children(layer(1).map(|hover| hover.opacity(0.0).hover(|s| s.opacity(1.0)).pressed(|s| s.opacity(0.0)).animate_look(motion::SNAPPY)))
+            .children(layer(1).map(|hover| {
+                hover
+                    .opacity(0.0)
+                    .hover(|s| s.opacity(1.0))
+                    .pressed(|s| s.opacity(0.0))
+                    .animate_look(motion::SNAPPY)
+            }))
             .children(layer(2).map(|pressed| pressed.opacity(0.0).pressed(|s| s.opacity(1.0))))
             .press_scale(give(width));
     }
@@ -578,33 +746,81 @@ fn button(dark: bool, art: u32, [_, _, width, height]: [f32; 4], words: &str, en
             18 => (12.5, 600.0, INK),
             _ => (14.0, 600.0, (0xffffff, 0x1a1b23)),
         };
-        let title = text(words.to_string()).font_size(size).weight(weight).ink(account_color_alpha(dark, light, on_dark, alpha));
-        button = button.child(row().inset(0.0).align(Align::Center).justify(Justify::Center).decorative().child(title));
+        let title = text(words.to_string())
+            .font_size(size)
+            .weight(weight)
+            .ink(account_color_alpha(dark, light, on_dark, alpha));
+        button = button.child(
+            row()
+                .inset(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .decorative()
+                .child(title),
+        );
     }
-    if enabled { said(button, words, say) } else { button.role(Role::Button).label(words.to_string()) }
+    if enabled {
+        said(button, words, say)
+    } else {
+        button.role(Role::Button).label(words.to_string())
+    }
 }
 
 /// A small box with a check mark, as a system checkbox.
 fn check(dark: bool, words: &str, size: f32, on: bool) -> El {
-    let mark = icon(&glyph(Glyph::Check)).size(11.0, 11.0).ink(Paint::white(1.0)).decorative();
-    let blank = if dark { Paint::white(0.14) } else { Paint::black(0.1) };
+    let mark = icon(&glyph(Glyph::Check))
+        .size(11.0, 11.0)
+        .ink(Paint::white(1.0))
+        .decorative();
+    let blank = if dark {
+        Paint::white(0.14)
+    } else {
+        Paint::black(0.1)
+    };
     let square = row()
         .size(15.0, 15.0)
         .radius(4.5)
         .align(Align::Center)
         .justify(Justify::Center)
         .decorative()
-        .fill(if on { account_color(dark, 0x0088ff, 0x0091ff) } else { blank })
+        .fill(if on {
+            account_color(dark, 0x0088ff, 0x0091ff)
+        } else {
+            blank
+        })
         .children(on.then_some(mark));
-    let ink = if dark { Paint::white(0.85) } else { Paint::black(0.85) };
-    row().align(Align::Center).gap(6.0).child(square).child(text(words.to_string()).font_size(size).weight(if size > 13.0 { 500.0 } else { 400.0 }).ink(ink))
+    let ink = if dark {
+        Paint::white(0.85)
+    } else {
+        Paint::black(0.85)
+    };
+    row().align(Align::Center).gap(6.0).child(square).child(
+        text(words.to_string())
+            .font_size(size)
+            .weight(if size > 13.0 { 500.0 } else { 400.0 })
+            .ink(ink),
+    )
 }
 
 /// A card: its three slices of the artwork, its lines, and what is on it.
-fn card(dark: bool, [_, _, width, height]: [f32; 4], parts: &'static [Piece], rules: &[f32], content: f32, say: &Say) -> El {
+fn card(
+    dark: bool,
+    [_, _, width, height]: [f32; 4],
+    parts: &'static [Piece],
+    rules: &[f32],
+    content: f32,
+    say: &Say,
+) -> El {
     let end = 22.0;
     let slice = |top: f32, height: f32| {
-        piece(dark, (SHEET_W - width) / 2.0, PANEL_H + CARD as f32 * ROW_H + top, width, height).map(|bitmap| image(&bitmap).fit(Fit::Stretch).decorative())
+        piece(
+            dark,
+            (SHEET_W - width) / 2.0,
+            PANEL_H + CARD as f32 * ROW_H + top,
+            width,
+            height,
+        )
+        .map(|bitmap| image(&bitmap).fit(Fit::Stretch).decorative())
     };
     let art = column()
         .inset(0.0)
@@ -617,25 +833,53 @@ fn card(dark: bool, [_, _, width, height]: [f32; 4], parts: &'static [Piece], ru
     let rows = stack()
         .size(width, content)
         .shrink(0.0)
-        .children(rules.iter().map(|y| el().left(CARD_INSET).top(*y).size(width - 2.0 * CARD_INSET, 0.5).fill(line).decorative()))
+        .children(rules.iter().map(|y| {
+            el().left(CARD_INSET)
+                .top(*y)
+                .size(width - 2.0 * CARD_INSET, 0.5)
+                .fill(line)
+                .decorative()
+        }))
         .children(parts.iter().map(|part| place(dark, part, say)));
     let list = column().inset(0.0).child(rows);
-    stack().child(art).child(if content > height { list.scroll() } else { list })
+    stack().child(art).child(if content > height {
+        list.scroll()
+    } else {
+        list
+    })
 }
 
 /// One thing of a page, where the sheet has it.
 fn place(dark: bool, part: &'static Piece, say: &Say) -> El {
     let [left, top, width, height] = part.at;
     let drawn = match &part.is {
-        Is::Text { words, size, weight, ink, line, lines, mono, right } => {
+        Is::Text {
+            words,
+            size,
+            weight,
+            ink,
+            line,
+            lines,
+            mono,
+            right,
+        } => {
             let rgba = ink[dark as usize];
             let label = text(words.clone())
                 .font_size(*size)
                 .weight(*weight)
                 .line_height(line / size)
                 .font(if *mono { Font::Mono } else { Font::System })
-                .text_align(if *right { TextAlign::End } else { TextAlign::Start })
-                .ink(Paint::rgba8((rgba >> 24) as u8, (rgba >> 16) as u8, (rgba >> 8) as u8, rgba as u8));
+                .text_align(if *right {
+                    TextAlign::End
+                } else {
+                    TextAlign::Start
+                })
+                .ink(Paint::rgba8(
+                    (rgba >> 24) as u8,
+                    (rgba >> 16) as u8,
+                    (rgba >> 8) as u8,
+                    rgba as u8,
+                ));
             let label = match lines {
                 0 => label.wrap(),
                 1 => label.truncate(),
@@ -644,71 +888,196 @@ fn place(dark: bool, part: &'static Piece, say: &Say) -> El {
             // AppKit keeps two points free on both sides of a label's words.
             return label.left(left + 2.0).top(top).width(width - 4.0);
         }
-        Is::Field { words, typed, on, centred, right } => {
+        Is::Field {
+            words,
+            typed,
+            on,
+            centred,
+            right,
+        } => {
             let empty = typed.is_empty();
-            let ink = if empty { (0x7d7f8e, 0x8a8c99) } else { (0x000000, 0xffffff) };
-            let shown = text(if empty { words } else { typed }.clone()).font_size(15.0).ink(account_color(dark, ink.0, ink.1)).text_align(if *centred { TextAlign::Center } else { TextAlign::Start }).truncate().grow();
+            let ink = if empty {
+                (0x7d7f8e, 0x8a8c99)
+            } else {
+                (0x000000, 0xffffff)
+            };
+            let shown = text(if empty { words } else { typed }.clone())
+                .font_size(15.0)
+                .ink(account_color(dark, ink.0, ink.1))
+                .text_align(if *centred {
+                    TextAlign::Center
+                } else {
+                    TextAlign::Start
+                })
+                .truncate()
+                .grow();
             stack()
-                .children(art_layer(dark, if *on { FOCUS } else { FIELD }, width, height))
-                .child(row().inset(0.0).padding_sides([if *centred { *right } else { 13.0 }, 0.0, *right, 0.0]).align(Align::Center).child(shown))
+                .children(art_layer(
+                    dark,
+                    if *on { FOCUS } else { FIELD },
+                    width,
+                    height,
+                ))
+                .child(
+                    row()
+                        .inset(0.0)
+                        .padding_sides([if *centred { *right } else { 13.0 }, 0.0, *right, 0.0])
+                        .align(Align::Center)
+                        .child(shown),
+                )
         }
-        Is::Eye { words, icon, enabled } => {
-            let mark = sheet_icon(dark, *icon).left((width - ICON_SIZE) / 2.0).top((height - ICON_SIZE) / 2.0);
+        Is::Eye {
+            words,
+            icon,
+            enabled,
+        } => {
+            let mark = sheet_icon(dark, *icon)
+                .left((width - ICON_SIZE) / 2.0)
+                .top((height - ICON_SIZE) / 2.0);
             let eye = stack();
             if *enabled {
-                let mark = mark.opacity(0.75).hover(|s| s.opacity(1.0)).animate_look(motion::SNAPPY);
-                said(eye.child(wash(dark, part.at, [3.0, 3.0], 9.0)).child(mark).press_scale(give(width)), words, say)
+                let mark = mark
+                    .opacity(0.75)
+                    .hover(|s| s.opacity(1.0))
+                    .animate_look(motion::SNAPPY);
+                said(
+                    eye.child(wash(dark, part.at, [3.0, 3.0], 9.0))
+                        .child(mark)
+                        .press_scale(give(width)),
+                    words,
+                    say,
+                )
             } else {
-                eye.child(mark.opacity(0.4)).role(Role::Button).label(words.clone())
+                eye.child(mark.opacity(0.4))
+                    .role(Role::Button)
+                    .label(words.clone())
             }
         }
-        Is::Button { words, art, enabled } => button(dark, *art, part.at, words, *enabled, say),
-        Is::Row { words, icon: which, leaves, leads_on, enabled } => {
+        Is::Button {
+            words,
+            art,
+            enabled,
+        } => button(dark, *art, part.at, words, *enabled, say),
+        Is::Row {
+            words,
+            icon: which,
+            leaves,
+            leads_on,
+            enabled,
+        } => {
             let (light, on_dark) = if *leaves { RED } else { INK };
             let row = stack()
                 .children(enabled.then(|| wash(dark, part.at, [5.0, 4.0], 11.0)))
-                .child(sheet_icon(dark, *which).left(CARD_INSET).top((height - ICON_SIZE) / 2.0))
+                .child(
+                    sheet_icon(dark, *which)
+                        .left(CARD_INSET)
+                        .top((height - ICON_SIZE) / 2.0),
+                )
                 .child(
                     row()
                         .inset(0.0)
                         .padding_sides([CARD_INSET + ICON_SIZE + 12.0, 0.0, 0.0, 0.0])
                         .align(Align::Center)
                         .decorative()
-                        .child(text(words.clone()).font_size(14.0).weight(500.0).ink(account_color(dark, light, on_dark))),
+                        .child(
+                            text(words.clone())
+                                .font_size(14.0)
+                                .weight(500.0)
+                                .ink(account_color(dark, light, on_dark)),
+                        ),
                 )
                 .children(leads_on.then(|| {
                     let ink = account_color_alpha(dark, 0x626370, 0xb1b2bf, 0.8);
-                    icon(&glyph(Glyph::ChevronRight)).size(18.0, 18.0).left(width - CARD_INSET - 13.75).top(height / 2.0 - 9.0).ink(ink).decorative()
+                    icon(&glyph(Glyph::ChevronRight))
+                        .size(18.0, 18.0)
+                        .left(width - CARD_INSET - 13.75)
+                        .top(height / 2.0 - 9.0)
+                        .ink(ink)
+                        .decorative()
                 }))
                 .opacity(if *enabled { 1.0 } else { 0.5 });
-            if *enabled { said(row.press_scale(give(width)), words, say) } else { row.role(Role::Button).label(words.clone()) }
+            if *enabled {
+                said(row.press_scale(give(width)), words, say)
+            } else {
+                row.role(Role::Button).label(words.clone())
+            }
         }
         Is::Aside { words, enabled } => {
-            let shown = link(words, 13.0, width - 8.0, account_color_alpha(dark, LINK.0, LINK.1, if *enabled { 1.0 } else { 0.5 }));
+            let shown = link(
+                words,
+                13.0,
+                width - 8.0,
+                account_color_alpha(dark, LINK.0, LINK.1, if *enabled { 1.0 } else { 0.5 }),
+            );
             let aside = stack().child(shown.inset(0.0));
-            if *enabled { said(aside.press_scale(give(width)), words, say) } else { aside.role(Role::Button).label(words.clone()) }
+            if *enabled {
+                said(aside.press_scale(give(width)), words, say)
+            } else {
+                aside.role(Role::Button).label(words.clone())
+            }
         }
         Is::Tabs { words, on } => {
             let ink = account_color(dark, LINK.0, LINK.1);
-            let chevron = icon(&glyph(if *on { Glyph::ChevronDown } else { Glyph::ChevronRight })).size(12.0, 12.0).left(width - 14.5).top((height - 12.0) / 2.0 + 0.5).ink(ink).decorative();
-            said(stack().child(link(words, 12.0, width - 20.0, ink).inset(0.0).child(chevron)).press_scale(give(width)), words, say)
+            let chevron = icon(&glyph(if *on {
+                Glyph::ChevronDown
+            } else {
+                Glyph::ChevronRight
+            }))
+            .size(12.0, 12.0)
+            .left(width - 14.5)
+            .top((height - 12.0) / 2.0 + 0.5)
+            .ink(ink)
+            .decorative();
+            said(
+                stack()
+                    .child(
+                        link(words, 12.0, width - 20.0, ink)
+                            .inset(0.0)
+                            .child(chevron),
+                    )
+                    .press_scale(give(width)),
+                words,
+                say,
+            )
         }
         Is::Check { words, size, on } => check(dark, words, *size, *on),
         Is::Date { words } => {
             let ink = account_color(dark, INK.0, INK.1);
             let arrow = |which| icon(&glyph(which)).size(11.0, 11.0).ink(ink).decorative();
-            let stepper = column().size(15.0, 22.0).radius(5.0).align(Align::Center).justify(Justify::Center).decorative().fill(if dark { Paint::white(0.12) } else { Paint::black(0.07) });
+            let stepper = column()
+                .size(15.0, 22.0)
+                .radius(5.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .decorative()
+                .fill(if dark {
+                    Paint::white(0.12)
+                } else {
+                    Paint::black(0.07)
+                });
             row()
                 .align(Align::Center)
                 .justify(Justify::End)
                 .gap(5.0)
                 .child(text(words.clone()).font_size(14.0).ink(ink))
-                .child(stepper.child(arrow(Glyph::ChevronUp)).child(arrow(Glyph::ChevronDown)))
+                .child(
+                    stepper
+                        .child(arrow(Glyph::ChevronUp))
+                        .child(arrow(Glyph::ChevronDown)),
+                )
         }
-        Is::Card { parts, rules, content } => card(dark, part.at, parts, rules, *content, say),
+        Is::Card {
+            parts,
+            rules,
+            content,
+        } => card(dark, part.at, parts, rules, *content, say),
         Is::Icon { icon } => sheet_icon(dark, *icon),
-        Is::Laptop => stack().decorative().children(art_layer(dark, LAPTOP, width, height)),
-        Is::Warning => icon(&glyph(Glyph::TriangleAlert)).ink(account_color(dark, RED.0, RED.1)).decorative(),
+        Is::Laptop => stack()
+            .decorative()
+            .children(art_layer(dark, LAPTOP, width, height)),
+        Is::Warning => icon(&glyph(Glyph::TriangleAlert))
+            .ink(account_color(dark, RED.0, RED.1))
+            .decorative(),
     };
     drawn.left(left).top(top).size(width, height)
 }
@@ -748,7 +1117,9 @@ mod tests {
                         i += 1;
                     }
                 }
-                '\'' if chars.get(i + 2) == Some(&'\'') || (chars.get(i + 1) == Some(&'\\') && chars.get(i + 3) == Some(&'\'')) => {
+                '\'' if chars.get(i + 2) == Some(&'\'')
+                    || (chars.get(i + 1) == Some(&'\\') && chars.get(i + 3) == Some(&'\'')) =>
+                {
                     // A character literal: '"' is no string.
                     i += if chars[i + 1] == '\\' { 4 } else { 3 };
                     joined = false;
@@ -816,7 +1187,10 @@ mod tests {
             }
             let parts: Vec<&str> = template.split("%@").collect();
             let (first, last) = (parts[0], parts[parts.len() - 1]);
-            if !shown.starts_with(first) || !shown.ends_with(last) || shown.len() < first.len() + last.len() {
+            if !shown.starts_with(first)
+                || !shown.ends_with(last)
+                || shown.len() < first.len() + last.len()
+            {
                 return false;
             }
             let mut rest = &shown[first.len()..shown.len() - last.len()];
@@ -832,20 +1206,41 @@ mod tests {
 
     /// Pages that only differ in what the pointer does, in sample values, or
     /// in a build for the local lab.
-    const LEFT_OUT: [&str; 9] = ["hover", "pressed", "devicesmany", "devicesone", "signoutone", "removeone", "removeunknown", "lab", "labcode"];
+    const LEFT_OUT: [&str; 9] = [
+        "hover",
+        "pressed",
+        "devicesmany",
+        "devicesone",
+        "signoutone",
+        "removeone",
+        "removeunknown",
+        "lab",
+        "labcode",
+    ];
 
     /// The sheet's pages are read whole, and each is shown once or left out on
     /// purpose: a new page fails here until somebody decides.
     #[test]
     fn every_page_is_shown_or_left_out() {
-        let mut decided: Vec<&str> = SHOWN.iter().map(|(_, name, _)| *name).chain(LEFT_OUT).collect();
+        let mut decided: Vec<&str> = SHOWN
+            .iter()
+            .map(|(_, name, _)| *name)
+            .chain(LEFT_OUT)
+            .collect();
         let mut pages: Vec<&str> = recorded().iter().map(|sheet| sheet.name.as_str()).collect();
         decided.sort_unstable();
         pages.sort_unstable();
         assert_eq!(decided, pages);
-        let total: usize = CatalogPage::ALL.into_iter().filter(|page| !matches!(page, CatalogPage::Autofill | CatalogPage::Notices)).map(CatalogPage::count).sum();
+        let total: usize = CatalogPage::ALL
+            .into_iter()
+            .filter(|page| !matches!(page, CatalogPage::Autofill | CatalogPage::Notices))
+            .map(CatalogPage::count)
+            .sum();
         assert_eq!(total, SHOWN.len());
-        assert!(CatalogPage::ALL.into_iter().all(|page| page.count() > 0), "no empty page");
+        assert!(
+            CatalogPage::ALL.into_iter().all(|page| page.count() > 0),
+            "no empty page"
+        );
     }
 
     /// The words under a title of `-showMessage:`.
@@ -854,7 +1249,13 @@ mod tests {
             Is::Text { words, .. } => Some(words.as_str()),
             _ => None,
         };
-        sheet(name).unwrap().parts.iter().filter_map(words).nth(1).unwrap()
+        sheet(name)
+            .unwrap()
+            .parts
+            .iter()
+            .filter_map(words)
+            .nth(1)
+            .unwrap()
     }
 
     /// The sheet's test speaks for the coordinator and the engine. What it has
@@ -862,14 +1263,40 @@ mod tests {
     #[test]
     fn the_messages_are_the_real_ones() {
         let copy = native_copy();
-        let elsewhere = ["signout", "signoutunsent", "signoutunknown", "remove", "removeunsent", "removing", "choices", "deletions"];
-        let messages = SHOWN.iter().filter(|(page, name, _)| matches!(page, CatalogPage::SignedOut | CatalogPage::Status | CatalogPage::Deletions) && !elsewhere.contains(name));
+        let elsewhere = [
+            "signout",
+            "signoutunsent",
+            "signoutunknown",
+            "remove",
+            "removeunsent",
+            "removing",
+            "choices",
+            "deletions",
+        ];
+        let messages = SHOWN.iter().filter(|(page, name, _)| {
+            matches!(
+                page,
+                CatalogPage::SignedOut | CatalogPage::Status | CatalogPage::Deletions
+            ) && !elsewhere.contains(name)
+        });
         // The coordinator puts the reason after an outcome that ends a paragraph.
-        let said = |words: &str| native(&copy, words) || copy.iter().any(|outcome| outcome.ends_with("\n\n") && words.starts_with(outcome.as_str()));
+        let said = |words: &str| {
+            native(&copy, words)
+                || copy
+                    .iter()
+                    .any(|outcome| outcome.ends_with("\n\n") && words.starts_with(outcome.as_str()))
+        };
         for (_, name, _) in messages.chain(&[(CatalogPage::Recovery, "firstkey", "")]) {
-            assert!(said(detail(name)), "{name}: {:?} is nowhere in the app", detail(name));
+            assert!(
+                said(detail(name)),
+                "{name}: {:?} is nowhere in the app",
+                detail(name)
+            );
         }
-        assert!(!said("Connected at last") && !said("Couldn’t sign out, so nothing was lost.\n\nOffline."));
+        assert!(
+            !said("Connected at last")
+                && !said("Couldn’t sign out, so nothing was lost.\n\nOffline.")
+        );
     }
 
     /// The artwork is the sheet's: 444 points wide, a 212-point panel and
@@ -878,11 +1305,23 @@ mod tests {
     fn the_artwork_is_the_sheets() {
         for dark in [false, true] {
             let art = art(dark).expect("the art decodes");
-            assert_eq!((art.width(), art.height()), (888, 2 * (PANEL_H as u32 + 25 * ROW_H as u32)));
-            let cut = || piece(dark, 26.0, PANEL_H + 2.0 * ROW_H, 392.0, ROW_H).expect("a primary piece");
+            assert_eq!(
+                (art.width(), art.height()),
+                (888, 2 * (PANEL_H as u32 + 25 * ROW_H as u32))
+            );
+            let cut =
+                || piece(dark, 26.0, PANEL_H + 2.0 * ROW_H, 392.0, ROW_H).expect("a primary piece");
             let primary = cut();
             assert_eq!((primary.width(), primary.height()), (784, 2 * ROW_H as u32));
-            assert!(primary.pixels().iter().skip(3).step_by(4).any(|alpha| *alpha > 0), "the button is drawn");
+            assert!(
+                primary
+                    .pixels()
+                    .iter()
+                    .skip(3)
+                    .step_by(4)
+                    .any(|alpha| *alpha > 0),
+                "the button is drawn"
+            );
             // A piece is cut once and kept.
             assert_eq!(cut().id(), primary.id());
         }
@@ -894,11 +1333,32 @@ mod tests {
         let said = Rc::new(RefCell::new(Vec::new()));
         let heard = said.clone();
         let say: Say = Rc::new(move |_, words| heard.borrow_mut().push(words));
-        let facts = CatalogFacts::capture(&if dark { crate::theme::Theme::default_dark() } else { crate::theme::Theme::resolve(&crate::theme::SpaceTheme::preset_sand()) });
-        let spec = PALETTES[0].spec(if dark { Appearance::Dark } else { Appearance::Light });
+        let facts = CatalogFacts::capture(&if dark {
+            crate::theme::Theme::default_dark()
+        } else {
+            crate::theme::Theme::resolve(&crate::theme::SpaceTheme::preset_sand())
+        });
+        let spec = PALETTES[0].spec(if dark {
+            Appearance::Dark
+        } else {
+            Appearance::Light
+        });
         let mut ui = Ui::new(spec, move |cx| {
-            let sections: Vec<Section> = CatalogPage::ALL.into_iter().filter(|page| *page != CatalogPage::Autofill).map(|page| section(cx, page, &facts, &view_sandbox, &say, SHEET_W)).collect();
-            column().width(SHEET_W).gap(20.0).scroll().fill_height().children(sections.into_iter().flat_map(|section| section.cells.into_iter().map(|cell| cell.element)))
+            let sections: Vec<Section> = CatalogPage::ALL
+                .into_iter()
+                .filter(|page| *page != CatalogPage::Autofill)
+                .map(|page| section(cx, page, &facts, &view_sandbox, &say, SHEET_W))
+                .collect();
+            column()
+                .width(SHEET_W)
+                .gap(20.0)
+                .scroll()
+                .fill_height()
+                .children(
+                    sections
+                        .into_iter()
+                        .flat_map(|section| section.cells.into_iter().map(|cell| cell.element)),
+                )
         });
         ui.frame_at(SHEET_W, 40_000.0, 10.0);
         (ui, sandbox, said)
@@ -911,8 +1371,13 @@ mod tests {
             assert!(ui.diagnostics().is_empty(), "{:?}", ui.diagnostics());
             for (_, name, _) in SHOWN {
                 let key = format!("catalog-sheet-{name}");
-                let [_, _, width, height] = ui.rect_of_key(&key).unwrap_or_else(|| panic!("no {key}"));
-                assert_eq!([width, height], [SHEET_W, sheet(name).unwrap().height], "{name}");
+                let [_, _, width, height] =
+                    ui.rect_of_key(&key).unwrap_or_else(|| panic!("no {key}"));
+                assert_eq!(
+                    [width, height],
+                    [SHEET_W, sheet(name).unwrap().height],
+                    "{name}"
+                );
             }
         }
     }
@@ -922,14 +1387,27 @@ mod tests {
     #[test]
     fn presses_reach_no_window() {
         let (mut ui, sandbox, said) = catalog_ui(false);
-        for label in ["Delete on all devices", "Review deletions", "Devices and open tabs"] {
-            let (x, y) = ui.find_label(label).unwrap_or_else(|| panic!("no {label:?}"));
+        for label in [
+            "Delete on all devices",
+            "Review deletions",
+            "Devices and open tabs",
+        ] {
+            let (x, y) = ui
+                .find_label(label)
+                .unwrap_or_else(|| panic!("no {label:?}"));
             ui.input(Input::PointerMove { x, y });
             ui.input(Input::PointerDown { x, y });
             ui.input(Input::PointerUp { x, y });
             ui.settle(SHEET_W, 40_000.0, 1.0 / 60.0, 30);
         }
-        assert_eq!(said.borrow().as_slice(), ["Tangent Account · Delete on all devices", "Tangent Account · Review deletions", "Tangent Account · Devices and open tabs"]);
+        assert_eq!(
+            said.borrow().as_slice(),
+            [
+                "Tangent Account · Delete on all devices",
+                "Tangent Account · Review deletions",
+                "Tangent Account · Devices and open tabs"
+            ]
+        );
         let (x, y) = ui.find_label(REBIND_SAMPLE).expect("the notice");
         ui.input(Input::PointerMove { x, y });
         ui.input(Input::PointerDown { x, y });
@@ -939,7 +1417,10 @@ mod tests {
         assert_eq!(requests, [RootRequest::DismissRebindNotice]);
         assert_eq!(describe(&requests[0]).as_deref(), Some("Dismiss notice"));
         let state = sandbox_state();
-        assert!(state.borrow().event_callback.is_none() && state.borrow().user_data.is_null(), "the sandbox has nowhere to send an event");
+        assert!(
+            state.borrow().event_callback.is_none() && state.borrow().user_data.is_null(),
+            "the sandbox has nowhere to send an event"
+        );
     }
 
     /// Each state, in each appearance, to PNG: `TANGENT_SECANT_PNG_DIR`
@@ -952,11 +1433,24 @@ mod tests {
             for (_, name, _) in SHOWN {
                 let say: Say = Rc::new(|_, _| {});
                 let view = sheet(name).unwrap();
-                let spec = PALETTES[0].spec(if dark { Appearance::Dark } else { Appearance::Light });
-                let mut ui = Ui::new(spec, move |_| column().padding(24.0).child(sheet_element(view, dark, &say)));
+                let spec = PALETTES[0].spec(if dark {
+                    Appearance::Dark
+                } else {
+                    Appearance::Light
+                });
+                let mut ui = Ui::new(spec, move |_| {
+                    column()
+                        .padding(24.0)
+                        .child(sheet_element(view, dark, &say))
+                });
                 let window = (SHEET_W + 48.0, view.height + 48.0);
                 ui.frame_at(window.0, window.1, 10.0);
-                super::super::secant_about::tests::snapshot(&mut gpu, &ui, window, &format!("account-{name}-{}", if dark { "dark" } else { "light" }));
+                super::super::secant_about::tests::snapshot(
+                    &mut gpu,
+                    &ui,
+                    window,
+                    &format!("account-{name}-{}", if dark { "dark" } else { "light" }),
+                );
             }
         }
     }

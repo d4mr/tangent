@@ -76,7 +76,11 @@ pub(crate) const MEDIA_NEXT_LABEL: &str = "Next track";
 /// What the chip shows for `media`, on one line: X names a video after its whole post.
 pub(crate) fn media_title(media: &crate::state::MediaStatus) -> String {
     let title = media.title.split_whitespace().collect::<Vec<_>>().join(" ");
-    if title.is_empty() { "Playing media".to_string() } else { title }
+    if title.is_empty() {
+        "Playing media".to_string()
+    } else {
+        title
+    }
 }
 
 /// The name of the chip's artwork, which goes to the playing tab.
@@ -85,10 +89,7 @@ pub(crate) fn media_select_label(title: &str) -> String {
 }
 
 impl BrowserFrame {
-    pub fn open_icon_picker(
-        &mut self,
-        target: crate::state::IconPickerTarget,
-    ) {
+    pub fn open_icon_picker(&mut self, target: crate::state::IconPickerTarget) {
         self.close_transient_ui();
         let current_icon = self.icon_picker_value(&target);
         let mut state = self.state.borrow_mut();
@@ -111,8 +112,7 @@ impl BrowserFrame {
     pub(super) fn close_icon_picker(&mut self) {
         // The query stays for the exit; opening clears it.
         let target = self.state.borrow_mut().take_icon_picker();
-        if target.is_some() {
-        }
+        if target.is_some() {}
     }
 
     pub(super) fn choose_icon(&mut self, value: &str) {
@@ -153,10 +153,7 @@ impl BrowserFrame {
         self.icon_picker.reset += 1;
     }
 
-    fn set_icon_picker_tab(
-        &mut self,
-        tab: crate::state::IconPickerTab,
-    ) {
+    fn set_icon_picker_tab(&mut self, tab: crate::state::IconPickerTab) {
         {
             let mut state = self.state.borrow_mut();
             state.icon_picker_tab = tab;
@@ -182,25 +179,40 @@ impl BrowserFrame {
         }
         let (query, tab, group, width) = {
             let state = self.state.borrow();
-            (state.icon_picker_query.clone(), state.icon_picker_tab, state.icon_picker_emoji_group, f32::from(state.effective_sidebar_width()))
+            (
+                state.icon_picker_query.clone(),
+                state.icon_picker_tab,
+                state.icon_picker_emoji_group,
+                f32::from(state.effective_sidebar_width()),
+            )
         };
         let target = self.icon_picker.shown.as_ref();
-        let selected = target.map(|t| self.icon_picker_value(t)).unwrap_or_default();
+        let selected = target
+            .map(|t| self.icon_picker_value(t))
+            .unwrap_or_default();
         let rail_space = match target {
             Some(crate::state::IconPickerTarget::Space(id)) => Some(*id),
             _ => None,
         };
         let mut cache = self.icon_picker.cells.borrow_mut();
-        let fresh = cache.as_ref().is_some_and(|(t, q, g, _)| *t == tab && *q == query && *g == group);
+        let fresh = cache
+            .as_ref()
+            .is_some_and(|(t, q, g, _)| *t == tab && *q == query && *g == group);
         if !fresh {
             let cells: Vec<IconCell> = match tab {
                 crate::state::IconPickerTab::Icons => filtered_phosphor_icons(&query)
                     .into_iter()
-                    .map(|icon| IconCell { value: format!("phosphor:{}", icon.name), name: icon.name })
+                    .map(|icon| IconCell {
+                        value: format!("phosphor:{}", icon.name),
+                        name: icon.name,
+                    })
                     .collect(),
                 crate::state::IconPickerTab::Emoji => filtered_emojis(&query, group)
                     .into_iter()
-                    .map(|emoji| IconCell { value: emoji.value.to_string(), name: emoji.name })
+                    .map(|emoji| IconCell {
+                        value: emoji.value.to_string(),
+                        name: emoji.name,
+                    })
                     .collect(),
             };
             *cache = Some((tab, query.clone(), group, cells.into()));
@@ -291,13 +303,62 @@ fn icon_intent_rank(query: &str, name: &str) -> usize {
 /// Search for "Arc" to find together the symbols an imported space can have.
 /// Each is an ordinary Tangent icon, for any space.
 pub(super) const ARC_PICKS: &[&str] = &[
-    "star", "bookmark-simple", "heart", "flag", "lightning", "triangle", "asterisk", "bell",
-    "lightbulb", "shapes", "squares-four", "dots-nine", "stack", "database", "cards", "copy",
-    "folder", "tray", "calendar", "envelope", "check-square", "file", "book-open", "chat-circle-dots",
-    "users", "terminal-window", "wrench", "square", "egg", "circle", "moon", "sun",
-    "planet", "leaf", "cloud", "paw-print", "basket", "gift", "bed", "fork-knife",
-    "barbell", "airplane", "music-notes", "palette", "video-camera", "bandaids", "code", "baseball",
-    "cloud-fog", "map-trifold", "campfire", "pizza", "skull", "receipt", "thumbs-up", "train",
+    "star",
+    "bookmark-simple",
+    "heart",
+    "flag",
+    "lightning",
+    "triangle",
+    "asterisk",
+    "bell",
+    "lightbulb",
+    "shapes",
+    "squares-four",
+    "dots-nine",
+    "stack",
+    "database",
+    "cards",
+    "copy",
+    "folder",
+    "tray",
+    "calendar",
+    "envelope",
+    "check-square",
+    "file",
+    "book-open",
+    "chat-circle-dots",
+    "users",
+    "terminal-window",
+    "wrench",
+    "square",
+    "egg",
+    "circle",
+    "moon",
+    "sun",
+    "planet",
+    "leaf",
+    "cloud",
+    "paw-print",
+    "basket",
+    "gift",
+    "bed",
+    "fork-knife",
+    "barbell",
+    "airplane",
+    "music-notes",
+    "palette",
+    "video-camera",
+    "bandaids",
+    "code",
+    "baseball",
+    "cloud-fog",
+    "map-trifold",
+    "campfire",
+    "pizza",
+    "skull",
+    "receipt",
+    "thumbs-up",
+    "train",
 ];
 
 fn filtered_phosphor_icons(query: &str) -> Vec<&'static crate::generated::space_icons::SpaceIcon> {
@@ -335,9 +396,15 @@ fn filtered_phosphor_icons(query: &str) -> Vec<&'static crate::generated::space_
         // Preserve ordinary substring results (archive, architecture, etc.).
         matches.retain(|icon| !ARC_PICKS.contains(&icon.name));
         let catalog = crate::generated::space_icons::ALL;
-        matches.splice(..0, ARC_PICKS.iter().filter_map(|name| {
-            catalog.binary_search_by_key(name, |icon| icon.name).ok().map(|i| &catalog[i])
-        }));
+        matches.splice(
+            ..0,
+            ARC_PICKS.iter().filter_map(|name| {
+                catalog
+                    .binary_search_by_key(name, |icon| icon.name)
+                    .ok()
+                    .map(|i| &catalog[i])
+            }),
+        );
     }
     matches.truncate(MAX_PICKER_RESULTS);
     matches
@@ -392,7 +459,9 @@ impl BrowserFrame {
                 .borrow()
                 .saved_tabs
                 .iter()
-                .find(|row| row.space_id() == folder_id.space_uuid() && folder_id.matches_key(&row.key()))
+                .find(|row| {
+                    row.space_id() == folder_id.space_uuid() && folder_id.matches_key(&row.key())
+                })
                 .map(|row| row.icon.clone())
                 .unwrap_or_default(),
             crate::state::IconPickerTarget::Draft => self

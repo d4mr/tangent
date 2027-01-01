@@ -26,7 +26,8 @@ use std::rc::{Rc, Weak};
 
 use crate::host_event::HostEvent;
 use crate::state::{
-    BROWSER, EventCallback, HistoryView, PageLayoutCallback, PaletteMode, PeekSnapshot, PickerDrag, WindowState,
+    BROWSER, EventCallback, HistoryView, PageLayoutCallback, PaletteMode, PeekSnapshot, PickerDrag,
+    WindowState,
 };
 use crate::theme::{Appearance, SpaceTheme, Theme};
 use crate::ui_types::{Bounds, Pixels, Size, px};
@@ -46,11 +47,11 @@ mod a11y_tests;
 pub(crate) mod agent_overlay;
 mod agent_pairing;
 pub(crate) mod anim;
-mod brand;
 #[cfg(test)]
 mod anim_tests;
 #[cfg(test)]
 mod behaviour_gate;
+mod brand;
 pub(crate) mod capture;
 #[cfg(test)]
 mod clock_report_tests;
@@ -89,6 +90,7 @@ mod secant_host;
 pub(crate) fn prewarm_secant() {
     secant_host::prewarm();
 }
+pub(crate) mod secant_back_history;
 pub(crate) mod secant_icon_picker;
 pub(crate) mod secant_landing;
 pub(crate) mod secant_library;
@@ -106,7 +108,6 @@ pub(crate) mod secant_saved_data;
 pub(crate) mod secant_settings;
 pub(crate) mod secant_sidebar;
 pub(crate) mod secant_sidebar_edge;
-pub(crate) mod secant_back_history;
 pub(crate) mod secant_site_menu;
 pub(crate) mod secant_space_draft;
 pub(crate) mod secant_surfaces;
@@ -115,7 +116,6 @@ pub(crate) mod secant_theme_picker;
 pub(crate) mod secant_top_bar;
 mod secant_translation;
 mod secant_underlay;
-pub(crate) mod translation;
 mod sections;
 mod sidebar;
 pub(crate) mod sidebar_model;
@@ -129,6 +129,7 @@ mod swipe;
 mod test_frame;
 mod theme_picker;
 mod top_bar;
+pub(crate) mod translation;
 mod underlay;
 
 pub(crate) use anim::{
@@ -268,18 +269,31 @@ impl BrowserFrame {
                 }
                 self.sidebar.close_downloads_panel();
             }
-            OverviewEvent::MoveTab { source, row, space, profile, before, favorite } => {
+            OverviewEvent::MoveTab {
+                source,
+                row,
+                space,
+                profile,
+                before,
+                favorite,
+            } => {
                 use crate::host_event::TabMenuTarget;
                 let before = before.clone();
                 self.emit(match row {
                     TabMenuTarget::Saved { target } if *favorite => HostEvent::FavoriteReordered {
-                        target: target.clone(), before_saved_id: before,
+                        target: target.clone(),
+                        before_saved_id: before,
                     },
-                    TabMenuTarget::Saved { target } if source == space => HostEvent::SavedTabMovedToFolder {
-                        target: target.clone(), folder_id: String::new(), before_saved_id: before,
-                    },
+                    TabMenuTarget::Saved { target } if source == space => {
+                        HostEvent::SavedTabMovedToFolder {
+                            target: target.clone(),
+                            folder_id: String::new(),
+                            before_saved_id: before,
+                        }
+                    }
                     TabMenuTarget::Live { target } if source == space => HostEvent::TabReordered {
-                        target: target.clone(), before_tab_id: before,
+                        target: target.clone(),
+                        before_tab_id: before,
                     },
                     _ => HostEvent::TabMovedToSpace {
                         source_space_id: source.to_string(),
@@ -528,7 +542,12 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::Command(command) => self.run_command(command),
             secant_sidebar::RootRequest::SwitchSpace(space) => self.request_space_switch(space),
             secant_sidebar::RootRequest::OpenPalette => self.open_palette(PaletteMode::Navigate),
-            secant_sidebar::RootRequest::OpenBackHistory { target, anchor, forward, dark } => {
+            secant_sidebar::RootRequest::OpenBackHistory {
+                target,
+                anchor,
+                forward,
+                dark,
+            } => {
                 self.open_back_history(target, anchor, forward, dark);
             }
             secant_sidebar::RootRequest::FinishBackHistory { request, entry_id } => {
@@ -583,7 +602,9 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::AnswerCrash(answer) => self.answer_crash(answer),
             secant_sidebar::RootRequest::SiteMenu(press) => self.site_menu_from_chrome(press),
             secant_sidebar::RootRequest::Translation(action) => self.translation_action(action),
-            secant_sidebar::RootRequest::FolderSearchFocused(focused) => self.folder_search_focused = focused,
+            secant_sidebar::RootRequest::FolderSearchFocused(focused) => {
+                self.folder_search_focused = focused
+            }
             secant_sidebar::RootRequest::CardFieldFocused(focused) => {
                 self.card_field_focused_in_chrome(focused);
             }
@@ -1044,7 +1065,10 @@ impl BrowserFrame {
             reading_list: self.sidebar.reading_list_projection(),
             overview: self.overview_projection(),
             extension_popup: self.extension_popup_projection(),
-            rebind_notice: self.rebind_notice.clone().or_else(|| self.state.borrow().host_notice.clone()),
+            rebind_notice: self
+                .rebind_notice
+                .clone()
+                .or_else(|| self.state.borrow().host_notice.clone()),
             profile_sheet: self.profile_sheet_projection(),
             icon_picker: self.icon_picker_projection(),
             theme_picker: self.theme_picker.chrome_projection(),
@@ -1082,7 +1106,10 @@ impl BrowserFrame {
     }
 
     pub(crate) fn start_onboarding(&mut self, first_run: bool) {
-        if self.checking_mail || self.onboarding.is_some() || self.state.borrow().seal.refuses_durable() {
+        if self.checking_mail
+            || self.onboarding.is_some()
+            || self.state.borrow().seal.refuses_durable()
+        {
             return;
         }
         let mut ctrl = crate::onboarding::OnboardingController::new(first_run, host_now());
@@ -1099,18 +1126,29 @@ impl BrowserFrame {
     /// The import of first setup on its own, from Settings. A private window
     /// keeps nothing, so it has none.
     fn start_import(&mut self) {
-        if self.checking_mail || self.onboarding.is_some() || self.state.borrow().seal.refuses_durable() {
+        if self.checking_mail
+            || self.onboarding.is_some()
+            || self.state.borrow().seal.refuses_durable()
+        {
             return;
         }
-        self.onboarding = Some(crate::onboarding::OnboardingController::import_only(host_now()));
+        self.onboarding = Some(crate::onboarding::OnboardingController::import_only(
+            host_now(),
+        ));
         self.emit(HostEvent::OnboardingPresented { import_only: true });
-        self.emit(HostEvent::OnboardingImport { request: crate::onboarding::transfer::Request::Discover });
+        self.emit(HostEvent::OnboardingImport {
+            request: crate::onboarding::transfer::Request::Discover,
+        });
     }
 
     /// Back to Settings, which this window never left.
     fn close_import(&mut self) {
         if self.onboarding.take_if(|ctrl| ctrl.import_only).is_some() {
-            self.emit(HostEvent::OnboardingFinished { skipped: true, search: None, import_only: true });
+            self.emit(HostEvent::OnboardingFinished {
+                skipped: true,
+                search: None,
+                import_only: true,
+            });
         }
     }
 
@@ -1153,15 +1191,18 @@ impl BrowserFrame {
         }
         if let crate::onboarding::transfer::Reply::StorageItem { name } = reply {
             use crate::onboarding::OnboardingBeat;
-            let OnboardingBeat::CheckingStorage { skip } = ctrl.beat else { return };
+            let OnboardingBeat::CheckingStorage { skip } = ctrl.beat else {
+                return;
+            };
             ctrl.storage_item = name;
             ctrl.beat = OnboardingBeat::Storage { skip };
             return;
         }
         if let crate::onboarding::transfer::Reply::StorageReady = reply {
             use crate::onboarding::OnboardingBeat;
-            let (OnboardingBeat::CheckingStorage { skip } | OnboardingBeat::WaitingForStorage { skip })
-                = ctrl.beat else {
+            let (OnboardingBeat::CheckingStorage { skip }
+            | OnboardingBeat::WaitingForStorage { skip }) = ctrl.beat
+            else {
                 return;
             };
             ctrl.beat = OnboardingBeat::Import;
@@ -1208,27 +1249,48 @@ impl BrowserFrame {
         match action {
             Action::ToggleSound => ctrl.sound_muted = !ctrl.sound_muted,
             Action::StorageShown => {
-                let OnboardingBeat::OpeningStorage { skip } = ctrl.beat else { return };
+                let OnboardingBeat::OpeningStorage { skip } = ctrl.beat else {
+                    return;
+                };
                 ctrl.beat = OnboardingBeat::WaitingForStorage { skip };
-                self.emit(HostEvent::OnboardingImport { request: Request::OpenStorage });
+                self.emit(HostEvent::OnboardingImport {
+                    request: Request::OpenStorage,
+                });
                 return;
             }
             Action::ConfirmStorage => {
-                let OnboardingBeat::Storage { skip } = ctrl.beat else { return };
+                let OnboardingBeat::Storage { skip } = ctrl.beat else {
+                    return;
+                };
                 ctrl.beat = OnboardingBeat::OpeningStorage { skip };
                 return;
             }
-            _ if matches!(ctrl.beat, OnboardingBeat::CheckingStorage { .. } | OnboardingBeat::Storage { .. }
-                | OnboardingBeat::OpeningStorage { .. } | OnboardingBeat::WaitingForStorage { .. }) => return,
-            Action::Skip | Action::Advance if ctrl.first_run && ctrl.beat == OnboardingBeat::Arrival => {
+            _ if matches!(
+                ctrl.beat,
+                OnboardingBeat::CheckingStorage { .. }
+                    | OnboardingBeat::Storage { .. }
+                    | OnboardingBeat::OpeningStorage { .. }
+                    | OnboardingBeat::WaitingForStorage { .. }
+            ) =>
+            {
+                return;
+            }
+            Action::Skip | Action::Advance
+                if ctrl.first_run && ctrl.beat == OnboardingBeat::Arrival =>
+            {
                 ctrl.beat = OnboardingBeat::CheckingStorage { skip: skipped };
-                self.onboarding_audio.sync_cue(ctrl.audio_cue(), ctrl.sound_muted);
-                self.emit(HostEvent::OnboardingImport { request: Request::CheckStorage });
+                self.onboarding_audio
+                    .sync_cue(ctrl.audio_cue(), ctrl.sound_muted);
+                self.emit(HostEvent::OnboardingImport {
+                    request: Request::CheckStorage,
+                });
                 return;
             }
             Action::OpenAccount => {
                 if ctrl.beat == OnboardingBeat::Sync && ctrl.can_sign_in {
-                    self.emit(HostEvent::OnboardingImport { request: Request::OpenAccount });
+                    self.emit(HostEvent::OnboardingImport {
+                        request: Request::OpenAccount,
+                    });
                 }
                 return;
             }
@@ -1326,7 +1388,11 @@ impl BrowserFrame {
                     .emit_active_space_theme(Some(space.id), &theme);
             }
         }
-        self.emit(HostEvent::OnboardingFinished { skipped, search, import_only: false });
+        self.emit(HostEvent::OnboardingFinished {
+            skipped,
+            search,
+            import_only: false,
+        });
         if !skipped {
             self.run_command(crate::commands::Command::NewTab);
         }
@@ -1468,7 +1534,10 @@ impl BrowserFrame {
             WindowCommand::SwapSplitSides => {
                 let target = {
                     let state = self.state.borrow();
-                    state.split_shown().filter(|_| state.page_panes.count() == 2).map(|tab| tab.key.clone())
+                    state
+                        .split_shown()
+                        .filter(|_| state.page_panes.count() == 2)
+                        .map(|tab| tab.key.clone())
                 };
                 if let Some(target) = target {
                     self.emit(HostEvent::SplitSwap { target });
@@ -1532,7 +1601,11 @@ impl BrowserFrame {
         {
             let mut s = self.state.borrow_mut();
             let serial = s.settings_visit.map_or(0, |visit| visit.serial) + 1;
-            s.settings_visit = Some(crate::state::SettingsVisit { serial, section, archive_row });
+            s.settings_visit = Some(crate::state::SettingsVisit {
+                serial,
+                section,
+                archive_row,
+            });
         }
         self.open_settings_tab();
     }
@@ -1650,12 +1723,23 @@ impl BrowserFrame {
             s.about_open = false;
             s.settings_open = false;
             let space = s.active_space_id;
-            let open = || s.tabs.iter().filter(|t| Some(t.space_id) == space && is_page(&t.url)).map(|t| &t.key);
-            open().find(|key| Some(*key) == s.active_tab_id.as_ref()).or_else(|| open().next()).cloned()
+            let open = || {
+                s.tabs
+                    .iter()
+                    .filter(|t| Some(t.space_id) == space && is_page(&t.url))
+                    .map(|t| &t.key)
+            };
+            open()
+                .find(|key| Some(*key) == s.active_tab_id.as_ref())
+                .or_else(|| open().next())
+                .cloned()
         };
         self.emit(match existing {
             Some(target) => HostEvent::TabSelected { target },
-            None => HostEvent::Navigate { target: "new_tab", input: url.to_string() },
+            None => HostEvent::Navigate {
+                target: "new_tab",
+                input: url.to_string(),
+            },
         });
     }
 
@@ -1670,7 +1754,9 @@ impl BrowserFrame {
     /// Every surface that claims outside clicks must also suspend window
     /// dragging, including while its first contents are still in flight.
     fn transient_ui_open(&self) -> bool {
-        self.site_menu.is_open() || self.extension_popup.is_some() || self.state.borrow().back_history.menu.is_some()
+        self.site_menu.is_open()
+            || self.extension_popup.is_some()
+            || self.state.borrow().back_history.menu.is_some()
     }
 
     /// Closes the transient UI without a word to the host about the popup.
@@ -2124,7 +2210,9 @@ impl BrowserFrame {
     /// The final sample is visible to the frame even when no next vsync is due.
     fn drain_library_slide(&self) -> bool {
         let mut state = self.state.borrow_mut();
-        let Some(lib) = state.library.as_mut() else { return false };
+        let Some(lib) = state.library.as_mut() else {
+            return false;
+        };
         lib.advance();
         if !lib.is_open() && !lib.is_moving() {
             state.library = None;
@@ -2182,7 +2270,9 @@ impl BrowserFrame {
         // still exists, and is only parked.
         let parked = match (&self.peek_anchor, peeks) {
             (Some(anchor), None) => self.state.borrow().anchor_has_peek(anchor),
-            (Some(anchor), Some(peek)) if peek.anchor != *anchor => self.state.borrow().anchor_has_peek(anchor),
+            (Some(anchor), Some(peek)) if peek.anchor != *anchor => {
+                self.state.borrow().anchor_has_peek(anchor)
+            }
             _ => false,
         };
         self.peek_anchor = peeks.map(|peek| peek.anchor.clone());
@@ -2214,7 +2304,12 @@ impl BrowserFrame {
         // The island moves for an opening, a melt and an ending. A placed
         // Peek (its growth clock never started, or was stopped by the park)
         // and a parked one leave nothing to move, not even a melt's rest.
-        let moves = closing || if peeks.is_some() { self.peek_open_clock.started().is_some() } else { !parked };
+        let moves = closing
+            || if peeks.is_some() {
+                self.peek_open_clock.started().is_some()
+            } else {
+                !parked
+            };
         if !moves && (parked || self.peek_recede_to != peek_target) {
             self.peek_recede_to = peek_target;
             self.peek_clock.stop();
@@ -2446,12 +2541,16 @@ impl BrowserFrame {
     /// Send the keyboard claim when it changed.
     fn update_keyboard_claim(&mut self) {
         let keys = KeySurfaces::read(self);
-        let claimed = self.visible_onboarding().is_some() || keys.claims_keyboard() || self.folder_search_focused;
-        let keyboard_only = self.visible_onboarding().is_none()
-            && ((self.folder_search_focused && !keys.claims_keyboard())
-                || (keys.downloads_only() && self.state.borrow().library.as_ref().is_some_and(|lib| {
-                    lib.section != crate::state::LibrarySection::Spaces
-                })));
+        let claimed = self.visible_onboarding().is_some()
+            || keys.claims_keyboard()
+            || self.folder_search_focused;
+        let keyboard_only =
+            self.visible_onboarding().is_none()
+                && ((self.folder_search_focused && !keys.claims_keyboard())
+                    || (keys.downloads_only()
+                        && self.state.borrow().library.as_ref().is_some_and(|lib| {
+                            lib.section != crate::state::LibrarySection::Spaces
+                        })));
         if let Some(event) = self.keyboard_claim.update(claimed, keyboard_only) {
             self.emit(event);
         }
@@ -2483,7 +2582,12 @@ impl BrowserFrame {
             && !overview_visible
             && !slide_live
             && !self.transient_ui_open()
-            && !self.state.borrow().translation_panel.as_ref().is_some_and(|p| p.visible)
+            && !self
+                .state
+                .borrow()
+                .translation_panel
+                .as_ref()
+                .is_some_and(|p| p.visible)
             && !palette_open
             && !theme_open
             && space_ftux::ftux_allows_drag_zones(draft_open, profile_creation_open)

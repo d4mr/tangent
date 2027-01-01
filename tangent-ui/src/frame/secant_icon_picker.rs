@@ -16,7 +16,10 @@ use secant_kit::chrome::{Glyph, glyph, panel_above, phosphor};
 
 use super::secant_about::{Craft, ico, raised, recessed};
 use super::secant_sidebar::{Host, RootRequest};
-use super::spaces::{EMOJI_CATEGORIES, ICON_PICKER_CLEAR_LABEL, ICON_PICKER_RESULTS, ICON_PICKER_TITLE, ICON_PICKER_WIDTH, IconCell, IconPickerProjection, IconPress};
+use super::spaces::{
+    EMOJI_CATEGORIES, ICON_PICKER_CLEAR_LABEL, ICON_PICKER_RESULTS, ICON_PICKER_TITLE,
+    ICON_PICKER_WIDTH, IconCell, IconPickerProjection, IconPress,
+};
 use crate::components::MENU_ROW_TEXT;
 use crate::state::IconPickerTab;
 
@@ -39,7 +42,13 @@ fn ask(el: El, press: IconPress, host: &Rc<Host>) -> El {
         .on_press_down(move |_| host.request(RootRequest::IconPicker(press.clone())))
 }
 
-fn segment(craft: &Craft, selected: IconPickerTab, tab: IconPickerTab, label: &'static str, host: &Rc<Host>) -> El {
+fn segment(
+    craft: &Craft,
+    selected: IconPickerTab,
+    tab: IconPickerTab,
+    label: &'static str,
+    host: &Rc<Host>,
+) -> El {
     let active = selected == tab;
     let plate = active.then(|| {
         raised(el().inset(0.0).radius(14.0), craft)
@@ -57,9 +66,17 @@ fn segment(craft: &Craft, selected: IconPickerTab, tab: IconPickerTab, label: &'
         .hover(move |s| s.fill(hover))
         .children(plate)
         .child(
-            row().inset(0.0).align(Align::Center).justify(Justify::Center)
-                .child(text(label).font_size(12.0).weight(if active { 600.0 } else { 500.0 })
-                    .ink(if active { Ink::Primary } else { Ink::Quiet }).decorative()),
+            row()
+                .inset(0.0)
+                .align(Align::Center)
+                .justify(Justify::Center)
+                .child(
+                    text(label)
+                        .font_size(12.0)
+                        .weight(if active { 600.0 } else { 500.0 })
+                        .ink(if active { Ink::Primary } else { Ink::Quiet })
+                        .decorative(),
+                ),
         );
     ask(button, IconPress::Tab(tab), host)
 }
@@ -86,17 +103,30 @@ fn cell(craft: &Craft, picker: &IconPickerProjection, item: &IconCell, host: &Rc
     let selected = item.value == picker.selected;
     let button = tile(craft, CELL, item.name, selected);
     let shown = match item.value.strip_prefix("phosphor:") {
-        Some(name) => phosphor(name).map_or_else(el, |glyph| icon(&glyph).size(19.0, 19.0).ink(if selected { Ink::Primary } else { Ink::Quiet }).decorative()),
+        Some(name) => phosphor(name).map_or_else(el, |glyph| {
+            icon(&glyph)
+                .size(19.0, 19.0)
+                .ink(if selected { Ink::Primary } else { Ink::Quiet })
+                .decorative()
+        }),
         None => text(item.value.clone()).font_size(20.0).decorative(),
     };
-    ask(button.child(shown), IconPress::Choose(item.value.clone()), host)
+    ask(
+        button.child(shown),
+        IconPress::Choose(item.value.clone()),
+        host,
+    )
 }
 
 /// The results, in rows of as many cells as the panel holds.
 fn grid(cx: &mut Cx, craft: &Craft, picker: &IconPickerProjection, host: &Rc<Host>) -> El {
     let cells = picker.cells.clone();
     if cells.is_empty() {
-        let empty = if picker.tab == IconPickerTab::Icons { "No icons found" } else { "No emoji found" };
+        let empty = if picker.tab == IconPickerTab::Icons {
+            "No icons found"
+        } else {
+            "No emoji found"
+        };
         return column()
             .grow()
             .fill_width()
@@ -110,14 +140,26 @@ fn grid(cx: &mut Cx, craft: &Craft, picker: &IconPickerProjection, host: &Rc<Hos
     let columns = (((width + GAP) / (CELL + GAP)).floor() as usize).max(1);
     let inset = (width + GUTTER - (columns as f32 * (CELL + GAP) - GAP)) / 2.0;
     let rows = cells.len().div_ceil(columns);
-    let key = format!("icon-picker-grid-{:?}-{}-{}", picker.tab, picker.group, picker.reset);
+    let key = format!(
+        "icon-picker-grid-{:?}-{}-{}",
+        picker.tab, picker.group, picker.reset
+    );
     let list = VirtualList::uniform(rows, CELL + GAP).key(|i| i as u64);
     let body = virtual_list(cx, key, list, |_, index| {
         let from = index * columns;
         let to = (from + columns).min(cells.len());
-        row().padding_xy(inset, 0.0).gap(GAP).children(cells[from..to].iter().map(|item| cell(craft, picker, item, host)))
+        row().padding_xy(inset, 0.0).gap(GAP).children(
+            cells[from..to]
+                .iter()
+                .map(|item| cell(craft, picker, item, host)),
+        )
     });
-    column().grow().fill_width().role(Role::List).label(ICON_PICKER_RESULTS).child(body.fill_width().fill_height())
+    column()
+        .grow()
+        .fill_width()
+        .role(Role::List)
+        .label(ICON_PICKER_RESULTS)
+        .child(body.fill_width().fill_height())
 }
 
 pub(crate) fn element(cx: &mut Cx, picker: &IconPickerProjection, host: &Rc<Host>) -> El {
@@ -131,18 +173,51 @@ pub(crate) fn element(cx: &mut Cx, picker: &IconPickerProjection, host: &Rc<Host
         .focus_ring(false)
         .placeholder(picker.placeholder)
         .label(picker.placeholder)
-        .on_edit(move |_, value| edit.request(RootRequest::IconPicker(IconPress::Query(value.to_string()))))
+        .on_edit(move |_, value| {
+            edit.request(RootRequest::IconPicker(IconPress::Query(value.to_string())))
+        })
         .on_submit(move |_| submit.request(RootRequest::IconPicker(IconPress::Submit)));
     let search = recessed(
-        row().fill_width().height(34.0).padding_xy(11.0, 0.0).gap(8.0)
-            .align(Align::Center).radius(9.0).squircle(),
+        row()
+            .fill_width()
+            .height(34.0)
+            .padding_xy(11.0, 0.0)
+            .gap(8.0)
+            .align(Align::Center)
+            .radius(9.0)
+            .squircle(),
         &craft,
     )
-    .child(icon(&glyph(Glyph::Search)).size(14.0, 14.0).ink(Ink::Faint).decorative())
+    .child(
+        icon(&glyph(Glyph::Search))
+            .size(14.0, 14.0)
+            .ink(Ink::Faint)
+            .decorative(),
+    )
     .child(search);
-    let tabs = recessed(row().height(34.0).padding(3.0).gap(2.0).align(Align::Center).radius(17.0), &craft)
-        .child(segment(&craft, picker.tab, IconPickerTab::Icons, "Icon", host))
-        .child(segment(&craft, picker.tab, IconPickerTab::Emoji, "Emoji", host));
+    let tabs = recessed(
+        row()
+            .height(34.0)
+            .padding(3.0)
+            .gap(2.0)
+            .align(Align::Center)
+            .radius(17.0),
+        &craft,
+    )
+    .child(segment(
+        &craft,
+        picker.tab,
+        IconPickerTab::Icons,
+        "Icon",
+        host,
+    ))
+    .child(segment(
+        &craft,
+        picker.tab,
+        IconPickerTab::Emoji,
+        "Emoji",
+        host,
+    ));
     let clear = tile(&craft, 30.0, ICON_PICKER_CLEAR_LABEL, false)
         .right(0.0)
         .top(2.0)
@@ -150,9 +225,19 @@ pub(crate) fn element(cx: &mut Cx, picker: &IconPickerProjection, host: &Rc<Host
     let header = stack()
         .fill_width()
         .height(34.0)
-        .child(row().fill_width().height(34.0).justify(Justify::Center).child(tabs))
+        .child(
+            row()
+                .fill_width()
+                .height(34.0)
+                .justify(Justify::Center)
+                .child(tabs),
+        )
         .child(ask(clear, IconPress::Clear, host));
-    let height = if picker.tab == IconPickerTab::Emoji { 452.0 } else { 418.0 };
+    let height = if picker.tab == IconPickerTab::Emoji {
+        452.0
+    } else {
+        418.0
+    };
     let mut panel = column()
         .key(PANEL)
         .role(Role::Dialog)
@@ -169,11 +254,22 @@ pub(crate) fn element(cx: &mut Cx, picker: &IconPickerProjection, host: &Rc<Host
             let active = picker.group == *group;
             let mut button = tile(&craft, 29.0, label, active);
             if let Some(mark) = phosphor(name) {
-                button = button.child(icon(&mark).size(16.0, 16.0).ink(if active { Ink::Primary } else { Ink::Faint }).decorative());
+                button = button.child(
+                    icon(&mark)
+                        .size(16.0, 16.0)
+                        .ink(if active { Ink::Primary } else { Ink::Faint })
+                        .decorative(),
+                );
             }
             ask(button, IconPress::Group(*group), host)
         });
-        panel = panel.child(row().fill_width().justify(Justify::Between).align(Align::Center).children(categories));
+        panel = panel.child(
+            row()
+                .fill_width()
+                .justify(Justify::Between)
+                .align(Align::Center)
+                .children(categories),
+        );
     }
     let layer = stack().key(LAYER).fill_width().fill_height();
     let popover = |body| {

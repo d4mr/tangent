@@ -61,7 +61,13 @@ impl Host for CallbackHost {
                     (cb.dispatch)(attach, message.as_ptr(), message.len())
                 }
                 Effect::Detach { attach } => (cb.detach)(attach),
-                Effect::OpenTab { request, profile, space_id, space_name, url } => {
+                Effect::OpenTab {
+                    request,
+                    profile,
+                    space_id,
+                    space_name,
+                    url,
+                } => {
                     let space = space_id.as_deref().map(c);
                     (cb.open_tab)(
                         request,
@@ -71,9 +77,11 @@ impl Host for CallbackHost {
                         c(&url).as_ptr(),
                     )
                 }
-                Effect::CloseTab { request, profile, tab_id } => {
-                    (cb.close_tab)(request, c(&profile).as_ptr(), c(&tab_id).as_ptr())
-                }
+                Effect::CloseTab {
+                    request,
+                    profile,
+                    tab_id,
+                } => (cb.close_tab)(request, c(&profile).as_ptr(), c(&tab_id).as_ptr()),
             }
         }
     }
@@ -104,7 +112,9 @@ pub fn own_image_dir() -> Option<PathBuf> {
     // `dli_fname` then points into the loader's image list.
     unsafe {
         let mut info: libc::Dl_info = std::mem::zeroed();
-        if libc::dladdr(own_image_dir as *const libc::c_void, &mut info) == 0 || info.dli_fname.is_null() {
+        if libc::dladdr(own_image_dir as *const libc::c_void, &mut info) == 0
+            || info.dli_fname.is_null()
+        {
             return None;
         }
         let path = CStr::from_ptr(info.dli_fname).to_str().ok()?;
@@ -124,12 +134,21 @@ pub fn start(request: StartRequest) -> StartOutcome {
         return StartOutcome::AlreadyStarted;
     }
     let paths = Paths::in_user_data(&request.user_data_dir);
-    let config = Config { uploads_root: paths.uploads.clone(), ..request.config_without_uploads };
+    let config = Config {
+        uploads_root: paths.uploads.clone(),
+        ..request.config_without_uploads
+    };
     let shim = request.shim;
     let is_ours = Arc::new(move |identity: &HostIdentity| {
-        shim.as_deref().is_some_and(|shim| same_file(&identity.executable, shim))
+        shim.as_deref()
+            .is_some_and(|shim| same_file(&identity.executable, shim))
     });
-    match server::start(paths, config, Box::new(CallbackHost(request.callbacks)), is_ours) {
+    match server::start(
+        paths,
+        config,
+        Box::new(CallbackHost(request.callbacks)),
+        is_ours,
+    ) {
         Ok(server) => {
             if SERVER.set(server).is_err() {
                 return StartOutcome::AlreadyStarted;
@@ -161,7 +180,10 @@ pub fn attached(attach: u64, ok: bool) {
 
 pub fn message(attach: u64, json: &[u8]) {
     match std::str::from_utf8(json) {
-        Ok(json) => input(Input::HostMessage { attach, json: json.to_string() }),
+        Ok(json) => input(Input::HostMessage {
+            attach,
+            json: json.to_string(),
+        }),
         Err(_) => log::error!("agent: dropped a non-UTF-8 DevTools message"),
     }
 }
@@ -180,7 +202,11 @@ pub fn closed(request: u64, ok: bool) {
 
 /// The user's answer to a pairing prompt (the chrome's prompt, or a test).
 pub fn answer_pairing(prompt: u64, profile: Option<String>, sealed: bool) {
-    input(Input::PairingDecision { prompt, profile, sealed });
+    input(Input::PairingDecision {
+        prompt,
+        profile,
+        sealed,
+    });
 }
 
 /// Chromium's selection bounds for a tab's widget, in view DIPs.
@@ -191,14 +217,20 @@ pub fn selection(target_id: String, rect: Option<Rect>) {
 /// Reads what the chrome draws from the endpoint; the default while no
 /// endpoint runs.
 fn read_ui<T: Default>(read: impl FnOnce(&UiState) -> T) -> T {
-    SERVER.get().map(|server| read(&server.ui().lock().unwrap_or_else(|p| p.into_inner()))).unwrap_or_default()
+    SERVER
+        .get()
+        .map(|server| read(&server.ui().lock().unwrap_or_else(|p| p.into_inner())))
+        .unwrap_or_default()
 }
 
 /// What the overlay draws for the tab whose contents is `target_id`, as
 /// JSON; `None` while no agent drives it.
 pub fn indicators_json(target_id: &str) -> Option<String> {
     read_ui(|ui| {
-        let (tab_id, shown) = ui.indicators.iter().find(|(_, i)| i.target_id == target_id)?;
+        let (tab_id, shown) = ui
+            .indicators
+            .iter()
+            .find(|(_, i)| i.target_id == target_id)?;
         let mut value = serde_json::to_value(shown).ok()?;
         value["tab_id"] = tab_id.clone().into();
         Some(value.to_string())
@@ -238,7 +270,10 @@ mod tests {
     #[test]
     fn own_image_is_this_test_binary() {
         let exe = std::env::current_exe().unwrap();
-        assert_eq!(own_image_dir().unwrap().canonicalize().unwrap(), exe.parent().unwrap().canonicalize().unwrap());
+        assert_eq!(
+            own_image_dir().unwrap().canonicalize().unwrap(),
+            exe.parent().unwrap().canonicalize().unwrap()
+        );
     }
 
     #[test]
@@ -246,6 +281,9 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         assert!(same_file(&exe, &exe));
         assert!(!same_file(&exe, Path::new("/usr/bin/true")));
-        assert!(!same_file(Path::new("/nonexistent/tangent"), Path::new("/nonexistent/tangent")));
+        assert!(!same_file(
+            Path::new("/nonexistent/tangent"),
+            Path::new("/nonexistent/tangent")
+        ));
     }
 }

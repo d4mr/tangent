@@ -52,8 +52,15 @@ fn a_motion_asks_for_the_next_vsync_until_it_lands() {
     settle(&mut frame);
     frame.toggle_site_menu();
     let moving = frame.advance_unseen();
-    assert!(moving.next_vsync, "the menu's entry needs frames: {moving:?}");
-    assert_eq!(settle(&mut frame), SurfaceReport::default(), "landed, it asks for nothing");
+    assert!(
+        moving.next_vsync,
+        "the menu's entry needs frames: {moving:?}"
+    );
+    assert_eq!(
+        settle(&mut frame),
+        SurfaceReport::default(),
+        "landed, it asks for nothing"
+    );
     assert!(frame.site_menu.is_open());
 }
 
@@ -64,11 +71,17 @@ fn a_timed_confirmation_wakes_the_host_instead_of_spinning() {
     state.borrow_mut().url_text = "https://example.com/".into();
     frame.top_bar.copy_url();
     let arriving = frame.advance_unseen();
-    assert!(arriving.next_vsync, "the pill's turn needs frames: {arriving:?}");
+    assert!(
+        arriving.next_vsync,
+        "the pill's turn needs frames: {arriving:?}"
+    );
     // Arrived, it holds: no frames, one wake for when it turns back.
     let held = settle(&mut frame);
     let hold_ms = (COPIED_HOLD_S * 1000.0).ceil() as u32;
-    assert!(held.wake_in_ms > 0 && held.wake_in_ms <= hold_ms, "wakes for the pill turning back: {held:?}");
+    assert!(
+        held.wake_in_ms > 0 && held.wake_in_ms <= hold_ms,
+        "wakes for the pill turning back: {held:?}"
+    );
 
     // Past the hold it fades on vsyncs, then asks for nothing again.
     std::thread::sleep(Duration::from_millis(u64::from(held.wake_in_ms) + 2));
@@ -99,7 +112,10 @@ fn page_edge_matches_the_frame_across_skips_reversals_and_settlement() {
         let layout = SENT.take().expect("changed placement must reach Chromium");
         let s = state.borrow();
         assert_eq!(layout.island_x, expected);
-        assert_eq!(layout.island_x as f32, f32::from(s.effective_sidebar_width()));
+        assert_eq!(
+            layout.island_x as f32,
+            f32::from(s.effective_sidebar_width())
+        );
         assert_eq!(layout.panes, s.page_layout());
     };
     let sample = |t| state.borrow_mut().library.as_mut().unwrap().sample_at(t);

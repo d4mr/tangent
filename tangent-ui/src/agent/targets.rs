@@ -63,7 +63,11 @@ pub fn visible<'a>(tabs: &'a [TabFact], profile: &'a str) -> impl Iterator<Item 
         .filter(move |t| t.kind == TabKind::Ordinary && t.profile == profile)
 }
 
-pub fn find_visible<'a>(tabs: &'a [TabFact], profile: &'a str, target_id: &str) -> Option<&'a TabFact> {
+pub fn find_visible<'a>(
+    tabs: &'a [TabFact],
+    profile: &'a str,
+    target_id: &str,
+) -> Option<&'a TabFact> {
     visible(tabs, profile).find(|t| t.target_id == target_id)
 }
 
@@ -175,10 +179,12 @@ pub fn discover(
     profile: &str,
     attached: &BTreeSet<String>,
 ) -> Discovery {
-    let old: BTreeMap<&str, &TabFact> =
-        visible(old, profile).map(|t| (t.target_id.as_str(), t)).collect();
-    let new: BTreeMap<&str, &TabFact> =
-        visible(new, profile).map(|t| (t.target_id.as_str(), t)).collect();
+    let old: BTreeMap<&str, &TabFact> = visible(old, profile)
+        .map(|t| (t.target_id.as_str(), t))
+        .collect();
+    let new: BTreeMap<&str, &TabFact> = visible(new, profile)
+        .map(|t| (t.target_id.as_str(), t))
+        .collect();
     let mut out = Discovery::default();
     for (id, tab) in &new {
         let info = || target_info(tab, attached.contains(*id));
@@ -263,11 +269,17 @@ mod tests {
     fn create_refuses_hidden_window_and_foreign_contexts() {
         let p = |v: Value| v.as_object().unwrap().clone();
         assert_eq!(
-            validate_create(&p(json!({"url": "https://x.test"}))).unwrap().url,
+            validate_create(&p(json!({"url": "https://x.test"})))
+                .unwrap()
+                .url,
             "https://x.test"
         );
         assert_eq!(validate_create(&p(json!({}))).unwrap().url, "about:blank");
-        for bad in [json!({"hidden": true}), json!({"newWindow": true}), json!({"forTab": true})] {
+        for bad in [
+            json!({"hidden": true}),
+            json!({"newWindow": true}),
+            json!({"forTab": true}),
+        ] {
             assert_eq!(validate_create(&p(bad)), Err(Refusal::HiddenOrWindowTarget));
         }
         assert_eq!(
@@ -286,7 +298,9 @@ mod tests {
         let recreated = vec![tab("a", "T2", "work", TabKind::Ordinary)];
         assert_eq!(
             rebind("a", "T1", &recreated, "work"),
-            Rebind::Reattach { target_id: "T2".into() }
+            Rebind::Reattach {
+                target_id: "T2".into()
+            }
         );
         assert_eq!(rebind("a", "T1", &[], "work"), Rebind::Gone);
     }
