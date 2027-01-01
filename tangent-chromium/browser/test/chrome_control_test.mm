@@ -21,7 +21,6 @@
 #include "base/test/run_until.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
-#include "base/timer/elapsed_timer.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "content/public/test/browser_test_utils.h"
@@ -294,10 +293,16 @@ void Frames(int ms) {
 }
 
 namespace {
+// How late macOS shows a frame has nothing to do with the app's clock, which
+// can run faster (fast_clock.mm). The system's own uptime is always real time.
+double RealSeconds() {
+  return NSProcessInfo.processInfo.systemUptime;
+}
+
 bool ComesTrue(base::FunctionRef<bool()> condition) {
-  const base::ElapsedTimer waited;
+  const double until = RealSeconds() + 5;
   while (!condition()) {
-    if (waited.Elapsed() > base::Seconds(5)) {
+    if (RealSeconds() > until) {
       return false;
     }
     Frames(50);
@@ -542,12 +547,6 @@ int Difference(NSBitmapImageRep* a, NSBitmapImageRep* b) {
 
 namespace {
 
-// How late macOS shows a frame has nothing to do with the app's clock, which
-// can run faster (fast_clock.mm). The system's own uptime is always real time.
-double RealSeconds() {
-  return NSProcessInfo.processInfo.systemUptime;
-}
-
 // Lets the window live on for so long on the wall.
 void RealFrames(double seconds) {
   for (const double until = RealSeconds() + seconds; RealSeconds() < until;) {
@@ -631,13 +630,19 @@ NSBitmapImageRep* Picture(NSWindow* window, NSRect screen) {
   return rep;
 }
 
-// Without running the window's tasks, which would move on what it shows. While
-// another app keeps the graphics busy, macOS gives nothing for seconds.
+// macOS sometimes gives an empty picture of a window that shows something. The
+// next one is asked for without running the window's tasks, which would move on
+// what it shows. But a window that hasn't drawn yet needs them to do so, and
+// while another app keeps the graphics busy, both can take seconds.
 NSBitmapImageRep* Shown(NSWindow* window, NSRect screen) {
   NSBitmapImageRep* rep = Picture(window, screen);
-  const double until = RealSeconds() + 10;
-  while (rep && IsBlank(rep) && RealSeconds() < until) {
-    base::PlatformThread::Sleep(base::Milliseconds(10));
+  const double start = RealSeconds();
+  while (rep && IsBlank(rep) && RealSeconds() < start + 10) {
+    if (RealSeconds() < start + 1) {
+      base::PlatformThread::Sleep(base::Milliseconds(10));
+    } else {
+      Frames(50);
+    }
     rep = Picture(window, screen);
   }
   EXPECT_FALSE(rep && IsBlank(rep)) << "macOS gave no picture of the window";
@@ -811,12 +816,12 @@ void ChromeControl::Click(Target target) {
        ++tries) {
     [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseUp)];
     Move(beside[tries], 1000);
-    rest = Save(nil);
+    rest = picture();
     Move(screen, target.hover_ms);
-    hover = Save(nil);
+    hover = picture();
     [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
     Frames();
-    held = Save(nil);
+    held = picture();
   }
   if (target.ends_on_down || target.swaps_on_down) {
     EXPECT_FALSE(Locate(target.label));
@@ -948,10 +953,12 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
         return ShowsFocus(before, after, window_.frame,
                           [Locate(label) accessibilityFrame]);
       };
-      const double until = RealSeconds() + 5;
-      while (!already_focused && RealSeconds() < until && !shows()) {
+      const double start = RealSeconds();
+      int late = 0;
+      while (!already_focused && late < 15000 && !shows()) {
         Frames(50);
         after = Save(focused);
+        late = (RealSeconds() - start) * 1000;
       }
       if (late) {
         LOG(WARNING) << "Focus ring of " << base::SysNSStringToUTF8(label)
