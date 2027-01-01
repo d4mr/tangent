@@ -250,10 +250,12 @@ fn recent_question(id: u32) -> String {
 /// Between the last file and the downloads button, so that file is drawn
 /// where the sidebar's own row is. The button is 2 points inside its rail.
 const TRAY_GAP: f32 = FOOTER_GAP + 2.0;
+/// Over the first file: its focus ring, which the list would cut off.
+const TRAY_TOP: f32 = 4.0;
 
 /// The files, and the gap that keeps the last one's highlight off the rail.
 fn recent_height(rows: f32, bottom: f32) -> f32 {
-    (rows + TRAY_GAP).min((bottom - super::LIGHTS_HEIGHT).max(0.0))
+    (TRAY_TOP + rows + TRAY_GAP).min((bottom - super::LIGHTS_HEIGHT).max(0.0))
 }
 
 /// Fade only the content being covered. The actual space underlay, its
@@ -460,12 +462,17 @@ fn opens(card: El, state: &Rc<Opening>, open: bool, heading: String) -> El {
 }
 
 /// What an open row adds: every line of the reason, and the answers.
-fn question(cx: &Cx, key: String, dl: &DownloadRow, size: f32, side: f32, asked: Option<f64>, (open, reveal): (bool, f32), answer: impl Fn(&mut Act, DownloadCommand) + 'static) -> El {
+/// The answers' own rings have the padding around them.
+fn question(cx: &Cx, key: String, dl: &DownloadRow, size: f32, asked: Option<f64>, (open, reveal): (bool, f32), answer: impl Fn(&mut Act, DownloadCommand) + 'static) -> El {
+    let height = question_height(cx, &key);
     let body = column().key(key).fill_width().shrink(0.0)
-        .padding_sides([side, 0.0, side, 10.0]).gap(10.0).opacity(reveal)
+        .padding_sides([10.0, 0.0, 10.0, 10.0]).gap(10.0).opacity(reveal)
         .child(secant_held::reason(&dl.reason, size))
         .child(secant_held::answers(cx, &dl.filename, &dl.answers(), asked, answer));
-    if open { body } else { body.pass_through() }
+    let body = if open { body } else { body.pass_through() };
+    // The opening clips the question, never the row: its focus ring is
+    // drawn just outside it.
+    column().fill_width().height(height * reveal).shrink(0.0).clip().child(body)
 }
 
 /// How tall the question `key` is, drawn in full, as of the last frame.
@@ -539,13 +546,13 @@ fn status_card(cx: &mut Cx, host: &Rc<Host>, dl: &DownloadRow) -> El {
 
     let height = question_height(cx, QUESTION);
     let mut card = column().key(STATUS).fill_width().height(STATUS_HEIGHT + height * reveal)
-        .clip().radius(11.0).squircle().fill(g.tile)
+        .radius(11.0).squircle().fill(g.tile)
         .hover(move |s| s.fill(g.tile_hover))
         .child(heading);
     card = opens(card, &state, open, "download-heading".into());
     if asks && (open || reveal > 0.0) {
         let (host, id) = (host.clone(), dl.id);
-        card = card.child(question(cx, QUESTION.into(), dl, 11.5, 10.0, asked, (open, reveal), move |_, command| {
+        card = card.child(question(cx, QUESTION.into(), dl, 11.5, asked, (open, reveal), move |_, command| {
             host.emit(HostEvent::DownloadsCommand { id, command });
         }));
     }
@@ -591,18 +598,18 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
         .key(LIST)
         .size(width, height)
         // Inset as the tabs are, so a highlight never meets the edges.
-        .padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, TRAY_GAP])
+        .padding_sides([SIDEBAR_INSET, TRAY_TOP, SIDEBAR_INSET, TRAY_GAP])
         .clip()
         .enter(|s| s.opacity(0.0))
         .exit(|s| s.opacity(0.0).translate(0.0, RISE))
         .animate_look(REVEAL);
     let mut range = 0..count;
-    if height < whole + TRAY_GAP {
+    if height < TRAY_TOP + whole + TRAY_GAP {
         list = list.scroll();
         if !paint.sidebar_extras.assistive_navigation && !cx.focused() {
             let visible = cx.scroll_window(LIST, 3.0 * FILE_ROW);
-            range.start = tops[1..].partition_point(|end| *end <= visible.start);
-            range.end = tops[..count].partition_point(|top| *top < visible.end.max(height)).max(range.start);
+            range.start = tops[1..].partition_point(|end| TRAY_TOP + *end <= visible.start);
+            range.end = tops[..count].partition_point(|top| TRAY_TOP + *top < visible.end.max(height)).max(range.start);
         }
     }
     if range.start > 0 {
@@ -683,13 +690,13 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
         };
         let slot = if let Some((state, open, reveal, asked)) = opening {
             let heading = opener(file, state, *open);
-            let mut card = column().fill_width().grow().clip().radius(11.0).squircle()
+            let mut card = column().fill_width().grow().radius(11.0).squircle()
                 .hover(move |s| s.fill(g.tile))
                 .child(heading);
             card = opens(card, state, *open, format!("recent-{id}"));
             if *open || *reveal > 0.0 {
                 let host = host.clone();
-                card = card.child(question(cx, recent_question(id), dl, 12.0, 10.0, *asked, (*open, *reveal), move |act, command| {
+                card = card.child(question(cx, recent_question(id), dl, 12.0, *asked, (*open, *reveal), move |act, command| {
                     dismiss(act);
                     host.emit(HostEvent::DownloadsCommand { id, command });
                 }));

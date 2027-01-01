@@ -3748,6 +3748,42 @@ mod drag_drop_tests {
         assert!(sent.contains(r#""command":"discard""#), "{sent}");
     }
 
+    /// The ring is drawn outside the row it is on, so nothing around the row
+    /// may cut it off: the sidebar's row, and the first and last in the tray.
+    #[test]
+    fn a_focused_file_shows_its_whole_ring() {
+        let mut gpu = secant::gpu::Headless::new().expect("a GPU");
+        let (host, mut root, file) = held_file(240., true);
+        let old = DownloadRow { id: 21, filename: "Old.pdf".into(), state: DownloadState::Complete, actions: Default::default(), ..file };
+        host.state.borrow_mut().set_recent_downloads(vec![old], 0, 0.);
+        run(&host, &mut root, 0., 0.2);
+        let mut now = 0.2;
+        for (row, tray) in [("download-heading", false), ("recent-21", true), ("recent-22", true)] {
+            if tray {
+                let [x, y, w, h] = root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
+                root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+            }
+            run(&host, &mut root, now, now + 0.6);
+            let before = gpu.render(root.ui().scene(), 1028., 800., 2.).unwrap();
+            for _ in 0..40 {
+                root.ui().input(Input::KeyDown { key: Key::Tab, modifiers: Modifiers::NONE, repeat: false });
+                if root.ui().focused_key() == Some(row) {
+                    break;
+                }
+            }
+            assert_eq!(root.ui().focused_key(), Some(row));
+            now += 1.2;
+            run(&host, &mut root, now - 0.6, now);
+            let after = gpu.render(root.ui().scene(), 1028., 800., 2.).unwrap();
+            let [x, y, w, h] = root.ui().rect_of_key(row).unwrap();
+            let (cx, cy) = (x + w / 2., y + h / 2.);
+            for (side, at) in [("left", (x - 2., cy)), ("right", (x + w + 2., cy)), ("top", (cx, y - 2.)), ("bottom", (cx, y + h + 2.))] {
+                let pixel = |image: &secant::gpu::Image| image.pixel((at.0 * 2.) as u32, (at.1 * 2.) as u32);
+                assert_ne!(pixel(&before), pixel(&after), "{row} has no ring on its {side}");
+            }
+        }
+    }
+
     /// A file Chromium won't keep offers only Delete; one it can't ask about
     /// here opens the Library. A held file shows ahead of a running one.
     #[test]
