@@ -7,9 +7,10 @@
 # Browser windows use normal placement by default. Set TANGENT_TEST_DISPLAY
 # to desktop or offscreen for one run, or set tangent.testDisplay in local Git
 # config for this clone. Only offscreen mode requires Secant's display helper.
-# TANGENT_TEST_CLOCK=2 to 16 runs the browser's clock that many times as fast
-# as real time in tangent_browser_tests (browser/test/fast_clock.mm). The time
-# limits below are read from that clock, so they grow with it.
+# TANGENT_TEST_CLOCK=2 to 16 lets time pass that many times as fast while a test
+# in tangent_browser_tests only waits (browser/test/fast_clock.mm), and
+# TANGENT_TEST_CLOCK_FRAMES (3) that many times while it draws. The time limits
+# below are read from that clock, so they grow with it.
 #
 # The snapshot (scripts/lib/build_snapshot.py) is a copy-on-write clone of the
 # shared tree's out/Tangent taken right after this checkout's build, so the
@@ -85,7 +86,7 @@ case "$BINARY" in
         clock="${TANGENT_TEST_CLOCK:-1}"
         case "$clock" in
             1) ;;
-            [2-9] | 1[0-6]) echo "Running the browser's clock at $clock times real time" ;;
+            [2-9] | 1[0-6]) echo "Waiting up to $clock times as fast as real time" ;;
             *)
                 echo "Unknown TANGENT_TEST_CLOCK '$clock'. Choose a whole number from 1 to 16." >&2
                 exit 2
@@ -95,8 +96,9 @@ case "$BINARY" in
         # seconds for the slowest steps, like uBlock reading its filter lists.
         # Only a wait that fails takes this long. A test reads these limits from
         # its own clock. The launcher waits in real time for a test that hangs,
-        # and compares the length a test reports: room for one failed wait.
-        wait=$((clock * 90000))
+        # and compares the length a test reports: room for one failed wait, but
+        # no more than minutes.
+        wait=$((clock < 4 ? clock * 90000 : 360000))
         whole=$((wait + 60000 > 240000 ? wait + 60000 : 240000))
         # Chromium's test launcher turns on a list of field trials that no
         # one who runs Tangent has. They can hide a crash that people would

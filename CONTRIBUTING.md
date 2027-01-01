@@ -92,15 +92,19 @@ test then starts in a twentieth of the time. `scripts/lib/one_image.py` explains
 
 ### Browser test speed
 
-Without flags, `test-browser.sh` runs every browser test in the three groups of `scripts/test-filters.json`:
+Without flags, `test-browser.sh` runs every browser test in the two groups of `scripts/test-filters.json`, most of them
+with one browser for each core. The tests in `serial` ask for a frame rate or are sensitive to load. They run alone.
 
-- Most tests run on a clock that is three times as fast as the real one, one browser for each core. Timers, animations
-  and event times all follow that clock (`tangent-chromium/browser/test/fast_clock.mm`). Nothing of it is in the app.
-- `real_time` has tests that ask how long the machine takes, or use a part of macOS that only knows real time.
-- `serial` has tests that are sensitive to load. They run alone.
+The tests have a clock of their own (`tangent-chromium/browser/test/fast_clock.mm`). Nothing of it is in the app. While
+any process of a test works, time passes as it does for a person. While all of them wait, it passes up to 16 times as
+fast, and up to 3 times as fast while frames are drawn. It never runs past the next timer.
 
-`TANGENT_TEST_CLOCK=1 TANGENT_TEST_JOBS=6` runs the first group at the speed of a person's browser. Do that when a test
-fails only on the fast clock. With a filter, tests run in real time unless `TANGENT_TEST_CLOCK` is set.
+`TANGENT_TEST_CLOCK=1 TANGENT_TEST_JOBS=6` runs the tests at the speed of a person's browser. Do that when a test fails
+only on the clock. With a filter, tests run in real time unless `TANGENT_TEST_CLOCK` is set.
+
+The clock can't see a thread that waits for the disk or for a service of macOS. If a test waits for such work, wait for
+what the work brings, and not for a length of time. For a limit on such work, use `control_test::ComesTrue`, which counts
+real seconds.
 
 macOS can show a frame seconds after the app drew it, and no clock makes it faster. So a test that looks at a picture of
 a window must ask again for a few seconds of real time: use `AtRest`, `DifferenceOnceLike` and `DifferenceOnceUnlike`.

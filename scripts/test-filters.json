@@ -16,13 +16,6 @@
   "tangent_browser_tests": [
     "Tangent*"
   ],
-  "real_time": [
-    "TangentFrameRateTest.ASwipeBringsTheSpaceBesideIt",
-    "TangentFrameRateTest.TabsOfOneSiteKeepTheirOwnIcons",
-    "TangentSplitDividerTest.PagesArriveAfterEveryDrag",
-    "TangentTabArchiveTest.TwoHundredAtOnceStaySmooth",
-    "TangentWithoutSafeBrowsingServerTest.EveryPageOpensAtOnce"
-  ],
   "serial": [
     "TangentAgentFoundationTest.HeldHiddenTabRendersAsForeground",
     "TangentAgentFoundationTest.HoldSurvivesOtherSessions",
@@ -34,6 +27,7 @@
     "TangentRestoreBrowserTest.PRE_PermanentHostsAndTabsRoundTripExact",
     "TangentRestoreBrowserTest.PermanentHostsAndTabsRoundTripExact",
     "TangentRestoreBrowserTest.RecentlyClosedRestoresIntoItsOwnSpace",
+    "TangentTabArchiveTest.TwoHundredAtOnceStaySmooth",
     "TangentWorkspacePresentationTest.DeleteProfileRefusesToBreakFullscreen",
     "TangentWorkspacePresentationTest.FullscreenUsesViewportAndKeepsFramesFlowing"
   ]

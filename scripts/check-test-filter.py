@@ -15,19 +15,17 @@ from chromium_tree import shared_chromium_dir
 UNIT = "unit_tests"
 SYNC = "tangent_sync_unittests"
 BROWSER = "tangent_browser_tests"
-# Browser tests that run apart from the rest: on the real clock, and one at a time.
-APART = ("real_time", "serial")
 MACROS = {"TEST", "TEST_F", "TEST_P", "IN_PROC_BROWSER_TEST_F", "IN_PROC_BROWSER_TEST_P"}
 
 
 def filters():
     spec = json.loads((ROOT / "scripts/test-filters.json").read_text())
-    for key in (UNIT, BROWSER, *APART):
+    for key in (UNIT, BROWSER, "serial"):
         if not spec.get(key) or not all(isinstance(s, str) and s for s in spec[key]):
             raise ValueError(f"missing test filters for {key}")
-    apart = [":".join(spec[key]) for key in APART]
+    serial = ":".join(spec["serial"])
     return {UNIT: [":".join(spec[UNIT])],
-            BROWSER: [":".join(spec[BROWSER]) + "-" + ":".join(apart), *apart]}
+            BROWSER: [":".join(spec[BROWSER]) + "-" + serial, serial]}
 
 
 def cases(path):
@@ -97,10 +95,9 @@ def verify(root, out, plan):
             if binary != SYNC and sum(selected(name, expr) for expr in plan[binary]) != 1:
                 problems.append(f"{binary}: {name} must be selected once")
         total += len(expected)
-    for group, names in zip(APART, plan[BROWSER][1:], strict=True):
-        for name in names.split(":"):
-            if name not in suites[BROWSER]:
-                problems.append(f"stale {group} test: {name}")
+    for name in plan[BROWSER][1].split(":"):
+        if name not in suites[BROWSER]:
+            problems.append(f"stale serial test: {name}")
     if problems:
         raise RuntimeError("\n".join(problems))
     print(f"Verified {total} linked and selected test cases.")
@@ -108,14 +105,13 @@ def verify(root, out, plan):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--filter", choices=[UNIT, BROWSER, *APART])
+    parser.add_argument("--filter", choices=[UNIT, BROWSER, "serial"])
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     try:
         plan = filters()
         if args.filter:
-            print(plan[BROWSER][1 + APART.index(args.filter)] if args.filter in APART
-                  else plan[args.filter][0])
+            print(plan[BROWSER][1] if args.filter == "serial" else plan[args.filter][0])
         else:
             verify(ROOT, args.out or shared_chromium_dir(ROOT) / "src/out/Tangent", plan)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

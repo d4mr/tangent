@@ -188,8 +188,7 @@ run_self_test() {
     local TANGENT_UPGRADE_FROM="fixture-baseline"
     unset TANGENT_TEST_CLOCK TANGENT_TEST_JOBS TANGENT_BROWSER_TEST_ARGS
 
-    local real_time serial
-    real_time="$(test_filter real_time)"
+    local serial
     serial="$(test_filter serial)"
 
     record_event() {
@@ -236,10 +235,10 @@ run_self_test() {
             return 1
         fi
         for arg in "$@"; do
-            [ "$arg" = "--gtest_filter=$real_time" ] && group=":real-time"
             [ "$arg" = "--gtest_filter=$serial" ] && group=":serial"
         done
-        [ "$binary" = tangent_browser_tests ] && group="$group:clock-$TANGENT_TEST_CLOCK"
+        [ "$binary" = tangent_browser_tests ] &&
+            group="$group:clock-$TANGENT_TEST_CLOCK:frames-$TANGENT_TEST_CLOCK_FRAMES"
         record_event "run:$binary$group"
     }
     run_signin_surfaces_gate() {
@@ -269,9 +268,8 @@ run_self_test() {
         "run:tangent_sync_unittests"
         "semantic-checks"
         "run:unit_tests"
-        "run:tangent_browser_tests:clock-3"
-        "run:tangent_browser_tests:real-time:clock-1"
-        "run:tangent_browser_tests:serial:clock-1"
+        "run:tangent_browser_tests:clock-16:frames-3"
+        "run:tangent_browser_tests:serial:clock-16:frames-1"
         "run:tangent_workspace_state_fuzzer"
         "run:tangent_gpui_event_router_fuzzer"
         "run:tangent_image_ingest_fuzzer"
@@ -296,9 +294,8 @@ run_self_test() {
         "webkit-link-gate" \
         "build-snapshot:chrome unit_tests tangent_sync_unittests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer" \
         "semantic-checks" \
-        "run:tangent_browser_tests:clock-3" \
-        "run:tangent_browser_tests:real-time:clock-1" \
-        "run:tangent_browser_tests:serial:clock-1" \
+        "run:tangent_browser_tests:clock-16:frames-3" \
+        "run:tangent_browser_tests:serial:clock-16:frames-1" \
         "run:tangent_gpui_event_router_fuzzer"; do
         events=()
         fail_event="$mutation"

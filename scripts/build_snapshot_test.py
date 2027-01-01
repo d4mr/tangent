@@ -247,7 +247,8 @@ class SnapshotTest(unittest.TestCase):
 
         # A wait keeps its real length on a faster clock. The launcher's limit
         # is real time, and a test that hangs must not take clock times as long.
-        for clock, limits in (("1", "10000 90000 240000"), ("3", "30000 270000 330000")):
+        for clock, limits in (("1", "10000 90000 240000"), ("3", "30000 270000 330000"),
+                              ("16", "160000 360000 420000")):
             ran = run_browser(TANGENT_TEST_DISPLAY="desktop", TANGENT_TEST_CLOCK=clock)
             self.assertIn("--ui-test-action-timeout={} --ui-test-action-max-timeout={} "
                           "--test-launcher-timeout={}".format(*limits.split()), ran.stdout)
