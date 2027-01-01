@@ -69,7 +69,9 @@ class OneImageTest(unittest.TestCase):
         one_image.link(self.build, "tests")
         self.assertEqual((self.build / "tests").read_text(), "one image\n")
         self.assertEqual([p.name for p in self.build.glob("tests*")
-                          if not p.name.endswith(".rsp")], ["tests"])
+                          if p.suffix not in (".rsp", ".o")], ["tests"])
+        self.assertTrue((self.build / "tests.one-image.rsp").read_text()
+                        .startswith("tests.clock.o\nobj/t/main.o\n"))
 
     def test_a_failed_link_is_reported_and_leaves_the_program(self) -> None:
         self.stand_in('while [ "$1" != -o ]; do shift; done\n'

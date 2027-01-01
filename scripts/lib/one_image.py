@@ -15,6 +15,9 @@ so are its build settings, and like the app that ships it is one image.
 Libraries that are opened by name while running (ANGLE, SwiftShader, the GPUI
 dylib) are not link inputs of the program and stay files of their own.
 
+It also puts fast_clock.mm into the program, which lets the tests of a run
+live faster than real time. That file explains itself.
+
 Usage: one_image.py BUILD_DIR PROGRAM
 """
 
@@ -27,6 +30,9 @@ import sys
 from pathlib import Path
 
 CLANG = "../../third_party/llvm-build/Release+Asserts/bin/clang++"
+CLOCK = "../../tangent/browser/test/fast_clock.mm"
+# What the clock has to compile for, out of the program's linker flags.
+TARGET = ("--target=", "-mmacos-version-min=")
 # Objects that define the same symbols as others in the program. As libraries
 # they could live side by side. Any pair not named here fails the link.
 LEFT_OUT = (
@@ -91,19 +97,27 @@ def command(steps: dict, program: str) -> tuple[list[str], list[str]]:
     return flags, [*inputs, *frameworks, *libs, *rlibs]
 
 
+def run(build: Path, *arguments: str) -> None:
+    result = subprocess.run(["nice", "-n", "10", CLANG, *arguments],
+                            cwd=build, capture_output=True, text=True)
+    if result.returncode:
+        raise LinkError(f"{arguments[-1]} failed:\n{result.stderr[:8000]}")
+
+
 def link(build: Path, program: str) -> None:
     flags, contents = command(link_steps(build), program)
+    clock = f"{program}.clock.o"
+    target = [flag for flag in flags if flag.startswith(TARGET)]
+    if "-isysroot" in flags:
+        target += flags[flags.index("-isysroot"):][:2]
+    run(build, *target, "-std=c++23", "-fobjc-arc", "-O1", "-fno-threadsafe-statics",
+        "-fno-exceptions", "-Wno-deprecated-declarations", "-c", "-o", clock, CLOCK)
+    contents = [clock, *contents]
     response = build / f"{program}.one-image.rsp"
     response.write_text("\n".join(contents) + "\n")
     made = f"{program}.one-image"
     try:
-        result = subprocess.run(
-            ["nice", "-n", "10", CLANG, *flags, "-Wl,--error-limit=0",
-             "-o", made, f"@{response.name}"],
-            cwd=build, capture_output=True, text=True)
-        if result.returncode:
-            raise LinkError(f"{program} does not link as one image:\n"
-                            f"{result.stderr[:8000]}")
+        run(build, *flags, "-Wl,--error-limit=0", "-o", made, f"@{response.name}")
         os.replace(build / made, build / program)
     finally:
         (build / made).unlink(missing_ok=True)
