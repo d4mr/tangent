@@ -619,6 +619,9 @@ IN_PROC_BROWSER_TEST_F(TangentWebKitTabTest, PeekScrimIsTopmost) {
   content::WebContents* carrier = EnterWebKit(contents);
   ASSERT_NE(carrier, nullptr);
   NSView* container = ContainerOf(carrier);
+  // AppKit adds the layers of the page and the scrim at its next update.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return container.layer.sublayers.count >= 2; }));
   // A scrim under the page would not dim it, so its place is the claim.
   CALayer* scrim = container.layer.sublayers.lastObject;
   ASSERT_NE(scrim, nil);

@@ -896,11 +896,15 @@ void TangentFrameRateTest::All() {
 // 60 times a second for as long as both were open.
 IN_PROC_BROWSER_TEST_F(TangentFrameRateTest, TabsOfOneSiteKeepTheirOwnIcons) {
   TangentFaviconController* icons = view_->favicon_controller();
-  Frames(1500);
-  const int before = icons->pushes_for_testing();
-  Frames(1000);
-  EXPECT_EQ(icons->pushes_for_testing(), before);
-  EXPECT_LE(before, 2 * kLive);
+  // Beside other tests the last icons can take seconds to arrive. The count
+  // has to come to rest, and the list pushed over and over never does.
+  int pushes = -1;
+  for (int i = 0; i < 30 && pushes != icons->pushes_for_testing(); ++i) {
+    pushes = icons->pushes_for_testing();
+    Frames(1000);
+  }
+  EXPECT_EQ(icons->pushes_for_testing(), pushes);
+  EXPECT_LE(pushes, 2 * kLive);
   auto icon = [&](int i) {
     content::WebContents* page = service_->Resolve(TabTarget(tabs_[i])).contents;
     return browser_view_internal::LiveFaviconPng(icons, page, false);
