@@ -21,10 +21,13 @@
     "TangentAgentFoundationTest.HoldSurvivesOtherSessions",
     "TangentDevToolsDockTest.ClaimTransferRehomesAfterOldEndpointUnbinds",
     "TangentDevToolsDockTest.ViewportCloseTearsDownDockWithoutFallbackWindow",
+    "TangentPagePopupTest.OfAFullscreenPageEndsFullscreen",
     "TangentPeekParkingTest.SwitchingParksThePeekStillAndItsTileKeepsTheBadge",
+    "TangentRestoreBrowserTest.HostTeardownRecordsNoClosedTabs",
     "TangentRestoreBrowserTest.PRE_PermanentHostsAndTabsRoundTripExact",
     "TangentRestoreBrowserTest.PermanentHostsAndTabsRoundTripExact",
-    "TangentRestoreBrowserTest.HostTeardownRecordsNoClosedTabs",
-    "TangentRestoreBrowserTest.RecentlyClosedRestoresIntoItsOwnSpace"
+    "TangentRestoreBrowserTest.RecentlyClosedRestoresIntoItsOwnSpace",
+    "TangentWorkspacePresentationTest.DeleteProfileRefusesToBreakFullscreen",
+    "TangentWorkspacePresentationTest.FullscreenUsesViewportAndKeepsFramesFlowing"
   ]
 }
