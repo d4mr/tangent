@@ -1515,7 +1515,8 @@ class TangentImportControlsTest : public TangentImportFlowTest,
     for (int i = 0; i < 80; ++i) {
       id node = Find(panel_, label);
       const NSRect row = node ? [node accessibilityFrame] : NSZeroRect;
-      const bool below = node ? NSMinY(row) < NSMinY(host) + 72 : i < 40;
+      // The buttons end 55 points up, and the last row can rest at 68.
+      const bool below = node ? NSMinY(row) < NSMinY(host) + 60 : i < 40;
       const bool above =
           node && !below && GetParam().narrow &&
           NSMaxY(row) > NSMaxY(host) - 116;

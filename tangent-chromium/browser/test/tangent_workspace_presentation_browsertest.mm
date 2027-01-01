@@ -1688,7 +1688,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(shown->IsBeingVisiblyCaptured())
       << "the open glass never captured the shown page";
 
-  view_->OnGpuiEvent(TypedEvent("extensions_manage"));
+  const std::string opened_tab = AddTab(host, /*foreground=*/true);
+  SelectTab(opened_tab);
   content::WebContents *opened = host->tab_strip_model()->GetWebContentsAt(
       host->tab_strip_model()->count() - 1);
   ASSERT_NE(opened, shown);
@@ -1705,6 +1706,22 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       [&] { return opened->IsBeingVisiblyCaptured(); }))
       << "the overlay never sampled the page the viewport shows";
 
+  // Tangent draws Extensions itself, under the same glass: there is no page to
+  // sample.
+  view_->OnGpuiEvent(TypedEvent("extensions_manage"));
+  content::WebContents *drawn = host->tab_strip_model()->GetWebContentsAt(
+      host->tab_strip_model()->count() - 1);
+  ASSERT_NE(drawn, opened);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return service_->DisplayedContents(view_->viewport_id()) == drawn &&
+           !opened->IsBeingVisiblyCaptured();
+  })) << "the overlay still streams the page the viewport stopped showing";
+  EXPECT_FALSE(drawn->IsBeingVisiblyCaptured());
+
+  // And back to a web page, where closing it ends the capture.
+  SelectTab(opened_tab);
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return opened->IsBeingVisiblyCaptured(); }));
   view_->OnGpuiEvent(SiteMenuGlassEvent(/*visible=*/false));
   EXPECT_FALSE(opened->IsBeingVisiblyCaptured());
   EXPECT_FALSE(shown->IsBeingVisiblyCaptured());

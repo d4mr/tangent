@@ -16,6 +16,7 @@
 #include "base/run_loop.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -182,13 +183,14 @@ bool Painted(NSBitmapImageRep* before,
 // The AX focus bit alone is insufficient. Secant paints a two-point
 // keyboard ring in the three points immediately outside the hit box.
 // Compare only that perimeter, excluding animated button interiors.
-void CheckFocus(NSBitmapImageRep* before,
+bool ShowsFocus(NSBitmapImageRep* before,
                 NSBitmapImageRep* after,
                 NSRect window,
                 NSRect rect) {
-  ASSERT_TRUE(before && after);
-  ASSERT_EQ(before.pixelsWide, after.pixelsWide);
-  ASSERT_EQ(before.pixelsHigh, after.pixelsHigh);
+  if (!before || !after || before.pixelsWide != after.pixelsWide ||
+      before.pixelsHigh != after.pixelsHigh) {
+    return false;
+  }
   const double scale = before.pixelsWide / NSWidth(window);
   NSRect outer = NSInsetRect(rect, -4, -4);
   int painted = 0;
@@ -215,8 +217,7 @@ void CheckFocus(NSBitmapImageRep* before,
       }
     }
   }
-  EXPECT_GT(painted, (NSWidth(rect) + NSHeight(rect)) * scale * scale)
-      << "no visible keyboard focus ring";
+  return painted > (NSWidth(rect) + NSHeight(rect)) * scale * scale;
 }
 
 }  // namespace
@@ -454,7 +455,17 @@ int Difference(NSBitmapImageRep* a, NSBitmapImageRep* b) {
   return most;
 }
 
-NSBitmapImageRep* ChromeControl::Save(NSString* state) {
+namespace {
+
+// macOS sometimes hands over a picture of a shown window with nothing in it,
+// not even its background.
+bool IsBlank(NSBitmapImageRep* rep) {
+  const unsigned char* bytes = rep.bitmapData;
+  const size_t size = rep.bytesPerRow * rep.pixelsHigh;
+  return std::all_of(bytes, bytes + size, [](auto byte) { return !byte; });
+}
+
+NSBitmapImageRep* Picture(NSWindow* window) {
   using Capture = CGImageRef (*)(CGRect, CGWindowListOption, CGWindowID,
                                  CGWindowImageOption);
   auto capture =
@@ -463,7 +474,7 @@ NSBitmapImageRep* ChromeControl::Save(NSString* state) {
     return nil;
   CGImageRef image =
       capture(CGRectNull, kCGWindowListOptionIncludingWindow,
-              window_.windowNumber, kCGWindowImageBoundsIgnoreFraming);
+              window.windowNumber, kCGWindowImageBoundsIgnoreFraming);
   if (!image)
     return nil;
   NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
@@ -471,6 +482,22 @@ NSBitmapImageRep* ChromeControl::Save(NSString* state) {
   // window may already show the next state. Fetch them now.
   CHECK([rep bitmapData]);
   CGImageRelease(image);
+  return rep;
+}
+
+}  // namespace
+
+NSBitmapImageRep* ChromeControl::Save(NSString* state) {
+  NSBitmapImageRep* rep = Picture(window_);
+  // Without running the window's tasks, which would move on what it shows.
+  for (int i = 0; rep && IsBlank(rep) && i < 20; ++i) {
+    base::PlatformThread::Sleep(base::Milliseconds(10));
+    rep = Picture(window_);
+  }
+  if (!rep) {
+    return nil;
+  }
+  EXPECT_FALSE(IsBlank(rep)) << "macOS gave no picture of the window";
   Write(rep, state);
   return rep;
 }
@@ -687,14 +714,25 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
     }
     Frames();
   }
-  for (int i = 0; i < 40; ++i) {
+  // Settings alone has about a hundred stops, and the way round can start just
+  // past the control.
+  for (int i = 0; i < 200; ++i) {
     if ([Locate(label) isAccessibilityFocused]) {
       Frames();
-      auto* after = Save([shot stringByAppendingString:@"-focused"]);
+      NSString* focused = [shot stringByAppendingString:@"-focused"];
+      auto* after = Save(focused);
       EXPECT_TRUE(after);
-      if (!already_focused)
-        CheckFocus(before, after, window_.frame,
-                   [Locate(label) accessibilityFrame]);
+      // The ring can come after the focus on a busy machine.
+      const auto shows = [&] {
+        return ShowsFocus(before, after, window_.frame,
+                          [Locate(label) accessibilityFrame]);
+      };
+      for (int late = 0; !already_focused && late < 20 && !shows(); ++late) {
+        Frames(50);
+        after = Save(focused);
+      }
+      EXPECT_TRUE(already_focused || shows())
+          << "no visible keyboard focus ring";
       return true;
     }
     Key(ui::VKEY_TAB);

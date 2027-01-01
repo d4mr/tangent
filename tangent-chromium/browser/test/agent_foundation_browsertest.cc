@@ -266,7 +266,9 @@ class TangentAgentFoundationTest : public TangentBrowserTestBase {
 
   void ExpectForeground(const Measurement& m) {
     EXPECT_GE(m.fps, 55.0);
-    EXPECT_LT(m.drift, 5.0);
+    // Chromium lets every timer run up to 8 ms late (base::kDefaultLeeway),
+    // a visible tab's too. A throttled one runs about a second late.
+    EXPECT_LT(m.drift, 20.0);
     EXPECT_EQ(m.visibility, "visible");
     // The hold votes "agent actuating a background tab", which Chromium
     // ranks kUserVisible; with kUserVisibleProcessPriority off (the default)

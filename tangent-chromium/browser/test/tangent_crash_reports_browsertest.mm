@@ -539,8 +539,9 @@ IN_PROC_BROWSER_TEST_F(TangentCrashSettingsTest, TheSwitchIsTheSetting) {
     Add("waiting", MadeUpCrash::kPage);
   }
   // The focus ring lies outside the switch and dims with it under the pointer,
-  // which the click's check would take for a spill.
-  GiveThePageTheKeyboard();
+  // which the click's check would take for a spill. Settings keeps the keyboard
+  // where it was, so Tab takes it on to the next control.
+  Controls().Key(ui::VKEY_TAB);
   UseLightTheme();
   ASSERT_TRUE(Find(window_, kSwitch));
   ASSERT_FALSE([Find(window_, kSwitch) isAccessibilityFocused]);

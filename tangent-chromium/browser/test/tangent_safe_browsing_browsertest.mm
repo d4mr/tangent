@@ -760,9 +760,9 @@ IN_PROC_BROWSER_TEST_F(TangentWithoutSafeBrowsingTest, NothingAsksOrClaims) {
 
   ASSERT_NO_FATAL_FAILURE(OpenPrivacy());
   EXPECT_NE(Find(window_, @"Always Use HTTPS"), nil);
-  // The group would stand right before this button's.
+  // Past where the group would be.
   bool seen = false;
-  ASSERT_NO_FATAL_FAILURE(ScrollDownTo(@"Use Cloudflare Secure DNS", seen));
+  ASSERT_NO_FATAL_FAILURE(ScrollDownTo(@"Clear Browsing Data", seen));
   EXPECT_FALSE(seen);
   Shot(@"settings-without");
   ChromeControl controls(view_, nil);

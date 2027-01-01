@@ -1962,9 +1962,8 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
                        NewSplitFromTheMenuAndTheKeyIsAddSplitView) {
   using control_test::Find;
   NSString *const field = @"Split with…";
-  const auto press_key = [](TangentBrowserView *view) {
-    NSWindow *window = WindowOf(view);
-    NSEvent *event =
+  const auto key_event = [](NSWindow *window) {
+    return
         [NSEvent keyEventWithType:NSEventTypeKeyDown
                                location:NSZeroPoint
                           modifierFlags:NSEventModifierFlagCommand |
@@ -1976,6 +1975,10 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
             charactersIgnoringModifiers:@"n"
                               isARepeat:NO
                                 keyCode:kVK_ANSI_N];
+  };
+  const auto press_key = [&](TangentBrowserView *view) {
+    NSWindow *window = WindowOf(view);
+    NSEvent *event = key_event(window);
     ASSERT_EQ(CommandForKeyEvent(event).chrome_command, IDC_NEW_SPLIT_TAB);
     // Chromium reserves only a few keys for the window. The menu bar gets this
     // one, and presses its item.
@@ -2003,13 +2006,15 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
       EXPECT_TRUE(runs_[0].claimed);
     };
 
-    // Without a page there is nothing to split.
-    for (bool key : {false, true}) {
-      ASSERT_NO_FATAL_FAILURE(press(key));
-      control_test::Frames();
-      EXPECT_FALSE(Find(window, field));
-      EXPECT_EQ(tabs->count(), 0);
-    }
+    // Without a page there is nothing to split: the item is dimmed, and the
+    // key, which is the item's, does nothing.
+    EXPECT_FALSE(Lit(view, IDC_NEW_SPLIT_TAB));
+    runs_.clear();
+    [window performKeyEquivalent:key_event(window)];
+    control_test::Frames();
+    EXPECT_TRUE(runs_.empty());
+    EXPECT_FALSE(Find(window, field));
+    EXPECT_EQ(tabs->count(), 0);
 
     AddTab(host, /*foreground=*/true);
     AddTab(host, /*foreground=*/true);
@@ -3074,9 +3079,15 @@ IN_PROC_BROWSER_TEST_F(TangentFilterListUpdateTest, EveryPressSaysHowItEnded) {
   UBlockBridge *bridge = UBlockBridge::GetForProfile(browser()->GetProfile());
   ASSERT_TRUE(bridge);
   bridge->Refresh();
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    return bridge->snapshot().ready && !bridge->snapshot().filter_lists.empty();
-  }));
+  {
+    // The blocker compiles its lists first, which a busy machine takes long
+    // for.
+    base::test::ScopedRunLoopTimeout timeout(FROM_HERE, base::Seconds(60));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return bridge->snapshot().ready &&
+             !bridge->snapshot().filter_lists.empty();
+    }));
+  }
 
   ASSERT_TRUE(ShowEmptySpace(browser()->GetProfile()));
   ASSERT_TRUE(view_->HandleBrowserCommand(IDC_OPTIONS));
@@ -3370,7 +3381,9 @@ IN_PROC_BROWSER_TEST_F(TangentDrawnPageKeyboardTest,
     ASSERT_TRUE(base::test::RunUntil([&] {
       return view_->GetFocusManager()->GetFocusedView() == view_->chrome_pane();
     }));
-    EXPECT_NE(Focused(view_), "General");
+    // VoiceOver hears of it with the next frame.
+    EXPECT_TRUE(
+        base::test::RunUntil([&] { return Focused(view_) != "General"; }));
     if (escape) {
       Press(window, kVK_Escape, @"\x1b");
     } else {

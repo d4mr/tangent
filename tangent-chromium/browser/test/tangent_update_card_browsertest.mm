@@ -1057,7 +1057,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_FALSE(Find(window_, file_label_));
     Controls().Key(ui::VKEY_ESCAPE);
     Frames(400);
-    EXPECT_FALSE(Find(window_, @"Back to tabs"));
+    EXPECT_TRUE(base::test::RunUntil(
+        [&] { return !Find(window_, @"Back to tabs"); }));
     EXPECT_FALSE(Find(second_, @"Back to tabs"));
     SetActiveDownloadsGpuiMac(view_->gpui_handle(), {});
     Frames();
