@@ -527,6 +527,7 @@ pub(super) fn tab_row(
             .find(|space| Some(tab.space_id) != active_space && space.id == tab.space_id)
             .map(|space| space.name.clone()),
         title: tab.title,
+        words: Some(crate::state::shown_address(&tab.url)),
         shortcut: None,
         favicon: tab.favicon_png,
         glyph: None,
@@ -545,6 +546,10 @@ pub(super) fn suggestion_row(sug: &crate::state::PaletteSuggestion) -> PaletteRo
     PaletteRowFact {
         kind,
         title: sug.title.clone(),
+        words: Some(match sug.kind {
+            Search => sug.title.clone(),
+            History | Url => crate::state::shown_address(&sug.url),
+        }),
         detail,
         shortcut: None,
         favicon: None,
@@ -567,6 +572,9 @@ pub(crate) enum PaletteRowKind {
 pub(crate) struct PaletteRowFact {
     pub kind: PaletteRowKind,
     pub title: String,
+    /// What the field holds once the row is taken over to edit: its search
+    /// or its address. None for a command.
+    pub words: Option<String>,
     pub detail: Option<String>,
     pub shortcut: Option<String>,
     pub favicon: Option<crate::state::Png>,
@@ -583,6 +591,7 @@ pub(super) fn command_row(command: Command, webkit_active: bool) -> PaletteRowFa
     PaletteRowFact {
         kind: PaletteRowKind::Command,
         title,
+        words: None,
         detail: None,
         shortcut: row.key.map(crate::commands::Key::glyphs),
         favicon: None,
@@ -648,6 +657,8 @@ pub(crate) struct PaletteProjection {
     pub input: String,
     pub rows: Vec<PaletteRowFact>,
     pub armed: usize,
+    /// The person armed it, with the arrows or the pointer.
+    pub picked: bool,
     /// The panel's entry, linear `0..=1`: the palette's presence (its bloom).
     pub arrival: f32,
 }
@@ -683,6 +694,7 @@ impl PaletteState {
                         .into(),
                     ),
                     favicon: self.state.borrow().saved_favicon(&row),
+                    words: Some(crate::state::shown_address(&row.url)),
                     title: row.title,
                     shortcut: None,
                     glyph: None,
@@ -695,6 +707,7 @@ impl PaletteState {
             input,
             rows,
             armed: self.armed(),
+            picked: self.selection > 0,
             arrival: self.presence.progress(),
         })
     }

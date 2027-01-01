@@ -194,6 +194,7 @@ pub(crate) fn element(cx: &mut Cx, model: &LandingModel, host: &Rc<Host>) -> El 
         .rows(rows)
         // The root arms 1-based, 0 for none (Enter takes the query).
         .selected(landing.armed.checked_sub(1))
+        .picked(landing.picked)
         .on_select(move |_, index| arm.request(RootRequest::LandingArm(index.map_or(0, |i| i + 1))))
         // Each edit reaches the root: its one query path.
         .on_edit(move |_, text| edit.request(RootRequest::LandingInput(text.to_owned())))

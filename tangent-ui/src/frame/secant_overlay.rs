@@ -4716,6 +4716,7 @@ mod tests {
                 input: String::new(),
                 rows: Vec::new(),
                 armed: 0,
+                picked: false,
                 opened: 1,
                 arrival: 1.0,
             }),

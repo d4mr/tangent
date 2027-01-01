@@ -50,6 +50,9 @@ pub(crate) fn row(cx: &Cx, fact: &PaletteRowFact) -> CommandRow {
     {
         line = line.icon(&bitmap);
     }
+    if let Some(words) = &fact.words {
+        line = line.words(words.clone());
+    }
     if let Some(detail) = &fact.detail {
         line = line.detail(detail.clone());
     }
@@ -86,6 +89,7 @@ pub(crate) fn element(
         .rows(rows)
         // The palette arms 1-based, 0 for none (Enter takes the query).
         .selected(palette.armed.checked_sub(1))
+        .picked(palette.picked)
         .on_select(move |_, index| arm.request(RootRequest::PaletteArm(index.map_or(0, |i| i + 1))))
         // Each edit reaches the palette: its one query path.
         .on_edit(move |_, text| edit.request(RootRequest::PaletteInput(text.to_owned())))

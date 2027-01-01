@@ -5115,6 +5115,15 @@ pub(crate) const PEEK_BAR_HEIGHT: f32 = TOP_BAR_HEIGHT;
 pub(crate) const PEEK_FIND_ROW_HEIGHT: f32 = 40.0;
 pub(crate) const PEEK_NOTICE_HEIGHT: f32 = 108.0;
 
+/// An address as the address field shows it: a page Tangent draws is a blank
+/// tab to the engine.
+pub(crate) fn shown_address(url: &str) -> String {
+    match url.strip_prefix("about:blank#tangent-") {
+        Some(page) => format!("tangent://{page}"),
+        None => url.to_owned(),
+    }
+}
+
 /// True when `url` is Tangent's own Secant-rendered Settings tab
 /// (`tangent://settings` or `chrome://settings`, with no subpath or query).
 /// Subpaths like `chrome://settings/privacy` and

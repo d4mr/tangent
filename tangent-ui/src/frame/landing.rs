@@ -318,6 +318,7 @@ impl BrowserFrame {
             focused: input.is_focused(),
             rows: input.rows(),
             armed: input.armed(),
+            picked: input.selection > 0,
             actions: LANDING_ACTIONS
                 .into_iter()
                 .filter(|action| offered.contains(action))
@@ -366,6 +367,8 @@ pub(crate) struct LandingProjection {
     pub rows: Vec<palette::PaletteRowFact>,
     /// The armed row (1-based, 0 for none): Enter acts on it.
     pub armed: usize,
+    /// The person armed it, with the arrows or the pointer.
+    pub picked: bool,
     /// The places offered under the field.
     pub actions: Vec<crate::commands::Command>,
 }

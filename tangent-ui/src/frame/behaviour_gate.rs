@@ -6143,6 +6143,75 @@ fn landing_field_completes_in_place() {
     assert_eq!(driver.rect_of_key(secant_landing::GLASS), Some(rest));
 }
 
+/// Right at the end of the query puts the highlighted row's words in the
+/// field to edit, in the command bar and on the start page, and one Cmd+Z
+/// takes them back.
+#[test]
+fn right_takes_over_the_highlighted_row() {
+    let keys = |driver: &mut SecantDriver, keys: &[&str]| {
+        take_events();
+        for key in keys {
+            driver.key(&Keystroke::parse(key));
+        }
+        // What the field holds now, as the host is told.
+        events_of("palette_query")
+            .last()
+            .map(|event| event["input"].as_str().unwrap().to_owned())
+    };
+    for landing in [false, true] {
+        let mut driver = SecantDriver::mount_product(page_seed);
+        if landing {
+            driver.host(|state| state.empty_state = true);
+        }
+        driver.command(Command::NewTab);
+        assert_eq!(keys(&mut driver, &["g", "a"]).as_deref(), Some("ga"));
+        driver.host(landing_png_suggestions);
+        // Inside the words the key moves the caret, as it always did.
+        assert_eq!(keys(&mut driver, &["down", "down", "left", "right"]), None);
+        assert_eq!(keys(&mut driver, &["right"]).as_deref(), Some("games"));
+        assert!(
+            driver.a11y().centre(Role::ListItem, "Gamma").is_none(),
+            "the rows are the new words'"
+        );
+        assert_eq!(keys(&mut driver, &["!"]).as_deref(), Some("games!"));
+        assert_eq!(keys(&mut driver, &["cmd-z"]).as_deref(), Some("games"));
+        assert_eq!(keys(&mut driver, &["cmd-z"]).as_deref(), Some("ga"));
+        assert_eq!(
+            keys(&mut driver, &["cmd-shift-z"]).as_deref(),
+            Some("games")
+        );
+        assert_eq!(keys(&mut driver, &["cmd-z"]).as_deref(), Some("ga"));
+        // A page gives its address, an open tab too.
+        driver.host(landing_png_suggestions);
+        let page = ["down", "down", "down", "down", "right"];
+        assert_eq!(
+            keys(&mut driver, &page).as_deref(),
+            Some("https://en.wikipedia.org/wiki/Gamma_function")
+        );
+        assert_eq!(keys(&mut driver, &["cmd-z"]).as_deref(), Some("ga"));
+        let tab = keys(&mut driver, &["right"]).expect("the open tab's address");
+        assert!(tab.contains("://"), "{tab}");
+    }
+
+    // The bar opens with the page's whole address selected: Right deselects
+    // it, until a row is picked.
+    let mut driver = SecantDriver::mount_product(page_seed);
+    driver.command(Command::OpenLocation);
+    driver.host(landing_png_suggestions);
+    assert_eq!(keys(&mut driver, &["right"]), None);
+    driver.key(&Keystroke::parse("escape"));
+    driver.command(Command::OpenLocation);
+    driver.host(landing_png_suggestions);
+    assert!(keys(&mut driver, &["down", "right"]).is_some());
+
+    // A command has no words to take over.
+    let mut driver = SecantDriver::mount_product(page_seed);
+    driver.command(Command::NewTab);
+    let typed = ["t", "o", "g", "g", "l", "e"];
+    assert_eq!(keys(&mut driver, &typed).as_deref(), Some("toggle"));
+    assert_eq!(keys(&mut driver, &["down", "right"]), None);
+}
+
 /// A pressed row opens that row, whichever is armed; Escape lets the
 /// keyboard go and takes the rows with it.
 #[test]

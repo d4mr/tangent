@@ -344,7 +344,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        MacEditingKeysEditTheCommandBar) {
   const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
-  ASSERT_TRUE(AddBoundSpace(space));
+  Browser* host = AddBoundSpace(space);
+  ASSERT_TRUE(host);
   SelectSpace(space);
   BrowserWindow* browser_window = view_;
   browser_window->SetFocusToLocationBar(/*is_user_initiated=*/true);
@@ -448,6 +449,53 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   // A command counts for one key only.
   press(kVK_ANSI_X, 'x', 0);
   EXPECT_EQ(text(), "x");
+
+  // Cmd-Z and Cmd-Shift-Z as they are pressed, through the menu bar.
+  const auto chord = [&](NSEventModifierFlags flags) {
+    NSEvent* event =
+        [NSEvent keyEventWithType:NSEventTypeKeyDown
+                               location:NSZeroPoint
+                          modifierFlags:flags
+                              timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:window.windowNumber
+                                context:nil
+                             characters:flags & kShift ? @"Z" : @"z"
+            charactersIgnoringModifiers:flags & kShift ? @"Z" : @"z"
+                              isARepeat:NO
+                                keyCode:kVK_ANSI_Z];
+    if (![window performKeyEquivalent:event] &&
+        ![NSApp.mainMenu performKeyEquivalent:event]) {
+      [window sendEvent:event];
+    }
+  };
+  [window makeKeyWindow];
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return view_->GetWidget()->IsActive(); }));
+  fill();
+  chord(kCommand);
+  EXPECT_TRUE(base::test::RunUntil([&] { return text() == "x"; })) << text();
+  chord(kCommand | kShift);
+  EXPECT_TRUE(base::test::RunUntil([&] { return text() == "one two three"; }))
+      << text();
+
+  // Right at the end takes over the address of the highlighted row, here an
+  // open tab, and Cmd-Z gives back what was typed.
+  AddTab(host, /*foreground=*/false,
+         GURL("data:text/html,<title>Zebra crossing</title>"));
+  field()->SetEditableSelectionRange(gfx::Range(0, text().size()));
+  field()->InsertText(
+      u"zebra",
+      ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
+  // The tab's name reaches the chrome once its page has loaded.
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    press(kVK_RightArrow, NSRightArrowFunctionKey,
+          NSEventModifierFlagFunction | NSEventModifierFlagNumericPad);
+    return text() != "zebra";
+  }));
+  EXPECT_TRUE(text().starts_with("data:text/html,")) << text();
+  chord(kCommand);
+  EXPECT_TRUE(base::test::RunUntil([&] { return text() == "zebra"; }))
+      << text();
 }
 
 // The window bar's page fact is the displayed page's visible URL together with
