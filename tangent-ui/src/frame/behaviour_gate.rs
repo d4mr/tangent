@@ -4885,6 +4885,25 @@ fn find_goes_to_the_shown_pages_search() {
     assert!(DrawnPage::finds(&driver.state.borrow()));
 }
 
+/// The command puts the keyboard in the search, also when the host hands the
+/// new page the keyboard before its first frame.
+#[test]
+fn a_page_that_shows_with_the_keyboard_keeps_it_in_the_search() {
+    let mut driver = SecantDriver::mount_product(history_seed);
+    driver.command(crate::commands::Command::History);
+    driver.page_keyboard(true);
+    driver.host(history_tab);
+    assert_eq!(driver.focused_key(), super::secant_history::FIELD);
+    driver.key(&Keystroke::parse("r"));
+    assert!(history_events().contains(&history_query(20, "r", 2)));
+    // Shown by its row in the sidebar, it starts where any page does.
+    driver.host(first_tab);
+    driver.page_keyboard(false);
+    driver.page_keyboard(true);
+    driver.host(history_tab);
+    assert_ne!(driver.focused_key(), super::secant_history::FIELD);
+}
+
 /// History fits its tab's half of a split, under that half's bar, and leaves
 /// the sidebar alone at every width.
 #[test]

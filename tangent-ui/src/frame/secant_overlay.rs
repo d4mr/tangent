@@ -1583,10 +1583,13 @@ impl OverlayRoot {
         }
         // The shown page's search was asked for: its field takes the keyboard.
         if self.page_search != self.page_searched
-            && let Some(field) = self.ui.read::<OverlayPaint>().drawn_page.and_then(DrawnPage::search_field)
+            && let page = self.ui.read::<OverlayPaint>().drawn_page
+            && let Some(field) = page.and_then(DrawnPage::search_field)
             && self.ui.focus_key(field)
         {
             self.page_searched = self.page_search;
+            // The page has the keyboard there, not at its start.
+            self.page_started = page;
         }
         // An inline rename's field takes the keyboard, its text selected.
         if self.rename.is_some()

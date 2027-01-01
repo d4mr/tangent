@@ -19,6 +19,7 @@
 
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/json/json_writer.h"
 #include "base/logging.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
@@ -1497,11 +1498,18 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, MoreHistoryComesDuringARead) {
   view_->OnGpuiEvent(base::StrCat({R"({"type":"history_delete","urls":[")",
                                    Url("row90").spec(),
                                    R"("],"generation":1})"}));
+  ASSERT_EQ(HistoryTabs().size(), 1u);
+  const base::Uuid* const history = TangentTabId::Get(HistoryTabs()[0]);
+  ASSERT_TRUE(history);
+  auto more = base::DictValue()
+                  .Set("type", "history_query")
+                  .Set("target", TabTargetJson(history->AsLowercaseString()))
+                  .Set("text", "")
+                  .Set("generation", 1)
+                  .Set("more", true);
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindLambdaForTesting([&] {
-        view_->OnGpuiEvent(
-            R"({"type":"history_query","text":"","generation":1,"more":true})");
-      }));
+      FROM_HERE, base::BindLambdaForTesting(
+                     [&] { view_->OnGpuiEvent(*base::WriteJson(more)); }));
   ASSERT_TRUE(Unlists(@"Show more", view_));
   WheelHistory(-20000);
   EXPECT_TRUE(Lists(@"Page row129"));
@@ -1807,7 +1815,10 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TwoWindowsListTheSameTabs) {
                     R"(","archived":")", old, R"("})"});
   view_->OnGpuiEvent(open);
   second->OnGpuiEvent(open);
-  ASSERT_TRUE(base::test::RunUntil([&] { return entries().empty(); }));
+  // The page behind History was due as well, and stays archived.
+  ASSERT_TRUE(base::test::RunUntil([&] { return !IsArchived(old); }));
+  Settle();
+  EXPECT_TRUE(IsArchived(front_));
   EXPECT_EQ(host_->tab_strip_model()->count(), before + 1);
   EXPECT_TRUE(Unlists(@"Page old", second));
   ExpectSystemInvariants();
