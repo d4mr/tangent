@@ -1,12 +1,14 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
-// A clock for browser tests that runs faster than the one on the wall.
+// A clock for browser tests that doesn't wait.
 //
-// Tests wait: for a hover to light, a card to leave, a limit to pass. With
-// TANGENT_TEST_CLOCK=4 every process of a test lives four seconds in each real
-// one. Each wait keeps its length on the app's clock and everything in it
-// keeps its order, and the test itself doesn't change.
+// Tests mostly wait: for a hover to light, a card to leave, a limit to pass.
+// With TANGENT_TEST_CLOCK=16, time passes up to 16 times as fast while every
+// process of a test waits, and at its real speed while one of them works. So
+// no timer gains on the work it runs beside. Each wait keeps its length on the
+// app's clock and everything in it keeps its order. StopTestClock stops time
+// altogether, for work of macOS that no process here does.
 //
 // Only scripts/lib/one_image.py compiles this, into the test program of a
 // snapshot. No GN target lists it, so no app can contain it. The program is
@@ -26,37 +28,41 @@
 #include <mach-o/nlist.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <mach/thread_info.h>
 #import <objc/runtime.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <libproc.h>
+#include <spawn.h>
 #include <sys/event.h>
+#include <sys/mman.h>
+#include <sys/proc.h>
 #include <sys/select.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <iterator>
 
-#define REAL(name) \
+#define REAL_AS(real, name) \
   static auto* const real = reinterpret_cast<decltype(&name)>(dlsym(RTLD_NEXT, #name))
+#define REAL(name) REAL_AS(real, name)
 
 extern "C" int __ulock_wait(uint32_t, void*, uint64_t, uint32_t);
 
 namespace {
 
 constexpr char kScale[] = "TANGENT_TEST_CLOCK";
-constexpr char kStart[] = "TANGENT_TEST_CLOCK_START";
-
-struct Clock {
-  // How many seconds pass in a real one. 1 outside a test.
-  int64_t scale = 1;
-  // The real time at which both clocks agreed, in ns. One for all processes of
-  // a run, so a relaunched browser never finds dates from its future.
-  int64_t start = 0;
-};
+constexpr char kPage[] = "TANGENT_TEST_CLOCK_PAGE";
+constexpr char kStats[] = "TANGENT_TEST_CLOCK_STATS";
+// An app that draws gets this many times its frames' real distance.
+constexpr char kFrames[] = "TANGENT_TEST_CLOCK_FRAMES";
 
 // The system is asked for the length of a tick once: each call is a trip to the
 // kernel, and clocks are read all the time.
@@ -69,7 +75,7 @@ const mach_timebase_info_data_t& Tick() {
   return tick;
 }
 
-int64_t Nanoseconds(uint64_t ticks) {
+int64_t InNanoseconds(uint64_t ticks) {
   return static_cast<int64_t>(static_cast<__int128>(ticks) * Tick().numer / Tick().denom);
 }
 
@@ -79,27 +85,149 @@ int64_t Ticks(int64_t ns) {
 
 int64_t RealNow() {
   REAL(mach_absolute_time);
-  return Nanoseconds(real());
+  return InNanoseconds(real());
+}
+
+// A process of the test.
+struct Process {
+  std::atomic<int32_t> pid;
+  // Whether its main thread has waited for a message. Before that it starts.
+  std::atomic<bool> started;
+};
+
+// When a wait of a process ends, in the app's time. 0 is never.
+struct Due {
+  std::atomic<int32_t> pid;
+  std::atomic<int64_t> date;
+};
+
+// Shared by all processes of a test. Lives in the test's user data directory,
+// so a browser that is started again goes on from the time of the last one.
+struct Page {
+  // How far the app's clock is ahead of the real one, in ns. Only grows, by
+  // the hand of one thread.
+  std::atomic<int64_t> ahead;
+  // The app's time while it stands still, else 0.
+  std::atomic<int64_t> stopped;
+  std::atomic<int32_t> stops;
+  // Processes that are being started.
+  std::atomic<int32_t> starting;
+  // The real time at which a thread last got a message.
+  std::atomic<int64_t> message;
+  // The real time of the last frame.
+  std::atomic<int64_t> frame;
+  // A test opens 200 tabs at once.
+  Process processes[1024];
+  // The first so many of them were ever used.
+  std::atomic<int32_t> dues;
+  Due due[2048];
+};
+
+struct Clock {
+  // The most seconds that pass in a real one. 1 outside a test.
+  int64_t scale = 1;
+  // The same while frames are drawn.
+  int64_t frames = 1;
+  Page* page = nullptr;
+  Process* process = nullptr;
+  bool drives = false;
+};
+
+Process* Find(Page& page, pid_t pid) {
+  for (Process& process : page.processes) {
+    if (process.pid == pid) {
+      return &process;
+    }
+  }
+  return nullptr;
+}
+
+// Its main thread has its program to start, so it works.
+Process* Enter(Page& page, pid_t pid) {
+  for (Process& process : page.processes) {
+    int32_t none = 0;
+    if (process.pid.compare_exchange_strong(none, -1)) {
+      process.started = false;
+      process.pid = pid;
+      return &process;
+    }
+  }
+  fprintf(stderr, "TANGENT_TEST_CLOCK: too many processes\n");
+  abort();
 }
 
 Clock Read() {
   Clock clock;
   const char* scale = getenv(kScale);
-  if (!scale) {
+  if (!scale || atoi(scale) <= 1) {
     return clock;
-  }
-  if (!getenv(kStart)) {
-    setenv(kStart, [NSString stringWithFormat:@"%lld", RealNow()].UTF8String, 1);
   }
   // The launcher's limits on a test are about the machine, so it keeps real
   // time. The processes it starts are a test or belong to one.
+  bool child = false;
+  NSString* folder = NSTemporaryDirectory();
   char** argv = *_NSGetArgv();
   for (int i = 1; i < *_NSGetArgc(); ++i) {
-    if (!strncmp(argv[i], "--type=", 7) || !strcmp(argv[i], "--single-process-tests")) {
-      clock.scale = std::clamp(atoi(scale), 1, 16);
-      clock.start = atoll(getenv(kStart));
+    child |= !strncmp(argv[i], "--type=", 7);
+    clock.drives |= !strcmp(argv[i], "--single-process-tests");
+    if (!strncmp(argv[i], "--user-data-dir=", 16)) {
+      folder = @(argv[i] + 16);
     }
   }
+  if (child) {
+    clock.drives = false;
+  }
+  if (!child && !clock.drives) {
+    return clock;
+  }
+  if (clock.drives) {
+    setenv(kPage, [folder stringByAppendingPathComponent:@"TangentTestClock"].UTF8String, 1);
+  }
+  const char* path = getenv(kPage);
+  const int file = path ? open(path, clock.drives ? O_RDWR | O_CREAT : O_RDWR, 0600) : -1;
+  if (file < 0 || ftruncate(file, sizeof(Page))) {
+    // Half a test on each clock would fail in ways that explain nothing.
+    fprintf(stderr, "TANGENT_TEST_CLOCK: no clock at %s\n", path ?: "");
+    abort();
+  }
+  void* page = mmap(nullptr, sizeof(Page), PROT_READ | PROT_WRITE, MAP_SHARED, file, 0);
+  close(file);
+  if (page == MAP_FAILED) {
+    abort();
+  }
+  clock.page = static_cast<Page*>(page);
+  if (clock.drives) {
+    // Never the same as the real time: that tells the two apart.
+    if (!clock.page->ahead) {
+      clock.page->ahead = 1'000'000'000;
+    }
+    // Nothing of the last run is left but its time.
+    clock.page->stopped = 0;
+    clock.page->stops = 0;
+    clock.page->starting = 0;
+    for (Process& process : clock.page->processes) {
+      process.pid = 0;
+    }
+    for (Due& due : clock.page->due) {
+      due.pid = 0;
+      due.date = 0;
+    }
+    clock.page->dues = 0;
+  }
+  // The process that started this one enters it, and may not have yet.
+  REAL(usleep);
+  for (int i = 0; child && i < 1000 && !clock.process; ++i) {
+    clock.process = Find(*clock.page, getpid());
+    if (!clock.process) {
+      real(200);
+    }
+  }
+  if (!clock.process) {
+    clock.process = Enter(*clock.page, getpid());
+  }
+  clock.scale = std::clamp(atoi(scale), 2, 64);
+  const char* frames = getenv(kFrames);
+  clock.frames = std::clamp<int64_t>(frames ? atoi(frames) : 3, 1, clock.scale);
   return clock;
 }
 
@@ -108,28 +236,122 @@ const Clock& Now() {
   return clock;
 }
 
-// How far the fast clock is ahead, in ns.
+// How far the app's clock is ahead, in ns.
 int64_t Ahead() {
-  return Now().scale == 1 ? 0 : (Now().scale - 1) * (RealNow() - Now().start);
+  const Clock& clock = Now();
+  if (clock.scale == 1) {
+    return 0;
+  }
+  if (const int64_t stopped = clock.page->stopped.load(std::memory_order_acquire)) {
+    return stopped - RealNow();
+  }
+  return clock.page->ahead.load(std::memory_order_acquire);
 }
+
+int64_t AppNow() { return RealNow() + Ahead(); }
 
 double AheadSeconds() { return Ahead() / 1e9; }
 
-// A time that the system stamped, in seconds since the Mac started.
-double Converted(double stamp) {
-  return stamp + (Now().scale - 1) * (stamp - Now().start / 1e9);
+// A time that the system just stamped, in seconds since the Mac started.
+double Converted(double stamp) { return stamp + AheadSeconds(); }
+
+void GotMessage() { Now().page->message.store(RealNow(), std::memory_order_release); }
+
+// Around a wait for messages.
+class Waiting {
+ public:
+  explicit Waiting(bool waits) : waits_(waits && Now().scale != 1) {
+    if (waits_ && pthread_main_np()) {
+      Now().process->started = true;
+    }
+  }
+  ~Waiting() {
+    if (waits_) {
+      GotMessage();
+    }
+  }
+
+ private:
+  const bool waits_;
+};
+
+// Time never steps over the end of a wait.
+class Deadline {
+ public:
+  Deadline() = default;
+  Deadline(const Deadline&) = delete;
+  Deadline& operator=(const Deadline&) = delete;
+  ~Deadline() { Set(0); }
+
+  void Set(int64_t date) {
+    if (!date) {
+      if (due_) {
+        due_->date = 0;
+        due_->pid = 0;
+        due_ = nullptr;
+      }
+      return;
+    }
+    Page& page = *Now().page;
+    for (int i = 0; !due_ && i < static_cast<int>(std::size(page.due)); ++i) {
+      int32_t none = 0;
+      if (page.due[i].pid.compare_exchange_strong(none, getpid())) {
+        due_ = &page.due[i];
+        for (int used = page.dues; used <= i && !page.dues.compare_exchange_weak(used, i + 1);) {
+        }
+      }
+    }
+    if (due_) {
+      due_->date = date;
+    }
+  }
+
+ private:
+  Due* due_ = nullptr;
+};
+
+// The real ns after which so much of the app's time can have passed. The clock
+// says nothing when it gets there, so it is looked at, but not all the time.
+int64_t Shortest(int64_t left) {
+  if (Now().page->stopped) {
+    return 4'000'000;
+  }
+  return std::max<int64_t>(left / Now().scale, std::min<int64_t>(left, 1'000'000));
 }
+
+// Runs `wait`, which takes real ns and says whether it ended by itself, until
+// so much of the app's time has passed.
+template <typename Wait>
+void Until(int64_t ns, Wait wait) {
+  const int64_t end = AppNow() + ns;
+  Deadline deadline;
+  deadline.Set(end);
+  for (int64_t left = ns; left > 0; left = end - AppNow()) {
+    if (wait(Shortest(left))) {
+      return;
+    }
+  }
+}
+
+int64_t Length(const timespec& wait) { return wait.tv_sec * 1'000'000'000 + wait.tv_nsec; }
+
+timespec Time(int64_t ns) {
+  return {static_cast<time_t>(ns / 1'000'000'000), static_cast<long>(ns % 1'000'000'000)};
+}
+
+// A date that the system never reaches.
+constexpr double kNever = 6e10;
 
 // The same, in ticks. It and the time between two frames come with each frame.
 CVTimeStamp Converted(CVTimeStamp stamp) {
-  const int64_t start = Ticks(Now().start);
-  const int64_t faster = Now().scale - 1;
   if (stamp.hostTime) {
-    stamp.hostTime += faster * (static_cast<int64_t>(stamp.hostTime) - start);
+    stamp.hostTime += Ticks(Ahead());
   }
-  stamp.videoRefreshPeriod *= Now().scale;
+  stamp.videoRefreshPeriod *= Now().frames;
   return stamp;
 }
+
+void SawFrame() { Now().page->frame.store(RealNow(), std::memory_order_relaxed); }
 
 struct DisplayCallback {
   CVDisplayLinkOutputCallback function;
@@ -139,38 +361,79 @@ struct DisplayCallback {
 CVReturn RunDisplayCallback(CVDisplayLinkRef link, const CVTimeStamp* now,
                             const CVTimeStamp* output, CVOptionFlags in, CVOptionFlags* out,
                             void* context) {
+  SawFrame();
   const auto* callback = static_cast<const DisplayCallback*>(context);
   const CVTimeStamp times[] = {Converted(*now), Converted(*output)};
   return callback->function(link, &times[0], &times[1], in, out, callback->context);
 }
 
-// What is left of a wait, never rounded down to a poll.
+// The shortest that a wait can take, never rounded down to a poll. Used where
+// the system calls back: what then finds its time not reached waits again.
 template <typename T>
 T Shorter(T wait) {
   return wait <= 0 ? wait : (wait + Now().scale - 1) / Now().scale;
 }
 
-timespec Shorter(timespec wait) {
-  const int64_t ns = Shorter<int64_t>(wait.tv_sec * 1'000'000'000 + wait.tv_nsec);
-  return {static_cast<time_t>(ns / 1'000'000'000), static_cast<long>(ns % 1'000'000'000)};
+// The one timer with which Chromium's message pump ends a wait in kevent.
+struct WakeUp {
+  int64_t date = 0;
+  struct kevent64_s event;
+  Deadline deadline;
+};
+thread_local WakeUp wake_up;
+
+int64_t Unit(uint32_t flags) {
+  return flags & NOTE_USECONDS ? 1000 : flags & NOTE_NSECONDS ? 1 : 1'000'000;
 }
 
-// A date on the fast clock as one the system will reach at the same moment.
-CFAbsoluteTime SystemDate(CFAbsoluteTime date) {
-  if (Now().scale == 1) {
-    return date;
+void Arm(struct kevent64_s& event, int64_t left) {
+  const int64_t unit = Unit(event.fflags);
+  event.data = (Shortest(left) + unit - 1) / unit;
+}
+
+void ShortenTimer(struct kevent64_s& event) {
+  if (event.filter != EVFILT_TIMER || event.fflags & NOTE_ABSOLUTE) {
+    return;
   }
-  REAL(CFAbsoluteTimeGetCurrent);
-  const CFAbsoluteTime now = real();
-  const double left = date - (now + AheadSeconds());
-  return now + left / Now().scale;
+  if (event.flags & EV_DELETE) {
+    wake_up.date = 0;
+    wake_up.deadline.Set(0);
+    return;
+  }
+  const int64_t left = std::max<int64_t>(event.data, 0) * Unit(event.fflags);
+  event.fflags &= ~NOTE_LEEWAY;
+  wake_up.date = AppNow() + left;
+  wake_up.event = event;
+  wake_up.deadline.Set(wake_up.date);
+  Arm(event, left);
 }
 
-template <typename Event>
-void ShortenTimer(Event& event) {
+void ShortenTimer(struct kevent& event) {
   if (event.filter == EVFILT_TIMER && !(event.fflags & NOTE_ABSOLUTE)) {
     event.data = Shorter<int64_t>(event.data);
   }
+}
+
+// Takes the timer out of what came if it is early, and sets it again.
+int Early(int, struct kevent*, int count) { return count; }
+int Early(int queue, struct kevent64_s* events, int count) {
+  REAL(kevent64);
+  int kept = 0;
+  for (int i = 0; i < count; ++i) {
+    if (events[i].filter == EVFILT_TIMER && events[i].ident == wake_up.event.ident &&
+        wake_up.date) {
+      if (const int64_t left = wake_up.date - AppNow(); left > 0) {
+        struct kevent64_s again = wake_up.event;
+        Arm(again, left);
+        real(queue, &again, 1, nullptr, 0, KEVENT_FLAG_NONE, nullptr);
+        continue;
+      }
+      wake_up.date = 0;
+      wake_up.deadline.Set(0);
+    }
+    events[kept++] = events[i];
+  }
+  return kept;
 }
 
 }  // namespace
@@ -202,10 +465,8 @@ uint64_t clock_gettime_nsec_np(clockid_t clock) {
 int clock_gettime(clockid_t clock, timespec* out) {
   REAL(clock_gettime);
   const int result = real(clock, out);
-  if (!result && clock != CLOCK_PROCESS_CPUTIME_ID && clock != CLOCK_THREAD_CPUTIME_ID) {
-    const int64_t ns = out->tv_nsec + Ahead();
-    out->tv_sec += ns / 1'000'000'000;
-    out->tv_nsec = ns % 1'000'000'000;
+  if (!result && Now().scale != 1 && clock != CLOCK_PROCESS_CPUTIME_ID && clock != CLOCK_THREAD_CPUTIME_ID) {
+    *out = Time(Length(*out) + Ahead());
   }
   return result;
 }
@@ -244,18 +505,21 @@ CFTimeInterval CACurrentMediaTime() {
 
 int nanosleep(const timespec* wait, timespec* left) {
   REAL(nanosleep);
-  const timespec shorter = Shorter(*wait);
-  const int result = real(&shorter, left);
-  if (result && left) {
-    const int64_t ns = (left->tv_sec * 1'000'000'000 + left->tv_nsec) * Now().scale;
-    *left = {static_cast<time_t>(ns / 1'000'000'000), static_cast<long>(ns % 1'000'000'000)};
+  if (Now().scale == 1) {
+    return real(wait, left);
   }
-  return result;
+  Waiting waiting(true);
+  Until(Length(*wait), [&](int64_t ns) {
+    const timespec shorter = Time(ns);
+    real(&shorter, nullptr);
+    return false;
+  });
+  return 0;
 }
 
 int usleep(useconds_t wait) {
-  REAL(usleep);
-  return real(Shorter<int64_t>(wait));
+  const timespec time = Time(wait * 1000ll);
+  return nanosleep(&time, nullptr);
 }
 
 unsigned int sleep(unsigned int seconds) {
@@ -267,11 +531,16 @@ unsigned int sleep(unsigned int seconds) {
 int pthread_cond_timedwait_relative_np(pthread_cond_t* cond, pthread_mutex_t* mutex,
                                        const timespec* wait) {
   REAL(pthread_cond_timedwait_relative_np);
-  if (!wait) {
+  if (Now().scale == 1 || !wait) {
     return real(cond, mutex, wait);
   }
-  const timespec shorter = Shorter(*wait);
-  return real(cond, mutex, &shorter);
+  int result = ETIMEDOUT;
+  Until(Length(*wait), [&](int64_t ns) {
+    const timespec shorter = Time(ns);
+    result = real(cond, mutex, &shorter);
+    return result != ETIMEDOUT;
+  });
+  return result;
 }
 
 int pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex, const timespec* until) {
@@ -281,76 +550,189 @@ int pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex, const t
   }
   timeval now;
   gettimeofday(&now, nullptr);
-  const int64_t ns = std::max<int64_t>(
-      0, (until->tv_sec - now.tv_sec) * 1'000'000'000 + until->tv_nsec - now.tv_usec * 1000);
-  const timespec wait = {static_cast<time_t>(ns / 1'000'000'000),
-                         static_cast<long>(ns % 1'000'000'000)};
+  const timespec wait = Time(std::max<int64_t>(
+      0, (until->tv_sec - now.tv_sec) * 1'000'000'000 + until->tv_nsec - now.tv_usec * 1000));
   return pthread_cond_timedwait_relative_np(cond, mutex, &wait);
 }
 
 int __ulock_wait(uint32_t operation, void* address, uint64_t value, uint32_t timeout_us) {
   REAL(__ulock_wait);
-  return real(operation, address, value, Shorter<int64_t>(timeout_us));
+  if (Now().scale == 1 || !timeout_us) {
+    return real(operation, address, value, timeout_us);
+  }
+  int result = 0;
+  Until(timeout_us * 1000ll, [&](int64_t ns) {
+    result = real(operation, address, value, static_cast<uint32_t>((ns + 999) / 1000));
+    return !(result == -ETIMEDOUT || (result < 0 && errno == ETIMEDOUT));
+  });
+  return result;
 }
 
 mach_msg_return_t mach_msg(mach_msg_header_t* message, mach_msg_option_t options,
                            mach_msg_size_t send, mach_msg_size_t receive, mach_port_name_t port,
                            mach_msg_timeout_t timeout, mach_port_name_t notify) {
   REAL(mach_msg);
-  return real(message, options, send, receive, port, Shorter<int64_t>(timeout), notify);
+  const bool timed = options & MACH_RCV_TIMEOUT;
+  Waiting waiting((options & MACH_RCV_MSG) && !(options & MACH_SEND_MSG) && (!timed || timeout));
+  if (Now().scale == 1 || !timed || !timeout || (options & MACH_SEND_MSG)) {
+    return real(message, options, send, receive, port, timeout, notify);
+  }
+  mach_msg_return_t result = MACH_RCV_TIMED_OUT;
+  Until(timeout * 1'000'000ll, [&](int64_t ns) {
+    result = real(message, options, send, receive, port,
+                  static_cast<mach_msg_timeout_t>((ns + 999'999) / 1'000'000), notify);
+    return result != MACH_RCV_TIMED_OUT;
+  });
+  return result;
 }
+
+}  // extern "C"
+
+namespace {
+
+template <typename Event, typename Call>
+int Poll(int queue, const Event* changes, int change_count, Event* events, int event_count,
+         const timespec* wait, Call call) {
+  if (Now().scale == 1) {
+    return call(changes, change_count, wait);
+  }
+  auto* copy = static_cast<Event*>(alloca(sizeof(Event) * std::max(change_count, 1)));
+  if (change_count > 0) {
+    memcpy(copy, changes, sizeof(Event) * change_count);
+    std::for_each(copy, copy + change_count, [](auto& event) { ShortenTimer(event); });
+  }
+  const bool waits = event_count > 0 && (!wait || Length(*wait) > 0);
+  Waiting waiting(waits);
+  if (!waits || !wait) {
+    while (true) {
+      const int count = call(copy, change_count, wait);
+      const int kept = count > 0 ? Early(queue, events, count) : count;
+      if (kept || !waits) {
+        return kept;
+      }
+      change_count = 0;
+    }
+  }
+  int result = 0;
+  Until(Length(*wait), [&](int64_t ns) {
+    const timespec shorter = Time(ns);
+    result = call(copy, change_count, &shorter);
+    // They are made once.
+    change_count = 0;
+    return result != 0;
+  });
+  return result;
+}
+
+}  // namespace
+
+extern "C" {
 
 int kevent64(int queue, const struct kevent64_s* changes, int change_count,
              struct kevent64_s* events, int event_count, unsigned int flags,
              const timespec* wait) {
   REAL(kevent64);
-  timespec shorter;
-  if (wait) {
-    shorter = Shorter(*wait);
-    wait = &shorter;
+  if (flags & KEVENT_FLAG_IMMEDIATE) {
+    const timespec none = {};
+    return Poll(queue, changes, change_count, events, event_count, &none, [&](auto* made, int count, auto*) {
+      return real(queue, made, count, events, event_count, flags, nullptr);
+    });
   }
-  if (Now().scale == 1 || change_count <= 0) {
-    return real(queue, changes, change_count, events, event_count, flags, wait);
-  }
-  auto* copy = static_cast<struct kevent64_s*>(alloca(sizeof(*changes) * change_count));
-  memcpy(copy, changes, sizeof(*changes) * change_count);
-  std::for_each(copy, copy + change_count, [](auto& event) { ShortenTimer(event); });
-  return real(queue, copy, change_count, events, event_count, flags, wait);
+  return Poll(queue, changes, change_count, events, event_count, wait, [&](auto* made, int count, auto* time) {
+    return real(queue, made, count, events, event_count, flags, time);
+  });
 }
 
 int kevent(int queue, const struct kevent* changes, int change_count, struct kevent* events,
            int event_count, const timespec* wait) {
   REAL(kevent);
-  timespec shorter;
-  if (wait) {
-    shorter = Shorter(*wait);
-    wait = &shorter;
-  }
-  if (Now().scale == 1 || change_count <= 0) {
-    return real(queue, changes, change_count, events, event_count, wait);
-  }
-  auto* copy = static_cast<struct kevent*>(alloca(sizeof(*changes) * change_count));
-  memcpy(copy, changes, sizeof(*changes) * change_count);
-  std::for_each(copy, copy + change_count, [](auto& event) { ShortenTimer(event); });
-  return real(queue, copy, change_count, events, event_count, wait);
+  return Poll(queue, changes, change_count, events, event_count, wait, [&](auto* made, int count, auto* time) {
+    return real(queue, made, count, events, event_count, time);
+  });
 }
 
 int poll(pollfd* fds, nfds_t count, int timeout) {
   REAL(poll);
-  return real(fds, count, static_cast<int>(Shorter<int64_t>(timeout)));
+  if (Now().scale == 1 || timeout <= 0) {
+    return real(fds, count, timeout);
+  }
+  int result = 0;
+  Until(timeout * 1'000'000ll, [&](int64_t ns) {
+    result = real(fds, count, static_cast<int>((ns + 999'999) / 1'000'000));
+    return result != 0;
+  });
+  return result;
 }
 
 // The header declares another variant of it under this name.
 int Select(int count, fd_set* read, fd_set* write, fd_set* error, timeval* wait) asm("_select");
 int Select(int count, fd_set* read, fd_set* write, fd_set* error, timeval* wait) {
   static auto* const real = reinterpret_cast<decltype(&Select)>(dlsym(RTLD_NEXT, "select"));
-  if (!wait) {
+  if (Now().scale == 1 || !wait) {
     return real(count, read, write, error, wait);
   }
-  const int64_t us = Shorter<int64_t>(wait->tv_sec * 1'000'000 + wait->tv_usec);
-  timeval shorter = {static_cast<time_t>(us / 1'000'000),
-                     static_cast<suseconds_t>(us % 1'000'000)};
-  return real(count, read, write, error, &shorter);
+  // It empties the sets when it times out.
+  fd_set* const sets[] = {read, write, error};
+  fd_set asked[3];
+  for (int i = 0; i < 3; ++i) {
+    if (sets[i]) {
+      asked[i] = *sets[i];
+    }
+  }
+  int result = 0;
+  Until(wait->tv_sec * 1'000'000'000 + wait->tv_usec * 1000, [&](int64_t ns) {
+    for (int i = 0; i < 3; ++i) {
+      if (sets[i]) {
+        *sets[i] = asked[i];
+      }
+    }
+    timeval shorter = {static_cast<time_t>(ns / 1'000'000'000),
+                       static_cast<suseconds_t>(ns % 1'000'000'000 / 1000)};
+    result = real(count, read, write, error, &shorter);
+    return result != 0;
+  });
+  return result;
+}
+
+// Until the app's clock has reached its time, a timer that rings is set again.
+struct Timer {
+  CFRunLoopTimerCallBack callback;
+  CFRunLoopTimerContext context;
+  CFTimeInterval interval;
+  // In the app's time, 0 for one that never rings.
+  int64_t date;
+  Deadline deadline;
+};
+
+static void Set(CFRunLoopTimerRef ref, Timer& timer) {
+  REAL(CFRunLoopTimerSetNextFireDate);
+  REAL_AS(now, CFAbsoluteTimeGetCurrent);
+  real(ref, timer.date ? now() + Shortest(std::max<int64_t>(timer.date - AppNow(), 0)) / 1e9
+                       : kNever);
+}
+
+static int64_t AppDate(CFAbsoluteTime date) {
+  const double left = date - CFAbsoluteTimeGetCurrent();
+  return left > 1e9 ? 0 : AppNow() + static_cast<int64_t>(std::max(left, 0.0) * 1e9);
+}
+
+// When the last message came before the main thread's run loop woke.
+static int64_t before_wake = 0;
+
+static void Ring(CFRunLoopTimerRef ref, void* info) {
+  Timer* const timer = static_cast<Timer*>(info);
+  if (!timer->date || AppNow() < timer->date) {
+    // This was no message.
+    Now().page->message = before_wake;
+    Set(ref, *timer);
+    return;
+  }
+  timer->date = timer->interval > 0 && timer->interval < 1e9
+                    ? std::max(timer->date + static_cast<int64_t>(timer->interval * 1e9), AppNow())
+                    : 0;
+  timer->deadline.Set(timer->date);
+  Set(ref, *timer);
+  timer->callback(ref, timer->context.info);
 }
 
 CFRunLoopTimerRef CFRunLoopTimerCreate(CFAllocatorRef allocator, CFAbsoluteTime date,
@@ -358,13 +740,42 @@ CFRunLoopTimerRef CFRunLoopTimerCreate(CFAllocatorRef allocator, CFAbsoluteTime 
                                        CFIndex order, CFRunLoopTimerCallBack callback,
                                        CFRunLoopTimerContext* context) {
   REAL(CFRunLoopTimerCreate);
-  return real(allocator, SystemDate(date), interval / Now().scale, flags, order, callback,
-              context);
+  if (Now().scale == 1) {
+    return real(allocator, date, interval, flags, order, callback, context);
+  }
+  Timer* const timer = new Timer{callback, context ? *context : CFRunLoopTimerContext{}, interval,
+                                 AppDate(date), {}};
+  timer->deadline.Set(timer->date);
+  if (timer->context.retain) {
+    timer->context.retain(timer->context.info);
+  }
+  CFRunLoopTimerContext own = {};
+  own.info = timer;
+  own.release = [](const void* info) {
+    const Timer* const timer = static_cast<const Timer*>(info);
+    if (timer->context.release) {
+      timer->context.release(timer->context.info);
+    }
+    delete timer;
+  };
+  // An interval keeps the system's timer after it rang.
+  const CFRunLoopTimerRef ref =
+      real(allocator, kNever, kNever, flags, order, &Ring, &own);
+  Set(ref, *timer);
+  return ref;
 }
 
-void CFRunLoopTimerSetNextFireDate(CFRunLoopTimerRef timer, CFAbsoluteTime date) {
+void CFRunLoopTimerSetNextFireDate(CFRunLoopTimerRef ref, CFAbsoluteTime date) {
   REAL(CFRunLoopTimerSetNextFireDate);
-  real(timer, SystemDate(date));
+  if (Now().scale == 1) {
+    return real(ref, date);
+  }
+  CFRunLoopTimerContext context = {};
+  CFRunLoopTimerGetContext(ref, &context);
+  Timer& timer = *static_cast<Timer*>(context.info);
+  timer.date = AppDate(date);
+  timer.deadline.Set(timer.date);
+  Set(ref, timer);
 }
 
 void CFRunLoopTimerSetTolerance(CFRunLoopTimerRef timer, CFTimeInterval tolerance) {
@@ -377,9 +788,74 @@ CFRunLoopRunResult CFRunLoopRunInMode(CFRunLoopMode mode, CFTimeInterval seconds
   return real(mode, seconds / Now().scale, once);
 }
 
+static dispatch_time_t real_dispatch_time(int64_t ns) {
+  REAL(dispatch_time);
+  return real(DISPATCH_TIME_NOW, ns);
+}
+
 dispatch_time_t dispatch_time(dispatch_time_t when, int64_t delta) {
   REAL(dispatch_time);
   return real(when, Shorter<int64_t>(delta));
+}
+
+// Real ns that are left until a time of dispatch_time above, or -1 for one that
+// isn't such a time.
+static int64_t Left(dispatch_time_t when) {
+  if (Now().scale == 1 || when == DISPATCH_TIME_NOW || when == DISPATCH_TIME_FOREVER ||
+      static_cast<int64_t>(when) < 0) {
+    return -1;
+  }
+  return std::max<int64_t>(0, InNanoseconds(when) - RealNow());
+}
+
+struct Later {
+  int64_t date;
+  dispatch_queue_t queue;
+  dispatch_block_t block;
+  Deadline deadline;
+};
+
+static void After(Later* later) {
+  REAL(dispatch_after);
+  const int64_t left = later->date - AppNow();
+  if (left <= 0) {
+    dispatch_async(later->queue, later->block);
+    delete later;
+    return;
+  }
+  // On a queue of the system, to call a busy one only once.
+  real(real_dispatch_time(Shortest(left)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
+       ^{ After(later); });
+}
+
+void dispatch_after(dispatch_time_t when, dispatch_queue_t queue, dispatch_block_t block) {
+  REAL(dispatch_after);
+  const int64_t left = Left(when);
+  if (left < 0) {
+    return real(when, queue, block);
+  }
+  Later* const later = new Later{AppNow() + left * Now().scale, queue, [block copy], {}};
+  later->deadline.Set(later->date);
+  After(later);
+}
+
+void dispatch_after_f(dispatch_time_t when, dispatch_queue_t queue, void* context,
+                      dispatch_function_t work) {
+  dispatch_after(when, queue, ^{ work(context); });
+}
+
+intptr_t dispatch_semaphore_wait(dispatch_semaphore_t semaphore, dispatch_time_t when) {
+  REAL(dispatch_semaphore_wait);
+  const int64_t left = Left(when);
+  if (left < 0) {
+    return real(semaphore, when);
+  }
+  intptr_t result = 1;
+  Until(left * Now().scale, [&](int64_t ns) {
+    result = real(semaphore, real_dispatch_time(ns));
+    return result == 0;
+  });
+  return result;
 }
 
 dispatch_time_t dispatch_walltime(const timespec* when, int64_t delta) {
@@ -421,15 +897,72 @@ CVTime CVDisplayLinkGetNominalOutputVideoRefreshPeriod(CVDisplayLinkRef link) {
   REAL(CVDisplayLinkGetNominalOutputVideoRefreshPeriod);
   CVTime period = real(link);
   if (!(period.flags & kCVTimeIsIndefinite)) {
-    period.timeValue *= Now().scale;
+    period.timeValue *= Now().frames;
   }
   return period;
 }
 
 double CGDisplayModeGetRefreshRate(CGDisplayModeRef mode) {
   REAL(CGDisplayModeGetRefreshRate);
-  return real(mode) / Now().scale;
+  return real(mode) / Now().frames;
 }
+
+// A process that starts works from before it exists.
+static int Spawn(decltype(&posix_spawn) real, pid_t* pid, const char* path,
+                 const posix_spawn_file_actions_t* actions, const posix_spawnattr_t* attributes,
+                 char* const argv[], char* const envp[]) {
+  bool child = false;
+  for (char* const* argument = argv; Now().scale != 1 && *argument; ++argument) {
+    child |= !strncmp(*argument, "--type=", 7) && strcmp(*argument, "--type=crashpad-handler");
+  }
+  if (!child) {
+    return real(pid, path, actions, attributes, argv, envp);
+  }
+  Page& page = *Now().page;
+  ++page.starting;
+  pid_t started = 0;
+  const int result = real(&started, path, actions, attributes, argv, envp);
+  if (!result) {
+    Enter(page, started);
+    if (pid) {
+      *pid = started;
+    }
+  }
+  --page.starting;
+  return result;
+}
+
+int posix_spawn(pid_t* pid, const char* path, const posix_spawn_file_actions_t* actions,
+                const posix_spawnattr_t* attributes, char* const argv[], char* const envp[]) {
+  REAL(posix_spawn);
+  return Spawn(real, pid, path, actions, attributes, argv, envp);
+}
+
+int posix_spawnp(pid_t* pid, const char* path, const posix_spawn_file_actions_t* actions,
+                 const posix_spawnattr_t* attributes, char* const argv[], char* const envp[]) {
+  REAL(posix_spawnp);
+  return Spawn(real, pid, path, actions, attributes, argv, envp);
+}
+
+// For the tests (chrome_control_test.mm).
+
+// Time stands still from a StopTestClock(true) to its StopTestClock(false).
+void StopTestClock(bool stop) {
+  if (Now().scale == 1) {
+    return;
+  }
+  Page& page = *Now().page;
+  if (stop) {
+    if (!page.stops++) {
+      // A little later than now, which another thread may just have read.
+      page.stopped = AppNow() + 100'000;
+    }
+  } else if (!--page.stops) {
+    page.ahead = page.stopped - RealNow();
+    page.stopped = 0;
+  }
+}
+
 
 }  // extern "C"
 
@@ -450,7 +983,12 @@ const Replacement kReplacements[] = {
     {"_CACurrentMediaTime", reinterpret_cast<void*>(&CACurrentMediaTime)},
     {"_nanosleep", reinterpret_cast<void*>(&nanosleep)},
     {"_pthread_cond_timedwait", reinterpret_cast<void*>(&pthread_cond_timedwait)},
+    {"_pthread_cond_timedwait_relative_np",
+     reinterpret_cast<void*>(&pthread_cond_timedwait_relative_np)},
     {"_dispatch_time", reinterpret_cast<void*>(&dispatch_time)},
+    {"_dispatch_after", reinterpret_cast<void*>(&dispatch_after)},
+    {"_dispatch_after_f", reinterpret_cast<void*>(&dispatch_after_f)},
+    {"_dispatch_semaphore_wait", reinterpret_cast<void*>(&dispatch_semaphore_wait)},
 };
 
 void Redirect(const mach_header* header, intptr_t slide) {
@@ -532,17 +1070,184 @@ void Convert(Class type, SEL property, double (*convert)(double)) {
                            }));
 }
 
+// Why the clock doesn't run ahead.
+enum Why { kWaits, kDraws, kStopped, kStarts, kBrowser, kMessage, kRuns, kWhys };
+constexpr const char* kNames[] = {"waits",   "draws",    "stopped", "others",
+                                  "browser", "messages", "unseen"};
+
+// Blind spot: a thread that waits for the disk or for a service of macOS doesn't
+// run. If it also isn't the browser's main thread, then nothing here tells that
+// it is at work, and a timer that time runs ahead to can beat it. With
+// TANGENT_TEST_CLOCK_STATS, Blocked counts how often a thread waits for the disk
+// when time reaches a timer that way. A wait for a service looks like any other.
+Why Look(const Clock& clock) {
+  const Page& page = *clock.page;
+  if (page.stops) {
+    return kStopped;
+  }
+  if (page.starting) {
+    return kStarts;
+  }
+  // Whatever the browser's main thread does outside of its run loop is work,
+  // also when it waits there for macOS and nothing here runs.
+  if (!CFRunLoopIsWaiting(CFRunLoopGetMain())) {
+    return kBrowser;
+  }
+  // What one thread sends arrives at the next a little later.
+  if (RealNow() - page.message.load(std::memory_order_acquire) < 300'000) {
+    return kMessage;
+  }
+  for (const Process& process : page.processes) {
+    const pid_t pid = process.pid;
+    if (pid <= 0) {
+      continue;
+    }
+    if (!process.started) {
+      return kStarts;
+    }
+    // Threads that run or are ready to, whatever they are for. The one that
+    // asks is one of the browser's.
+    proc_taskinfo info;
+    if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, sizeof(info)) == sizeof(info) &&
+        info.pti_numrunning > (pid == getpid())) {
+      return kRuns;
+    }
+  }
+  return RealNow() - page.frame.load(std::memory_order_relaxed) < 25'000'000 ? kDraws : kWaits;
+}
+
+bool Blocked(const Page& page) {
+  for (const Process& process : page.processes) {
+    uint64_t threads[256];
+    const int size = process.pid > 0 ? proc_pidinfo(process.pid, PROC_PIDLISTTHREADS, 0, threads,
+                                                    sizeof(threads))
+                                     : 0;
+    for (int i = 0; i < size / static_cast<int>(sizeof(threads[0])); ++i) {
+      proc_threadinfo info;
+      if (proc_pidinfo(process.pid, PROC_PIDTHREADINFO, threads[i], &info, sizeof(info)) ==
+              sizeof(info) &&
+          info.pth_run_state == TH_STATE_UNINTERRUPTIBLE) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Forgets the processes that ended.
+void Bury(const Clock& clock) {
+  for (Process& process : clock.page->processes) {
+    const pid_t pid = process.pid;
+    proc_bsdinfo info;
+    if (pid <= 0 || &process == clock.process ||
+        (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == sizeof(info) &&
+         info.pbi_status != SZOMB)) {
+      continue;
+    }
+    for (Due& due : clock.page->due) {
+      if (due.pid == pid) {
+        due.date = 0;
+        due.pid = 0;
+      }
+    }
+    process.pid = 0;
+  }
+}
+
+// Lets time pass faster while nobody works. It looks once in a real
+// millisecond, so a Mac without time for this thread has none for the others'
+// work either: then the clock is no faster than that work.
+void* Drive(void*) {
+  constexpr int64_t kStep = 1'000'000;
+  REAL(nanosleep);
+  pthread_setname_np("TangentTestClock");
+  const Clock& clock = Now();
+  Page& page = *clock.page;
+  const int64_t begin = RealNow(), app_begin = AppNow();
+  int64_t buried = begin, last = begin, spent[kWhys] = {};
+  int timers = 0, blind = 0;
+  int stats = -1;
+  if (const char* const folder = getenv(kStats)) {
+    stats = open([NSString stringWithFormat:@"%s/%d", folder, getpid()].UTF8String,
+                 O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  }
+  while (true) {
+    const timespec step = Time(kStep);
+    real(&step, nullptr);
+    Why why = Look(clock);
+    for (int i = 0; i < 3 && why > kStarts; ++i) {
+      // macOS wakes threads together. One that only looked whether its time has
+      // come is done by now.
+      const timespec moment = Time(100'000);
+      real(&moment, nullptr);
+      why = Look(clock);
+    }
+    if (why == kWaits || why == kDraws) {
+      // To the end of the next wait and no further. One that is over has its
+      // thread on the way, or none that listens.
+      const int64_t app = AppNow();
+      const int64_t most = kStep * ((why == kDraws ? clock.frames : clock.scale) - 1);
+      int64_t ahead = most;
+      for (int i = 0; i < page.dues; ++i) {
+        if (const int64_t date = page.due[i].date; date > app - 20'000'000) {
+          ahead = std::min(ahead, std::max<int64_t>(date - app, 0));
+        }
+      }
+      if (stats >= 0 && ahead && ahead < most) {
+        ++timers;
+        blind += Blocked(page);
+      }
+      page.ahead += ahead;
+    }
+    const int64_t now = RealNow();
+    spent[why] += now - last;
+    if (now - buried > 20'000'000) {
+      Bury(clock);
+      if (stats >= 0) {
+        NSMutableString* line = [NSMutableString stringWithFormat:@"real %.3f app %.3f",
+                                 (now - begin) / 1e9, (AppNow() - app_begin) / 1e9];
+        for (int i = 0; i < kWhys; ++i) {
+          [line appendFormat:@" %s %.3f", kNames[i], spent[i] / 1e9];
+        }
+        [line appendFormat:@" timers %d blind %d\n", timers, blind];
+        pwrite(stats, line.UTF8String, line.length, 0);
+      }
+      buried = now;
+    }
+    last = now;
+  }
+  return nullptr;
+}
+
 __attribute__((constructor)) void Start() {
   if (Now().scale == 1) {
     return;
   }
+  CFRunLoopObserverRef observer = CFRunLoopObserverCreateWithHandler(
+      nullptr, kCFRunLoopBeforeWaiting | kCFRunLoopAfterWaiting, true, LONG_MIN,
+      ^(CFRunLoopObserverRef, CFRunLoopActivity activity) {
+        if (activity == kCFRunLoopBeforeWaiting) {
+          Now().process->started = true;
+        } else {
+          before_wake = Now().page->message;
+          GotMessage();
+        }
+      });
+  CFRunLoopAddObserver(CFRunLoopGetMain(), observer, kCFRunLoopCommonModes);
+  if (Now().drives) {
+    pthread_t driver;
+    pthread_create(&driver, nullptr, &Drive, nullptr);
+  }
   _dyld_register_func_for_add_image(&Redirect);
   Class link = NSClassFromString(@"CADisplayLink");
-  Convert(link, @selector(timestamp), &Converted);
+  Convert(link, @selector(timestamp), [](double stamp) {
+    SawFrame();
+    return Converted(stamp);
+  });
   Convert(link, @selector(targetTimestamp), &Converted);
-  Convert(link, @selector(duration), [](double time) { return time * Now().scale; });
+  Convert(link, @selector(duration), [](double time) { return time * Now().frames; });
   for (SEL interval : {@selector(minimumRefreshInterval), @selector(maximumRefreshInterval)}) {
-    Convert(NSScreen.class, interval, [](double time) { return time * Now().scale; });
+    Convert(NSScreen.class, interval, [](double time) { return time * Now().frames; });
   }
   // An event is stamped by the system, or by a test with the system's uptime.
   // One that the app made carries the app's own time already.

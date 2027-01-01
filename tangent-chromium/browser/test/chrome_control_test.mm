@@ -19,7 +19,6 @@
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/run_until.h"
-#include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -32,6 +31,10 @@
 #include "ui/events/event.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/widget/widget.h"
+
+// The clock of the tests has the real one (fast_clock.mm). Without it, time is
+// real and nothing stops it.
+extern "C" __attribute__((weak)) void StopTestClock(bool stop) {}
 
 namespace tangent::control_test {
 namespace {
@@ -299,17 +302,33 @@ double RealSeconds() {
   return NSProcessInfo.processInfo.systemUptime;
 }
 
-bool ComesTrue(base::FunctionRef<bool()> condition) {
-  const double until = RealSeconds() + 5;
+// The app's time stands still, while the Mac does something for the test.
+class StoppedClock {
+ public:
+  StoppedClock() { StopTestClock(true); }
+  StoppedClock(const StoppedClock&) = delete;
+  StoppedClock& operator=(const StoppedClock&) = delete;
+  ~StoppedClock() { StopTestClock(false); }
+};
+
+// For what macOS does by itself. Foundation sleeps in real time.
+void LetMacWork(double seconds) {
+  StoppedClock stopped;
+  [NSThread sleepForTimeInterval:seconds];
+}
+}  // namespace
+
+bool ComesTrue(base::FunctionRef<bool()> condition, double seconds) {
+  const double until = RealSeconds() + seconds;
   while (!condition()) {
     if (RealSeconds() > until) {
       return false;
     }
     Frames(50);
+    LetMacWork(0.02);
   }
   return true;
 }
-}  // namespace
 
 bool Appears(id node, NSString* label) {
   return ComesTrue([&] { return Find(node, label) != nil; });
@@ -545,21 +564,11 @@ int Difference(NSBitmapImageRep* a, NSBitmapImageRep* b) {
   return most;
 }
 
-namespace {
-
-// Lets the window live on for so long on the wall.
-void RealFrames(double seconds) {
-  for (const double until = RealSeconds() + seconds; RealSeconds() < until;) {
-    Frames(50);
-  }
-}
-
-}  // namespace
-
 NSBitmapImageRep* AtRest(TakePicture take) {
   NSBitmapImageRep* last = take();
   for (int i = 0; i < 20; ++i) {
-    RealFrames(0.3);
+    Frames(300);
+    LetMacWork(0.3);
     NSBitmapImageRep* next = take();
     if (Difference(last, next) <= 4) {
       return next;
@@ -574,12 +583,8 @@ namespace {
 int DifferenceOnce(NSBitmapImageRep* from,
                    TakePicture take,
                    base::FunctionRef<bool(int)> enough) {
-  int difference = Difference(from, take());
-  const double until = RealSeconds() + 3;
-  while (RealSeconds() < until && !enough(difference)) {
-    Frames(150);
-    difference = Difference(from, take());
-  }
+  int difference;
+  ComesTrue([&] { return enough(difference = Difference(from, take())); }, 3);
   return difference;
 }
 }  // namespace
@@ -611,6 +616,8 @@ NSBitmapImageRep* Picture(NSWindow* window, NSRect screen) {
       reinterpret_cast<Capture>(dlsym(RTLD_DEFAULT, "CGWindowListCreateImage"));
   if (!capture)
     return nil;
+  // A card that leaves by itself doesn't while it is photographed.
+  StoppedClock stopped;
   CGImageRef image =
       capture(NSEqualRects(screen, window.frame)
                   ? CGRectNull
@@ -638,9 +645,8 @@ NSBitmapImageRep* Shown(NSWindow* window, NSRect screen) {
   NSBitmapImageRep* rep = Picture(window, screen);
   const double start = RealSeconds();
   while (rep && IsBlank(rep) && RealSeconds() < start + 10) {
-    if (RealSeconds() < start + 1) {
-      base::PlatformThread::Sleep(base::Milliseconds(10));
-    } else {
+    LetMacWork(0.01);
+    if (RealSeconds() > start + 1) {
       Frames(50);
     }
     rep = Picture(window, screen);
@@ -748,11 +754,14 @@ void ChromeControl::Click(Target target) {
                             const char* state, bool pressing) {
     const double start = RealSeconds();
     bool late = false;
-    while (RealSeconds() < start + 3 && !arrived(from, to, pressing)) {
-      late = true;
-      Frames(50);
-      to = picture();
-    }
+    ComesTrue(
+        [&] {
+          if (late) {
+            to = picture();
+          }
+          return arrived(from, to, pressing) || !(late = true);
+        },
+        3);
     if (late) {
       LOG(WARNING) << state << " of " << base::SysNSStringToUTF8(target.label)
                    << " painted " << int((RealSeconds() - start) * 1000)
@@ -955,11 +964,15 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
       };
       const double start = RealSeconds();
       int late = 0;
-      while (!already_focused && late < 15000 && !shows()) {
-        Frames(50);
-        after = Save(focused);
-        late = (RealSeconds() - start) * 1000;
-      }
+      ComesTrue(
+          [&] {
+            if (late) {
+              after = Save(focused);
+            }
+            return already_focused || shows() ||
+                   !(late = (RealSeconds() - start) * 1000 + 1);
+          },
+          15);
       if (late) {
         LOG(WARNING) << "Focus ring of " << base::SysNSStringToUTF8(label)
                      << " painted " << late << " ms late";

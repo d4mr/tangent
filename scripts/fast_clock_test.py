@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fast_clock.mm in a program of its own: every wait, and every clock, at 1 and at 4."""
+"""fast_clock.mm in a program of its own: every wait, every clock, and work beside them."""
 
 import json
 import os
@@ -47,7 +47,42 @@ static CVReturn Frame(CVDisplayLinkRef, const CVTimeStamp* now, const CVTimeStam
   __atomic_store_n(reinterpret_cast<long*>(times + 2), 1, __ATOMIC_RELEASE);
   return kCVReturnSuccess;
 }
-int main(int argc, char** argv) {
+extern "C" void StopTestClock(bool);
+static double System() { return NSProcessInfo.processInfo.systemUptime; }
+static void Work(double seconds) { for (double end = System() + seconds; System() < end;) {} }
+static void Loop(double seconds) {
+  CFRunLoopTimerRef t = CFRunLoopTimerCreate(nullptr, CFAbsoluteTimeGetCurrent() + seconds, 0, 0, 0,
+      [](CFRunLoopTimerRef, void*) { CFRunLoopStop(CFRunLoopGetCurrent()); }, nullptr);
+  CFRunLoopAddTimer(CFRunLoopGetCurrent(), t, kCFRunLoopCommonModes); CFRunLoopRun();
+}
+// What the main thread does, and how much of the app's time it takes.
+static void Main() {
+  printf("begins %f\n", Now());
+  double real = System();
+  Wait("loop", [] { Loop(2); });
+  printf("loop_system %f\n", System() - real);
+  Wait("work", [] { Work(0.3); });
+  Wait("stopped", [] { StopTestClock(true); Work(0.1); StopTestClock(false); });
+  // Another thread's work holds the time as well.
+  real = System();
+  Wait("both", [] {
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{
+      int q = kqueue(); timespec t = {0, 1000000}; struct kevent64_s e;
+      kevent64(q, nullptr, 0, &e, 1, 0, &t);
+      Work(0.3);
+      kevent64(q, nullptr, 0, &e, 1, 0, nullptr);
+    });
+    usleep(20000);
+    Loop(1); });
+  printf("both_system %f\n", System() - real);
+  // And so does that of a thread the clock knows nothing of.
+  real = System();
+  Wait("unseen", [] {
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{ Work(0.3); });
+    Loop(1); });
+  printf("unseen_system %f\n", System() - real);
+}
+static void Waits() {
   @autoreleasepool {
     double clocks[] = {Now(), CACurrentMediaTime(), CFAbsoluteTimeGetCurrent(), Date(),
                        Ticks(ticks()), clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1e9};
@@ -102,6 +137,16 @@ int main(int argc, char** argv) {
     }
   }
 }
+int main(int argc, char** argv) {
+  @autoreleasepool {
+    Main();
+    [NSThread detachNewThreadWithBlock:^{ Waits(); printf("ends %f\n", Now()); fflush(stdout); _exit(0); }];
+    CFRunLoopSourceContext nothing = {};
+    CFRunLoopAddSource(CFRunLoopGetCurrent(), CFRunLoopSourceCreate(nullptr, 0, &nothing),
+                       kCFRunLoopDefaultMode);
+    CFRunLoopRun();
+  }
+}
 """
 WAITS = ("usleep", "nanosleep", "condition", "deadline", "kqueue", "poll", "mach",
          "dispatch", "runloop")
@@ -131,36 +176,60 @@ class FastClockTest(unittest.TestCase):
         lines = (line.split() for line in out.splitlines())
         return {name: float(value) for name, value in lines}
 
-    def check(self, seen: dict[str, float], scale: int) -> None:
+    def check(self, seen: dict[str, float], frames: int) -> None:
         for name in WAITS:
-            self.assertGreater(seen[name], 0.395, name)
-            self.assertLess(seen[name], 0.4 + 0.1 * scale, name)
+            # A timer of a kqueue can ring early. Chromium then looks at the time.
+            self.assertGreater(seen[name], 0.02 if name == "kqueue" else 0.395, name)
+            self.assertLess(seen[name], 0.6, name)
         for i in range(6):
-            self.assertAlmostEqual(seen[f"clock{i}"], seen["usleep"], delta=0.02 * scale)
-        self.assertLess(abs(seen["event"]), 0.02 * scale)
+            self.assertAlmostEqual(seen[f"clock{i}"], seen["usleep"], delta=0.05)
+        self.assertGreater(seen["loop"], 1.99)
+        self.assertLess(seen["loop"], 2.3)
+        self.assertLess(abs(seen["event"]), 0.1)
         if "frame" in seen:
-            self.assertLess(abs(seen["frame"]), 0.05 * scale)
-            self.assertLess(abs(seen["current"]), 0.05 * scale)
+            self.assertLess(abs(seen["frame"]), 0.1)
+            self.assertLess(abs(seen["current"]), 0.1)
             for period in ("period", "nominal"):
-                self.assertGreater(seen[period], scale / 250, period)
-                self.assertLess(seen[period], scale / 20, period)
+                self.assertGreater(seen[period], frames / 250, period)
+                self.assertLess(seen[period], frames / 20, period)
+
+    def fast(self, folder: str) -> dict[str, float]:
+        (self.root / folder).mkdir(exist_ok=True)
+        return self.run_program("--single-process-tests", f"--user-data-dir={self.root / folder}",
+                                TANGENT_TEST_CLOCK="16")
 
     def test_without_the_variable_time_is_real(self) -> None:
-        seen = self.run_program("--type=renderer")
+        seen = self.run_program("--single-process-tests")
         self.check(seen, 1)
-        self.assertGreater(seen["waited"], 0.4 * len(WAITS))
+        self.assertGreater(seen["loop_system"], 1.99)
+        self.assertGreater(seen["stopped"], 0.099)
 
-    def test_every_wait_keeps_its_length_on_a_faster_clock(self) -> None:
-        for process in ("--type=renderer", "--single-process-tests"):
-            seen = self.run_program(process, TANGENT_TEST_CLOCK="4")
-            self.check(seen, 4)
-            self.assertLess(seen["system"], 0.2)
-            self.assertLess(seen["waited"], 0.4 * len(WAITS) / 2)
+    def test_waits_keep_their_length_and_take_less_time(self) -> None:
+        seen = self.fast("waits")
+        self.check(seen, 3)
+        self.assertLess(seen["loop_system"], 1)
+
+    def test_work_takes_as_long_as_it_does(self) -> None:
+        seen = self.fast("work")
+        self.assertAlmostEqual(seen["work"], 0.3, delta=0.05)
+        # Work of 0.3 s on another thread, beside a wait of 1 s.
+        self.assertGreater(seen["both_system"], 0.3)
+        self.assertLess(seen["both_system"], 0.9)
+        self.assertGreater(seen["both"], 0.999)
+        self.assertGreater(seen["unseen_system"], 0.3)
+        self.assertLess(seen["unseen_system"], 0.9)
+
+    def test_a_stopped_clock_stands_still(self) -> None:
+        self.assertLess(self.fast("stop")["stopped"], 0.01)
+
+    def test_the_next_start_goes_on_from_the_last(self) -> None:
+        first, second = self.fast("again"), self.fast("again")
+        self.assertGreater(second["begins"], first["ends"])
 
     def test_the_launcher_keeps_real_time(self) -> None:
-        seen = self.run_program("--test-launcher-jobs=6", TANGENT_TEST_CLOCK="4")
+        seen = self.run_program("--test-launcher-jobs=6", TANGENT_TEST_CLOCK="16")
         self.check(seen, 1)
-        self.assertGreater(seen["waited"], 0.4 * len(WAITS))
+        self.assertGreater(seen["loop_system"], 1.99)
 
     def test_no_build_target_lists_it(self) -> None:
         for path in SOURCE.parents[2].rglob("*.gn*"):

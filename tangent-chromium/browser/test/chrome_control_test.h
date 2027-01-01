@@ -20,6 +20,9 @@ class TangentBrowserView;
 namespace control_test {
 id Find(id node, NSString* label, int depth = 0);
 void Frames(int ms = 200);
+// Whether it comes true within a few seconds of real time, in which the app's
+// own timers hardly move on.
+bool ComesTrue(base::FunctionRef<bool()> condition, double seconds = 5);
 // Whether the control is there or gone, at once or within a few seconds: a busy
 // Mac draws late.
 bool Appears(id node, NSString* label);
