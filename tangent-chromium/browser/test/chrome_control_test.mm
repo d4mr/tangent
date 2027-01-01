@@ -540,10 +540,27 @@ int Difference(NSBitmapImageRep* a, NSBitmapImageRep* b) {
   return most;
 }
 
+namespace {
+
+// How late macOS shows a frame has nothing to do with the app's clock, which
+// can run faster (fast_clock.mm). The system's own uptime is always real time.
+double RealSeconds() {
+  return NSProcessInfo.processInfo.systemUptime;
+}
+
+// Lets the window live on for so long on the wall.
+void RealFrames(double seconds) {
+  for (const double until = RealSeconds() + seconds; RealSeconds() < until;) {
+    Frames(50);
+  }
+}
+
+}  // namespace
+
 NSBitmapImageRep* AtRest(TakePicture take) {
   NSBitmapImageRep* last = take();
   for (int i = 0; i < 20; ++i) {
-    Frames(300);
+    RealFrames(0.3);
     NSBitmapImageRep* next = take();
     if (Difference(last, next) <= 4) {
       return next;
@@ -559,7 +576,8 @@ int DifferenceOnce(NSBitmapImageRep* from,
                    TakePicture take,
                    base::FunctionRef<bool(int)> enough) {
   int difference = Difference(from, take());
-  for (int i = 0; i < 20 && !enough(difference); ++i) {
+  const double until = RealSeconds() + 3;
+  while (RealSeconds() < until && !enough(difference)) {
     Frames(150);
     difference = Difference(from, take());
   }
@@ -583,12 +601,6 @@ bool IsBlank(NSBitmapImageRep* rep) {
   const unsigned char* bytes = rep.bitmapData;
   const size_t size = rep.bytesPerRow * rep.pixelsHigh;
   return std::all_of(bytes, bytes + size, [](auto byte) { return !byte; });
-}
-
-// How late macOS shows a frame has nothing to do with the app's clock, which
-// can run faster (fast_clock.mm). The system's own uptime is always real time.
-double RealSeconds() {
-  return NSProcessInfo.processInfo.systemUptime;
 }
 
 // `screen` of `window`, in screen coordinates. Nothing else is fetched: the
