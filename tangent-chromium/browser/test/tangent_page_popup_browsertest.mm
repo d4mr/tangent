@@ -866,18 +866,22 @@ IN_PROC_BROWSER_TEST_F(TangentPagePopupTest, ItsDownloadOutlivesIt) {
   WaitForPanes({shop, popup});
   content::DownloadManager* manager =
       browser()->GetProfile()->GetDownloadManager();
-  const auto finished = [&] {
+  const auto downloads = [&] {
     content::DownloadManager::DownloadVector items;
     manager->GetAllDownloads(&items);
-    return items.size() == 1 &&
-           items[0]->GetState() == download::DownloadItem::COMPLETE;
+    return items;
   };
   // Chromium holds back the files of an insecure site.
   LoadLocal(popup);
-  ASSERT_TRUE(content::ExecJs(
-      popup, "location='/file';setTimeout(()=>close(),1000)"));
+  ASSERT_TRUE(content::ExecJs(popup, "location='/file'"));
+  ASSERT_TRUE(base::test::RunUntil([&] { return !downloads().empty(); }));
+  content::ExecuteScriptAsync(popup, "close()");
   WaitForPanes({shop});
-  EXPECT_TRUE(base::test::RunUntil(finished));
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    const auto items = downloads();
+    return items.size() == 1 &&
+           items[0]->GetState() == download::DownloadItem::COMPLETE;
+  }));
   ExpectSystemInvariants();
 }
 
