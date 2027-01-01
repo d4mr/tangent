@@ -290,10 +290,18 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
       return [color colorUsingColorSpace:NSColorSpace.sRGBColorSpace].brightnessComponent;
     };
     NSRect sky = [panel convertRectToScreen:host.frame];
-    EXPECT_LT(brightness(NSMakePoint(NSMinX(sky) + 16, NSMidY(sky))), 0.32);
     NSRect sign_in = [Find(panel, @"Sign in") accessibilityFrame];
     ASSERT_FALSE(NSIsEmptyRect(sign_in));
-    EXPECT_GT(brightness(NSMakePoint(NSMinX(sign_in) + 19, NSMidY(sign_in))), 0.8);
+    const NSPoint fill = NSMakePoint(NSMinX(sign_in) + 19, NSMidY(sign_in));
+    // macOS can show this screen seconds after Tangent drew it; until then the
+    // picture is of the one before.
+    for (int late = 0; late < 15000 && brightness(fill) <= 0.8; late += 100) {
+      Frames(100);
+      offer = welcome.Save(@"offer");
+      ASSERT_TRUE(offer);
+    }
+    EXPECT_GT(brightness(fill), 0.8);
+    EXPECT_LT(brightness(NSMakePoint(NSMinX(sky) + 16, NSMidY(sky))), 0.32);
     auto contacted = [&] {
       base::ScopedAllowBlockingForTesting allow;
       return base::PathExists(dir.AppendASCII("contacted"));
