@@ -21,6 +21,7 @@
     "TangentAgentFoundationTest.HoldSurvivesOtherSessions",
     "TangentDevToolsDockTest.ClaimTransferRehomesAfterOldEndpointUnbinds",
     "TangentDevToolsDockTest.ViewportCloseTearsDownDockWithoutFallbackWindow",
+    "TangentPeekParkingTest.SwitchingParksThePeekStillAndItsTileKeepsTheBadge",
     "TangentRestoreBrowserTest.PRE_PermanentHostsAndTabsRoundTripExact",
     "TangentRestoreBrowserTest.PermanentHostsAndTabsRoundTripExact",
     "TangentRestoreBrowserTest.HostTeardownRecordsNoClosedTabs",

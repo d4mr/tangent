@@ -6,8 +6,13 @@
 // two tabs of one site that ask for different icons, and also if the site has
 // a larger home-screen icon that doesn't show the news.
 
+#include <atomic>
+
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
+#include "chrome/browser/favicon/favicon_service_factory.h"
+#include "components/favicon/core/favicon_service.h"
+#include "net/test/embedded_test_server/controllable_http_response.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
 #include "tangent/browser/ui/views/tangent_favicon_controller.h"
@@ -33,27 +38,36 @@ class TangentSiteIconTest : public TangentWorkspacePresentationTest {
  protected:
   void SetUpOnMainThread() override {
     TangentWorkspacePresentationTest::SetUpOnMainThread();
+    held_ = std::make_unique<net::test_server::ControllableHttpResponse>(
+        embedded_test_server(), "/held");
     embedded_test_server()->RegisterRequestHandler(
         base::BindRepeating(&TangentSiteIconTest::Serve));
     ASSERT_TRUE(embedded_test_server()->Start());
   }
 
-  // /chat/<icon>/<title>, /icon/<name><edge>.png
+  // /chat/<icon>/<title>, /icon/<name><edge>.png, and /slow/<icon>/<title>:
+  // a page that isn't done until the test answers /held.
   static std::unique_ptr<net::test_server::HttpResponse> Serve(
       const net::test_server::HttpRequest& request) {
     const auto parts =
         base::SplitString(request.relative_url, "/", base::KEEP_WHITESPACE,
                           base::SPLIT_WANT_NONEMPTY);
-    if (parts.size() < 2 || (parts[0] != "chat" && parts[0] != "icon"))
+    if (parts.size() < 2 || (parts[0] != "chat" && parts[0] != "slow" && parts[0] != "icon"))
       return nullptr;
     auto response = std::make_unique<net::test_server::BasicHttpResponse>();
-    if (parts[0] == "chat") {
+    if (parts[0] != "icon") {
       response->set_content_type("text/html");
       response->set_content(base::StrCat(
           {"<!doctype html><title>", parts[2], "</title>",
            "<link rel=apple-touch-icon href=/icon/home180.png>",
-           "<link rel=icon id=icon href=/icon/", parts[1], ".png>"}));
+           "<link rel=icon id=icon href=/icon/", parts[1], ".png>",
+           parts[0] == "slow" ? "<img src=/held>" : ""}));
       return response;
+    }
+    if ((parts[1] == "home180.png" && ++home_asks_ == cut_home_ask_) ||
+        (parts[1] == "plain16.png" && ++small_asks_ == cut_small_ask_)) {
+      // The connection closes without an answer.
+      return std::make_unique<net::test_server::RawHttpResponse>("", "");
     }
     int edge = 0;
     base::StringToInt(
@@ -118,6 +132,24 @@ class TangentSiteIconTest : public TangentWorkspacePresentationTest {
     Frames(1500);
   }
 
+  // Only `page` as a row, with the tab in front of it.
+  void OpenOne(const GURL& page) {
+    const auto space = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    auto* host = AddBoundSpace(space);
+    ASSERT_TRUE(host);
+    const auto front =
+        AddTab(host, true, GURL("data:text/html,<title>Front</title>"));
+    const auto one = AddTab(host, false, page);
+    SelectSpace(space);
+    SelectTab(front);
+    one_ = service_->Resolve(TabTarget(one)).contents;
+    ASSERT_TRUE(one_);
+    window_ = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+    window_.level = NSFloatingWindowLevel;
+    [window_ orderFront:nil];
+    [window_ makeKeyWindow];
+  }
+
   void Ask(content::WebContents* page, const std::string& icon) {
     ASSERT_TRUE(content::ExecJs(
         page, content::JsReplace("document.getElementById('icon').href = $1",
@@ -150,17 +182,28 @@ class TangentSiteIconTest : public TangentWorkspacePresentationTest {
     return path ? base::SysUTF8ToNSString(path) : nil;
   }
 
-  bool Becomes(NSString* title, base::FunctionRef<bool(const Drawn&)> right) {
-    for (int i = 0; i < 40; ++i) {
-      if (right(See(title)))
-        return true;
+  testing::AssertionResult Becomes(
+      NSString* title,
+      base::FunctionRef<bool(const Drawn&)> right) {
+    Drawn drawn;
+    for (int i = 0; i < 100; ++i) {
+      drawn = See(title);
+      if (right(drawn))
+        return testing::AssertionSuccess();
       Frames(50);
     }
-    return false;
+    return testing::AssertionFailure()
+           << "it has " << drawn.blue << " blue, " << drawn.red << " red and "
+           << drawn.green << " green pixels";
   }
 
   int Pushes() { return view_->favicon_controller()->pushes_for_testing(); }
 
+  // Which request for an icon gets no answer, counted from 1.
+  static inline std::atomic<int> home_asks_ = 0, small_asks_ = 0;
+  static inline std::atomic<int> cut_home_ask_ = 0, cut_small_ask_ = 0;
+
+  std::unique_ptr<net::test_server::ControllableHttpResponse> held_;
   raw_ptr<content::WebContents, DanglingUntriaged> one_ = nullptr;
   raw_ptr<content::WebContents, DanglingUntriaged> two_ = nullptr;
   NSWindow* __strong window_ = nil;
@@ -234,6 +277,54 @@ IN_PROC_BROWSER_TEST_F(TangentSiteIconTest, ASmallIconGivesWayOnlyWithoutNews) {
   EXPECT_TRUE(Home(See(@"ChatOne")));
   Ask(two_, "plain16");
   EXPECT_TRUE(Becomes(@"ChatTwo", Home));
+}
+
+// A page that goes away, a closed tab or a lost connection ends a request
+// without an answer. That says nothing about the icon.
+IN_PROC_BROWSER_TEST_F(TangentSiteIconTest, AHomeIconThatWasCutOffStillComes) {
+  cut_home_ask_ = 1;
+  ASSERT_NO_FATAL_FAILURE(OpenOne(Chat("plain16", "ChatOne")));
+  ASSERT_TRUE(content::WaitForLoadStop(one_));
+  EXPECT_TRUE(Becomes(@"ChatOne", Home));
+  EXPECT_EQ(home_asks_, 2);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentSiteIconTest, AnIconCutOffWhileMeasuredStillGivesWay) {
+  // The first request is Chromium's, for the icon itself.
+  cut_small_ask_ = 2;
+  ASSERT_NO_FATAL_FAILURE(OpenOne(Chat("plain16", "ChatOne")));
+  ASSERT_TRUE(content::WaitForLoadStop(one_));
+  EXPECT_TRUE(Becomes(@"ChatOne", Home));
+  EXPECT_EQ(small_asks_, 3);
+}
+
+// A page that was open before has its icon at once, from the history. It
+// names its larger ones only when it is done loading.
+IN_PROC_BROWSER_TEST_F(TangentSiteIconTest, AKnownPageStillGetsItsHomeIcon) {
+  const GURL page = embedded_test_server()->GetURL("127.0.0.1",
+                                                   "/slow/plain16/ChatOne");
+  SkBitmap blue;
+  blue.allocN32Pixels(16, 16);
+  blue.eraseColor(SkColorSetRGB(30, 80, 230));
+  FaviconServiceFactory::GetForProfile(browser()->GetProfile(),
+                                       ServiceAccessType::EXPLICIT_ACCESS)
+      ->SetFavicons({page},
+                    embedded_test_server()->GetURL("127.0.0.1",
+                                                   "/icon/plain16.png"),
+                    favicon_base::IconType::kFavicon,
+                    gfx::Image::CreateFrom1xBitmap(blue));
+  ASSERT_NO_FATAL_FAILURE(OpenOne(page));
+  held_->WaitForRequest();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    auto* entry = one_->GetController().GetLastCommittedEntry();
+    return entry && entry->GetFavicon().valid && small_asks_ > 0;
+  }));
+  Frames(1000);
+  EXPECT_EQ(home_asks_, 0);
+  held_->Send(net::HTTP_NOT_FOUND);
+  held_->Done();
+  ASSERT_TRUE(content::WaitForLoadStop(one_));
+  EXPECT_TRUE(Becomes(@"ChatOne", Home));
 }
 
 }  // namespace

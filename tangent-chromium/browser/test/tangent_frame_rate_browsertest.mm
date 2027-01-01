@@ -923,6 +923,16 @@ IN_PROC_BROWSER_TEST_F(TangentFrameRateTest, ASwipeBringsTheSpaceBesideIt) {
     EXPECT_EQ(Shown()->GetLastCommittedURL(), Page(n));
   };
 
+  // The space is there, with its own rows only, and has come to rest.
+  auto arrives = [&](const std::string& wanted, int gone, int here) {
+    const bool there = base::test::RunUntil([&] {
+      return space() == wanted && !Find(window_, label(gone)) &&
+             Find(window_, label(here));
+    });
+    Frames(700);
+    return there;
+  };
+
   // Fingers that rest and lift.
   Scroll(kGpuiScrollKindBegan, list, 0, 0);
   Frames(200);
@@ -948,15 +958,11 @@ IN_PROC_BROWSER_TEST_F(TangentFrameRateTest, ASwipeBringsTheSpaceBesideIt) {
           studio->tab_strip_model()->count() - 1)));
   Frames(200);
   Swipe(list, 300, -190, 0);
-  Frames(700);
-  EXPECT_EQ(space(), others_[0]);
-  EXPECT_FALSE(Find(window_, label(7)));
+  ASSERT_TRUE(arrives(others_[0], 7, 90));
   press(90);
 
   Swipe(list, 300, 190, 0);
-  Frames(700);
-  EXPECT_EQ(space(), space_);
-  EXPECT_FALSE(Find(window_, label(90)));
+  ASSERT_TRUE(arrives(space_, 90, 7));
   press(7);
 }
 

@@ -28,7 +28,7 @@ int Difference(NSBitmapImageRep* a, NSBitmapImageRep* b);
 // macOS can show a frame seconds after Tangent drew it. These take pictures
 // for a while: until two in a row are the same, until one is like `from`, or
 // until one is unlike it. The last two return the last Difference.
-using TakePicture = base::FunctionRef<NSBitmapImageRep*()>;
+using TakePicture = NSBitmapImageRep* (^)();
 NSBitmapImageRep* AtRest(TakePicture take);
 int DifferenceOnceLike(NSBitmapImageRep* from, TakePicture take, int most = 4);
 int DifferenceOnceUnlike(NSBitmapImageRep* from, TakePicture take);

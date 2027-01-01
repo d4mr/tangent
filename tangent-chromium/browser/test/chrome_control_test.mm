@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <tuple>
 #include <utility>
 
@@ -48,28 +49,34 @@ NSView* Hit(NSWindow* window, NSPoint point) {
       hitTest:[window.contentView.superview convertPoint:point fromView:nil]];
 }
 
-// Compare on the captured pixel grid. Require feedback across the declared
-// shape, not merely one changed pixel (or a focus ring around it). Allow a
-// two-point antialias / scale fringe and a little grain.
-void CheckPaint(NSBitmapImageRep* before,
-                NSBitmapImageRep* after,
-                NSRect frame,
-                const Target& target,
-                bool pressing) {
-  SCOPED_TRACE(pressing ? "held" : "hover");
-  ASSERT_TRUE(before && after);
-  ASSERT_EQ(before.pixelsWide, after.pixelsWide);
-  ASSERT_EQ(before.pixelsHigh, after.pixelsHigh);
-  ASSERT_EQ(before.bitsPerPixel, 32);
-  ASSERT_EQ(after.bitsPerPixel, 32);
-  ASSERT_EQ(before.bitsPerSample, 8);
-  ASSERT_EQ(after.bitsPerSample, 8);
-  double scale = before.pixelsWide / NSWidth(frame);
-  NSRect paint = target.paint;
-  NSRect guard = target.guard;
+// What changed between two pictures, in pixels: in the control, around it, and
+// along its lines and its top and bottom edge.
+struct Paint {
+  double scale = 0;
   int changed = 0, outside = 0, inner = 0, longest = 0;
-  int first = before.pixelsWide, last = -1;
+  int first = 0, last = -1;
   int bright_top = 0, bright_bottom = 0;
+  // A two-point antialias / scale fringe and a little grain are fine.
+  bool spills() const { return outside > 4 * scale * scale; }
+};
+
+// Compare on the captured pixel grid. Nothing if they can't be compared.
+std::optional<Paint> Compare(NSBitmapImageRep* before,
+                             NSBitmapImageRep* after,
+                             NSRect frame,
+                             const Target& target) {
+  if (!before || !after || before.pixelsWide != after.pixelsWide ||
+      before.pixelsHigh != after.pixelsHigh || before.bitsPerPixel != 32 ||
+      after.bitsPerPixel != 32 || before.bitsPerSample != 8 ||
+      after.bitsPerSample != 8) {
+    return std::nullopt;
+  }
+  const double scale = before.pixelsWide / NSWidth(frame);
+  const NSRect paint = target.paint;
+  const NSRect guard = target.guard;
+  Paint result{.scale = scale, .first = int(before.pixelsWide)};
+  auto& [_, changed, outside, inner, longest, first, last, bright_top,
+         bright_bottom] = result;
   for (int y = std::max(0, int((NSMaxY(frame) - NSMaxY(guard)) * scale));
        y < std::min<int>(before.pixelsHigh,
                          (NSMaxY(frame) - NSMinY(guard)) * scale);
@@ -122,8 +129,25 @@ void CheckPaint(NSBitmapImageRep* before,
     }
     longest = std::max(longest, line);
   }
+  return result;
+}
+
+// Require feedback across the declared shape, not merely one changed pixel (or
+// a focus ring around it).
+void CheckPaint(NSBitmapImageRep* before,
+                NSBitmapImageRep* after,
+                NSRect frame,
+                const Target& target,
+                bool pressing) {
+  SCOPED_TRACE(pressing ? "held" : "hover");
+  const std::optional<Paint> compared = Compare(before, after, frame, target);
+  ASSERT_TRUE(compared) << "two pictures that can't be compared";
+  const auto& [scale, changed, outside, inner, longest, first, last,
+               bright_top, bright_bottom] = *compared;
+  const NSRect paint = target.paint;
   ASSERT_GT(inner, 0);
-  EXPECT_LE(outside, 4 * scale * scale) << "feedback spilled outside control";
+  EXPECT_FALSE(compared->spills())
+      << "feedback spilled outside control, " << outside << " pixels";
   if (target.feedback == Feedback::kDisabled) {
     EXPECT_LE(changed, 4 * scale * scale) << "disabled control reacted";
     return;
@@ -609,10 +633,20 @@ void ChromeControl::Click(Target target) {
   // macOS can show a frame seconds after Tangent drew it, so a lost state and
   // a late picture look the same at first. Look again for a while: only a
   // state that never arrives fails.
+  const auto arrived = [&](NSBitmapImageRep* from, NSBitmapImageRep* to) {
+    if (!Painted(from, to, window_.frame, target.paint)) {
+      return false;
+    }
+    // Whatever else the last step changed can be late as well. Some presses
+    // take the card away, and there that is no spill.
+    const auto compared = Compare(from, to, window_.frame, target);
+    return target.ends_on_down || target.navigates || !compared ||
+           !compared->spills();
+  };
   const auto wait_for = [&](NSBitmapImageRep* from, NSBitmapImageRep* to,
                             const char* state) {
     int late = 0;
-    while (late < 3000 && !Painted(from, to, window_.frame, target.paint)) {
+    while (late < 3000 && !arrived(from, to)) {
       Frames(50);
       late += 50;
       to = Save(nil);
@@ -624,10 +658,11 @@ void ChromeControl::Click(Target target) {
     return to;
   };
   // A disclosure with a dwell timer keeps its single sample.
-  if (target.hover_ms >= 500 && target.feedback != Feedback::kDisabled) {
+  if (!target.opens_ms && target.feedback != Feedback::kDisabled) {
     hover = wait_for(rest, hover, "Hover");
-    if (!Painted(rest, hover, window_.frame, target.paint)) {
-      // The picture at rest can itself be late, and show the last hover.
+    if (!arrived(rest, hover)) {
+      // The picture at rest can itself be late, and show the last hover or
+      // the list before the last press.
       Move(NSMakePoint(NSMinX(rect) - 6, NSMidY(rect)), 1000);
       rest = Save(nil);
       Move(screen, target.hover_ms);

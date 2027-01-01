@@ -566,16 +566,20 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, AVideoInPictureInPictureStays) {
       video.muted = true;
       video.loop = true;
       await video.play();
-      await video.requestPictureInPicture();
     })())JS"));
+    // On its own: a press counts for five seconds, and a busy Mac can take
+    // longer to start a video.
+    ASSERT_TRUE(content::ExecJs(
+        Page(watched),
+        "document.querySelector('video').requestPictureInPicture()"));
   }
   SelectTab(front_);
   clock_.SetNow(LastUsed(watched) + base::Days(3));
   Check();
   EXPECT_TRUE(IsOpen(watched));
-  ASSERT_TRUE(
-      content::ExecJs(Page(watched), "document.exitPictureInPicture()"));
-  // The app's own check can archive it first, and then there is no page.
+  // The app's own check can archive it as soon as the video is back, and then
+  // there is no page to answer.
+  content::ExecuteScriptAsync(Page(watched), "document.exitPictureInPicture()");
   ASSERT_TRUE(base::test::RunUntil([&] {
     return !IsOpen(watched) || !Page(watched)->HasPictureInPictureVideo();
   }));

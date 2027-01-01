@@ -82,7 +82,12 @@ case "$BINARY" in
         # Chromium's test launcher turns on a list of field trials that no
         # one who runs Tangent has. They can hide a crash that people would
         # see.
-        ARGS=("--tangent-dylib=$DYLIB" "--disable-field-trial-config" ${ARGS[@]+"${ARGS[@]}"})
+        # Six browsers at once on a busy Mac need more than Chromium's 30
+        # seconds for the slowest steps, like uBlock reading its filter lists.
+        # Only a wait that fails takes this long. A later argument wins.
+        ARGS=("--tangent-dylib=$DYLIB" "--disable-field-trial-config"
+              "--ui-test-action-max-timeout=90000" "--test-launcher-timeout=240000"
+              ${ARGS[@]+"${ARGS[@]}"})
         ;;
 esac
 

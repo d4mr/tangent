@@ -213,9 +213,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
         const video = document.body.appendChild(document.createElement('video'));
         video.src = '/media/bigbuck.webm';
         await video.play();
-        await video.requestPictureInPicture();
       })()
     )JS"));
+    ASSERT_TRUE(content::ExecJs(
+        page, "document.querySelector('video').requestPictureInPicture()"));
   }
   auto* window = static_cast<VideoOverlayWindowViews*>(
       content::PictureInPictureWindowController::
@@ -510,9 +511,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
         const video = document.body.appendChild(document.createElement('video'));
         video.src = '/media/bigbuck.webm';
         await video.play();
-        await video.requestPictureInPicture();
       })()
     )JS"));
+    ASSERT_TRUE(content::ExecJs(
+        page, "document.querySelector('video').requestPictureInPicture()"));
   }
   auto* controller = content::PictureInPictureWindowController::
       GetOrCreateVideoPictureInPictureController(page);

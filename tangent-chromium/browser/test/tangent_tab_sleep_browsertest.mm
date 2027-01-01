@@ -441,9 +441,13 @@ IN_PROC_BROWSER_TEST_F(TangentTabSleepTest, WhatIsInUseStaysAwake) {
   const std::string typed = Open("typed");
   SelectTab(typed);
   ASSERT_TRUE(content::ExecJs(Page(typed), "field.focus()"));
-  content::SimulateKeyPress(Page(typed), ui::DomKey::FromCharacter('a'),
-                            ui::DomCode::US_A, ui::VKEY_A, false, false, false,
-                            false);
+  // A page takes no keys until it has painted once, so the first can be lost.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    content::SimulateKeyPress(Page(typed), ui::DomKey::FromCharacter('a'),
+                              ui::DomCode::US_A, ui::VKEY_A, false, false,
+                              false, false);
+    return content::EvalJs(Page(typed), "field.value !== ''").ExtractBool();
+  }));
   ASSERT_TRUE(base::test::RunUntil([&] {
     const auto* const forms = FormInteractionTabHelper::From(
         tabs::TabInterface::GetFromContents(Page(typed)));
@@ -538,8 +542,12 @@ IN_PROC_BROWSER_TEST_F(TangentTabSleepTest, AVideoInPictureInPictureStaysAwake) 
       video.muted = true;
       video.loop = true;
       await video.play();
-      await video.requestPictureInPicture();
     })())JS"));
+    // On its own: a press counts for five seconds, and a busy Mac can take
+    // longer to start a video.
+    ASSERT_TRUE(content::ExecJs(
+        Page(watched),
+        "document.querySelector('video').requestPictureInPicture()"));
   }
   SelectTab(front_);
   const std::string unused = Open("unused");
