@@ -16,6 +16,13 @@
   "tangent_browser_tests": [
     "Tangent*"
   ],
+  "real_time": [
+    "TangentFrameRateTest.ASwipeBringsTheSpaceBesideIt",
+    "TangentFrameRateTest.TabsOfOneSiteKeepTheirOwnIcons",
+    "TangentSplitDividerTest.PagesArriveAfterEveryDrag",
+    "TangentTabArchiveTest.TwoHundredAtOnceStaySmooth",
+    "TangentWithoutSafeBrowsingServerTest.EveryPageOpensAtOnce"
+  ],
   "serial": [
     "TangentAgentFoundationTest.HeldHiddenTabRendersAsForeground",
     "TangentAgentFoundationTest.HoldSurvivesOtherSessions",

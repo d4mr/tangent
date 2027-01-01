@@ -22,14 +22,16 @@ TEST_F(Unit, /* trivia */ First) {}
 TEST_F(Unit,
        Second) {}
 ''')
-        (src / "b_browsertest.mm").write_text("IN_PROC_BROWSER_TEST_F(Browser, Slow) {}")
-        self.plan = {"unit_tests": ["Unit.*"], "tangent_browser_tests": ["*-Browser.Slow", "Browser.Slow"]}
+        (src / "b_browsertest.mm").write_text("IN_PROC_BROWSER_TEST_F(Browser, Slow) {}\n"
+                                              "IN_PROC_BROWSER_TEST_F(Browser, Timed) {}")
+        self.plan = {"unit_tests": ["Unit.*"], "tangent_browser_tests": ["*-Browser.Timed:Browser.Slow",
+                                                "Browser.Timed", "Browser.Slow"]}
         sync = src / "browser/sync"
         sync.mkdir(parents=True)
         (sync / "sync_unittest.cc").write_text("TEST_P(Interrupted, Join) {}")
         self.fake("tangent_sync_unittests", "Crash/Interrupted.\n  Join/0")
         self.fake("unit_tests", "Unit.\n  First\n  Second")
-        self.fake("tangent_browser_tests", "Browser.\n  Slow")
+        self.fake("tangent_browser_tests", "Browser.\n  Slow\n  Timed")
 
     def fake(self, binary, listing):
         path = self.root / binary
@@ -54,6 +56,23 @@ TEST_F(Unit,
         self.fake("tangent_sync_unittests", "")
         with self.assertRaisesRegex(RuntimeError, "tangent_sync_unittests: Interrupted.Join not registered"):
             filters.verify(self.root, self.root, self.plan)
+
+    def test_a_test_in_two_groups(self):
+        self.plan["tangent_browser_tests"][1] = "Browser.Timed:Browser.Slow"
+        with self.assertRaisesRegex(RuntimeError, "Browser.Slow must be selected once"):
+            filters.verify(self.root, self.root, self.plan)
+
+    def test_a_group_names_a_test_that_is_gone(self):
+        self.plan["tangent_browser_tests"][1] += ":Browser.Gone"
+        with self.assertRaisesRegex(RuntimeError, "stale real_time test: Browser.Gone"):
+            filters.verify(self.root, self.root, self.plan)
+
+    def test_the_real_groups_do_not_overlap(self):
+        everything, *apart = filters.filters()["tangent_browser_tests"]
+        for group in apart:
+            for name in group.split(":"):
+                self.assertFalse(filters.selected(name, everything), name)
+                self.assertEqual(sum(filters.selected(name, other) for other in apart), 1, name)
 
     def test_missing_binary(self):
         (self.root / "unit_tests").unlink()
