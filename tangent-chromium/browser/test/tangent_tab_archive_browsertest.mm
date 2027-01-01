@@ -530,16 +530,18 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, WhatIsInUseStays) {
   }
   EXPECT_EQ(entries().size(), 1u);
 
-  // Once it is over they are like any other tab.
+  // Once it is over they are like any other tab. The archiver also looks by
+  // itself, so one can be gone before the next line.
   sound.RunAndReset();
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return !Page(sounding)->IsCurrentlyAudible(); }));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !IsOpen(sounding) || !Page(sounding)->IsCurrentlyAudible();
+  }));
   capture.reset();
   transfer->Cancel(/*user_cancel=*/true);
   ASSERT_TRUE(content::ExecJs(Page(asks), "onbeforeunload = null"));
   ASSERT_TRUE(base::test::RunUntil([&] {
-    return !Page(asks)->NeedToFireBeforeUnload() &&
-           !surfaces::TabCaptureFlags(Page(capturing));
+    return (!IsOpen(asks) || !Page(asks)->NeedToFireBeforeUnload()) &&
+           (!IsOpen(capturing) || !surfaces::TabCaptureFlags(Page(capturing)));
   }));
   Check();
   EXPECT_FALSE(IsOpen(sounding));
