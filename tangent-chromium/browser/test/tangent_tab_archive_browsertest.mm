@@ -283,15 +283,21 @@ class TangentTabArchiveTest : public TangentWorkspacePresentationTest {
   }
   // The wheel over the middle of History; down the list is negative.
   void WheelHistory(int points) {
-    const NSRect frame = Window().frame;
+    NSWindow* const window = Window();
+    const NSRect content = window.contentView.bounds;
     const CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
-    CGEventRef wheel = CGEventCreateScrollWheelEvent(
-        nullptr, kCGScrollEventUnitPixel, 1, points);
-    CGEventSetLocation(wheel,
-                       CGPointMake(NSMidX(frame), top - NSMidY(frame)));
-    [(NSView*)gpui_bridge_internal::HostViewFor(view_->gpui_handle())
-        scrollWheel:[NSEvent eventWithCGEvent:wheel]];
-    CFRelease(wheel);
+    for (int left = std::abs(points); left > 0; left -= 400) {
+      CGEventRef wheel = CGEventCreateScrollWheelEvent(
+          nullptr, kCGScrollEventUnitPixel, 1,
+          (points < 0 ? -1 : 1) * std::min(left, 400));
+      // An event without a window has its place in the window's own terms.
+      CGEventSetLocation(wheel, CGPointMake(NSMidX(content),
+                                            top - NSMidY(content)));
+      [(NSView*)gpui_bridge_internal::HostViewFor(view_->gpui_handle())
+          scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+      CFRelease(wheel);
+      Frames(20);
+    }
     Frames(500);
   }
   void BringForward() {
@@ -305,9 +311,8 @@ class TangentTabArchiveTest : public TangentWorkspacePresentationTest {
                             command);
     Frames(600);
   }
-  void OpenHistory(TangentBrowserView* view = nullptr) {
-    ASSERT_TRUE(chrome::ExecuteCommand((view ? view : view_.get())->browser(),
-                                       IDC_SHOW_HISTORY));
+  void OpenHistory() {
+    ASSERT_TRUE(chrome::ExecuteCommand(view_->browser(), IDC_SHOW_HISTORY));
     Frames(600);
   }
   // History as the notice opens it, with only the archived tabs.
@@ -1248,7 +1253,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, AnOpenHistoryListsNewVisits) {
   const base::Time earlier = base::Time::Now() - base::Minutes(5);
   Visit("maps", {earlier});
   OpenHistory();
-  OpenHistory(second);
+  Run(TANGENT_COMMAND_IDC_SHOW_HISTORY, second);
   ASSERT_TRUE(Lists(@"Page maps"));
   ASSERT_TRUE(Lists(@"Page maps", second));
 
@@ -1301,7 +1306,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, AScrolledHistoryStaysInPlace) {
     Visit("row" + base::NumberToString(i), {start - base::Seconds(i)});
   }
   OpenHistory();
-  OpenHistory(second);
+  Run(TANGENT_COMMAND_IDC_SHOW_HISTORY, second);
   ASSERT_TRUE(Lists(@"Page row0"));
   ASSERT_TRUE(Lists(@"Page row0", second));
   WheelHistory(-800);
