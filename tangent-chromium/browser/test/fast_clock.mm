@@ -93,6 +93,8 @@ struct Process {
   std::atomic<int32_t> pid;
   // Whether its main thread has waited for a message. Before that it starts.
   std::atomic<bool> started;
+  // Its display links that run: it has asked for frames, and macOS makes them.
+  std::atomic<int32_t> links;
 };
 
 // When a wait of a process ends, in the app's time. 0 is never.
@@ -148,6 +150,7 @@ Process* Enter(Page& page, pid_t pid) {
     int32_t none = 0;
     if (process.pid.compare_exchange_strong(none, -1)) {
       process.started = false;
+      process.links = 0;
       process.pid = pid;
       return &process;
     }
@@ -924,6 +927,24 @@ CVReturn CVDisplayLinkSetOutputCallback(CVDisplayLinkRef link,
   return real(link, &RunDisplayCallback, new DisplayCallback{function, context});
 }
 
+CVReturn CVDisplayLinkStart(CVDisplayLinkRef link) {
+  REAL(CVDisplayLinkStart);
+  const CVReturn result = real(link);
+  if (result == kCVReturnSuccess && Now().process) {
+    ++Now().process->links;
+  }
+  return result;
+}
+
+CVReturn CVDisplayLinkStop(CVDisplayLinkRef link) {
+  REAL(CVDisplayLinkStop);
+  const CVReturn result = real(link);
+  if (result == kCVReturnSuccess && Now().process) {
+    --Now().process->links;
+  }
+  return result;
+}
+
 CVReturn CVDisplayLinkGetCurrentTime(CVDisplayLinkRef link, CVTimeStamp* now) {
   REAL(CVDisplayLinkGetCurrentTime);
   const CVReturn result = real(link, now);
@@ -1119,6 +1140,29 @@ void Convert(Class type, SEL property, double (*convert)(double)) {
                            }));
 }
 
+// Counts the links that a process lets run.
+void CountLinks(Class type) {
+  static char counted;
+  const auto count = ^(id link, bool runs) {
+    if (!!objc_getAssociatedObject(link, &counted) != runs) {
+      objc_setAssociatedObject(link, &counted, runs ? @YES : nil, OBJC_ASSOCIATION_RETAIN);
+      Now().process->links += runs ? 1 : -1;
+    }
+  };
+  Method pause = class_getInstanceMethod(type, @selector(setPaused:));
+  auto set = reinterpret_cast<void (*)(id, SEL, BOOL)>(method_getImplementation(pause));
+  method_setImplementation(pause, imp_implementationWithBlock(^(id self, BOOL paused) {
+                             set(self, @selector(setPaused:), paused);
+                             count(self, !paused);
+                           }));
+  Method end = class_getInstanceMethod(type, @selector(invalidate));
+  auto invalidate = reinterpret_cast<void (*)(id, SEL)>(method_getImplementation(end));
+  method_setImplementation(end, imp_implementationWithBlock(^(id self) {
+                             count(self, false);
+                             invalidate(self, @selector(invalidate));
+                           }));
+}
+
 // Why the clock doesn't run ahead.
 enum Why { kWaits, kDraws, kStopped, kStarts, kBrowser, kMessage, kRuns, kWhys };
 constexpr const char* kNames[] = {"waits",   "draws",    "stopped", "others",
@@ -1146,6 +1190,8 @@ Why Look(const Clock& clock) {
   if (RealNow() - page.message.load(std::memory_order_acquire) < 300'000) {
     return kMessage;
   }
+  // A frame is on its way or was just here.
+  bool draws = RealNow() - page.frame.load(std::memory_order_relaxed) < 25'000'000;
   for (const Process& process : page.processes) {
     const pid_t pid = process.pid;
     if (pid <= 0) {
@@ -1154,6 +1200,7 @@ Why Look(const Clock& clock) {
     if (!process.started) {
       return kStarts;
     }
+    draws |= process.links > 0;
     // Threads that run or are ready to, whatever they are for. The one that
     // asks is one of the browser's.
     proc_taskinfo info;
@@ -1162,7 +1209,7 @@ Why Look(const Clock& clock) {
       return kRuns;
     }
   }
-  return RealNow() - page.frame.load(std::memory_order_relaxed) < 25'000'000 ? kDraws : kWaits;
+  return draws ? kDraws : kWaits;
 }
 
 bool Blocked(const Page& page) {
@@ -1297,6 +1344,7 @@ __attribute__((constructor)) void Start() {
     return Converted(stamp);
   });
   Convert(link, @selector(targetTimestamp), &Converted);
+  CountLinks(link);
   Convert(link, @selector(duration), [](double time) { return time * Now().frames; });
   for (SEL interval : {@selector(minimumRefreshInterval), @selector(maximumRefreshInterval)}) {
     Convert(NSScreen.class, interval, [](double time) { return time * Now().frames; });
