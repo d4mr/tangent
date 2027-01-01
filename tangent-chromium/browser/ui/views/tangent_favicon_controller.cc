@@ -29,6 +29,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
@@ -217,6 +218,36 @@ std::vector<uint8_t> FaviconPngForAppearance(const gfx::Image& image,
   return bytes;
 }
 
+// Waits for a page to name its icons. Chromium passes them on after it says
+// that the page is loaded, and long after if the page adds a frame then.
+class TangentFaviconController::IconsToCome
+    : public content::WebContentsObserver {
+ public:
+  IconsToCome(TangentFaviconController* controller,
+              content::WebContents* contents)
+      : content::WebContentsObserver(contents), controller_(controller) {}
+
+  // content::WebContentsObserver:
+  void DidUpdateFaviconURL(
+      content::RenderFrameHost* frame,
+      const std::vector<blink::mojom::FaviconURLPtr>& icons,
+      blink::mojom::FaviconUpdateReason reason) override {
+    controller_->ResyncFavicons();
+    Done();
+  }
+  void WebContentsDestroyed() override { Done(); }
+
+ private:
+  // Deletes this.
+  void Done() {
+    std::erase_if(controller_->icons_to_come_, [this](const auto& waiting) {
+      return waiting.get() == this;
+    });
+  }
+
+  const raw_ptr<TangentFaviconController> controller_;
+};
+
 TangentFaviconController::TangentFaviconController(TangentBrowserView* view)
     : view_(view) {}
 
@@ -277,10 +308,17 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
     // Its touch icon is worth a download only when no icon is coming.
     // And a page names its icons only once it is loaded, while a small one it
     // had before shows at once. A sleeping one names none.
-    if (!contents->GetPrimaryMainFrame()->IsRenderFrameLive() ||
-        (shown.empty()
-             ? contents->IsLoading() || DeclaresIcon(contents)
-             : !contents->IsDocumentOnLoadCompletedInPrimaryMainFrame())) {
+    if (!contents->GetPrimaryMainFrame()->IsRenderFrameLive()) {
+      contents = nullptr;
+    } else if (contents->GetFaviconURLs().empty()) {
+      if (std::ranges::none_of(icons_to_come_, [&](const auto& waiting) {
+            return waiting->web_contents() == contents;
+          })) {
+        icons_to_come_.push_back(std::make_unique<IconsToCome>(this, contents));
+      }
+      contents = nullptr;
+    } else if (shown.empty() &&
+               (contents->IsLoading() || DeclaresIcon(contents))) {
       contents = nullptr;
     }
   }

@@ -47,23 +47,38 @@ class TangentSiteIconTest : public TangentWorkspacePresentationTest {
     ASSERT_TRUE(embedded_test_server()->Start());
   }
 
-  // /chat/<icon>/<title>, /icon/<name><edge>.png, and /slow/<icon>/<title>:
-  // a page that isn't done until the test answers /held.
+  // /chat/<icon>/<title>, /icon/<name><edge>.png, /slow/<icon>/<title>: a page
+  // that isn't done until the test answers /held, and /late/<icon>/<title>: one
+  // that is, but then adds a frame that isn't, and /bare/none/<title>: one that
+  // names no icon and doesn't allow the usual one.
   static std::unique_ptr<net::test_server::HttpResponse> Serve(
       const net::test_server::HttpRequest& request) {
     const auto parts =
         base::SplitString(request.relative_url, "/", base::KEEP_WHITESPACE,
                           base::SPLIT_WANT_NONEMPTY);
-    if (parts.size() < 2 || (parts[0] != "chat" && parts[0] != "slow" && parts[0] != "icon"))
+    if (parts.size() < 2 || (parts[0] != "chat" && parts[0] != "slow" &&
+                             parts[0] != "late" && parts[0] != "bare" &&
+                             parts[0] != "icon"))
       return nullptr;
     auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+    if (parts[0] == "bare") {
+      response->set_content_type("text/html");
+      response->AddCustomHeader("Content-Security-Policy", "img-src 'none'");
+      response->set_content(
+          base::StrCat({"<!doctype html><title>", parts[2], "</title>"}));
+      return response;
+    }
     if (parts[0] != "icon") {
       response->set_content_type("text/html");
       response->set_content(base::StrCat(
           {"<!doctype html><title>", parts[2], "</title>",
            "<link rel=apple-touch-icon href=/icon/home180.png>",
            "<link rel=icon id=icon href=/icon/", parts[1], ".png>",
-           parts[0] == "slow" ? "<img src=/held>" : ""}));
+           parts[0] == "slow" ? "<img src=/held>" : "",
+           parts[0] == "late"
+               ? "<body onload=\"document.body.appendChild("
+                 "document.createElement('iframe')).src = '/held'\">"
+               : ""}));
       return response;
     }
     if ((parts[1] == "home180.png" && ++home_asks_ == cut_home_ask_) ||
@@ -132,6 +147,20 @@ class TangentSiteIconTest : public TangentWorkspacePresentationTest {
     [window_ orderFront:nil];
     [window_ makeKeyWindow];
     Frames(1500);
+  }
+
+  // The history knows `page` with its small icon.
+  void Remember(const GURL& page) {
+    SkBitmap blue;
+    blue.allocN32Pixels(16, 16);
+    blue.eraseColor(SkColorSetRGB(30, 80, 230));
+    FaviconServiceFactory::GetForProfile(browser()->GetProfile(),
+                                         ServiceAccessType::EXPLICIT_ACCESS)
+        ->SetFavicons({page},
+                      embedded_test_server()->GetURL("127.0.0.1",
+                                                     "/icon/plain16.png"),
+                      favicon_base::IconType::kFavicon,
+                      gfx::Image::CreateFrom1xBitmap(blue));
   }
 
   // Only `page` as a row, with the tab in front of it.
@@ -316,16 +345,7 @@ IN_PROC_BROWSER_TEST_F(TangentSiteIconTest, AnIconCutOffWhileMeasuredStillGivesW
 IN_PROC_BROWSER_TEST_F(TangentSiteIconTest, AKnownPageStillGetsItsHomeIcon) {
   const GURL page = embedded_test_server()->GetURL("127.0.0.1",
                                                    "/slow/plain16/ChatOne");
-  SkBitmap blue;
-  blue.allocN32Pixels(16, 16);
-  blue.eraseColor(SkColorSetRGB(30, 80, 230));
-  FaviconServiceFactory::GetForProfile(browser()->GetProfile(),
-                                       ServiceAccessType::EXPLICIT_ACCESS)
-      ->SetFavicons({page},
-                    embedded_test_server()->GetURL("127.0.0.1",
-                                                   "/icon/plain16.png"),
-                    favicon_base::IconType::kFavicon,
-                    gfx::Image::CreateFrom1xBitmap(blue));
+  Remember(page);
   ASSERT_NO_FATAL_FAILURE(OpenOne(page));
   held_->WaitForRequest();
   ASSERT_TRUE(base::test::RunUntil([&] {
@@ -338,6 +358,41 @@ IN_PROC_BROWSER_TEST_F(TangentSiteIconTest, AKnownPageStillGetsItsHomeIcon) {
   held_->Done();
   ASSERT_TRUE(content::WaitForLoadStop(one_));
   EXPECT_TRUE(Becomes(@"ChatOne", Home));
+}
+
+// A page names its icons after it says that it is loaded. Whoever asks in
+// between must not take that for an answer.
+IN_PROC_BROWSER_TEST_F(TangentSiteIconTest, AnIconNamedLateStillShows) {
+  const GURL page = embedded_test_server()->GetURL("127.0.0.1",
+                                                   "/late/plain16/ChatOne");
+  Remember(page);
+  ASSERT_NO_FATAL_FAILURE(OpenOne(page));
+  held_->WaitForRequest();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return one_->IsDocumentOnLoadCompletedInPrimaryMainFrame();
+  }));
+  ASSERT_TRUE(one_->GetFaviconURLs().empty());
+  // Anything that draws the list again looks for the icon.
+  one_->NotifyNavigationStateChanged(content::INVALIDATE_TYPE_TITLE);
+  Frames(300);
+  EXPECT_EQ(home_asks_, 0);
+  held_->Send("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+  held_->Done();
+  ASSERT_TRUE(content::WaitForLoadStop(one_));
+  EXPECT_TRUE(Becomes(@"ChatOne", Home));
+}
+
+// A page that never names one is left alone.
+IN_PROC_BROWSER_TEST_F(TangentSiteIconTest, APageWithoutIconsIsNotAskedForOne) {
+  ASSERT_NO_FATAL_FAILURE(OpenOne(
+      embedded_test_server()->GetURL("127.0.0.1", "/bare/none/ChatOne")));
+  ASSERT_TRUE(content::WaitForLoadStop(one_));
+  Frames(500);
+  ASSERT_TRUE(one_->GetFaviconURLs().empty());
+  const int before = Pushes();
+  one_->NotifyNavigationStateChanged(content::INVALIDATE_TYPE_TITLE);
+  Frames(3000);
+  EXPECT_EQ(Pushes(), before);
 }
 
 }  // namespace

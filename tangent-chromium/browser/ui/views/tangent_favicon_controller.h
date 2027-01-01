@@ -219,6 +219,11 @@ class TangentFaviconController {
                      const std::vector<SkBitmap>& bitmaps);
   void EndLookup(HostIcon& entry);
 
+  // The pages that haven't named their icons yet. The lists are pushed again
+  // when one does.
+  class IconsToCome;
+  std::vector<std::unique_ptr<IconsToCome>> icons_to_come_;
+
   // Coalesce bursts of icons so a restore does not push the entire
   // catalog once per resolved host.
   void ResyncFavicons();
