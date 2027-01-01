@@ -4,6 +4,7 @@
 #include "tangent/browser/ui/views/tangent_favicon_controller.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <unordered_map>
 #include <utility>
@@ -25,9 +26,11 @@
 #include "content/public/browser/favicon_status.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_user_data.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/data_decoder/public/cpp/data_decoder.h"
@@ -67,6 +70,10 @@ constexpr uint32_t kMaxDownloadPixelSize = 256;
 // convention — score them as such rather than skipping them.
 constexpr int kAssumedTouchIconSize = 180;
 
+// When a page is asked for an icon again that was cut off on its way.
+constexpr std::array kAskAgainAfter = {base::Seconds(1), base::Seconds(5),
+                                       base::Seconds(30)};
+
 // A page can draw its icon anew every second (an unread count, a timer), and
 // each is an icon of its own. Past this many, those no row shows go.
 constexpr size_t kKeptIcons = 256;
@@ -103,6 +110,15 @@ bool DeclaresIcon(content::WebContents* contents) {
         return icon && !icon->is_default_icon &&
                icon->icon_type == blink::mojom::FaviconIconType::kFavicon;
       });
+}
+
+// DownloadImage drops its callback if the page or its process goes away. Then
+// this runs it without a picture.
+content::WebContents::ImageDownloadCallback Always(
+    content::WebContents::ImageDownloadCallback callback) {
+  return mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+      std::move(callback), /*id=*/0, /*http_status_code=*/0, GURL(),
+      std::vector<SkBitmap>(), std::vector<gfx::Size>());
 }
 
 }  // namespace
@@ -259,25 +275,28 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
       return shown;
     }
     // Its touch icon is worth a download only when no icon is coming.
-    if (shown.empty() && (contents->IsLoading() || DeclaresIcon(contents))) {
+    // And a page names its icons only once it is loaded, while a small one it
+    // had before shows at once. A sleeping one names none.
+    if (!contents->GetPrimaryMainFrame()->IsRenderFrameLive() ||
+        (shown.empty()
+             ? contents->IsLoading() || DeclaresIcon(contents)
+             : !contents->IsDocumentOnLoadCompletedInPrimaryMainFrame())) {
       contents = nullptr;
     }
   }
 
   HostIcon& entry = cache_[cache_key];
-  // A DownloadImage whose WebContents died mid-flight never runs its
-  // callback; treat a long-running lookup as dead so the host can retry.
-  const bool lookup_stale =
-      entry.lookup_running &&
-      base::TimeTicks::Now() - entry.lookup_started > base::Seconds(15);
-  if (!entry.looked_up || lookup_stale ||
-      (contents && !entry.asked_page && !entry.lookup_running)) {
+  const bool ask_page = contents && !entry.asked_page &&
+                        base::TimeTicks::Now() >= entry.ask_after;
+  if (entry.looked_up && ask_page && entry.lookup_running) {
+    entry.page_waits = true;
+  } else if (!entry.looked_up || ask_page) {
     entry.min_accept =
         entry.image.IsEmpty()
             ? 0
             : std::min(entry.image.Width(), entry.image.Height());
     entry.looked_up = true;
-    entry.asked_page |= contents != nullptr;
+    entry.asked_page |= ask_page;
     StartLookup(cache_key, host, page_url, profile, contents);
   }
 
@@ -331,15 +350,20 @@ std::vector<uint8_t> TangentFaviconController::PageIconPng(
     }
     it = cache_.try_emplace(cache_key).first;
     SetImage(it->second, bitmap);
-    it->second.lookup_running = true;
+  }
+  HostIcon& entry = it->second;
+  // A sleeping page can't be asked, and is once it wakes.
+  if (favicon && !entry.asked_page && !entry.lookup_running &&
+      base::TimeTicks::Now() >= entry.ask_after &&
+      contents->GetPrimaryMainFrame()->IsRenderFrameLive()) {
+    entry.asked_page = entry.lookup_running = true;
     contents->DownloadImage(
         shown->url, /*is_favicon=*/true,
         /*preferred_size=*/gfx::Size(kDesiredPixelSize, kDesiredPixelSize),
         kMaxDownloadPixelSize, /*bypass_cache=*/false,
-        base::BindOnce(&TangentFaviconController::OnShownIconDownloaded,
-                       weak_factory_.GetWeakPtr(), cache_key));
+        Always(base::BindOnce(&TangentFaviconController::OnShownIconDownloaded,
+                              weak_factory_.GetWeakPtr(), cache_key)));
   }
-  HostIcon& entry = it->second;
   entry.asked = base::TimeTicks::Now();
   HostIcon& site = cache_[site_key];
   if (site.first_shown.is_empty()) {
@@ -366,7 +390,10 @@ void TangentFaviconController::OnShownIconDownloaded(
     return;
   }
   HostIcon& entry = it->second;
-  entry.lookup_running = false;
+  EndLookup(entry);
+  if (AskAgainLater(entry, http_status_code, bitmaps)) {
+    return;
+  }
   // The smallest that is sharp everywhere, else the largest.
   const SkBitmap* best = nullptr;
   int best_size = 0;
@@ -396,6 +423,33 @@ void TangentFaviconController::OnShownIconDownloaded(
     return;
   }
   ResyncFavicons();
+}
+
+bool TangentFaviconController::AskAgainLater(
+    HostIcon& entry,
+    int http_status_code,
+    const std::vector<SkBitmap>& bitmaps) {
+  // 0 is no answer at all, and 400 is Chromium's word for a page without a
+  // process. A site that has no such icon says so.
+  if (!bitmaps.empty() || (http_status_code != 0 && http_status_code != 400) ||
+      entry.cut_off == kAskAgainAfter.size()) {
+    return false;
+  }
+  const base::TimeDelta wait = kAskAgainAfter[entry.cut_off++];
+  entry.asked_page = false;
+  entry.ask_after = base::TimeTicks::Now() + wait;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, base::BindOnce(&TangentFaviconController::ResyncFavicons,
+                                weak_factory_.GetWeakPtr()),
+      wait);
+  return true;
+}
+
+void TangentFaviconController::EndLookup(HostIcon& entry) {
+  entry.lookup_running = false;
+  if (std::exchange(entry.page_waits, false)) {
+    ResyncFavicons();
+  }
 }
 
 // static
@@ -435,7 +489,6 @@ void TangentFaviconController::StartLookup(const std::string& cache_key,
                                            content::WebContents* contents) {
   HostIcon& entry = cache_[cache_key];
   entry.lookup_running = true;
-  entry.lookup_started = base::TimeTicks::Now();
   // Fresh round: stages compare against each other, not the retiring icon
   // (which keeps serving until something acceptable replaces it).
   entry.pixel_size = 0;
@@ -446,7 +499,7 @@ void TangentFaviconController::StartLookup(const std::string& cache_key,
     // No favicon DB (e.g. OTR): the page's own declared icons are still
     // reachable when the tab is live.
     if (!contents || !MaybeStartPageDownload(cache_key, host, contents)) {
-      entry.lookup_running = false;
+      EndLookup(entry);
     }
     return;
   }
@@ -463,15 +516,15 @@ void TangentFaviconController::StartLookup(const std::string& cache_key,
       kDesiredPixelSize,
       base::BindOnce(&TangentFaviconController::OnFaviconServiceResult,
                      weak_factory_.GetWeakPtr(), cache_key, host,
-                     contents ? contents->GetWeakPtr()
-                              : base::WeakPtr<content::WebContents>()),
+                     contents ? std::optional(contents->GetWeakPtr())
+                              : std::nullopt),
       &tracker_);
 }
 
 void TangentFaviconController::OnFaviconServiceResult(
     const std::string& cache_key,
     const std::string& host,
-    base::WeakPtr<content::WebContents> contents,
+    std::optional<base::WeakPtr<content::WebContents>> page,
     const favicon_base::FaviconRawBitmapResult& result) {
   auto it = cache_.find(cache_key);
   if (it == cache_.end()) {
@@ -499,11 +552,15 @@ void TangentFaviconController::OnFaviconServiceResult(
   }
   // Below the hi-res bar: chase the page's own declared large icon while the
   // tab is still alive. The DB result (if any) keeps serving meanwhile.
-  if (entry.pixel_size < kDesiredPixelSize && contents &&
-      MaybeStartPageDownload(cache_key, host, contents.get())) {
-    entry.lookup_started = base::TimeTicks::Now();
-  } else {
-    entry.lookup_running = false;
+  content::WebContents* const contents = page ? page->get() : nullptr;
+  if (entry.pixel_size >= kDesiredPixelSize || !contents ||
+      !MaybeStartPageDownload(cache_key, host, contents)) {
+    if (page && !contents) {
+      // The tab closed before it was asked. Another one can answer.
+      entry.asked_page = false;
+      entry.page_waits = true;
+    }
+    EndLookup(entry);
   }
   if (improved) {
     ResyncFavicons();
@@ -558,8 +615,8 @@ bool TangentFaviconController::MaybeStartPageDownload(
   contents->DownloadImage(
       best_url, /*is_favicon=*/true, /*preferred_size=*/gfx::Size(),
       kMaxDownloadPixelSize, /*bypass_cache=*/false,
-      base::BindOnce(&TangentFaviconController::OnPageIconDownloaded,
-                     weak_factory_.GetWeakPtr(), cache_key, host));
+      Always(base::BindOnce(&TangentFaviconController::OnPageIconDownloaded,
+                            weak_factory_.GetWeakPtr(), cache_key, host)));
   return true;
 }
 
@@ -576,7 +633,10 @@ void TangentFaviconController::OnPageIconDownloaded(
     return;
   }
   HostIcon& entry = it->second;
-  entry.lookup_running = false;
+  EndLookup(entry);
+  if (AskAgainLater(entry, http_status_code, bitmaps)) {
+    return;
+  }
   const SkBitmap* best = nullptr;
   int best_size = 0;
   for (const SkBitmap& bitmap : bitmaps) {

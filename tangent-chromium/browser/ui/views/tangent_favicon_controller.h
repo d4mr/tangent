@@ -108,18 +108,23 @@ class TangentFaviconController {
     HostIcon& operator=(HostIcon&&);
     ~HostIcon();
 
-    // An async stage is in flight for this host. Guarded by
-    // `lookup_started` staleness so a DownloadImage whose WebContents died
-    // mid-flight (its callback never runs) cannot wedge the host forever.
+    // An async stage is in flight for this icon. Every stage ends with its
+    // callback, also if the page it asked goes away.
     bool lookup_running = false;
     bool tried_origin = false;
     base::WeakPtr<Profile> favorite_profile;
     GURL favorite_page;
-    base::TimeTicks lookup_started;
 
-    // The site's icon only: whether it was looked for, and also on a page.
+    // The site's icon only: whether it was looked for.
     bool looked_up = false;
+    // Whether a page was asked for it, and answered or has yet to. A page that
+    // went away before it answered, or a lost connection, doesn't count: the
+    // next row that wants the icon after `ask_after` asks again.
     bool asked_page = false;
+    base::TimeTicks ask_after;
+    size_t cut_off = 0;
+    // A page could be asked, but another lookup has to end first.
+    bool page_waits = false;
 
     // The site's icon only: the first icon a page of the site showed.
     GURL first_shown;
@@ -178,7 +183,7 @@ class TangentFaviconController {
   void OnFaviconServiceResult(
       const std::string& cache_key,
       const std::string& host,
-      base::WeakPtr<content::WebContents> contents,
+      std::optional<base::WeakPtr<content::WebContents>> page,
       const favicon_base::FaviconRawBitmapResult& result);
 
   // Stage 2: downloads the page's best declared icon (touch icon / sized
@@ -206,6 +211,13 @@ class TangentFaviconController {
   std::deque<std::string> waiting_;
   std::map<std::string, std::unique_ptr<network::SimpleURLLoader>> fetching_;
   std::unique_ptr<data_decoder::DataDecoder> decoder_;
+
+  // Ends the lookup of an icon that a page was asked for. True if it gave no
+  // answer and is asked again later.
+  bool AskAgainLater(HostIcon& entry,
+                     int http_status_code,
+                     const std::vector<SkBitmap>& bitmaps);
+  void EndLookup(HostIcon& entry);
 
   // Coalesce bursts of icons so a restore does not push the entire
   // catalog once per resolved host.
