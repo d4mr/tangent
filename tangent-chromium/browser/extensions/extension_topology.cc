@@ -421,6 +421,12 @@ ExtensionTopology::TabIndexRecord& ExtensionTopology::EnsureTabIndexed(
   auto it = tab_index_.find(tab_id);
   if (it != tab_index_.end()) {
     TabIndexRecord& record = it->second;
+    if (record.contents_key != contents_key && !TangentTabId::Get(contents)) {
+      // `contents` is being discarded. The record already points at the page
+      // that takes its place, but until the strip swaps them this one is still
+      // the tab there, and ending its load asks for it.
+      return record;
+    }
     if (record.contents_key != contents_key) {
       const base::Uuid* old_contents_id =
           record.contents ? TangentTabId::Get(record.contents.get()) : nullptr;
