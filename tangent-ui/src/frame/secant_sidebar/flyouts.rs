@@ -509,7 +509,12 @@ pub(super) fn status(cx: &mut Cx, host: &Rc<Host>) -> Option<El> {
         paint.recent.iter().find(|row| row.id == arrival.id).map(|row| (row.clone(), Some(end)))
     })?;
     if let Some(end) = end {
-        if cx.now() >= end {
+        // It never leaves from under the pointer or the keyboard: a press on
+        // its way would land on nothing.
+        let used = cx.component("download-status", |cx| {
+            cx.state("opening", || Rc::new(Opening::default())).get(cx).over.get() || cx.focused()
+        });
+        if cx.now() >= end && !used {
             return None;
         }
         cx.rebuild_at("download-receipt", Some(end));

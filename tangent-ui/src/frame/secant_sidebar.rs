@@ -3625,6 +3625,8 @@ mod drag_drop_tests {
         host.state.borrow_mut().set_active_downloads(vec![], 2.4);
         root.layout(snapshot(), 1028., 800., 2.6);
         assert!(root.ui().find_label("Installer.dmg · Downloaded").is_some());
+        // The pointer that pressed the tray's row leaves, and so does the file.
+        root.ui().input(Input::PointerMove { x: 600., y: 300. });
         root.layout(snapshot(), 1028., 800., 5.5);
         assert!(root.ui().rect_of_key("download-status").is_none());
     }
@@ -3764,6 +3766,35 @@ mod drag_drop_tests {
             }
         }
         changed as f32 / all as f32
+    }
+
+    /// A finished file's row goes after three seconds, but not while the
+    /// pointer or the keyboard is on it, and a press then still works.
+    #[test]
+    fn a_finished_file_stays_while_it_is_in_use() {
+        for keyboard in [false, true] {
+            let (host, mut root, file) = held_file(240., true);
+            let done = DownloadRow { state: DownloadState::Complete, actions: Default::default(), ..file };
+            host.state.borrow_mut().set_active_downloads(vec![], 0.);
+            host.state.borrow_mut().set_recent_downloads(vec![done], 22, 0.);
+            run(&host, &mut root, 0., 1.);
+            let [x, y, w, h] = root.ui().rect_of_key(flyouts::STATUS).unwrap();
+            let at = (x + w / 2., y + h / 2.);
+            if keyboard {
+                root.ui().focus_key("download-heading");
+            } else {
+                root.ui().input(Input::PointerMove { x: at.0, y: at.1 });
+            }
+            run(&host, &mut root, 1., 6.);
+            assert!(root.ui().rect_of_key(flyouts::STATUS).is_some(), "it went while in use (keyboard: {keyboard})");
+            if keyboard {
+                root.ui().blur();
+            } else {
+                root.ui().input(Input::PointerMove { x: 600., y: 300. });
+            }
+            run(&host, &mut root, 6., 7.);
+            assert!(root.ui().rect_of_key(flyouts::STATUS).is_none(), "it stayed (keyboard: {keyboard})");
+        }
     }
 
     /// A file's row lights up under the pointer and nowhere else: a pointer
