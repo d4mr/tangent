@@ -432,6 +432,9 @@ fn opener(heading: El, state: &Rc<Opening>, open: bool) -> El {
 fn opens(card: El, state: &Rc<Opening>, open: bool, heading: String) -> El {
     let (over, outside, left, escape) = (state.clone(), state.clone(), state.clone(), state.clone());
     card
+        // The heading is what presses, so without this the card's highlight
+        // would follow the sidebar around it.
+        .local_states()
         .on_hover(move |act, inside| {
             over.over.set(inside);
             if !inside {

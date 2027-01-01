@@ -3748,6 +3748,73 @@ mod drag_drop_tests {
         assert!(sent.contains(r#""command":"discard""#), "{sent}");
     }
 
+    /// The share of a rect that looks different in two pictures. They have
+    /// no backdrop, so a pixel counts by what it adds to one: the color of a
+    /// nearly clear pixel is mostly rounding.
+    fn changed(a: &secant::gpu::Image, b: &secant::gpu::Image, [x, y, w, h]: [f32; 4]) -> f32 {
+        let (mut changed, mut all) = (0, 0);
+        for py in (y * 2.) as u32..((y + h) * 2.) as u32 {
+            for px in (x * 2.) as u32..((x + w) * 2.) as u32 {
+                let [a, b] = [a, b].map(|image| {
+                    let [r, g, b, alpha] = image.pixel(px, py).map(u32::from);
+                    [r * alpha / 255, g * alpha / 255, b * alpha / 255, alpha]
+                });
+                all += 1;
+                changed += a.iter().zip(&b).any(|(a, b)| a.abs_diff(*b) >= 4) as u32;
+            }
+        }
+        changed as f32 / all as f32
+    }
+
+    /// A file's row lights up under the pointer and nowhere else: a pointer
+    /// on another part of the sidebar leaves it at rest.
+    #[test]
+    fn a_file_lights_up_only_under_the_pointer() {
+        let mut gpu = secant::gpu::Headless::new().expect("a GPU");
+        let (host, mut root, file) = held_file(240., true);
+        let now = std::cell::Cell::new(0.);
+        let mut shot = |root: &mut OverlayRoot, (x, y): (f32, f32), settle: f64| {
+            root.ui().input(Input::PointerMove { x, y });
+            run(&host, root, now.get(), now.get() + settle);
+            now.set(now.get() + settle);
+            gpu.render(root.ui().scene(), 1028., 800., 2.).unwrap()
+        };
+        for (state, actions) in [
+            (DownloadState::InProgress, Default::default()),
+            (DownloadState::Paused, Default::default()),
+            (DownloadState::Held, Default::default()),
+            (DownloadState::Held, file.actions),
+            (DownloadState::Complete, Default::default()),
+        ] {
+            let row = DownloadRow { state, actions, received_bytes: 50, ..file.clone() };
+            let (active, recent) = if state == DownloadState::Complete { (vec![], vec![row]) } else { (vec![row], vec![]) };
+            host.state.borrow_mut().set_active_downloads(active, now.get());
+            host.state.borrow_mut().set_recent_downloads(recent, file.id, now.get());
+            let rest = shot(&mut root, (600., 300.), 0.6);
+            let card = root.ui().rect_of_key(flyouts::STATUS).unwrap();
+            let [x, y, w, h] = card;
+            let beside = shot(&mut root, (x + w / 2., y - 60.), 0.2);
+            assert!(changed(&rest, &beside, card) < 0.01, "{state:?} lit from elsewhere in the sidebar");
+            let over = shot(&mut root, (x + w / 2., y + h / 2.), 0.15);
+            assert!(changed(&beside, &over, card) > 0.9, "{state:?} did not light up");
+        }
+
+        // The same in the tray, for a held file below another.
+        let old = DownloadRow { id: 21, filename: "Old.pdf".into(), state: DownloadState::Complete, actions: Default::default(), ..file.clone() };
+        host.state.borrow_mut().set_active_downloads(vec![file], now.get());
+        host.state.borrow_mut().set_recent_downloads(vec![old], 0, now.get());
+        shot(&mut root, (600., 300.), 0.6);
+        let middle = |[x, y, w, h]: [f32; 4]| (x + w / 2., y + h / 2.);
+        let button = middle(root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap());
+        shot(&mut root, button, 1.2);
+        let (held, old) = (root.ui().rect_of_key("recent-22").unwrap(), root.ui().rect_of_key("recent-21").unwrap());
+        let other = shot(&mut root, middle(old), 0.2);
+        let over = shot(&mut root, middle(held), 0.15);
+        let [x, y, _, h] = held;
+        // Beside the file's mark, where nothing but the highlight is drawn.
+        assert!(changed(&other, &over, [x + 2., y + h / 2. - 2., 6., 4.]) > 0.9, "the tray's held file was lit already");
+    }
+
     /// The ring is drawn outside the row it is on, so nothing around the row
     /// may cut it off: the sidebar's row, and the first and last in the tray.
     #[test]
