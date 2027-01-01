@@ -2001,7 +2001,9 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
       } else {
         ASSERT_NO_FATAL_FAILURE(PressMenuItem(view, IDC_NEW_SPLIT_TAB));
       }
-      ASSERT_FALSE(runs_.empty());
+      // In the key window a page with the focus gets the key first, and hands
+      // it back from its own process.
+      ASSERT_TRUE(base::test::RunUntil([&] { return !runs_.empty(); }));
       EXPECT_EQ(runs_[0].command, IDC_NEW_SPLIT_TAB);
       EXPECT_TRUE(runs_[0].claimed);
     };
