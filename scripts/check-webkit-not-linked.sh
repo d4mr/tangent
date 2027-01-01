@@ -98,15 +98,41 @@ EOF
     output="$(scan_binary "$helper" || true)"
     grep -q '^LINKS' <<<"$output" ||
         { echo "self-test: a helper-named binary was not read"; return 1; }
+    # A whole build, read by the bash of macOS, which test machines may have
+    # no other than.
+    local out="$dir/out" framework
+    framework="$out/Tangent.app/Contents/Frameworks/Tangent Framework.framework"
+    helper="$out/Tangent Helper.app/Contents/MacOS"
+    mkdir -p "$framework" "$helper"
+    cp "$clean" "$framework/Tangent Framework.dylib"
+    cp "$clean" "$helper/Tangent Helper"
+    output="$(/bin/bash "${BASH_SOURCE[0]}" "$out" 2>&1)" &&
+        grep -q '^WebKit is not linked into any of 2 binaries' <<<"$output" ||
+        { echo "self-test: a clean build failed: $output"; return 1; }
+    cp "$linked" "$helper/Tangent Helper"
+    /bin/bash "${BASH_SOURCE[0]}" "$out" >/dev/null 2>&1 &&
+        { echo "self-test: a build with a WebKit-linked helper passed"; return 1; }
     echo "check-webkit-not-linked self-test passed."
 }
 
 PROBE_DIR="$(mktemp -d)"
-trap 'rm -rf "$PROBE_DIR"' EXIT
+# The bash of macOS ends with the trap's status when it can't read the script,
+# so a scan that broke would pass. Only the last line below says it is done.
+finished=0
+leave() {
+    local status=$?
+    rm -rf "$PROBE_DIR"
+    if [ "$finished" -eq 0 ] && [ "$status" -eq 0 ]; then
+        status=1
+    fi
+    exit "$status"
+}
+trap leave EXIT
 
 if [ "${1:-}" = "--self-test" ]; then
     self_test
-    exit $?
+    finished=1
+    exit 0
 fi
 
 OUT_DIR="${1:-$REPO_ROOT/chromium/src/out/Tangent}"
@@ -118,6 +144,9 @@ if [ "${#apps[@]}" -eq 0 ]; then
     exit 1
 fi
 
+# Not find -L: Versions/Current and the framework's top-level links lead to
+# the same files. (No comment inside <( ): an apostrophe there is an open quote
+# to the bash of macOS.)
 binaries=()
 while IFS= read -r candidate; do
     if is_macho "$candidate"; then
@@ -127,8 +156,6 @@ done < <(
     {
         find "$OUT_DIR" -maxdepth 1 -type f -name '*.dylib'
         for app in "${apps[@]}"; do
-            # Not -L: Versions/Current and the framework's top-level links
-            # lead to the same files.
             find "$app" -type f \( -name '*.dylib' -o -perm -u+x \)
         done
     } | LC_ALL=C sort -u
@@ -164,3 +191,4 @@ if [ "$failed" -ne 0 ]; then
     exit 1
 fi
 echo "WebKit is not linked into any of ${#binaries[@]} binaries."
+finished=1
