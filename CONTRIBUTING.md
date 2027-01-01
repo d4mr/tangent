@@ -90,6 +90,21 @@ changes. The two newest of a checkout are kept for 12 hours.
 In a snapshot, `tangent_browser_tests` is linked as one file instead of a program with 520 libraries. Each process of a
 test then starts in a twentieth of the time. `scripts/lib/one_image.py` explains how.
 
+### Browser test speed
+
+Without flags, `test-browser.sh` runs every browser test in the three groups of `scripts/test-filters.json`:
+
+- Most tests run on a clock that is three times as fast as the real one, one browser for each core. Timers, animations
+  and event times all follow that clock (`tangent-chromium/browser/test/fast_clock.mm`). Nothing of it is in the app.
+- `real_time` has tests that ask how long the machine takes, or use a part of macOS that only knows real time.
+- `serial` has tests that are sensitive to load. They run alone.
+
+`TANGENT_TEST_CLOCK=1 TANGENT_TEST_JOBS=6` runs the first group at the speed of a person's browser. Do that when a test
+fails only on the fast clock. With a filter, tests run in real time unless `TANGENT_TEST_CLOCK` is set.
+
+macOS can show a frame seconds after the app drew it, and no clock makes it faster. So a test that looks at a picture of
+a window must ask again for a few seconds of real time: use `AtRest`, `DifferenceOnceLike` and `DifferenceOnceUnlike`.
+
 ### Browser test display
 
 Browser tests open windows on the desktop. To keep them off it, use the virtual display of the Secant checkout:
