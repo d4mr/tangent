@@ -571,19 +571,32 @@ void ChromeControl::Click(Target target) {
     Move(screen, target.hover_ms);
     hover = Save(nil);
   }
-  // A lost hover and a late capture look the same in one picture. Leave the
-  // pointer where it is and look again, so only a hover that never arrives
-  // fails. A disclosure with a dwell timer keeps its single sample.
-  if (target.hover_ms >= 500) {
+  // macOS can show a frame seconds after Tangent drew it, so a lost state and
+  // a late picture look the same at first. Look again for a while: only a
+  // state that never arrives fails.
+  const auto wait_for = [&](NSBitmapImageRep* from, NSBitmapImageRep* to,
+                            const char* state) {
     int late = 0;
-    while (late < 1000 && !Painted(rest, hover, window_.frame, target.paint)) {
+    while (late < 3000 && !Painted(from, to, window_.frame, target.paint)) {
       Frames(50);
       late += 50;
-      hover = Save(nil);
+      to = Save(nil);
     }
     if (late) {
-      LOG(WARNING) << "Hover of " << base::SysNSStringToUTF8(target.label)
+      LOG(WARNING) << state << " of " << base::SysNSStringToUTF8(target.label)
                    << " painted " << late << " ms after the dwell";
+    }
+    return to;
+  };
+  // A disclosure with a dwell timer keeps its single sample.
+  if (target.hover_ms >= 500 && target.feedback != Feedback::kDisabled) {
+    hover = wait_for(rest, hover, "Hover");
+    if (!Painted(rest, hover, window_.frame, target.paint)) {
+      // The picture at rest can itself be late, and show the last hover.
+      Move(NSMakePoint(NSMinX(rect) - 6, NSMidY(rect)), 1000);
+      rest = Save(nil);
+      Move(screen, target.hover_ms);
+      hover = wait_for(rest, Save(nil), "Second hover");
     }
   }
   auto stable = [&] {
@@ -596,6 +609,9 @@ void ChromeControl::Click(Target target) {
   [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
   Frames();
   auto* held = Save(nil);
+  if (target.feedback != Feedback::kDisabled) {
+    held = wait_for(hover, held, "Press");
+  }
   if (target.ends_on_down || target.swaps_on_down) {
     EXPECT_FALSE(Locate(target.label));
   } else if (!target.navigates) {
