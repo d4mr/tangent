@@ -110,11 +110,10 @@ class TangentTabSleepTest : public TangentTabSleepDefaultTest {
     line->AppendSwitchASCII(switches::kTangentSleepAfter, "1");
   }
 
-  void SetUpOnMainThread() override {
-    TangentTabSleepDefaultTest::SetUpOnMainThread();
-    // Each test puts its tabs in place first.
-    LetTabsSleep(false);
-    // A fixed address, so that a page is the same one after a restart.
+  void SetUpInProcessBrowserTestFixture() override {
+    TangentTabSleepDefaultTest::SetUpInProcessBrowserTestFixture();
+    // A fixed address, so that a page is the same one after a restart. It
+    // answers before the browser starts, which can load a restored tab at once.
     pages_ = std::make_unique<content::URLLoaderInterceptor>(
         base::BindRepeating([](content::URLLoaderInterceptor::RequestParams*
                                    params) {
@@ -134,6 +133,12 @@ class TangentTabSleepTest : public TangentTabSleepDefaultTest {
               params->client.get());
           return true;
         }));
+  }
+
+  void SetUpOnMainThread() override {
+    TangentTabSleepDefaultTest::SetUpOnMainThread();
+    // Each test puts its tabs in place first.
+    LetTabsSleep(false);
     embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
         &content::SlowDownloadHttpResponse::HandleSlowDownloadRequest));
     host_resolver()->AddRule("*", "127.0.0.1");
