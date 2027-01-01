@@ -19,17 +19,21 @@ history::QueryOptions TangentHistoryPager::OptionsFor(int max_count) const {
   return options;
 }
 
-history::QueryOptions TangentHistoryPager::BeginQuery(bool keep_depth) {
-  const int depth =
-      keep_depth ? static_cast<int>(std::clamp(rows_.size(),
-                                               static_cast<size_t>(kPageSize),
-                                               kMaxRows))
-                 : kPageSize;
+void TangentHistoryPager::Forget() {
   rows_.clear();
   seen_.clear();
   oldest_visit_.reset();
   has_more_ = false;
-  return OptionsFor(depth);
+}
+
+history::QueryOptions TangentHistoryPager::BeginQuery() {
+  Forget();
+  return OptionsFor(kPageSize);
+}
+
+history::QueryOptions TangentHistoryPager::Refresh() const {
+  return OptionsFor(static_cast<int>(
+      std::clamp(rows_.size(), static_cast<size_t>(kPageSize), kMaxRows)));
 }
 
 std::optional<history::QueryOptions> TangentHistoryPager::NextPage() const {
@@ -41,6 +45,11 @@ std::optional<history::QueryOptions> TangentHistoryPager::NextPage() const {
                                 kMaxRows - rows_.size())));
   options.end_time = *oldest_visit_;
   return options;
+}
+
+void TangentHistoryPager::AcceptRefresh(history::QueryResults& results) {
+  Forget();
+  AcceptPage(results);
 }
 
 void TangentHistoryPager::AcceptPage(history::QueryResults& results) {

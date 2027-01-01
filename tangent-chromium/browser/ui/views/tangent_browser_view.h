@@ -969,6 +969,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventExtensionsUpdateAll(const base::DictValue& event);
   void OnEventHistoryClosed(const base::DictValue& event);
   void OnEventHistoryQuery(const base::DictValue& event);
+  void OnEventHistoryFollow(const base::DictValue& event);
   void OnEventHistoryOpen(const base::DictValue& event);
   void OnEventHistoryDelete(const base::DictValue& event);
   void OnEventUpdateNotice(const base::DictValue& event);

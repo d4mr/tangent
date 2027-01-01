@@ -15,10 +15,18 @@ use super::secant_sidebar::{Host, RootRequest};
 
 pub(crate) const PANEL: &str = "history-page";
 pub(crate) const FIELD: &str = "history-search";
+/// Where the list begins, above its first heading.
+const TOP: &str = "history-top";
 
 fn send(host: &Rc<Host>, press: HistoryPress) -> impl Fn(&mut Act) + 'static {
     let host = host.clone();
     move |_| host.request(RootRequest::History(press.clone()))
+}
+
+/// By what the row stands for: one that visits arriving above it move keeps
+/// its focus, and a press that began on it can't end on another.
+pub(crate) fn row_key(id: u64) -> String {
+    format!("history-row-{id:x}")
 }
 
 fn button(c: &Craft, host: &Rc<Host>, label: &str, press: HistoryPress, weight: Weight) -> El {
@@ -29,17 +37,23 @@ fn button(c: &Craft, host: &Rc<Host>, label: &str, press: HistoryPress, weight: 
 fn search(cx: &mut Cx, c: &Craft, h: &HistoryProjection, host: &Rc<Host>, wide: bool) -> El {
     let query = cx.state(&format!("history-query-{}", h.opened), || h.input.clone());
     let edit = host.clone();
-    let armed = h.items.iter().find_map(|item| match item {
-        HistoryItem::Row { armed: true, arm, .. } => Some(*arm),
-        _ => None,
-    }).unwrap_or(0);
-    let count = h.items.iter().filter(|item| matches!(item, HistoryItem::Row { .. })).count();
+    let rows: Vec<_> = h.items.iter().filter_map(|item| match item {
+        HistoryItem::Row { id, armed, .. } => Some((*id, *armed)),
+        HistoryItem::Header { .. } => None,
+    }).collect();
+    let armed = rows.iter().position(|(_, armed)| *armed);
     let arrow = |key: &'static str, next: usize| {
         let press = send(host, HistoryPress::Key(key.into()));
+        // Back at the first row, the whole top is in view.
+        let next = if key == "up" && next == 0 {
+            Some(TOP.to_owned())
+        } else {
+            rows.get(next.min(rows.len().saturating_sub(1))).map(|(id, _)| row_key(*id))
+        };
         move |act: &mut Act| {
             press(act);
-            if count > 0 {
-                act.scroll_to(&format!("history-row-{}", next.clamp(1, count)));
+            if let Some(next) = &next {
+                act.scroll_to(next);
             }
         }
     };
@@ -52,8 +66,8 @@ fn search(cx: &mut Cx, c: &Craft, h: &HistoryProjection, host: &Rc<Host>, wide: 
         .label(HISTORY_SEARCH_PLACEHOLDER)
         .on_edit(move |_, value| edit.request(RootRequest::History(HistoryPress::Search(value.into()))))
         .on_submit(send(host, HistoryPress::OpenArmed))
-        .shortcut_through("up", arrow("up", armed.saturating_sub(1)))
-        .shortcut_through("down", arrow("down", armed + 1));
+        .shortcut_through("up", arrow("up", armed.map_or(0, |row| row.saturating_sub(1))))
+        .shortcut_through("down", arrow("down", armed.map_or(0, |row| row + 1)));
     let mut bar = row().fill_width().height(46.).padding_xy(15., 0.).gap(10.)
         .align(Align::Center).radius(13.).squircle().fill(c.plate).hairline(c.card_rim)
         .on_press(|act| act.focus_key(FIELD))
@@ -171,9 +185,9 @@ fn trash() -> Icon {
 }
 
 fn visit_row(c: &Craft, h: &HistoryProjection, host: &Rc<Host>, item: &HistoryItem, compact: bool) -> El {
-    let HistoryItem::Row { arm, title, target, host: domain, icon: png, time, archived, checked, armed } = item else { unreachable!() };
+    let HistoryItem::Row { id, title, target, host: domain, icon: png, time, archived, checked, armed } = item else { unreachable!() };
     let hover = pane_hover(c);
-    let mut line = row().key(format!("history-row-{arm}")).fill_width().height(53.)
+    let mut line = row().key(row_key(*id)).fill_width().height(53.)
         .padding_xy(9., 0.).gap(10.).align(Align::Center).radius(10.).squircle()
         .cursor(Cursor::Pointer).role(Role::Button).label(title.clone())
         .selected(if h.selecting { *checked } else { *armed })
@@ -208,7 +222,7 @@ fn visit_row(c: &Craft, h: &HistoryProjection, host: &Rc<Host>, item: &HistoryIt
     line = line.child(labels).child(text(time.clone()).font_size(12.).ink(Ink::Quiet));
     if !h.selecting {
         let (wash, press) = (c.wash.hover, c.wash.press);
-        line = line.child(row().key(format!("history-delete-{arm}")).size(29., 29.).radius(8.)
+        line = line.child(row().key(format!("history-delete-{id:x}")).size(29., 29.).radius(8.)
             .align(Align::Center).justify(Justify::Center).cursor(Cursor::Pointer)
             .role(Role::Button).label(format!("Delete {title}")).focusable().press_keeps_focus()
             .local_states().hover(move |s| s.fill(wash))
@@ -245,8 +259,14 @@ pub(crate) fn element(cx: &mut Cx, h: &HistoryProjection, host: &Rc<Host>, windo
                 HistoryView::Archived => "Removing a tab also removes all visits to its pages.",
             }).grow().wrap().font_size(12.).ink(Ink::Quiet)));
     }
-    let mut list = column().key(format!("history-list-{}", h.generation)).fill_width().grow().min_height(0.)
-        .padding_xy(0., 20.).align(Align::Center).gap(22.).scroll();
+    let list_key = format!("history-list-{}", h.generation);
+    let at_top = !cx.scroll_edges(&list_key).unwrap_or_default().before;
+    if h.interactive && at_top != h.following {
+        host.request(RootRequest::History(HistoryPress::Follow(at_top)));
+    }
+    let mut list = column().key(list_key).fill_width().grow().min_height(0.)
+        .padding_xy(0., 20.).align(Align::Center).gap(22.).scroll()
+        .child(el().key(TOP).top(0.).left(0.).size(1., 1.).decorative());
     let mut remaining = h.items.as_slice();
     while let Some((HistoryItem::Header { day, date }, rest)) = remaining.split_first() {
         let n = rest.iter().take_while(|row| matches!(row, HistoryItem::Row { .. })).count();

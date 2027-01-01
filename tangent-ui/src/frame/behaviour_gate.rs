@@ -4467,7 +4467,7 @@ fn a_history_row_brings_back_the_tab_that_was_archived_from_it() {
         (3, r#"{"type":"history_open","url":"https://rust-lang.example/book","archived":"tab-1"}"#),
         (1, r#"{"type":"history_open","url":"https://rust-lang.example/book"}"#),
     ] {
-        let [x, y, _, h] = driver.rect_of_key(&format!("history-row-{arm}")).unwrap();
+        let [x, y, _, h] = history_row(&mut driver, arm);
         driver.mouse(0, x + 60., y + h / 2., 0, 0, 1);
         driver.mouse(1, x + 60., y + h / 2., 0, 0, 1);
         let events = super::test_frame::take_events();
@@ -4561,7 +4561,140 @@ fn history_keyboard_navigation_scrolls_long_lists_below_the_search_field() {
     for _ in 0..12 {
         driver.key(&Keystroke::parse("down"));
     }
-    let [_, y, _, h] = driver.rect_of_key("history-row-12").unwrap();
+    let [_, y, _, h] = history_row(&mut driver, 12);
     let [_, search, _, height] = driver.rect_of_key(super::secant_history::FIELD).unwrap();
     assert!(y >= search + height && y + h <= 501., "twelfth row at {y} + {h}");
+}
+
+/// Where the `nth` row is, from the top and counting from one.
+fn history_row(driver: &mut SecantDriver, nth: usize) -> [f32; 4] {
+    use super::history::HistoryItem;
+    let items = driver.frame.history_panel.projection().unwrap().items;
+    let ids: Vec<_> = items.iter().filter_map(|item| match item {
+        HistoryItem::Row { id, .. } => Some(*id),
+        HistoryItem::Header { .. } => None,
+    }).collect();
+    driver.rect_of_key(&super::secant_history::row_key(ids[nth - 1])).expect("the row is laid out")
+}
+
+fn another_visit(state: &mut WindowState) {
+    let mut visit = state.history[0].clone();
+    visit.url = "https://new.example/".into();
+    visit.title = "Just Now".into();
+    visit.visit_time_unix_sec += 60;
+    state.history.insert(0, visit);
+}
+
+fn history_events() -> Vec<String> {
+    super::test_frame::take_events().into_iter().filter(|event| event.contains("history_")).collect()
+}
+
+/// A visit that arrives above the armed row leaves the arming, and what
+/// Return opens, where it was. A row that is gone leaves it to its place.
+#[test]
+fn a_new_visit_moves_the_armed_history_row_and_not_the_arming() {
+    let mut driver = SecantDriver::mount_product(history_seed);
+    driver.command(crate::commands::Command::History);
+    driver.host(history_results);
+    let armed = |driver: &SecantDriver| {
+        driver.frame.history_panel.projection().unwrap().items.into_iter().find_map(|item| match item {
+            super::history::HistoryItem::Row { title, armed: true, .. } => Some(title),
+            _ => None,
+        })
+    };
+    assert_eq!(armed(&driver), None);
+    driver.key(&Keystroke::parse("up"));
+    assert_eq!(armed(&driver), None, "nothing is above the first row");
+    driver.key(&Keystroke::parse("down"));
+    driver.key(&Keystroke::parse("down"));
+    assert_eq!(armed(&driver).as_deref(), Some("Secant Guide"));
+    driver.host(another_visit);
+    assert_eq!(armed(&driver).as_deref(), Some("Secant Guide"));
+    driver.key(&Keystroke::parse("up"));
+    assert_eq!(armed(&driver).as_deref(), Some("The Rust Book"));
+    driver.host(|state| { state.history.remove(1); });
+    assert_eq!(armed(&driver).as_deref(), Some("Secant Guide"), "the next one is in its place");
+    driver.key(&Keystroke::parse("down"));
+    driver.key(&Keystroke::parse("down"));
+    assert_eq!(armed(&driver).as_deref(), Some("Daily Digest"), "the last row is the end");
+    driver.host(|state| { state.history.pop(); });
+    assert_eq!(armed(&driver).as_deref(), Some("Secant Guide"));
+    history_events();
+    driver.key(&Keystroke::parse("enter"));
+    assert!(history_events()[0].contains("docs.tangent.example/secant"));
+}
+
+/// A press that began on one page can't open, or ask to remove, another that
+/// arrived under the pointer meanwhile.
+#[test]
+fn a_history_press_stays_with_the_row_it_began_on() {
+    for at_the_bin in [false, true] {
+        let mut driver = SecantDriver::mount_product(history_seed);
+        driver.command(crate::commands::Command::History);
+        driver.host(history_results);
+        let [x, y, w, h] = history_row(&mut driver, 1);
+        let (x, y) = (if at_the_bin { x + w - 24. } else { x + 60. }, y + h / 2.);
+        history_events();
+        driver.mouse(0, x, y, 0, 0, 1);
+        driver.host(another_visit);
+        driver.mouse(1, x, y, 0, 0, 1);
+        assert_eq!(history_events(), Vec::<String>::new());
+        assert_eq!(driver.frame.history_panel.projection().unwrap().confirm, None);
+        // The next press is for what is there now.
+        driver.mouse(0, x, y, 0, 0, 1);
+        driver.mouse(1, x, y, 0, 0, 1);
+        if at_the_bin {
+            assert_eq!(driver.frame.history_panel.projection().unwrap().confirm, Some(1));
+        } else {
+            assert!(history_events()[0].contains("new.example"));
+        }
+    }
+}
+
+/// The host hears once when the list leaves its top and once when it is back.
+/// Each new search starts at its top, and one that is closed asks for nothing.
+#[test]
+fn history_follows_new_visits_only_from_its_top() {
+    fn many(state: &mut WindowState) {
+        one_visit(state);
+        for i in 1..40 {
+            let mut visit = state.history[0].clone();
+            visit.url = format!("https://example.org/{i}");
+            state.history.push(visit);
+        }
+    }
+    let mut driver = SecantDriver::mount_product(history_seed);
+    driver.resize(760., 500.);
+    driver.command(crate::commands::Command::History);
+    driver.host(many);
+    history_events();
+    let wheel = |driver: &mut SecantDriver, dy: f32| {
+        driver.scroll(3, 380., 350., 0., dy);
+        driver.settle();
+    };
+    wheel(&mut driver, -300.);
+    wheel(&mut driver, -300.);
+    assert_eq!(history_events(), [r#"{"type":"history_follow","generation":1,"following":false}"#]);
+    driver.host(another_visit);
+    assert!(history_events().is_empty(), "an answer doesn't move the list");
+    wheel(&mut driver, 5000.);
+    assert_eq!(history_events(), [r#"{"type":"history_follow","generation":1,"following":true}"#]);
+    let mut keys = |key: &str| {
+        for _ in 0..20 {
+            driver.key(&Keystroke::parse(key));
+        }
+        history_events()
+    };
+    assert_eq!(keys("down"), [r#"{"type":"history_follow","generation":1,"following":false}"#]);
+    assert_eq!(keys("up"), [r#"{"type":"history_follow","generation":1,"following":true}"#]);
+    wheel(&mut driver, -300.);
+    history_events();
+    driver.key(&Keystroke::parse("r"));
+    driver.host(many);
+    assert_eq!(history_events(), [r#"{"type":"history_query","text":"r","generation":2}"#]);
+    wheel(&mut driver, -300.);
+    assert_eq!(history_events(), [r#"{"type":"history_follow","generation":2,"following":false}"#]);
+    driver.command(crate::commands::Command::Downloads);
+    driver.settle();
+    assert_eq!(history_events(), [r#"{"type":"history_closed"}"#], "the Library took its place");
 }

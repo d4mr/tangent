@@ -50,6 +50,7 @@ inline constexpr std::string_view kFavoriteReordered = "favorite_reordered";
 inline constexpr std::string_view kHaptic = "haptic";
 inline constexpr std::string_view kHistoryClosed = "history_closed";
 inline constexpr std::string_view kHistoryDelete = "history_delete";
+inline constexpr std::string_view kHistoryFollow = "history_follow";
 inline constexpr std::string_view kHistoryOpen = "history_open";
 inline constexpr std::string_view kHistoryQuery = "history_query";
 inline constexpr std::string_view kInputClaims = "input_claims";
@@ -154,7 +155,7 @@ inline constexpr std::string_view kWebkitOriginRemembered = "webkit_origin_remem
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 137> kAll = {
+inline constexpr std::array<std::string_view, 138> kAll = {
     kBrowserCommand,
     kBrowserSettingAction,
     kChromeFocusReleased,
@@ -189,6 +190,7 @@ inline constexpr std::array<std::string_view, 137> kAll = {
     kHaptic,
     kHistoryClosed,
     kHistoryDelete,
+    kHistoryFollow,
     kHistoryOpen,
     kHistoryQuery,
     kInputClaims,

@@ -68,6 +68,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_context_menus.h"
+#include "tangent/browser/ui/views/tangent_gpui_bridge_mac_internal.h"
 #include "tangent_gpui.h"
 #include "third_party/blink/public/common/mediastream/media_stream_request.h"
 #include "ui/base/ime/input_method.h"
@@ -270,6 +271,28 @@ class TangentTabArchiveTest : public TangentWorkspacePresentationTest {
       const id history = Find(window, @"History");
       return history && !Find(history, label);
     });
+  }
+  // In History itself; an open tab is in the sidebar by the same name.
+  static id Row(NSWindow* window, NSString* label) {
+    const id history = Find(window, @"History");
+    return history ? Find(history, label) : nil;
+  }
+  bool Lists(NSString* label, TangentBrowserView* view = nullptr) {
+    NSWindow* const window = Window(view);
+    return base::test::RunUntil([&] { return Row(window, label) != nil; });
+  }
+  // The wheel over the middle of History; down the list is negative.
+  void WheelHistory(int points) {
+    const NSRect frame = Window().frame;
+    const CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
+    CGEventRef wheel = CGEventCreateScrollWheelEvent(
+        nullptr, kCGScrollEventUnitPixel, 1, points);
+    CGEventSetLocation(wheel,
+                       CGPointMake(NSMidX(frame), top - NSMidY(frame)));
+    [(NSView*)gpui_bridge_internal::HostViewFor(view_->gpui_handle())
+        scrollWheel:[NSEvent eventWithCGEvent:wheel]];
+    CFRelease(wheel);
+    Frames(500);
   }
   void BringForward() {
     Window().level = NSFloatingWindowLevel;
@@ -1209,6 +1232,139 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, HistorySaysWhenATabWasArchived) {
   EXPECT_TRUE(HasNotes(@"Page tides", {"", "Archived 1:00 PM", ""}));
   controls.Key(ui::VKEY_ESCAPE);
   EXPECT_TRUE(Loses(@"Search history…"));
+  ExpectSystemInvariants();
+}
+
+// What is visited while History is open joins it, in every window that shows
+// it, and what is deleted leaves.
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, AnOpenHistoryListsNewVisits) {
+  ShowSpace();
+  local_state().SetDict(kArchiveNotice, base::DictValue().Set("done", true));
+  TangentBrowserView* const second = AddViewport();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(second->viewport_id(), kSpace, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  BringForward();
+  const base::Time earlier = base::Time::Now() - base::Minutes(5);
+  Visit("maps", {earlier});
+  OpenHistory();
+  OpenHistory(second);
+  ASSERT_TRUE(Lists(@"Page maps"));
+  ASSERT_TRUE(Lists(@"Page maps", second));
+
+  // A real page, in a tab behind History.
+  Open("tides");
+  EXPECT_TRUE(Lists(@"Page tides"));
+  EXPECT_TRUE(Lists(@"Page tides", second));
+  const auto top = [&](NSString* label) {
+    return NSMaxY([Row(Window(), label) accessibilityFrame]);
+  };
+  EXPECT_GT(top(@"Page tides"), top(@"Page maps"));
+  // Its title, and another visit to a page that is listed.
+  Visits()->SetPageTitle(Url("tides"), u"High water");
+  EXPECT_TRUE(Lists(@"High water"));
+  EXPECT_TRUE(Unlists(@"Page tides", view_));
+  Visit("maps", {base::Time::Now()});
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return top(@"Page maps") > top(@"High water"); }));
+
+  // A search takes only what matches it.
+  Type(u"chart");
+  ASSERT_TRUE(Unlists(@"Page maps", view_));
+  Visit("bread", {base::Time::Now()});
+  Visit("charts", {base::Time::Now()});
+  EXPECT_TRUE(Lists(@"Page charts"));
+  EXPECT_FALSE(Row(Window(), @"Page bread"));
+  EXPECT_TRUE(Lists(@"Page bread", second));
+  // Deleted in the other window, or anywhere else.
+  second->OnGpuiEvent(
+      base::StrCat({R"({"type":"history_delete","urls":[")",
+                    Url("charts").spec(), R"("],"generation":1})"}));
+  EXPECT_TRUE(Unlists(@"Page charts", second));
+  EXPECT_TRUE(Unlists(@"Page charts", view_));
+  Visits()->DeleteURLs({Url("bread")});
+  EXPECT_TRUE(Unlists(@"Page bread", second));
+  ExpectSystemInvariants();
+}
+
+// Nothing moves under what someone scrolled to. What is new waits at the top.
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, AScrolledHistoryStaysInPlace) {
+  ShowSpace();
+  local_state().SetDict(kArchiveNotice, base::DictValue().Set("done", true));
+  TangentBrowserView* const second = AddViewport();
+  base::test::TestFuture<SelectionOutcome> selected;
+  service_->SelectSpace(second->viewport_id(), kSpace, selected.GetCallback());
+  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  BringForward();
+  const base::Time start = base::Time::Now();
+  for (int i = 0; i < 60; ++i) {
+    Visit("row" + base::NumberToString(i), {start - base::Seconds(i)});
+  }
+  OpenHistory();
+  OpenHistory(second);
+  ASSERT_TRUE(Lists(@"Page row0"));
+  ASSERT_TRUE(Lists(@"Page row0", second));
+  WheelHistory(-800);
+  ASSERT_TRUE(Unlists(@"Page row0", view_));
+  // Whatever is in the middle now.
+  NSString* middle = nil;
+  const auto frame = [&](NSString* label) {
+    return [Row(Window(), label) accessibilityFrame];
+  };
+  for (int i = 1; i < 60 && !middle; ++i) {
+    NSString* const label = [NSString stringWithFormat:@"Page row%d", i];
+    if (Row(Window(), label) &&
+        std::abs(NSMidY(frame(label)) - NSMidY(Window().frame)) < 60) {
+      middle = label;
+    }
+  }
+  ASSERT_TRUE(middle);
+  const NSRect before = frame(middle);
+
+  Visit("late", {base::Time::Now()});
+  ASSERT_TRUE(Lists(@"Page late", second));
+  Frames(800);
+  EXPECT_TRUE(NSEqualRects(frame(middle), before));
+  WheelHistory(4000);
+  EXPECT_TRUE(Lists(@"Page late"));
+
+  // What is deleted doesn't wait.
+  WheelHistory(-800);
+  ASSERT_TRUE(Lists(middle));
+  Visits()->DeleteURLs({Url(
+      base::SysNSStringToUTF8([middle substringFromIndex:@"Page ".length]))});
+  EXPECT_TRUE(Unlists(middle, view_));
+  ExpectSystemInvariants();
+}
+
+// "Show more" pressed just as the list is read again isn't lost.
+IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, MoreHistoryComesDuringARead) {
+  ShowSpace();
+  local_state().SetDict(kArchiveNotice, base::DictValue().Set("done", true));
+  BringForward();
+  const base::Time start = base::Time::Now();
+  for (int i = 0; i < 130; ++i) {
+    Visit("row" + base::NumberToString(i), {start - base::Seconds(i)});
+  }
+  OpenHistory();
+  ASSERT_TRUE(Lists(@"Page row0"));
+  WheelHistory(-20000);
+  ASSERT_TRUE(Lists(@"Show more"));
+  EXPECT_FALSE(Row(Window(), @"Page row129"));
+  // The read starts with the next task, and its answer comes after the one
+  // that follows.
+  view_->OnGpuiEvent(base::StrCat({R"({"type":"history_delete","urls":[")",
+                                   Url("row90").spec(),
+                                   R"("],"generation":1})"}));
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindLambdaForTesting([&] {
+        view_->OnGpuiEvent(
+            R"({"type":"history_query","text":"","generation":1,"more":true})");
+      }));
+  ASSERT_TRUE(Unlists(@"Show more", view_));
+  WheelHistory(-20000);
+  EXPECT_TRUE(Lists(@"Page row129"));
+  EXPECT_FALSE(Row(Window(), @"Page row90"));
   ExpectSystemInvariants();
 }
 

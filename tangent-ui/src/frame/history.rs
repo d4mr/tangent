@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use super::*;
 use super::anim;
 use crate::host_event::HostEvent;
-use crate::state::{HistoryEntry, HistoryPanel, HistoryView};
+use crate::state::{ArmedVisit, HistoryEntry, HistoryPanel, HistoryView};
 
 /// The History dialog's accessible name, and its search field's placeholder.
 pub(crate) const HISTORY_LABEL: &str = "History";
@@ -19,8 +19,8 @@ pub(crate) const HISTORY_SHOW_MORE: &str = "Show more";
 pub(crate) enum HistoryItem {
     Header { day: String, date: String },
     Row {
-        /// 1-based arming index matching `HistoryPanel::selection`.
-        arm: usize,
+        /// The same for as long as the row stands for the same thing.
+        id: u64,
         target: HistoryTarget,
         title: String,
         host: String,
@@ -55,6 +55,24 @@ impl HistoryTarget {
     }
 }
 
+/// Names `entry`'s row: an address has one on each day it was visited.
+fn row_id(entry: &HistoryEntry, view: HistoryView, midnight: i64) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let (_, date, _) = super::library::history_labels(entry.visit_time_unix_sec, midnight);
+    let mut hasher = DefaultHasher::new();
+    (date, HistoryTarget::of(entry, view).key).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Where the armed row is in `state` now. One that is gone leaves the arming
+/// to the row in its place.
+fn armed_index(panel: &HistoryPanel, state: &WindowState) -> Option<usize> {
+    let armed = panel.armed?;
+    let last = state.history.len().checked_sub(1)?;
+    let id = |entry| row_id(entry, panel.view, state.history_midnight_unix_sec);
+    Some(state.history.iter().position(|entry| id(entry) == armed.id).unwrap_or(armed.index.min(last)))
+}
+
 /// What an empty panel says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HistoryEmpty {
@@ -78,6 +96,8 @@ pub(crate) struct HistoryProjection {
     /// The host holds older visits: the list ends in "Show more".
     pub has_more: bool,
     pub loading: bool,
+    /// The host adds new visits as they happen ([`HistoryPress::Follow`]).
+    pub following: bool,
     pub generation: u64,
     pub selecting: bool,
     pub selected: usize,
@@ -100,6 +120,8 @@ pub(crate) enum HistoryPress {
     OpenArmed,
     Delete(String),
     ShowMore,
+    /// Whether the list is at its top.
+    Follow(bool),
     Key(String),
     Close,
 }
@@ -119,6 +141,9 @@ pub(super) struct HistoryPanelState {
     presence: anim::Presence,
     /// Bumped on every `open()` so Secant focuses a freshly opened search field.
     opened: u64,
+    /// What the host was last told of the current query's list; each starts
+    /// at its top.
+    following: bool,
     selecting: bool,
     selected: BTreeSet<String>,
     pending: BTreeSet<String>,
@@ -141,6 +166,7 @@ impl HistoryPanelState {
             panel: None,
             presence: anim::Presence::default(),
             opened: 0,
+            following: true,
             selecting: false,
             selected: BTreeSet::new(),
             pending: BTreeSet::new(),
@@ -160,7 +186,7 @@ impl HistoryPanelState {
             return;
         }
         panel.input = text.clone();
-        panel.selection = 0;
+        panel.armed = None;
         self.clear_selection();
         self.query(text);
     }
@@ -178,7 +204,7 @@ impl HistoryPanelState {
         self.panel = Some(HistoryPanel {
             input: String::new(),
             view,
-            selection: 0,
+            armed: None,
         });
         self.presence.set(true);
         self.query(String::new());
@@ -189,7 +215,7 @@ impl HistoryPanelState {
             return;
         };
         panel.view = view;
-        panel.selection = 0;
+        panel.armed = None;
         let text = panel.input.clone();
         self.clear_selection();
         self.query(text);
@@ -224,19 +250,15 @@ impl HistoryPanelState {
         self.bridge.emit(HostEvent::HistoryClosed);
     }
 
-    /// Silent close for a FOREIGN displacement (`open_library` displaces the
-    /// history panel, and historically that displacement emitted nothing —
-    /// the downloads panel takes over the host's key grab). Called by the
-    /// root's `open_library` delegate.
+    /// Closed by what opens in its place. The host hears of it as of any
+    /// close: it reads history for an open panel only.
     pub(super) fn force_close(&mut self) {
-        if !self.presence.is_open() {
-            return;
-        }
-        self.presence.set(false);
+        self.close();
     }
 
     /// Ask the host for `text`'s results; any earlier query's are now stale.
-    fn query(&self, text: String) {
+    fn query(&mut self, text: String) {
+        self.following = true;
         let generation = self.state.borrow_mut().next_history_query();
         let archived = self.view() == HistoryView::Archived;
         self.bridge
@@ -260,13 +282,38 @@ impl HistoryPanelState {
         }
     }
 
+    /// Tell the host whether the list is at its top, once per change.
+    fn follow(&mut self, following: bool) {
+        if std::mem::replace(&mut self.following, following) != following {
+            let generation = self.state.borrow().history_query_generation;
+            self.bridge.emit(HostEvent::HistoryFollow { generation, following });
+        }
+    }
+
+    /// Arm the row `step` away from the armed one; before the first is none.
+    fn arm(&mut self, step: isize) {
+        let Some(panel) = self.panel.as_mut() else {
+            return;
+        };
+        let state = self.state.borrow();
+        let next = match armed_index(panel, &state) {
+            Some(index) => index.checked_add_signed(step),
+            None => (step > 0).then_some(0),
+        };
+        panel.armed = next.and_then(|index| {
+            let index = index.min(state.history.len().checked_sub(1)?);
+            let id = row_id(&state.history[index], panel.view, state.history_midnight_unix_sec);
+            Some(ArmedVisit { id, index })
+        });
+    }
+
     /// Open the armed row (the first when none is armed) and close.
     fn open_armed(&mut self) {
         let target = {
             let s = self.state.borrow();
             self.panel
                 .as_ref()
-                .and_then(|p| s.history.get(p.selection.min(s.history.len()).max(1) - 1).map(|e| HistoryTarget::of(e, p.view)))
+                .and_then(|p| s.history.get(armed_index(p, &s).unwrap_or(0)).map(|e| HistoryTarget::of(e, p.view)))
         };
         if let Some(target) = target {
             self.history_from_chrome(HistoryPress::Open(target));
@@ -284,17 +331,8 @@ impl HistoryPanelState {
                     self.close();
                 }
             }
-            "down" => {
-                let n = self.state.borrow().history.len();
-                if let Some(p) = self.panel.as_mut() {
-                    p.selection = (p.selection + 1).min(n);
-                }
-            }
-            "up" => {
-                if let Some(p) = self.panel.as_mut() {
-                    p.selection = p.selection.saturating_sub(1);
-                }
-            }
+            "down" => self.arm(1),
+            "up" => self.arm(-1),
             _ => (),
         }
     }
@@ -310,13 +348,13 @@ impl HistoryPanelState {
         let mut last_date = String::new();
         let icons: std::collections::HashMap<_, _> = state.tabs.iter()
             .filter_map(|tab| Some((tab.url.as_str(), tab.favicon_png.as_ref()?))).collect();
+        let armed = armed_index(panel, &state);
         for (ix, entry) in history.iter().enumerate() {
             let (day, date, time) = super::library::history_labels(entry.visit_time_unix_sec, state.history_midnight_unix_sec);
             if date != last_date {
                 last_date = date.clone();
                 items.push(HistoryItem::Header { day, date });
             }
-            let armed = panel.selection.min(history.len()) == ix + 1;
             let title = if entry.title.trim().is_empty() {
                 entry.url.clone()
             } else {
@@ -324,7 +362,7 @@ impl HistoryPanelState {
             };
             let target = HistoryTarget::of(entry, panel.view);
             items.push(HistoryItem::Row {
-                arm: ix + 1,
+                id: row_id(entry, panel.view, state.history_midnight_unix_sec),
                 title,
                 host: entry.host.clone(),
                 icon: icons.get(entry.url.as_str()).copied().cloned(),
@@ -334,7 +372,7 @@ impl HistoryPanelState {
                     .map(|mark| super::library::archived_label(mark.unix_sec, entry.visit_time_unix_sec)),
                 checked: selected.contains(&target.key),
                 target,
-                armed,
+                armed: armed == Some(ix),
             });
         }
         Some(HistoryProjection {
@@ -348,6 +386,7 @@ impl HistoryPanelState {
             has_more: state.history_has_more,
             generation: state.history_query_generation,
             loading: state.history_loading,
+            following: self.following,
             selecting: self.selecting,
             selected: selected.len(),
             confirm: (pending > 0).then_some(pending),
@@ -360,7 +399,7 @@ impl HistoryPanelState {
             return;
         }
         if !self.listed(&self.pending).is_empty() && !matches!(press, HistoryPress::Confirm | HistoryPress::Cancel |
-            HistoryPress::Close | HistoryPress::Key(_) | HistoryPress::Search(_)) {
+            HistoryPress::Close | HistoryPress::Key(_) | HistoryPress::Search(_) | HistoryPress::Follow(_)) {
             return;
         }
         match press {
@@ -407,6 +446,7 @@ impl HistoryPanelState {
                 self.bridge.emit(HostEvent::HistoryDelete { urls, tabs, generation });
             }
             HistoryPress::ShowMore => self.show_more(),
+            HistoryPress::Follow(following) => self.follow(following),
             HistoryPress::Key(key) => self.history_key(&key),
             HistoryPress::Close => self.close(),
         }

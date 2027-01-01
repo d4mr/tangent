@@ -344,6 +344,13 @@ pub enum HostEvent {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         archived: bool,
     },
+    /// Whether the results of `generation` are seen from their top. New
+    /// visits are added at once then, and otherwise once they are again, so
+    /// that nothing moves under what someone scrolled to.
+    HistoryFollow {
+        generation: u64,
+        following: bool,
+    },
 
     // --- Navigation ---
     Navigate {

@@ -137,6 +137,7 @@ TANGENT_GPUI_EVENT_HANDLER(kExtensionsLoadUnpacked,
 TANGENT_GPUI_EVENT_HANDLER(kExtensionsUpdateAll, OnEventExtensionsUpdateAll)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryClosed, OnEventHistoryClosed)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryQuery, OnEventHistoryQuery)
+TANGENT_GPUI_EVENT_HANDLER(kHistoryFollow, OnEventHistoryFollow)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryOpen, OnEventHistoryOpen)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryDelete, OnEventHistoryDelete)
 TANGENT_GPUI_EVENT_HANDLER(kUpdateNotice, OnEventUpdateNotice)

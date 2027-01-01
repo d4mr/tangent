@@ -47,7 +47,7 @@ std::vector<history::URLResult> Visits(int count,
 
 TEST(TangentHistoryPagerTest, FirstPageIsBoundedAndNewestFirst) {
   TangentHistoryPager pager;
-  const history::QueryOptions options = pager.BeginQuery(/*keep_depth=*/false);
+  const history::QueryOptions options = pager.BeginQuery();
 
   EXPECT_EQ(options.max_count, TangentHistoryPager::kPageSize);
   EXPECT_EQ(options.duplicate_policy,
@@ -59,7 +59,7 @@ TEST(TangentHistoryPagerTest, FirstPageIsBoundedAndNewestFirst) {
 
 TEST(TangentHistoryPagerTest, NextPageStartsWhereTheLastOneEnded) {
   TangentHistoryPager pager;
-  pager.BeginQuery(/*keep_depth=*/false);
+  pager.BeginQuery();
   const base::Time noon = Noon();
   history::QueryResults first = Page(Visits(3, noon), false);
   pager.AcceptPage(first);
@@ -73,7 +73,7 @@ TEST(TangentHistoryPagerTest, NextPageStartsWhereTheLastOneEnded) {
 
 TEST(TangentHistoryPagerTest, PagesAccumulateInOrderUntilTheBeginning) {
   TangentHistoryPager pager;
-  pager.BeginQuery(/*keep_depth=*/false);
+  pager.BeginQuery();
   const base::Time noon = Noon();
   history::QueryResults first = Page(Visits(2, noon, "new"), false);
   pager.AcceptPage(first);
@@ -90,7 +90,7 @@ TEST(TangentHistoryPagerTest, PagesAccumulateInOrderUntilTheBeginning) {
 
 TEST(TangentHistoryPagerTest, TheSeamBetweenPagesKeepsOneEntryPerUrlPerDay) {
   TangentHistoryPager pager;
-  pager.BeginQuery(/*keep_depth=*/false);
+  pager.BeginQuery();
   const base::Time noon = Noon();
   std::vector<history::URLResult> newer;
   newer.push_back(Visit("repeat", noon));
@@ -110,7 +110,7 @@ TEST(TangentHistoryPagerTest, TheSeamBetweenPagesKeepsOneEntryPerUrlPerDay) {
 
 TEST(TangentHistoryPagerTest, TheSameUrlOnAnotherDayIsItsOwnEntry) {
   TangentHistoryPager pager;
-  pager.BeginQuery(/*keep_depth=*/false);
+  pager.BeginQuery();
   const base::Time noon = Noon();
   std::vector<history::URLResult> visits;
   visits.push_back(Visit("repeat", noon));
@@ -123,7 +123,7 @@ TEST(TangentHistoryPagerTest, TheSameUrlOnAnotherDayIsItsOwnEntry) {
 
 TEST(TangentHistoryPagerTest, APageThatDoesNotAdvanceStopsPaging) {
   TangentHistoryPager pager;
-  pager.BeginQuery(/*keep_depth=*/false);
+  pager.BeginQuery();
   const base::Time noon = Noon();
   history::QueryResults first = Page(Visits(1, noon), false);
   pager.AcceptPage(first);
@@ -137,7 +137,7 @@ TEST(TangentHistoryPagerTest, APageThatDoesNotAdvanceStopsPaging) {
 
 TEST(TangentHistoryPagerTest, AnEmptyPageEndsPaging) {
   TangentHistoryPager pager;
-  pager.BeginQuery(/*keep_depth=*/false);
+  pager.BeginQuery();
   history::QueryResults empty = Page({}, false);
   pager.AcceptPage(empty);
 
@@ -147,7 +147,7 @@ TEST(TangentHistoryPagerTest, AnEmptyPageEndsPaging) {
 
 TEST(TangentHistoryPagerTest, TheLoadedWindowIsBounded) {
   TangentHistoryPager pager;
-  pager.BeginQuery(/*keep_depth=*/false);
+  pager.BeginQuery();
   const base::Time noon = Noon();
   history::QueryResults huge =
       Page(Visits(TangentHistoryPager::kMaxRows + 50, noon), false);
@@ -160,7 +160,7 @@ TEST(TangentHistoryPagerTest, TheLoadedWindowIsBounded) {
 
 TEST(TangentHistoryPagerTest, ALastPageNeverOverfillsTheWindow) {
   TangentHistoryPager pager;
-  pager.BeginQuery(/*keep_depth=*/false);
+  pager.BeginQuery();
   history::QueryResults almost =
       Page(Visits(TangentHistoryPager::kMaxRows - 10, Noon()), false);
   pager.AcceptPage(almost);
@@ -172,24 +172,50 @@ TEST(TangentHistoryPagerTest, ALastPageNeverOverfillsTheWindow) {
 
 TEST(TangentHistoryPagerTest, ARefreshKeepsTheDepthTheUserHadLoaded) {
   TangentHistoryPager pager;
-  pager.BeginQuery(/*keep_depth=*/false);
-  history::QueryResults page = Page(Visits(250, Noon()), false);
+  pager.BeginQuery();
+  const base::Time noon = Noon();
+  history::QueryResults page = Page(Visits(250, noon), false);
   pager.AcceptPage(page);
 
-  const history::QueryOptions refresh = pager.BeginQuery(/*keep_depth=*/true);
+  const history::QueryOptions refresh = pager.Refresh();
 
   EXPECT_EQ(refresh.max_count, 250);
   EXPECT_TRUE(refresh.end_time.is_null()) << "a refresh reads from the top";
+  EXPECT_EQ(pager.rows().size(), 250u) << "shown until the answer is here";
+
+  // Two new visits, one of them to a page that was listed already.
+  std::vector<history::URLResult> visits = Visits(248, noon);
+  visits.erase(visits.begin() + 5);
+  visits.insert(visits.begin(), Visit("site5", noon + base::Seconds(1)));
+  visits.insert(visits.begin(), Visit("new", noon + base::Seconds(2)));
+  history::QueryResults answer = Page(std::move(visits), false);
+  pager.AcceptRefresh(answer);
+  ASSERT_EQ(pager.rows().size(), 249u);
+  EXPECT_EQ(pager.rows()[0].url.host(), "new.test");
+  EXPECT_EQ(pager.rows()[1].url.host(), "site5.test");
+  const std::optional<history::QueryOptions> next = pager.NextPage();
+  ASSERT_TRUE(next);
+  EXPECT_EQ(next->end_time, noon - base::Seconds(247));
+}
+
+TEST(TangentHistoryPagerTest, ARefreshThatFindsNothingLeavesNothing) {
+  TangentHistoryPager pager;
+  pager.BeginQuery();
+  history::QueryResults page = Page(Visits(3, Noon()), false);
+  pager.AcceptPage(page);
+  history::QueryResults answer = Page({}, true);
+  pager.AcceptRefresh(answer);
   EXPECT_TRUE(pager.rows().empty());
+  EXPECT_FALSE(pager.NextPage());
 }
 
 TEST(TangentHistoryPagerTest, ANewSearchForgetsEverything) {
   TangentHistoryPager pager;
-  pager.BeginQuery(/*keep_depth=*/false);
+  pager.BeginQuery();
   history::QueryResults page = Page(Visits(250, Noon()), false);
   pager.AcceptPage(page);
 
-  const history::QueryOptions search = pager.BeginQuery(/*keep_depth=*/false);
+  const history::QueryOptions search = pager.BeginQuery();
 
   EXPECT_EQ(search.max_count, TangentHistoryPager::kPageSize);
   EXPECT_TRUE(pager.rows().empty());

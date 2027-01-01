@@ -42,21 +42,27 @@ class TangentHistoryPager {
   TangentHistoryPager& operator=(const TangentHistoryPager&) = delete;
   ~TangentHistoryPager();
 
-  // Forgets every loaded row and returns the options for a first page. With
-  // `keep_depth`, the page is as deep as what was loaded, so re-reading after
-  // a delete does not collapse a panel the user had scrolled.
-  history::QueryOptions BeginQuery(bool keep_depth);
+  // Forgets every loaded row and returns the options for a first page.
+  history::QueryOptions BeginQuery();
+
+  // The options for reading what is loaded again: from the newest visit, and
+  // as deep as now, so a panel someone scrolled doesn't collapse. The rows
+  // stay until AcceptRefresh, as they are what the panel shows.
+  history::QueryOptions Refresh() const;
 
   // The options for the next older page; nullopt when there is none.
   std::optional<history::QueryOptions> NextPage() const;
 
   // Takes one page the HistoryService answered, in its newest-first order.
   void AcceptPage(history::QueryResults& results);
+  // Takes the answer to Refresh() in place of every loaded row.
+  void AcceptRefresh(history::QueryResults& results);
 
   const std::vector<Row>& rows() const { return rows_; }
   bool has_more() const { return has_more_; }
 
  private:
+  void Forget();
   history::QueryOptions OptionsFor(int max_count) const;
 
   std::vector<Row> rows_;

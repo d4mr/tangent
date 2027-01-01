@@ -1846,6 +1846,15 @@ void TangentBrowserView::OnEventHistoryQuery(const base::DictValue& event) {
   }
 }
 
+void TangentBrowserView::OnEventHistoryFollow(const base::DictValue& event) {
+  const std::optional<bool> following = event.FindBool("following");
+  const std::optional<double> generation = event.FindDouble("generation");
+  if (following && generation && *generation >= 0 && history_controller_) {
+    history_controller_->HandleHistoryFollow(static_cast<uint64_t>(*generation),
+                                             *following);
+  }
+}
+
 void TangentBrowserView::OnEventHistoryOpen(const base::DictValue& event) {
   const std::string* url = event.FindString("url");
   if (url && history_controller_) {

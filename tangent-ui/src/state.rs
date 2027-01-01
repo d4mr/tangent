@@ -1160,8 +1160,16 @@ pub enum HistoryView {
 pub struct HistoryPanel {
     pub input: String,
     pub view: HistoryView,
-    /// 0 = nothing armed; 1.. = 1-based row index (↑↓ navigation).
-    pub selection: usize,
+    /// The row ↑↓ are on.
+    pub armed: Option<ArmedVisit>,
+}
+
+/// A row by what it stands for: visits arrive above it while it is armed.
+#[derive(Clone, Copy, Debug)]
+pub struct ArmedVisit {
+    pub id: u64,
+    /// Where it was, for when it is gone.
+    pub index: usize,
 }
 
 /// One download (per-profile DownloadManager): a Library row, or an entry of
