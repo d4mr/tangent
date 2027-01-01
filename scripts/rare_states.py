@@ -158,7 +158,7 @@ def registry(text, state_source):
     # Couple the action list to the actual keyed controls. A new control
     # cannot silently inherit coverage from a different one in its phase.
     update = (UI / "frame/secant_sidebar/update.rs").read_text().split("#[cfg(test)]")[0]
-    keys = set(re.findall(r'\.key\("(update-[\w-]+)"\)', update))
+    keys = set(re.findall(r'\.key\(\s*"(update-[\w-]+)"\)', update))
     controls = {
         "update-notes": {"OpenNotes"}, "update-heading": {"Expand"},
         "update-dismiss": {"Acknowledge", "Dismiss"},
@@ -172,7 +172,7 @@ def registry(text, state_source):
             raise ValueError(f"{key} lacks {sorted(required - effects)}")
     welcome = (UI / "frame/secant_onboarding.rs").read_text()
     offer = welcome.split("if model.beat == Beat::Sync {")[1].split("if model.beat == Beat::Tone {")[0]
-    choices = set(re.findall(r'button\("(onboarding-[\w-]+)"', offer))
+    choices = set(re.findall(r'button\(\s*"(onboarding-[\w-]+)"', offer))
     same("onboarding sync choices", choices, {"onboarding-next", "onboarding-account"})
     required = {"SyncOpen", "SyncNotNow", "SyncSkip", "SyncBackAndForward",
                 "SyncSound", "SyncPassword", "SubmitPassword", "RefusePassword", "CloseSync"}
