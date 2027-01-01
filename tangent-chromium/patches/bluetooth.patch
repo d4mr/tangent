@@ -1,0 +1,166 @@
+diff --git a/device/bluetooth/bluetooth_low_energy_adapter_apple_unittest.mm b/device/bluetooth/bluetooth_low_energy_adapter_apple_unittest.mm
+index 4d58afa71eb8af..0ae8a45f3fc4f8 100644
+--- a/device/bluetooth/bluetooth_low_energy_adapter_apple_unittest.mm
++++ b/device/bluetooth/bluetooth_low_energy_adapter_apple_unittest.mm
+@@ -469,6 +469,96 @@ void DiscoveryErrorCallback(UMABluetoothDiscoverySessionOutcome) {
+   EXPECT_EQ(1, [mock_central_manager_ stopScanCallCount]);
+ }
+ 
++TEST_F(BluetoothLowEnergyAdapterAppleTest,
++       RestartDiscoveryAfterCentralManagerPowerCycle) {
++  ASSERT_TRUE(SetMockCentralManager(CBManagerStatePoweredOn));
++  auto filter =
++      std::make_unique<BluetoothDiscoveryFilter>(BLUETOOTH_TRANSPORT_LE);
++  BluetoothDiscoveryFilter::DeviceInfoFilter device_filter;
++  device_filter.uuids.insert(BluetoothUUID("fff9"));
++  filter->AddDeviceFilter(device_filter);
++  StartDiscoveryWithFilter(std::move(filter));
++
++  EXPECT_EQ(1, callback_count_);
++  EXPECT_EQ(0, error_callback_count_);
++  EXPECT_TRUE(adapter_low_energy_->IsDiscovering());
++  EXPECT_EQ(1, mock_central_manager_.scanForPeripheralsCallCount);
++  NSArray* expected_uuids = @[ [CBUUID UUIDWithString:@"fff9"] ];
++  EXPECT_TRUE([mock_central_manager_.scanForPeripheralsServiceUUIDs
++      isEqualToArray:expected_uuids]);
++
++  // Simulate macOS sleep or Bluetooth power-off stopping the active scan.
++  CBCentralManager* central_manager =
++      static_cast<CBCentralManager*>(mock_central_manager_);
++  mock_central_manager_.state = CBManagerStatePoweredOff;
++  [mock_central_manager_.delegate centralManagerDidUpdateState:central_manager];
++  EXPECT_EQ(1, mock_central_manager_.scanForPeripheralsCallCount);
++
++  // When the central manager returns to PoweredOn, the active discovery
++  // session should automatically restart scanning with the same service UUIDs.
++  mock_central_manager_.state = CBManagerStatePoweredOn;
++  [mock_central_manager_.delegate centralManagerDidUpdateState:central_manager];
++  EXPECT_TRUE(adapter_low_energy_->IsDiscovering());
++  EXPECT_EQ(2, mock_central_manager_.scanForPeripheralsCallCount);
++  EXPECT_TRUE([mock_central_manager_.scanForPeripheralsServiceUUIDs
++      isEqualToArray:expected_uuids]);
++}
++
++TEST_F(BluetoothLowEnergyAdapterAppleTest,
++       StopDiscoveryWhileCentralManagerPoweredOffDoesNotCallStopScan) {
++  ASSERT_TRUE(SetMockCentralManager(CBManagerStatePoweredOn));
++  StartDiscoveryWithFilter(
++      std::make_unique<BluetoothDiscoveryFilter>(BLUETOOTH_TRANSPORT_LE));
++  EXPECT_EQ(1, mock_central_manager_.scanForPeripheralsCallCount);
++  EXPECT_EQ(0, mock_central_manager_.stopScanCallCount);
++
++  CBCentralManager* central_manager =
++      static_cast<CBCentralManager*>(mock_central_manager_);
++  mock_central_manager_.state = CBManagerStatePoweredOff;
++  [mock_central_manager_.delegate centralManagerDidUpdateState:central_manager];
++
++  active_sessions_[0]->Stop(
++      base::BindOnce(&BluetoothLowEnergyAdapterAppleTest::Callback,
++                     base::Unretained(this)),
++      base::BindOnce(&BluetoothLowEnergyAdapterAppleTest::ErrorCallback,
++                     base::Unretained(this)));
++  ui_task_runner_->RunPendingTasks();
++  EXPECT_EQ(2, callback_count_);
++  EXPECT_EQ(0, error_callback_count_);
++  EXPECT_FALSE(adapter_low_energy_->IsDiscovering());
++  EXPECT_EQ(0, mock_central_manager_.stopScanCallCount);
++
++  // Powering back on after stopping discovery must not restart scanning.
++  mock_central_manager_.state = CBManagerStatePoweredOn;
++  [mock_central_manager_.delegate centralManagerDidUpdateState:central_manager];
++  EXPECT_FALSE(adapter_low_energy_->IsDiscovering());
++  EXPECT_EQ(1, mock_central_manager_.scanForPeripheralsCallCount);
++}
++
++TEST_F(BluetoothLowEnergyAdapterAppleTest,
++       StopDiscoveryWhilePoweredOffBeforeStateCallbackDoesNotCallStopScan) {
++  ASSERT_TRUE(SetMockCentralManager(CBManagerStatePoweredOn));
++  StartDiscoveryWithFilter(
++      std::make_unique<BluetoothDiscoveryFilter>(BLUETOOTH_TRANSPORT_LE));
++  EXPECT_EQ(1, mock_central_manager_.scanForPeripheralsCallCount);
++  EXPECT_EQ(0, mock_central_manager_.stopScanCallCount);
++
++  // Transition state away from PoweredOn without invoking
++  // centralManagerDidUpdateState:, so discovery is not yet marked pending.
++  mock_central_manager_.state = CBManagerStatePoweredOff;
++
++  active_sessions_[0]->Stop(
++      base::BindOnce(&BluetoothLowEnergyAdapterAppleTest::Callback,
++                     base::Unretained(this)),
++      base::BindOnce(&BluetoothLowEnergyAdapterAppleTest::ErrorCallback,
++                     base::Unretained(this)));
++  ui_task_runner_->RunPendingTasks();
++  EXPECT_EQ(2, callback_count_);
++  EXPECT_EQ(0, error_callback_count_);
++  EXPECT_FALSE(adapter_low_energy_->IsDiscovering());
++  EXPECT_EQ(0, mock_central_manager_.stopScanCallCount);
++}
++
+ TEST_F(BluetoothLowEnergyAdapterAppleTest, CheckGetPeripheralHashAddress) {
+   if (!SetMockCentralManager(CBManagerStatePoweredOn)) {
+     return;
+diff --git a/device/bluetooth/bluetooth_low_energy_discovery_manager_mac.h b/device/bluetooth/bluetooth_low_energy_discovery_manager_mac.h
+index 0f844afe7460b9..e77eb92bdec1b2 100644
+--- a/device/bluetooth/bluetooth_low_energy_discovery_manager_mac.h
++++ b/device/bluetooth/bluetooth_low_energy_discovery_manager_mac.h
+@@ -81,11 +81,11 @@ class BluetoothLowEnergyDiscoveryManagerMac {
+   CBCentralManager* central_manager_ = nil;
+ 
+   // Discovery has been initiated by calling the API StartDiscovery().
+-  bool discovering_;
++  bool discovering_ = false;
+ 
+   // A discovery has been initiated but has not started yet because it's
+   // waiting for Bluetooth to turn on.
+-  bool pending_;
++  bool pending_ = false;
+ 
+   // List of service UUIDs to scan.
+   BluetoothDevice::UUIDList services_uuids_;
+diff --git a/device/bluetooth/bluetooth_low_energy_discovery_manager_mac.mm b/device/bluetooth/bluetooth_low_energy_discovery_manager_mac.mm
+index 1fd859079badd6..fb3ba7627e1a37 100644
+--- a/device/bluetooth/bluetooth_low_energy_discovery_manager_mac.mm
++++ b/device/bluetooth/bluetooth_low_energy_discovery_manager_mac.mm
+@@ -34,11 +34,6 @@
+     return;
+   }
+ 
+-  if (!pending_) {
+-    DVLOG(1) << "TryStartDiscovery !pending_";
+-    return;
+-  }
+-
+   if (!central_manager_) {
+     DVLOG(1) << "TryStartDiscovery !central_manager_";
+     return;
+@@ -46,6 +41,16 @@
+ 
+   if ([central_manager_ state] != CBManagerStatePoweredOn) {
+     DVLOG(1) << "TryStartDiscovery != CBManagerStatePoweredOn";
++    // CoreBluetooth stops active scans when the central manager leaves the
++    // powered-on state (e.g., during system sleep or a Bluetooth reset). Mark
++    // the scan as pending so it is restarted once the state returns to
++    // CBManagerStatePoweredOn.
++    pending_ = true;
++    return;
++  }
++
++  if (!pending_) {
++    DVLOG(1) << "TryStartDiscovery !pending_";
+     return;
+   }
+ 
+@@ -76,10 +81,12 @@
+ 
+ void BluetoothLowEnergyDiscoveryManagerMac::StopDiscovery() {
+   DVLOG(1) << "StopDiscovery";
+-  if (discovering_ && !pending_) {
++  if (discovering_ && !pending_ &&
++      [central_manager_ state] == CBManagerStatePoweredOn) {
+     [central_manager_ stopScan];
+   }
+   discovering_ = false;
++  pending_ = false;
+ }
+ 
+ void BluetoothLowEnergyDiscoveryManagerMac::SetCentralManager(
