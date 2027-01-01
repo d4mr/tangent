@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "base/check_is_test.h"
+#include "base/location.h"
+#include "base/logging.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
@@ -67,6 +69,12 @@ std::vector<base::WeakPtr<BrowserWindowInterface>> Shells(
   return result;
 }
 
+// Nothing else says which of the checks below it was.
+bool Refused(const base::Location& at = base::Location::Current()) {
+  LOG(WARNING) << "A profile's window could not move: " << at.ToString();
+  return false;
+}
+
 }  // namespace
 
 // UI-task-local native adapter. Browser::profile_ and its window features
@@ -90,7 +98,7 @@ class ProfileDeletionWindows {
       auto* old = ViewFor(shell.get());
       if (!Live(old) || old->viewport_id().empty() || !old->has_gpui_bridge() ||
           !Prepare(old, target)) {
-        return false;
+        return Refused();
       }
     }
     if (pairs_.empty()) {
@@ -99,13 +107,13 @@ class ProfileDeletionWindows {
     std::vector<workspace::ViewportId> ids;
     for (const auto& pair : pairs_) {
       if (!Live(pair.old.get()) || !Live(pair.next.get())) {
-        return false;
+        return Refused();
       }
       const auto* blank = service_->state().FindViewport(
           workspace::ViewportId(pair.next->viewport_id()));
       if (!blank || blank->committed_space_id || blank->pending ||
           blank->displayed || blank->sealed_ephemeral) {
-        return false;
+        return Refused();
       }
       ids.emplace_back(pair.id);
     }
@@ -113,7 +121,7 @@ class ProfileDeletionWindows {
         ids, [&] { return Exchange(); },
         [&] {
           if (!Verify(path, target)) {
-            return false;
+            return Refused();
           }
           Reveal();
           return true;
@@ -170,7 +178,7 @@ class ProfileDeletionWindows {
         (before.styleMask & NSWindowStyleMaskFullScreen) ||
         (before.visible && !before.miniaturized && !before.onActiveSpace) ||
         before.tabGroup.windows.count > 1) {
-      return false;
+      return Refused();
     }
     Pair& pair =
         pairs_.emplace_back(Pair{old->weak_factory_.GetWeakPtr(),
@@ -183,12 +191,12 @@ class ProfileDeletionWindows {
     params.initial_bounds = old->GetWidget()->GetWindowBoundsInScreen();
     auto* shell = CreateBrowserWindow(std::move(params));
     if (!shell) {
-      return false;
+      return Refused();
     }
     auto* next = ViewFor(shell);
     if (!next) {
       shell->GetWindow()->Close();
-      return false;
+      return Refused();
     }
     pair.next = next->weak_factory_.GetWeakPtr();
     if (base::internal::get_is_test_impl() && next->viewport_id().empty()) {
@@ -196,12 +204,12 @@ class ProfileDeletionWindows {
     }
     if (!Live(pair.next.get()) || !next->has_gpui_bridge() ||
         next->viewport_id().empty() || shell->GetProfile() != target) {
-      return false;
+      return Refused();
     }
     if (!Live(pair.old.get()) ||
         !CarrySettingsSectionGpuiMac(pair.old->gpui_handle(),
                                      next->gpui_handle())) {
-      return false;
+      return Refused();
     }
     if (const auto& bounds = pair.old->peek_presentation().bounds()) {
       next->peek_presentation().SetBounds(bounds->bounds,
@@ -223,13 +231,13 @@ class ProfileDeletionWindows {
         if (exchanged_ && !pair.old) {
           continue;
         }
-        return false;
+        return Refused();
       }
       shells.emplace_back(pair.old->browser(), pair.next->browser());
     }
     if (!DisplayContextRegistry::GetInstance()->ExchangeViewportShells(
             base::PassKey<ProfileDeletionWindows>(), shells)) {
-      return false;
+      return Refused();
     }
     exchanged_ = !exchanged_;
     return true;
@@ -238,14 +246,14 @@ class ProfileDeletionWindows {
   bool Verify(const base::FilePath& path, Profile* target) {
     for (const auto& pair : pairs_) {
       if (!Live(pair.old.get()) || !Live(pair.next.get())) {
-        return false;
+        return Refused();
       }
       auto* view = pair.next.get();
       const auto* record =
           service_->state().FindViewport(workspace::ViewportId(pair.id));
       if (!record || view->viewport_id() != pair.id ||
           service_->CommittedSpaceId(pair.id) != pair.space) {
-        return false;
+        return Refused();
       }
       // Normal projection writes the session tag for the new SessionID.
       // The posted startup task must never choose a different space.
@@ -255,7 +263,7 @@ class ProfileDeletionWindows {
       }
       if (!Live(pair.next.get()) ||
           !FrameTickGpuiMac(view->gpui_handle()).alive) {
-        return false;
+        return Refused();
       }
     }
     auto* contexts = DisplayContextRegistry::GetInstance();
@@ -268,7 +276,7 @@ class ProfileDeletionWindows {
           !Native(pair.next.get()).visible ||
           ViewportSessionSpace(shell) != pair.space ||
           service_->CommittedSpaceId(pair.id) != pair.space) {
-        return false;
+        return Refused();
       }
       const auto* record =
           service_->state().FindViewport(workspace::ViewportId(pair.id));
@@ -276,7 +284,7 @@ class ProfileDeletionWindows {
           (record->displayed
                ? !contexts->ForViewport(shell).contents
                : pair.next->transplant_controller()->pane_count() != 0)) {
-        return false;
+        return Refused();
       }
     }
     return Shells(path).size() == pairs_.size();

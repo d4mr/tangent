@@ -688,6 +688,8 @@ void SpaceRegistry::ReleaseProfileDeletion() {
 }
 
 void SpaceRegistry::RefuseProfileDeletion(ProfileDeletionRefusal reason) {
+  LOG(WARNING) << "Profile deletion refused, reason "
+               << static_cast<int>(reason);
   const auto key = pending_profile_deletion_->profile_dir.BaseName().value();
   ReleaseProfileDeletion();
   TangentBrowserView::ReportProfileDeletionRefused(key, reason);
