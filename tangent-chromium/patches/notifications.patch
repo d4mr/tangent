@@ -1,0 +1,53 @@
+diff --git a/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc b/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc
+index 5853387..0333f32 100644
+--- a/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc
++++ b/chrome/browser/notifications/mac/notification_dispatcher_mojo.cc
+@@ -10,6 +10,7 @@
+ #include <vector>
+ 
+ #include "base/cancelable_callback.h"
++#include "base/check_is_test.h"
+ #include "base/containers/flat_set.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+@@ -39,6 +40,8 @@ constexpr base::TimeDelta kMaximumServiceRestartTimerDelay = base::Seconds(256);
+ // |kInitialServiceRestartTimerDelay|.
+ constexpr base::TimeDelta kServiceRestartTimerResetDelay = base::Seconds(10);
+ 
++bool g_starts_service_early = true;
++
+ // Wraps `callback` so that if it is destroyed without being run (e.g. when the
+ // `MacNotificationService` Mojo pipe disconnects or is reset), `callback` is
+ // posted asynchronously to the current task runner with `default_args` rather
+@@ -66,7 +69,15 @@ NotificationDispatcherMojo::NotificationDispatcherMojo(
+   // Force start the notification service once so we show the permission request
+   // to users on the first start of Chrome.
+   // TODO(crbug.com/40149365): Find a better time to ask for permissions.
+-  CheckIfServiceCanBeTerminated();
++  if (g_starts_service_early) {
++    CheckIfServiceCanBeTerminated();
++  }
++}
++
++// static
++void NotificationDispatcherMojo::SetStartsServiceEarlyForTesting(bool early) {
++  CHECK_IS_TEST();
++  g_starts_service_early = early;
+ }
+ 
+ NotificationDispatcherMojo::~NotificationDispatcherMojo() = default;
+diff --git a/chrome/browser/notifications/mac/notification_dispatcher_mojo.h b/chrome/browser/notifications/mac/notification_dispatcher_mojo.h
+index fae4e93..1f8f226 100644
+--- a/chrome/browser/notifications/mac/notification_dispatcher_mojo.h
++++ b/chrome/browser/notifications/mac/notification_dispatcher_mojo.h
+@@ -36,6 +36,10 @@ class NotificationDispatcherMojo
+       delete;
+   ~NotificationDispatcherMojo() override;
+ 
++  // Whether new dispatchers start the service at once, as the app needs, or
++  // only for the first notification.
++  static void SetStartsServiceEarlyForTesting(bool early);
++
+   // NotificationDispatcherMac:
+   void DisplayNotification(NotificationHandler::Type notification_type,
+                            Profile* profile,

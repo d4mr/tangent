@@ -45,6 +45,12 @@ class TangentBrowserTestBase : public InProcessBrowserTest {
   // test that reads or changes the stored one must take turns with the others.
   virtual bool UsesStoredFavoritesHint() const;
 
+  // Whether Chromium's notification helper starts with the browser, as it does
+  // in the app. It asks macOS for permission to notify, and that takes a
+  // seventh of the work of a browser's start. Otherwise it starts with the first
+  // notification.
+  virtual bool StartsNotificationHelper() const;
+
   // Every extension refusal reported to GPUI during the test, in order. They
   // are taken here instead of reaching GPUI, so no native alert opens over a
   // test's window.

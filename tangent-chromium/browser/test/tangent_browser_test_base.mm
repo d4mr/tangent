@@ -7,6 +7,8 @@
 
 #include "base/command_line.h"
 #include "base/functional/bind.h"
+#include "chrome/browser/notifications/mac/notification_dispatcher_mojo.h"
+#include "chrome/common/chrome_switches.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/test/offscreen_display.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
@@ -29,8 +31,12 @@ void TangentBrowserTestBase::SetUp() {
   // fixture could override without calling up. A test that raises an unowned
   // surface on purpose names it with
   // SurfaceAudit::ScopedExpectedUnownedForTesting.
-  base::CommandLine::ForCurrentProcess()->AppendSwitch(
-      switches::kTangentStrictSurfaces);
+  base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
+  command_line->AppendSwitch(switches::kTangentStrictSurfaces);
+  // Chromium samples the stacks of its own threads for a report nobody gets.
+  command_line->AppendSwitch(::switches::kDisableStackProfiler);
+  NotificationDispatcherMojo::SetStartsServiceEarlyForTesting(
+      StartsNotificationHelper());
   // An extension refusal would put up a native alert sheet on the test's
   // window; the test records the fact instead (extension_refusals()).
   SetExtensionRefusedPushCallbackForTesting(base::BindRepeating(
@@ -50,6 +56,10 @@ void TangentBrowserTestBase::SetUp() {
 }
 
 bool TangentBrowserTestBase::UsesStoredFavoritesHint() const {
+  return false;
+}
+
+bool TangentBrowserTestBase::StartsNotificationHelper() const {
   return false;
 }
 
