@@ -105,7 +105,7 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, FooterAndRecentFiles) {
       EXPECT_EQ(Find(window, @"Recent downloads") != nil, count > 0);
       LOG(INFO) << "TrayTrace leave";
       controls.Move(away, 550);
-      EXPECT_FALSE(Find(window, @"Recent downloads"));
+      EXPECT_TRUE(control_test::Goes(window, @"Recent downloads"));
       LOG(INFO) << "TrayTrace end";
       if (moving)
         EXPECT_GT(content::EvalJs(page, "steps").ExtractInt(), before);
@@ -118,7 +118,7 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, FooterAndRecentFiles) {
   NSRect rect = [button accessibilityFrame];
   NSPoint over = NSMakePoint(NSMidX(rect), NSMidY(rect));
   controls.Move(over, 450);
-  ASSERT_TRUE(Find(window, @"Recent downloads"));
+  ASSERT_TRUE(control_test::Appears(window, @"Recent downloads"));
   ASSERT_TRUE(ForwardScrollEventGpuiMac(view_->gpui_handle(),
                                         kGpuiScrollKindUpdate, 90, 350, 0,
                                         -560, 0));
@@ -136,15 +136,15 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, FooterAndRecentFiles) {
                                          pressure:1]];
   }
   Frames(450);
-  EXPECT_TRUE(Find(window, @"Back to tabs"));
-  EXPECT_FALSE(Find(window, @"Recent downloads"));
+  EXPECT_TRUE(control_test::Appears(window, @"Back to tabs"));
+  EXPECT_TRUE(control_test::Goes(window, @"Recent downloads"));
   controls.Move(away);
   LOG(INFO) << "TrayTrace escape";
   controls.Key(ui::VKEY_ESCAPE);
   Frames(400);
   LOG(INFO) << "TrayTrace end";
-  EXPECT_FALSE(Find(window, @"Back to tabs"));
-  EXPECT_FALSE(Find(window, @"Recent downloads"));
+  EXPECT_TRUE(control_test::Goes(window, @"Back to tabs"));
+  EXPECT_TRUE(control_test::Goes(window, @"Recent downloads"));
 }
 
 // The press that opens the Library is made with the pointer on the button,
@@ -218,7 +218,7 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ButtonIsAtRestAfterLibrary) {
   for (bool escape : {false, true}) {
     SCOPED_TRACE(escape ? "Escape" : "Back to tabs");
     press(over);
-    ASSERT_TRUE(Find(window, @"Back to tabs"));
+    ASSERT_TRUE(control_test::Appears(window, @"Back to tabs"));
     if (escape) {
       leave(200);
       controls.Key(ui::VKEY_ESCAPE);
@@ -270,11 +270,11 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ControlsAndWindowIsolation) {
     id group = Find(window, @"Recent downloads");
     ASSERT_TRUE(group);
     EXPECT_EQ(NSWidth([group accessibilityFrame]), 160);
-    EXPECT_FALSE(Find(other, @"Recent downloads"));
+    EXPECT_TRUE(control_test::Goes(other, @"Recent downloads"));
     controls.Move(away, 105);
-    EXPECT_FALSE(Find(window, @"Recent downloads"));
+    EXPECT_TRUE(control_test::Goes(window, @"Recent downloads"));
     controls.Move(over, 450);
-    ASSERT_TRUE(Find(window, @"Recent downloads"));
+    ASSERT_TRUE(control_test::Appears(window, @"Recent downloads"));
     // With the page focused, the AppKit local event monitor is the
     // sidebar's Escape route. Sending straight to Views bypasses it.
     for (auto type : {NSEventTypeKeyDown, NSEventTypeKeyUp}) {
@@ -290,21 +290,21 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ControlsAndWindowIsolation) {
                                          keyCode:kVK_Escape]];
     }
     Frames(400);
-    EXPECT_FALSE(Find(window, @"Recent downloads"));
+    EXPECT_TRUE(control_test::Goes(window, @"Recent downloads"));
     controls.Move(away);
     controls.Move(over, 550);
-    ASSERT_TRUE(Find(window, @"Tray-4.png"));
+    ASSERT_TRUE(control_test::Appears(window, @"Tray-4.png"));
     // Let the button's own glyph return to rest outside the sample.
     controls.Move(point(@"Tray-3.pdf"), 750);
     controls.Click({.label = @"Tray-4.png",
                     .shot = @"running",
                     .cursor = NSCursor.pointingHandCursor});
-    EXPECT_TRUE(Find(window, @"Back to tabs"));
-    EXPECT_FALSE(Find(other, @"Back to tabs"));
+    EXPECT_TRUE(control_test::Appears(window, @"Back to tabs"));
+    EXPECT_TRUE(control_test::Goes(other, @"Back to tabs"));
     controls.Move(away);
     controls.Key(ui::VKEY_ESCAPE);
     Frames(450);
-    EXPECT_FALSE(Find(window, @"Back to tabs"));
+    EXPECT_TRUE(control_test::Goes(window, @"Back to tabs"));
     Files(5);
     controls.Move(over, 550);
     ASSERT_TRUE(base::test::RunUntil(
@@ -312,12 +312,12 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ControlsAndWindowIsolation) {
     ASSERT_TRUE(controls.TabTo(@"Tray-4.png", @"running"));
     controls.Key(appearance == 1 ? ui::VKEY_RETURN : ui::VKEY_SPACE);
     Frames(400);
-    EXPECT_TRUE(Find(window, @"Back to tabs"));
+    EXPECT_TRUE(control_test::Appears(window, @"Back to tabs"));
     controls.Move(away);
     controls.Key(ui::VKEY_ESCAPE);
     Frames(400);
-    EXPECT_FALSE(Find(window, @"Back to tabs"));
-    EXPECT_FALSE(Find(other, @"Recent downloads"));
+    EXPECT_TRUE(control_test::Goes(window, @"Back to tabs"));
+    EXPECT_TRUE(control_test::Goes(other, @"Recent downloads"));
   }
 }
 

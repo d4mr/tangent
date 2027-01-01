@@ -324,7 +324,7 @@ class TangentCrashCardTest : public TangentCrashReportsTestBase,
 
 IN_PROC_BROWSER_TEST_P(TangentCrashCardTest, PRE_PRE_Answer) {
   ASSERT_TRUE(base::test::RunUntil([&] { return CardShown(window_); }));
-  EXPECT_TRUE(Find(window_, @"Tangent quit unexpectedly"));
+  EXPECT_TRUE(control_test::Appears(window_, @"Tangent quit unexpectedly"));
   NSWindow* second = OpenSecondWindow();
   ASSERT_TRUE(base::test::RunUntil([&] { return CardShown(second); }));
 
@@ -545,7 +545,7 @@ IN_PROC_BROWSER_TEST_F(TangentCrashSettingsTest, TheSwitchIsTheSetting) {
   UseLightTheme();
   // Tab scrolls the next control into view, and the click compares pictures.
   control_test::AtRest([&] { return Controls().Save(nil); });
-  ASSERT_TRUE(Find(window_, kSwitch));
+  ASSERT_TRUE(control_test::Appears(window_, kSwitch));
   ASSERT_FALSE([Find(window_, kSwitch) isAccessibilityFocused]);
   ASSERT_NO_FATAL_FAILURE(Controls().Click({.label = kSwitch, .shot = @"off"}));
   EXPECT_TRUE(

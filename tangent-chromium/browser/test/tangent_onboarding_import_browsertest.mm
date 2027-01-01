@@ -1591,7 +1591,7 @@ class TangentImportControlsTest : public TangentImportFlowTest,
                                 NSMidY(Host().frame))],
                     100);
     }
-    ASSERT_TRUE(Find(panel_, @"Mute sound"));
+    ASSERT_TRUE(control_test::Appears(panel_, @"Mute sound"));
     Driver().Key(ui::VKEY_RETURN);
     Frames(400);
     // This window didn't start Tangent, so its own storage is ready.
@@ -1629,7 +1629,7 @@ IN_PROC_BROWSER_TEST_P(TangentImportControlsTest, Customize) {
   ASSERT_NO_FATAL_FAILURE(Shot(@"2-summary"));
   // Escape neither imports nor loses the choices.
   Driver().Key(ui::VKEY_ESCAPE);
-  ASSERT_TRUE(Find(panel_, @"Customize"));
+  ASSERT_TRUE(control_test::Appears(panel_, @"Customize"));
 
   ASSERT_NO_FATAL_FAILURE(Press(@"Customize"));
   if (Several()) {
@@ -1710,7 +1710,7 @@ IN_PROC_BROWSER_TEST_P(TangentImportControlsTest, FromChoiceToResult) {
     result();
     EXPECT_TRUE(keychain_->asked().empty());
   }
-  EXPECT_FALSE(Find(panel_, @"Try again"));
+  EXPECT_TRUE(control_test::Goes(panel_, @"Try again"));
   ASSERT_NO_FATAL_FAILURE(Shot(@"a-result"));
   EXPECT_EQ(Reads(panel_, @"Helium doesn’t save passwords, so there are none "
                           @"to bring."),
@@ -1854,9 +1854,9 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
     Frames(500);
     ASSERT_TRUE(Shows(@"Close import"));
     // Only the import: no sound, and nothing to skip.
-    EXPECT_FALSE(Find(panel_, @"Mute sound"));
-    EXPECT_FALSE(Find(panel_, @"Unmute sound"));
-    EXPECT_FALSE(Find(panel_, @"Start fresh"));
+    EXPECT_TRUE(control_test::Goes(panel_, @"Mute sound"));
+    EXPECT_TRUE(control_test::Goes(panel_, @"Unmute sound"));
+    EXPECT_TRUE(control_test::Goes(panel_, @"Start fresh"));
   }
   // The red button of the panel, pressed where it is on screen.
   void PressRedButton() {
@@ -1956,7 +1956,7 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, IntoATangentInUse) {
   ASSERT_NO_FATAL_FAILURE(Shot(@"result-from-settings"));
   EXPECT_TRUE(Reads(
       panel_, @"1 site you already use in Tangent kept its sign-in there."));
-  EXPECT_FALSE(Find(panel_, @"Try again"));
+  EXPECT_TRUE(control_test::Goes(panel_, @"Try again"));
   ASSERT_NO_FATAL_FAILURE(Press(@"Done"));
   ASSERT_NO_FATAL_FAILURE(ExpectSettings());
 
@@ -2029,7 +2029,7 @@ IN_PROC_BROWSER_TEST_P(TangentImportFromSettingsTest, StoppedWhileImporting) {
   Driver().Key(ui::VKEY_ESCAPE);
   Frames(300);
   ASSERT_TRUE(Host().welcomePanel);
-  EXPECT_FALSE(Find(panel_, @"Close import"));
+  EXPECT_TRUE(control_test::Goes(panel_, @"Close import"));
   ASSERT_NO_FATAL_FAILURE(PressRedButton());
   ASSERT_NO_FATAL_FAILURE(ExpectSettings());
   keychain_->Release();

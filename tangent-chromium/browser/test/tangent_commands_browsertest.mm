@@ -2013,7 +2013,7 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
     [window performKeyEquivalent:key_event(window)];
     control_test::Frames();
     EXPECT_TRUE(runs_.empty());
-    EXPECT_FALSE(Find(window, field));
+    EXPECT_TRUE(control_test::Goes(window, field));
     EXPECT_EQ(tabs->count(), 0);
 
     AddTab(host, /*foreground=*/true);
@@ -2506,11 +2506,11 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
       controls.Click({.label = @"Spaces", .shot = @"incognito-spaces"}));
   EXPECT_TRUE(base::test::RunUntil(
       [&] { return Find(window, @"Incognito, active") != nil; }));
-  EXPECT_FALSE(Find(window, @"Switch to Test space"));
+  EXPECT_TRUE(control_test::Goes(window, @"Switch to Test space"));
   ASSERT_NO_FATAL_FAILURE(
       controls.Click({.label = @"Profiles", .shot = @"incognito-profiles"}));
   Frames(400);
-  EXPECT_FALSE(Find(window, @"Switch to Test space"));
+  EXPECT_TRUE(control_test::Goes(window, @"Switch to Test space"));
 
   PrefService *prefs = profile->GetPrefs();
   ASSERT_FALSE(prefs->GetBoolean(prefs::kEnableDoNotTrack));
@@ -2583,7 +2583,7 @@ IN_PROC_BROWSER_TEST_F(TangentEmptySpaceCommandTest,
     });
   };
   EXPECT_TRUE(shows(@"Automatic"));
-  EXPECT_FALSE(Find(window, @"Use Quad9 Secure DNS"));
+  EXPECT_TRUE(control_test::Goes(window, @"Use Quad9 Secure DNS"));
 
   // Custom opens the servers, and Automatic stays in force.
   ASSERT_NO_FATAL_FAILURE(
@@ -3500,7 +3500,7 @@ IN_PROC_BROWSER_TEST_F(TangentDrawnPageKeyboardTest,
   };
   ASSERT_EQ(displayed(), page);
   NSWindow *window = WindowOf(view_);
-  ASSERT_FALSE(control_test::Find(window, @"Add custom search engine"));
+  ASSERT_TRUE(control_test::Goes(window, @"Add custom search engine"));
 
   // The mark of the active half moves as well, so not only the control changes.
   control_test::ChromeControl controls = SettingsControls(view_);

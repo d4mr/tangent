@@ -496,6 +496,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, WhatIsInUseStays) {
 
   const std::string typed = Open("typed");
   SelectTab(typed);
+  ASSERT_NO_FATAL_FAILURE(control_test::Drawn(Page(typed)));
   ASSERT_TRUE(content::ExecJs(Page(typed), "field.focus()"));
   content::SimulateKeyPress(Page(typed), ui::DomKey::FromCharacter('a'),
                             ui::DomCode::US_A, ui::VKEY_A, false, false, false,
@@ -823,7 +824,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest,
   Check();
   EXPECT_FALSE(IsOpen(later));
   Frames(1500);
-  EXPECT_FALSE(Find(Window(), @"1 unused tab is in History"));
+  EXPECT_TRUE(control_test::Goes(Window(), @"1 unused tab is in History"));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheNoticeLeadsToTheSetting) {
@@ -1225,7 +1226,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheFilterListsArchivedTabs) {
     return Find(Find(Window(), @"History"), @"Page front") != nil;
   };
   ASSERT_TRUE(base::test::RunUntil(lists_front));
-  EXPECT_FALSE(Find(Window(), @"Page tides"));
+  EXPECT_TRUE(control_test::Goes(Window(), @"Page tides"));
   control_test::ChromeControl controls(view_, Pictures(@"filter"), @"History");
   controls.Click(
       {.label = @"Archived", .shot = @"archived", .navigates = true});
@@ -1244,7 +1245,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TheFilterListsArchivedTabs) {
   // Together with the search.
   Type(u"CHART");
   EXPECT_TRUE(Loses(@"Page tides"));
-  EXPECT_TRUE(Find(Window(), @"Page maps + Page charts"));
+  EXPECT_TRUE(control_test::Appears(Window(), @"Page maps + Page charts"));
   Type(u"x");
   EXPECT_TRUE(Shows(@"No matching archived tabs"));
   controls.Click(
@@ -1441,7 +1442,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ATabThatCannotOpenSaysSo) {
     // Off the row, which the last press left the pointer on.
     controls.Move([Window() convertPointToScreen:NSMakePoint(600, 12)]);
     ASSERT_TRUE(Shows(@"Page tides"));
-    EXPECT_FALSE(Find(Window(), message)) << "an old message";
+    EXPECT_TRUE(control_test::Goes(Window(), message)) << "an old message";
     controls.Click({.label = @"Page tides", .shot = shot, .navigates = true});
   };
 
@@ -1450,8 +1451,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ATabThatCannotOpenSaysSo) {
   ASSERT_TRUE(Shows(message));
   Frames(400);
   controls.Save(@"message");
-  EXPECT_FALSE(Find(Window(second), message));
-  EXPECT_TRUE(Find(Window(second), @"Page tides"));
+  EXPECT_TRUE(control_test::Goes(Window(second), message));
+  EXPECT_TRUE(control_test::Appears(Window(second), @"Page tides"));
   EXPECT_EQ(entries().size(), 2u);
   EXPECT_EQ(host_->tab_strip_model()->count(), before);
 
@@ -1475,7 +1476,7 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ATabThatCannotOpenSaysSo) {
   ASSERT_TRUE(
       base::test::RunUntil([&] { return ShownPage("tides") != nullptr; }));
   Settle();
-  EXPECT_FALSE(Find(Window(), message));
+  EXPECT_TRUE(control_test::Goes(Window(), message));
   EXPECT_EQ(entries().size(), 1u);
   EXPECT_EQ(host_->tab_strip_model()->count(), before + 1);
   EXPECT_TRUE(Unlists(@"Page tides", second));

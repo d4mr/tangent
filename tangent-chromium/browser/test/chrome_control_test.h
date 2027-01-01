@@ -10,12 +10,23 @@
 #include "base/memory/raw_ptr.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 
+namespace content {
+class WebContents;
+}  // namespace content
+
 namespace tangent {
 class TangentBrowserView;
 
 namespace control_test {
 id Find(id node, NSString* label, int depth = 0);
 void Frames(int ms = 200);
+// Whether the control is there or gone, at once or within a few seconds: a busy
+// Mac draws late.
+bool Appears(id node, NSString* label);
+bool Goes(id node, NSString* label);
+// Until the page has drawn its first picture: Chromium drops the pointer and
+// keys before that, and a busy Mac takes seconds to get there.
+void Drawn(content::WebContents* page);
 // Command-W the way AppKit hands out a shortcut: first the key window, then
 // the menu, then the window as a plain key. The app isn't active on a virtual
 // display, so NSApp itself wouldn't ask the window.

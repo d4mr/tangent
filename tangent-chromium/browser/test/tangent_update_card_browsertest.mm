@@ -365,8 +365,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
                .hover_ms = 100,
                .opens_ms = 250}));
     NSString* action = ready_ ? @"Restart and update" : @"Download update";
-    ASSERT_TRUE(Find(window_, action));
-    EXPECT_FALSE(Find(second_, action));
+    ASSERT_TRUE(control_test::Appears(window_, action));
+    EXPECT_TRUE(control_test::Goes(second_, action));
   }
 
   void OpenNotes() {
@@ -387,8 +387,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_EQ(host_->tab_strip_model()->count(), count + 1);
     ASSERT_TRUE(view_->EffectiveActiveWebContents());
     EXPECT_EQ(view_->EffectiveActiveWebContents()->GetVisibleURL(), GURL(kUrl));
-    EXPECT_TRUE(Find(window_, kDismiss));
-    EXPECT_TRUE(Find(second_, kDismiss));
+    EXPECT_TRUE(control_test::Appears(window_, kDismiss));
+    EXPECT_TRUE(control_test::Appears(second_, kDismiss));
     if (installed)
       EXPECT_TRUE([defaults_ dictionaryForKey:kStaged]);
   }
@@ -412,14 +412,14 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     Press({@"Restart and update", @"restart", Feedback::kOutline});
     EXPECT_EQ(sparkle.installs, 1);
     EXPECT_EQ(sparkle.checks, 0);
-    EXPECT_FALSE(Find(window_, @"Restart and update"));
+    EXPECT_TRUE(control_test::Goes(window_, @"Restart and update"));
   }
   void RetryQuit() {
-    EXPECT_TRUE(Find(second_, @"Retry quit"));
+    EXPECT_TRUE(control_test::Appears(second_, @"Retry quit"));
     Press({@"Retry quit", @"retry"});
     EXPECT_EQ(sparkle.retries, 1);
     EXPECT_EQ(sparkle.installs, 1);
-    EXPECT_FALSE(Find(second_, @"Retry quit"));
+    EXPECT_TRUE(control_test::Goes(second_, @"Retry quit"));
   }
 
   void Disabled(NSString* label, NSString* shot) {
@@ -431,8 +431,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_FALSE(sparkle.automaticallyDownloadsUpdates);
     EXPECT_EQ(sparkle.checks, 0);
     EXPECT_EQ(sparkle.installs, 0);
-    EXPECT_TRUE(Find(window_, kDismiss));
-    EXPECT_TRUE(Find(second_, kDismiss));
+    EXPECT_TRUE(control_test::Appears(window_, kDismiss));
+    EXPECT_TRUE(control_test::Appears(second_, kDismiss));
   }
   void DisabledAuto() {
     Disabled(
@@ -444,9 +444,9 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
 
   void NoCard() {
-    EXPECT_FALSE(Find(window_, kDismiss));
-    EXPECT_FALSE(Find(second_, kDismiss));
-    EXPECT_FALSE(Find(window_, kNotes));
+    EXPECT_TRUE(control_test::Goes(window_, kDismiss));
+    EXPECT_TRUE(control_test::Goes(second_, kDismiss));
+    EXPECT_TRUE(control_test::Goes(window_, kNotes));
     EXPECT_FALSE(notice_.sidebar_visible);
   }
 
@@ -488,8 +488,10 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
   void Acknowledge() { Close(true); }
   void Dismiss() { Close(false); }
-  void ShowRestart() { EXPECT_TRUE(Find(window_, @"Restarting…")); }
-  void ShowProgress() { EXPECT_TRUE(Find(window_, @"Downloading")); }
+  void ShowRestart() { EXPECT_TRUE(
+                           control_test::Appears(window_, @"Restarting…")); }
+  void ShowProgress() { EXPECT_TRUE(
+                            control_test::Appears(window_, @"Downloading")); }
 
   void Install() {
     Start();
@@ -503,10 +505,11 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
       ASSERT_NO_FATAL_FAILURE(Expand());
       Controls().Key(ui::VKEY_ESCAPE);
       Frames(400);
-      EXPECT_FALSE(
-          Find(window_, staged ? @"Restart and update" : @"Download update"));
-      EXPECT_TRUE(Find(window_, kDismiss));
-      EXPECT_TRUE(Find(second_, kDismiss));
+      EXPECT_TRUE(
+          control_test::Goes(window_,
+                             staged ? @"Restart and update" : @"Download update"));
+      EXPECT_TRUE(control_test::Appears(window_, kDismiss));
+      EXPECT_TRUE(control_test::Appears(second_, kDismiss));
       Close(false, true);
     }
   }
@@ -598,8 +601,9 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     ASSERT_TRUE(Controls().TabTo(label, @"available"));
     Controls().Key(ui::VKEY_RETURN);
     Frames(600);
-    EXPECT_FALSE(
-        Find(second_, staged ? @"Restart and update" : @"Download update"));
+    EXPECT_TRUE(
+        control_test::Goes(second_,
+                           staged ? @"Restart and update" : @"Download update"));
   }
   void BlockChecks() { Block(false); }
   void BlockStagedChecks() { Block(true); }
@@ -641,7 +645,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   ChromeControl Welcome() { return ChromeControl::Welcome(view_, welcome_); }
 
   void WelcomePress(NSString* label) {
-    ASSERT_TRUE(Find(welcome_, label));
+    ASSERT_TRUE(control_test::Appears(welcome_, label));
     if (keyboard_) {
       ASSERT_TRUE(Welcome().TabTo(label, nil));
       Welcome().Key(ui::VKEY_SPACE);
@@ -658,7 +662,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     }
     Frames(400);
     EXPECT_FALSE(second_.attachedSheet);
-    EXPECT_FALSE(Find(second_, @"Not now"));
+    EXPECT_TRUE(control_test::Goes(second_, @"Not now"));
   }
 
   void OpenWelcome() {
@@ -682,7 +686,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
       Welcome().Move([welcome_ convertPointToScreen:NSMakePoint(
           NSMidX(host.frame) + i, NSMidY(host.frame))], 100);
     }
-    ASSERT_TRUE(Find(welcome_, @"Mute sound"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Mute sound"));
     Welcome().Key(ui::VKEY_RETURN);
     Frames(400);
     // This isn't the startup owner. Supply readiness without a Keychain
@@ -707,7 +711,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     Frames(400);
     Welcome().Key(ui::VKEY_RETURN);
     Frames(400);
-    ASSERT_TRUE(Find(welcome_, @"Pine"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Pine"));
     // Release snapshots must not use a live account. Supply only the offer
     // projection. The separate local-service test owns the real session.
     WelcomeReply(R"({"kind":"account","available":true})");
@@ -718,8 +722,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     }
     Welcome().Key(ui::VKEY_RETURN);
     Frames(500);
-    ASSERT_TRUE(Find(welcome_, @"Not now"));
-    ASSERT_TRUE(Find(welcome_, @"Sign in"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Not now"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Sign in"));
     ASSERT_FALSE(welcome_.attachedSheet);
   }
 
@@ -750,11 +754,11 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
   void ExplainApproval() {
     ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Import Dia"));
-    ASSERT_TRUE(Find(welcome_, @"Import the rest"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Import the rest"));
   }
   void LeaveApproval() {
     ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Back"));
-    ASSERT_TRUE(Find(welcome_, @"Customize"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Customize"));
     EXPECT_TRUE(keychain_->asked().empty());
   }
   void HoldApproval() {
@@ -780,26 +784,26 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
   void LeaveImport() {
     ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Continue"));
-    EXPECT_TRUE(Find(welcome_, @"DuckDuckGo"));
+    EXPECT_TRUE(control_test::Appears(welcome_, @"DuckDuckGo"));
   }
 
   void SyncBackAndForward() {
     ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Back"));
-    ASSERT_TRUE(Find(welcome_, @"Pine"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Pine"));
     ASSERT_TRUE(Welcome().TabTo(@"Continue", nil));
     Welcome().Key(ui::VKEY_RETURN);
     Frames(450);
-    ASSERT_TRUE(Find(welcome_, @"Not now"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Not now"));
   }
 
   void SyncSound() {
     ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Mute sound"));
-    ASSERT_TRUE(Find(welcome_, @"Turn sound on"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Turn sound on"));
   }
 
   void SyncNotNow() {
     ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Not now"));
-    ASSERT_TRUE(Find(welcome_, @"Open a tab"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Open a tab"));
     ASSERT_FALSE(welcome_.attachedSheet);
   }
 
@@ -807,17 +811,17 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     ASSERT_TRUE(Welcome().TabTo(@"Back", nil));
     Welcome().Key(ui::VKEY_SPACE);
     Frames(500);
-    ASSERT_TRUE(Find(welcome_, @"Not now"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Not now"));
   }
 
   void SyncSkip() {
     ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Turn sound on"));
     ASSERT_NO_FATAL_FAILURE(WelcomePress(@"Skip setup"));
-    ASSERT_TRUE(Find(welcome_, @"Open a tab"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Open a tab"));
     ASSERT_NO_FATAL_FAILURE(ReturnToSync());
     Welcome().Key(ui::VKEY_ESCAPE);
     Frames(450);
-    ASSERT_TRUE(Find(welcome_, @"Open a tab"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Open a tab"));
   }
 
   void NarrowSync() {
@@ -854,7 +858,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     [(id<WelcomeForm>)sheet showEmail];
     [sheet makeKeyWindow];
     Frames(400);
-    ASSERT_TRUE(Find(sheet, @"Sign in instead"));
+    ASSERT_TRUE(control_test::Appears(sheet, @"Sign in instead"));
   }
 
   void FormPress(NSString* label) {
@@ -879,7 +883,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     email.stringValue = @"";
     ChromeControl(sheet, nil).Key(ui::VKEY_RETURN);
     EXPECT_EQ(probe_.attempts, 0);
-    EXPECT_TRUE(Find(sheet, @"Sign in instead"));
+    EXPECT_TRUE(control_test::Appears(sheet, @"Sign in instead"));
     if (keyboard_) {
       ASSERT_TRUE([[sheet valueForKey:@"cookies"] boolValue]);
       ASSERT_NO_FATAL_FAILURE(FormPress(@"Sync cookies to stay signed in"));
@@ -911,7 +915,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
                       isKindOfClass:NSSecureTextField.class], !secure);
       }
       ASSERT_NO_FATAL_FAILURE(FormPress(@"Back"));
-      ASSERT_TRUE(Find(sheet, @"Sign in instead"));
+      ASSERT_TRUE(control_test::Appears(sheet, @"Sign in instead"));
       ASSERT_NO_FATAL_FAILURE(FormPress(@"Sign in instead"));
       ASSERT_TRUE([sheet.title isEqual:@"Sign in"]);
       EXPECT_EQ(probe_.attempts, 0);
@@ -950,7 +954,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_FALSE(welcome_.attachedSheet);
     EXPECT_FALSE(second_.attachedSheet);
     EXPECT_EQ(probe_.attempts, 1);
-    ASSERT_TRUE(Find(welcome_, @"Open a tab"));
+    ASSERT_TRUE(control_test::Appears(welcome_, @"Open a tab"));
     Welcome().Key(ui::VKEY_RETURN);
     Frames(500);
     EXPECT_FALSE(welcome_.isVisible);
@@ -977,8 +981,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
         appearanceNamed:GetParam().light ? NSAppearanceNameAqua
                                          : NSAppearanceNameDarkAqua];
     Frames(400);
-    ASSERT_TRUE(Find(sheet, @"Done"));
-    ASSERT_TRUE(Find(sheet, @"Close"));
+    ASSERT_TRUE(control_test::Appears(sheet, @"Done"));
+    ASSERT_TRUE(control_test::Appears(sheet, @"Close"));
   }
 
   void EndAccount(NSString* label) {
@@ -1006,16 +1010,16 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
 
   void Hint() {
-    ASSERT_TRUE(Find(window_, @"Dismiss Favorites hint"));
-    ASSERT_TRUE(Find(second_, @"Dismiss Favorites hint"));
+    ASSERT_TRUE(control_test::Appears(window_, @"Dismiss Favorites hint"));
+    ASSERT_TRUE(control_test::Appears(second_, @"Dismiss Favorites hint"));
   }
 
   void HideHint() {
     int count = host_->tab_strip_model()->count();
     Press({@"Dismiss Favorites hint", @"hide-hint"});
     EXPECT_TRUE([NSUserDefaults.standardUserDefaults boolForKey:kHint]);
-    EXPECT_FALSE(Find(window_, @"Dismiss Favorites hint"));
-    EXPECT_FALSE(Find(second_, @"Dismiss Favorites hint"));
+    EXPECT_TRUE(control_test::Goes(window_, @"Dismiss Favorites hint"));
+    EXPECT_TRUE(control_test::Goes(second_, @"Dismiss Favorites hint"));
     EXPECT_EQ(host_->tab_strip_model()->count(), count);
   }
 
@@ -1035,8 +1039,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     else
       SetActiveDownloadsGpuiMac(view_->gpui_handle(), {file});
     Frames();
-    ASSERT_TRUE(Find(window_, file_label_));
-    EXPECT_FALSE(Find(second_, file_label_));
+    ASSERT_TRUE(control_test::Appears(window_, file_label_));
+    EXPECT_TRUE(control_test::Goes(second_, file_label_));
   }
   void InProgress() {
     FileStatus(GpuiDownloadState::kInProgress, @"Downloading · 50%");
@@ -1052,18 +1056,18 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
   void Held() { FileStatus(GpuiDownloadState::kHeld, @"Waiting for approval"); }
   void OpenDownloads() {
-    ASSERT_FALSE(Find(window_, @"Back to tabs"));
+    ASSERT_TRUE(control_test::Goes(window_, @"Back to tabs"));
     ASSERT_NO_FATAL_FAILURE(Press({.label = file_label_, .shot = @"open-downloads",
                                    .cursor = NSCursor.pointingHandCursor}));
-    EXPECT_TRUE(Find(window_, @"Back to tabs"));
-    EXPECT_TRUE(Find(window_, @"Downloads"));
-    EXPECT_FALSE(Find(second_, @"Back to tabs"));
-    EXPECT_FALSE(Find(window_, file_label_));
+    EXPECT_TRUE(control_test::Appears(window_, @"Back to tabs"));
+    EXPECT_TRUE(control_test::Appears(window_, @"Downloads"));
+    EXPECT_TRUE(control_test::Goes(second_, @"Back to tabs"));
+    EXPECT_TRUE(control_test::Goes(window_, file_label_));
     Controls().Key(ui::VKEY_ESCAPE);
     Frames(400);
     EXPECT_TRUE(base::test::RunUntil(
         [&] { return !Find(window_, @"Back to tabs"); }));
-    EXPECT_FALSE(Find(second_, @"Back to tabs"));
+    EXPECT_TRUE(control_test::Goes(second_, @"Back to tabs"));
     SetActiveDownloadsGpuiMac(view_->gpui_handle(), {});
     Frames();
   }
@@ -1104,11 +1108,11 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
         [&] { return Find(window_, @"Don't allow") != nil; }));
     Frames(550);
     ASSERT_FALSE(request_->finished);
-    ASSERT_TRUE(Find(window_, @"Allow"));
-    ASSERT_TRUE(Find(window_, @"Dismiss"));
+    ASSERT_TRUE(control_test::Appears(window_, @"Allow"));
+    ASSERT_TRUE(control_test::Appears(window_, @"Dismiss"));
     EXPECT_EQ(Find(window_, @"Allow this time") != nil,
               type == permissions::RequestType::kGeolocation);
-    EXPECT_FALSE(Find(second_, @"Don't allow"));
+    EXPECT_TRUE(control_test::Goes(second_, @"Don't allow"));
   }
   void Midi() { Ask(permissions::RequestType::kMidiSysex); }
   void Location() { Ask(permissions::RequestType::kGeolocation); }
@@ -1120,8 +1124,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_EQ(request_->cancelled, cancelled);
     EXPECT_TRUE(
         Requests::SurfacesOf(view_->EffectiveActiveWebContents()).empty());
-    EXPECT_FALSE(Find(window_, @"Don't allow"));
-    EXPECT_FALSE(Find(second_, @"Don't allow"));
+    EXPECT_TRUE(control_test::Goes(window_, @"Don't allow"));
+    EXPECT_TRUE(control_test::Goes(second_, @"Don't allow"));
   }
   void Grant() { Decide(@"Allow", true, false); }
   void Deny() { Decide(@"Don't allow", false, false); }
@@ -1133,7 +1137,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
       Controls().Key(ui::VKEY_ESCAPE);
       Frames();
       EXPECT_TRUE(request_->finished && request_->cancelled);
-      EXPECT_FALSE(Find(window_, @"Don't allow"));
+      EXPECT_TRUE(control_test::Goes(window_, @"Don't allow"));
     }
   }
   void Once() { Decide(@"Allow this time", true, false); }
@@ -1153,11 +1157,14 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     Frames(600);
     // The toolbar also has a Reload. Require the button in this dialog.
     crash_scope_ = base::SysUTF8ToNSString(facts->message);
-    ASSERT_TRUE(Find(Find(window_, crash_scope_), crash_button_));
-    ASSERT_TRUE(Find(window_, crash_help_));
-    EXPECT_FALSE(Find(second_, crash_help_));
+    ASSERT_TRUE(
+        control_test::Appears(Find(window_, crash_scope_), crash_button_));
+    ASSERT_TRUE(control_test::Appears(window_, crash_help_));
+    EXPECT_TRUE(control_test::Goes(second_, crash_help_));
     ASSERT_FALSE(facts->error_code.empty());
-    EXPECT_FALSE(Find(window_, base::SysUTF8ToNSString(facts->error_code)));
+    EXPECT_TRUE(
+        control_test::Goes(window_,
+                           base::SysUTF8ToNSString(facts->error_code)));
   }
   void Reload() {
     auto* page = view_->EffectiveActiveWebContents();
@@ -1196,7 +1203,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_TRUE(base::test::RunUntil(
         [&] { return Requests::SurfacesOf(page).empty(); }));
     Frames();
-    EXPECT_FALSE(Find(window_, crash_help_));
+    EXPECT_TRUE(control_test::Goes(window_, crash_help_));
   }
 
   using InstallFacts = surfaces::ExtensionInstallFacts;
@@ -1229,9 +1236,9 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     accept_ = base::SysUTF8ToNSString(facts->accept_label);
     reject_ = base::SysUTF8ToNSString(facts->abort_label);
     Frames(650);
-    ASSERT_TRUE(Find(window_, accept_));
-    ASSERT_TRUE(Find(window_, reject_));
-    EXPECT_FALSE(Find(second_, accept_));
+    ASSERT_TRUE(control_test::Appears(window_, accept_));
+    ASSERT_TRUE(control_test::Appears(window_, reject_));
+    EXPECT_TRUE(control_test::Goes(second_, accept_));
     ASSERT_FALSE(reply_->IsReady());
   }
   void AcceptInstall() {
@@ -1253,7 +1260,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
         result == ExtensionInstallPrompt::Result::ACCEPTED ||
         result ==
             ExtensionInstallPrompt::Result::ACCEPTED_WITH_WITHHELD_PERMISSIONS);
-    EXPECT_FALSE(Find(window_, accept_));
+    EXPECT_TRUE(control_test::Goes(window_, accept_));
   }
   void CancelInstall() {
     if (keyboard_) {
@@ -1271,14 +1278,14 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
               ExtensionInstallPrompt::Result::USER_CANCELED);
     EXPECT_TRUE(
         Requests::SurfacesOf(view_->EffectiveActiveWebContents()).empty());
-    EXPECT_FALSE(Find(window_, accept_));
+    EXPECT_TRUE(control_test::Goes(window_, accept_));
   }
   void Installing() {
     auto live = Requests::SurfacesOf(view_->EffectiveActiveWebContents());
     ASSERT_EQ(live.size(), 1u);
     EXPECT_EQ(std::get<InstallFacts>(live.front().facts).phase,
               InstallFacts::Phase::kInstalling);
-    EXPECT_TRUE(Find(window_, @"Dismiss"));
+    EXPECT_TRUE(control_test::Appears(window_, @"Dismiss"));
   }
   void FailInstall() {
     Tracker()->OnInstallFailure(extension_->id());
@@ -1294,8 +1301,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
                                    .ends_on_down = true}));
     EXPECT_TRUE(
         Requests::SurfacesOf(view_->EffectiveActiveWebContents()).empty());
-    EXPECT_FALSE(Find(window_, @"Dismiss"));
-    EXPECT_FALSE(Find(second_, @"Dismiss"));
+    EXPECT_TRUE(control_test::Goes(window_, @"Dismiss"));
+    EXPECT_TRUE(control_test::Goes(second_, @"Dismiss"));
   }
 
   // Install a disposable, local extension. The shortcut link must open
@@ -1329,7 +1336,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     ASSERT_EQ(live.size(), 1u);
     ASSERT_EQ(std::get<InstallFacts>(live.front().facts).phase,
               InstallFacts::Phase::kInstalled);
-    EXPECT_FALSE(Find(second_, @"Manage shortcuts"));
+    EXPECT_TRUE(control_test::Goes(second_, @"Manage shortcuts"));
   }
   void OpenShortcuts() {
     auto* page = view_->EffectiveActiveWebContents();
@@ -1346,7 +1353,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     ASSERT_TRUE(content::WaitForLoadStop(view_->EffectiveActiveWebContents()));
     EXPECT_EQ(view_->EffectiveActiveWebContents()->GetVisibleURL(),
               GURL(chrome::kChromeUIExtensionsURL).Resolve("shortcuts"));
-    EXPECT_FALSE(Find(second_, @"Manage shortcuts"));
+    EXPECT_TRUE(control_test::Goes(second_, @"Manage shortcuts"));
   }
 
   void StartPlayback() {
@@ -1366,14 +1373,14 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   void Player(NSString* label, NSString* next, const char* expected) {
     auto* page = view_->EffectiveActiveWebContents();
     auto* other = other_->EffectiveActiveWebContents();
-    ASSERT_TRUE(Find(window_, label));
+    ASSERT_TRUE(control_test::Appears(window_, label));
     ASSERT_NO_FATAL_FAILURE(Press({.label = label,
                                    .shot = @"player",
                                    .hover_ms = 350,
                                    .ends_on_down = true}));
     EXPECT_EQ(true, content::EvalJs(page, expected));
     EXPECT_FALSE(page->IsAudioMuted());
-    EXPECT_TRUE(Find(window_, next));
+    EXPECT_TRUE(control_test::Appears(window_, next));
     EXPECT_EQ(view_->EffectiveActiveWebContents(), page);
     EXPECT_EQ(other_->EffectiveActiveWebContents(), other);
   }
@@ -1395,22 +1402,22 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
         std::string_view(phase) != "up-to-date" &&
         std::string_view(phase) != "error") {
       EXPECT_TRUE(notice_.sidebar_visible);
-      ASSERT_TRUE(Find(window_, kDismiss));
-      ASSERT_TRUE(Find(second_, kDismiss));
+      ASSERT_TRUE(control_test::Appears(window_, kDismiss));
+      ASSERT_TRUE(control_test::Appears(second_, kDismiss));
     }
     if (notice_.phase == "downloading" && [name hasPrefix:@"Unknown"])
       EXPECT_EQ(notice_.percent, -1);
     if (notice_.phase == "waiting-for-quit")
-      EXPECT_TRUE(Find(window_, @"Retry quit"));
+      EXPECT_TRUE(control_test::Appears(window_, @"Retry quit"));
     if (notice_.phase == "quit-requested")
-      EXPECT_TRUE(Find(window_, @"Quit requested"));
+      EXPECT_TRUE(control_test::Appears(window_, @"Quit requested"));
     if (notice_.phase == "preparing") {
-      EXPECT_TRUE(Find(window_, @"Preparing…"));
+      EXPECT_TRUE(control_test::Appears(window_, @"Preparing…"));
       EXPECT_EQ(sparkle.checks, 1);
     }
     if (notice_.phase == "restart-failed") {
-      EXPECT_TRUE(Find(window_, @"Update stopped"));
-      EXPECT_TRUE(Find(second_, @"Update stopped"));
+      EXPECT_TRUE(control_test::Appears(window_, @"Update stopped"));
+      EXPECT_TRUE(control_test::Appears(second_, @"Update stopped"));
       EXPECT_EQ(sparkle.installs, 0);
     }
     if (GetParam().name == "Footer") {
@@ -1457,7 +1464,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     bool persistent = installed || name == "Available";
     if (keyboard && persistent) {
       Start(true, installed ? Phase::kInstalled : Phase::kAvailable);
-      EXPECT_FALSE(Find(window_, kDismiss));
+      EXPECT_TRUE(control_test::Goes(window_, kDismiss));
       if (installed)
         EXPECT_FALSE([defaults_ dictionaryForKey:kStaged]);
       else

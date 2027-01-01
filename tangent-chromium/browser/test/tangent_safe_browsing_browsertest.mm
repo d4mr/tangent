@@ -318,17 +318,6 @@ class TangentSafeBrowsingTest : public TangentWorkspacePresentationTest {
     ASSERT_EQ(page->GetVisibleURL(), url);
   }
 
-  // Until the page has drawn its first picture: Chromium drops the pointer and
-  // keys before that, and a busy Mac takes seconds to get there.
-  void Drawn(content::WebContents* page) {
-    ASSERT_TRUE(base::test::RunUntil([&] {
-      return Js(page, "performance.getEntriesByType('paint').length>0");
-    }));
-    content::SimulateEndOfPaintHoldingOnPrimaryMainFrame(page);
-    ASSERT_TRUE(Js(page, "true"));
-    Frames(300);
-  }
-
   // The browser asks twice for a page on the list of deceptive sites: its ad
   // filter reads that list too, at the same moment (CheckUrlForSubresourceFilter
   // in sb_local_database_manager.cc). The other two lists are asked about once.
@@ -342,7 +331,7 @@ class TangentSafeBrowsingTest : public TangentWorkspacePresentationTest {
                      std::string_view heading,
                      std::string_view host) {
     ASSERT_TRUE(Warned(page));
-    ASSERT_NO_FATAL_FAILURE(Drawn(page));
+    ASSERT_NO_FATAL_FAILURE(control_test::Drawn(page));
     EXPECT_FALSE(Opened(page));
     EXPECT_EQ(Text(page, "heading"), heading);
     EXPECT_NE(Text(page, "message").find(host), std::string::npos);
@@ -366,7 +355,7 @@ class TangentSafeBrowsingTest : public TangentWorkspacePresentationTest {
   // A pointer press on the element, through the window's own events.
   void Press(content::WebContents* page, const std::string& id) {
     SCOPED_TRACE(id);
-    ASSERT_NO_FATAL_FAILURE(Drawn(page));
+    ASSERT_NO_FATAL_FAILURE(control_test::Drawn(page));
     const gfx::Point at = gfx::ToRoundedPoint(
         content::GetCenterCoordinatesOfElementWithId(page, id));
     NSView* pane = page->GetContentNativeView().GetNativeNSView();
@@ -498,7 +487,7 @@ IN_PROC_BROWSER_TEST_F(TangentSafeBrowsingTest, OpenAnywayIsForThatSiteAndTab) {
   EXPECT_EQ(page_->GetVisibleURL(), At(kDeceptive));
   // The address keeps saying it.
   EXPECT_EQ(Level(page_), security_state::DANGEROUS);
-  ASSERT_NO_FATAL_FAILURE(Drawn(page_));
+  ASSERT_NO_FATAL_FAILURE(control_test::Drawn(page_));
   Shot(@"opened-anyway");
 
   // Another page of it: no second question. Another listed site: a warning.
@@ -535,7 +524,7 @@ IN_PROC_BROWSER_TEST_F(TangentSafeBrowsingTest, OnlyThePageItselfIsChecked) {
 IN_PROC_BROWSER_TEST_F(TangentSafeBrowsingTest, TheKeyboardReachesEverything) {
   ASSERT_NO_FATAL_FAILURE(Go(page_, At(kDeceptive)));
   ASSERT_TRUE(Warned(page_));
-  ASSERT_NO_FATAL_FAILURE(Drawn(page_));
+  ASSERT_NO_FATAL_FAILURE(control_test::Drawn(page_));
   page_->Focus();
   auto key = [&](ui::DomKey dom, ui::DomCode code, ui::KeyboardCode vkey) {
     content::SimulateKeyPress(page_, dom, code, vkey, false, false, false,

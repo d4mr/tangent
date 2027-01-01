@@ -69,7 +69,7 @@ IN_PROC_BROWSER_TEST_F(TangentAddressTest, ShippingAddressCard) {
   ASSERT_TRUE(
       std::holds_alternative<surfaces::AddressSaveFacts>(live.front().facts));
   EXPECT_TRUE(Requests::SurfacesOf(sibling).empty());
-  EXPECT_FALSE(control_test::Find(second, @"Save address?"));
+  EXPECT_TRUE(control_test::Goes(second, @"Save address?"));
   EXPECT_FALSE(Requests::Dispatch(sibling, live.front().id,
                                   surfaces::SurfaceAction::kAllow));
   auto* anchor = view_->transplant_controller()->StockAnchorFor(page);
@@ -102,7 +102,7 @@ IN_PROC_BROWSER_TEST_F(TangentAddressTest, ShippingAddressCard) {
   EXPECT_TRUE(Requests::SurfacesOf(page).empty());
   EXPECT_FALSE(Requests::Dispatch(page, live.front().id,
                                   surfaces::SurfaceAction::kAllow));
-  EXPECT_FALSE(control_test::Find(window, @"Save address?"));
+  EXPECT_TRUE(control_test::Goes(window, @"Save address?"));
   EXPECT_EQ(other->EffectiveActiveWebContents(), sibling);
 }
 

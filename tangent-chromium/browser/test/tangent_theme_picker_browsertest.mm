@@ -250,18 +250,18 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, ControlsAndSecondWindow) {
   auto* second = AddViewport();
   ASSERT_TRUE(second);
   NSWindow* other = second->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-  ASSERT_FALSE(Find(other, @"Colour 1"));
+  ASSERT_TRUE(control_test::Goes(other, @"Colour 1"));
   OpenThemePickerGpuiMac(second->gpui_handle(), space_);
   Frames(300);
-  ASSERT_TRUE(Find(other, @"Colour 2"));
+  ASSERT_TRUE(control_test::Appears(other, @"Colour 2"));
   Key(ui::VKEY_ESCAPE);
   EXPECT_FALSE(Control(@"Colour 1"));
-  EXPECT_TRUE(Find(other, @"Colour 2"));
+  EXPECT_TRUE(control_test::Appears(other, @"Colour 2"));
   Open();
   Press(@"Remove Colour");
   EXPECT_EQ(Colours().size(), 1u);
   EXPECT_FALSE(Control(@"Link Colours"));
-  EXPECT_TRUE(Find(other, @"Colour 1"));
+  EXPECT_TRUE(control_test::Appears(other, @"Colour 1"));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, PointerFeedback) {

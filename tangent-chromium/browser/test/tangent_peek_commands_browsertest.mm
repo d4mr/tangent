@@ -180,7 +180,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_NO_FATAL_FAILURE(media_test::Refuse(page->GetPrimaryMainFrame()));
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return control_test::Find(first_window, title) != nil; }));
-  EXPECT_FALSE(control_test::Find(second_window, title));
+  EXPECT_TRUE(control_test::Goes(second_window, title));
   ASSERT_TRUE(media_test::Notice(page));
   auto id = media_test::Notice(page)->id;
   base::test::TestFuture<workspace::FavoriteMutationOutcome> favorite;

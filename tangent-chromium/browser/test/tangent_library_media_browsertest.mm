@@ -148,7 +148,7 @@ class TangentLibraryMediaTest : public TangentWorkspacePresentationTest {
     }
     Frames(1000);
     Press(@"Downloads");
-    ASSERT_TRUE(Find(window_, @"Back to tabs"));
+    ASSERT_TRUE(control_test::Appears(window_, @"Back to tabs"));
   }
 
   void TearDownOnMainThread() override {

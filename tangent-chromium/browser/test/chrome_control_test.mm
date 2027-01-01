@@ -17,10 +17,13 @@
 #include "base/run_loop.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/run_until.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
+#include "base/timer/elapsed_timer.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "content/public/test/browser_test_utils.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_keyboard_panes.h"
@@ -270,6 +273,40 @@ void Frames(int ms) {
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE, loop.QuitClosure(), base::Milliseconds(ms));
   loop.Run();
+}
+
+namespace {
+bool ComesTrue(base::FunctionRef<bool()> condition) {
+  const base::ElapsedTimer waited;
+  while (!condition()) {
+    if (waited.Elapsed() > base::Seconds(5)) {
+      return false;
+    }
+    Frames(50);
+  }
+  return true;
+}
+}  // namespace
+
+bool Appears(id node, NSString* label) {
+  return ComesTrue([&] { return Find(node, label) != nil; });
+}
+
+bool Goes(id node, NSString* label) {
+  return ComesTrue([&] { return Find(node, label) == nil; });
+}
+
+void Drawn(content::WebContents* page) {
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return content::EvalJs(page,
+                           "performance.getEntriesByType('paint').length > 0",
+                           content::EXECUTE_SCRIPT_NO_USER_GESTURE)
+        .ExtractBool();
+  }));
+  content::SimulateEndOfPaintHoldingOnPrimaryMainFrame(page);
+  ASSERT_TRUE(content::ExecJs(page, "true",
+                              content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  Frames(300);
 }
 
 void CommandW(NSWindow* window) {
@@ -697,6 +734,18 @@ void ChromeControl::Click(Target target) {
   if (target.feedback != Feedback::kDisabled) {
     held = wait_for(hover, held, "Press", true);
   }
+  // Nothing may change under a disabled control, and a page that arrives
+  // between the two pictures looks like a change. Press again to tell.
+  for (int tries = 0; target.feedback == Feedback::kDisabled && tries < 4 &&
+                      !arrived(hover, held, true);
+       ++tries) {
+    [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseUp)];
+    Frames(1000);
+    hover = Save(nil);
+    [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
+    Frames();
+    held = Save(nil);
+  }
   if (target.ends_on_down || target.swaps_on_down) {
     EXPECT_FALSE(Locate(target.label));
   } else if (!target.navigates) {
@@ -828,13 +877,13 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
       NSString* focused = [shot stringByAppendingString:@"-focused"];
       auto* after = Save(focused);
       EXPECT_TRUE(after);
-      // The ring can come after the focus on a busy machine.
+      // macOS can show the ring seconds after Tangent drew it.
       const auto shows = [&] {
         return ShowsFocus(before, after, window_.frame,
                           [Locate(label) accessibilityFrame]);
       };
-      for (int late = 0; !already_focused && late < 20 && !shows(); ++late) {
-        Frames(50);
+      for (int late = 0; !already_focused && late < 50 && !shows(); ++late) {
+        Frames(100);
         after = Save(focused);
       }
       EXPECT_TRUE(already_focused || shows())

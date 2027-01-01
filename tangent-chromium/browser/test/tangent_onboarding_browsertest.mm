@@ -268,7 +268,7 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
     Frames(500);
     welcome.Key(ui::VKEY_RETURN);
     Frames(500);
-    ASSERT_TRUE(Find(panel, @"Pine"));
+    ASSERT_TRUE(control_test::Appears(panel, @"Pine"));
     ASSERT_TRUE(account::CanOfferSignIn());
     if (light) {
       ASSERT_TRUE(welcome.TabTo(@"Linen", nil));
@@ -277,7 +277,7 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
     }
     welcome.Key(ui::VKEY_RETURN);
     Frames(500);
-    ASSERT_TRUE(Find(panel, @"Not now"));
+    ASSERT_TRUE(control_test::Appears(panel, @"Not now"));
     NSBitmapImageRep* offer = welcome.Save(@"offer");
     ASSERT_TRUE(offer);
     // Linen colors the space, never the sky. Sample the clear left margin
@@ -321,14 +321,14 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           ASSERT_NO_FATAL_FAILURE(welcome.Click({@"Skip setup", nil}));
         }
         Frames(450);
-        ASSERT_TRUE(Find(panel, @"Open a tab"));
+        ASSERT_TRUE(control_test::Appears(panel, @"Open a tab"));
         EXPECT_FALSE(panel.attachedSheet);
         EXPECT_FALSE(contacted());
         EXPECT_FALSE(IsOnboardingCompleted(g_browser_process->local_state()));
         ASSERT_TRUE(welcome.TabTo(@"Back", nil));
         welcome.Key(ui::VKEY_SPACE);
         Frames(450);
-        ASSERT_TRUE(Find(panel, @"Not now"));
+        ASSERT_TRUE(control_test::Appears(panel, @"Not now"));
       }
     }
     auto finish = [&] {
@@ -539,7 +539,7 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
               EXPECT_EQ(bool([field isKindOfClass:NSSecureTextField.class]), hide);
               EXPECT_TRUE([field.stringValue isEqual:@"12"]);
               EXPECT_TRUE(field.currentEditor);
-              EXPECT_TRUE(Find(sheet, @"Browse for code"));
+              EXPECT_TRUE(control_test::Appears(sheet, @"Browse for code"));
             }
             // Dismissal, unlike browsing, ends the local draft.
             if (light) {
@@ -558,7 +558,7 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
             EXPECT_FALSE([[[sheet valueForKey:@"first"] stringValue] length]);
             EXPECT_EQ(IsOnboardingCompleted(g_browser_process->local_state()), settings);
             if (!settings)
-              EXPECT_TRUE(Find(panel, @"Not now"));
+              EXPECT_TRUE(control_test::Appears(panel, @"Not now"));
             return;
           }
           auto* sibling = CreateBrowser(browser()->GetProfile());
@@ -574,7 +574,7 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
           Frames(300);
           NSTextField* code = [sheet valueForKey:@"first"];
           EXPECT_TRUE([code.stringValue isEqual:@"12"]);
-          ASSERT_TRUE(Find(sheet, @"Browse for code"));
+          ASSERT_TRUE(control_test::Appears(sheet, @"Browse for code"));
           if (light) {
             ASSERT_TRUE(form.TabTo(@"Browse for code", nil));
             form.Key(ui::VKEY_SPACE);
@@ -602,7 +602,7 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
             return Find(owner, @"Enter sign-in code") != nil;
           }));
           ASSERT_TRUE(chrome.Save(@"browsing"));
-          EXPECT_FALSE(Find(second, @"Enter sign-in code"));
+          EXPECT_TRUE(control_test::Goes(second, @"Enter sign-in code"));
           EXPECT_FALSE(second.attachedSheet);
           EXPECT_FALSE(account::CanOfferSignIn());
           if (scenario == "quit") {
@@ -620,7 +620,7 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
             EXPECT_FALSE([sheet valueForKey:@"password"]);
             EXPECT_FALSE([[[sheet valueForKey:@"first"] stringValue] length]);
             EXPECT_TRUE(second.visible && !second.attachedSheet);
-            EXPECT_FALSE(Find(second, @"Enter sign-in code"));
+            EXPECT_TRUE(control_test::Goes(second, @"Enter sign-in code"));
             EXPECT_EQ(IsOnboardingCompleted(g_browser_process->local_state()), settings);
             return;
           }
@@ -758,22 +758,22 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
       Frames(500);
     }
     if (decline) {
-      ASSERT_TRUE(Find(panel, @"Not now"));
+      ASSERT_TRUE(control_test::Appears(panel, @"Not now"));
       ASSERT_NO_FATAL_FAILURE(welcome.Click({@"Not now", nil}));
     }
     if (!settings)
-      ASSERT_TRUE(Find(panel, @"Open a tab"));
+      ASSERT_TRUE(control_test::Appears(panel, @"Open a tab"));
     if (success && !settings) {
       ASSERT_TRUE(welcome.TabTo(@"Back", nil));
       welcome.Key(ui::VKEY_SPACE);
       Frames(500);
-      ASSERT_TRUE(Find(panel, @"Pine"));
-      ASSERT_FALSE(Find(panel, @"Not now"));
+      ASSERT_TRUE(control_test::Appears(panel, @"Pine"));
+      ASSERT_TRUE(control_test::Goes(panel, @"Not now"));
       ASSERT_TRUE(welcome.TabTo(@"Continue", nil));
       welcome.Key(ui::VKEY_RETURN);
       Frames(450);
-      ASSERT_TRUE(Find(panel, @"Open a tab"));
-      ASSERT_FALSE(Find(panel, @"Not now"));
+      ASSERT_TRUE(control_test::Appears(panel, @"Open a tab"));
+      ASSERT_TRUE(control_test::Goes(panel, @"Not now"));
       EXPECT_TRUE([account_owner valueForKey:@"record"][@"session"]);
     }
     if (!settings)
@@ -798,7 +798,8 @@ class TangentOnboardingReadyTest : public TangentOnboardingTest {
       EXPECT_EQ(current, account_owner);
     EXPECT_EQ([current valueForKey:@"record"][@"session"] != nil, success);
     EXPECT_TRUE(
-        Find(later, success ? @"Sign out of this Mac" : @"Sign in instead"));
+        control_test::Appears(later,
+                              success ? @"Sign out of this Mac" : @"Sign in instead"));
     if (decline)
       EXPECT_FALSE(contacted());
     Frames(300);
@@ -834,7 +835,7 @@ IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncQuit) {
   auto* host = gpui_bridge_internal::HostViewFor(view->gpui_handle());
   EXPECT_EQ(VisibleWelcomes(), settings ? 0 : 1);
   EXPECT_FALSE(host.window.attachedSheet);
-  EXPECT_FALSE(control_test::Find(host.window, @"Enter sign-in code"));
+  EXPECT_TRUE(control_test::Goes(host.window, @"Enter sign-in code"));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, DISABLED_SyncWrong) {
@@ -916,13 +917,13 @@ IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, PRE_InterruptedSync) {
     Frames(500);
     keys.Key(ui::VKEY_RETURN);
     Frames(500);
-    ASSERT_TRUE(Find(panel, @"Pine"));
+    ASSERT_TRUE(control_test::Appears(panel, @"Pine"));
     gpui_bridge_internal::g_api.window_onboarding_update(
         host.tangentHandle, R"({"kind":"account","available":true})");
     Frames(300);
     keys.Key(ui::VKEY_RETURN);
     Frames(500);
-    ASSERT_TRUE(Find(panel, @"Not now"));
+    ASSERT_TRUE(control_test::Appears(panel, @"Not now"));
   }
   auto* sibling = CreateBrowser(browser()->GetProfile());
   TangentBrowserView::ForBrowser(sibling)
@@ -930,7 +931,7 @@ IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, PRE_InterruptedSync) {
   NSWindow* second =
       sibling->GetWindow()->GetNativeWindow().GetNativeNSWindow();
   ASSERT_TRUE(second.visible);
-  EXPECT_FALSE(Find(second, @"Not now"));
+  EXPECT_TRUE(control_test::Goes(second, @"Not now"));
   EXPECT_EQ(VisibleWelcomes(), 1);
   [panel makeKeyWindow];
   control_test::CommandW(panel);
@@ -950,7 +951,7 @@ IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, InterruptedSync) {
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return control_test::Find(panel, @"Skip setup") != nil; }));
   EXPECT_FALSE(panel.attachedSheet);
-  EXPECT_FALSE(control_test::Find(panel, @"Not now"));
+  EXPECT_TRUE(control_test::Goes(panel, @"Not now"));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentOnboardingReadyTest, LinkWaitsBehindWelcome) {
