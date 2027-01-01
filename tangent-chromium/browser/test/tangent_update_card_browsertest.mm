@@ -195,6 +195,10 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     TangentWorkspacePresentationTest::SetUp();
   }
 
+  bool UsesStoredFavoritesHint() const override {
+    return GetParam().name == "FavoritesHint";
+  }
+
   static void ForgetHint() {
     [NSUserDefaults.standardUserDefaults removeObjectForKey:kHint];
     [NSUserDefaults.standardUserDefaults synchronize];

@@ -37,7 +37,20 @@ void TangentBrowserTestBase::SetUp() {
       [](std::vector<ExtensionRefusalFact>* refusals,
          const ExtensionRefusalFact& fact) { refusals->push_back(fact); },
       base::Unretained(&extension_refusals_)));
+  if (!UsesStoredFavoritesHint()) {
+    // Arguments come before what is stored, and only this process has them.
+    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+    NSMutableDictionary* arguments = [NSMutableDictionary
+        dictionaryWithDictionary:[defaults volatileDomainForName:
+                                               NSArgumentDomain]];
+    arguments[@"TangentFavoritesHintDismissed"] = @YES;
+    [defaults setVolatileDomain:arguments forName:NSArgumentDomain];
+  }
   InProcessBrowserTest::SetUp();
+}
+
+bool TangentBrowserTestBase::UsesStoredFavoritesHint() const {
+  return false;
 }
 
 TangentBrowserTestBase::TangentBrowserTestBase() = default;

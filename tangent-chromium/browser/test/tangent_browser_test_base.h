@@ -14,8 +14,9 @@ namespace tangent {
 // The base every Tangent browser test derives from.
 //
 // Sets a non-activating application policy, enables offscreen display routing
-// when requested, turns on --tangent-strict-surfaces, and captures extension
-// refusals before they can open a native alert sheet.
+// when requested, turns on --tangent-strict-surfaces, keeps the Favorites hint
+// away, and captures extension refusals before they can open a native alert
+// sheet.
 //
 // Historical note: Chromium's `InProcessBrowserTest::PreRunTestOnMainThread`
 // calls `WaitUntilInitialWebUIPaintAndFlushMetricsForTesting`, which blocks
@@ -39,6 +40,11 @@ class TangentBrowserTestBase : public InProcessBrowserTest {
   void SetUp() override;
 
  protected:
+  // Whether this test starts with the sidebar's Favorites hint up, as a new
+  // install does. Every test process shares one place for that setting, so a
+  // test that reads or changes the stored one must take turns with the others.
+  virtual bool UsesStoredFavoritesHint() const;
+
   // Every extension refusal reported to GPUI during the test, in order. They
   // are taken here instead of reaching GPUI, so no native alert opens over a
   // test's window.

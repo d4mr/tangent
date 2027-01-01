@@ -575,8 +575,10 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, AVideoInPictureInPictureStays) {
   EXPECT_TRUE(IsOpen(watched));
   ASSERT_TRUE(
       content::ExecJs(Page(watched), "document.exitPictureInPicture()"));
-  ASSERT_TRUE(base::test::RunUntil(
-      [&] { return !Page(watched)->HasPictureInPictureVideo(); }));
+  // The app's own check can archive it first, and then there is no page.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !IsOpen(watched) || !Page(watched)->HasPictureInPictureVideo();
+  }));
   Check();
   EXPECT_FALSE(IsOpen(watched));
 }

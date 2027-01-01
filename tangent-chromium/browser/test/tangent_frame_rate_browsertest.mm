@@ -28,6 +28,7 @@
 #include "base/strings/string_split.h"
 #include "base/task/current_thread.h"
 #include "base/task/task_observer.h"
+#include "base/test/scoped_run_loop_timeout.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/timer/timer.h"
 #include "components/variations/variations_switches.h"
@@ -307,6 +308,9 @@ class TangentFrameRateTest : public TangentWorkspacePresentationTest {
     }
     SelectSpace(space_);
     SelectTab(tabs_[0]);
+    // Dozens of pages start at once. Beside other tests that takes half a
+    // minute, and can take more.
+    base::test::ScopedRunLoopTimeout timeout(FROM_HERE, base::Seconds(90));
     for (const auto& id : tabs_) {
       content::WebContents* page = service_->Resolve(TabTarget(id)).contents;
       ASSERT_TRUE(page);

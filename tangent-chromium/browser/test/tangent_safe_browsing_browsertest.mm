@@ -769,7 +769,9 @@ IN_PROC_BROWSER_TEST_F(TangentWithoutSafeBrowsingTest, NothingAsksOrClaims) {
   controls.Key(ui::VKEY_ESCAPE);
   Frames(400);
 
-  // The full settings page has a group for it, which stays hidden.
+  // The full settings page has a group for it, which stays hidden. A page
+  // behind Settings draws nothing and may never make its groups.
+  SelectTab(TangentTabId::GetOrCreate(page_).AsLowercaseString());
   ASSERT_NO_FATAL_FAILURE(Go(page_, GURL("chrome://settings/security")));
   constexpr char kGroup[] = R"((() => {
     const find = root => {
