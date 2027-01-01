@@ -512,6 +512,7 @@ void ChromeControl::Click(Target target) {
   // Deliver entry and motion within the target, including after the view
   // under the previous pointer location has just been removed. Keep the
   // total dwell unchanged for disclosures.
+  base::TimeTicks entered = base::TimeTicks::Now();
   Move(NSMakePoint(screen.x - NSWidth(target.paint) / 4, screen.y), 32);
   Move(screen, 0);
   if (welcome_) {
@@ -532,6 +533,17 @@ void ChromeControl::Click(Target target) {
                  std::floor(point.x),
                  std::floor(NSHeight(window_.contentView.bounds) - point.y)));
   auto* hover = Save(nil);
+  for (int tries = 0;
+       target.opens_ms && tries < 5 &&
+       base::TimeTicks::Now() - entered >= base::Milliseconds(target.opens_ms);
+       ++tries) {
+    LOG(WARNING) << "Hover of " << base::SysNSStringToUTF8(target.label)
+                 << " was pictured late, once it could have opened";
+    Move([window_ convertPointToScreen:NSMakePoint(100, 200)], 600);
+    entered = base::TimeTicks::Now();
+    Move(screen, target.hover_ms);
+    hover = Save(nil);
+  }
   // A lost hover and a late capture look the same in one picture. Leave the
   // pointer where it is and look again, so only a hover that never arrives
   // fails. A disclosure with a dwell timer keeps its single sample.

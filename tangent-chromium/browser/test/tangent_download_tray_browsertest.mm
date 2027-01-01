@@ -2,6 +2,7 @@
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
 #include "base/files/scoped_temp_dir.h"
+#include "base/test/run_until.h"
 #include "base/threading/thread_restrictions.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
@@ -198,6 +199,19 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ButtonIsAtRestAfterLibrary) {
   auto picture = [&](NSString* shot) {
     return control_test::Cut(controls.Save(shot), window, button);
   };
+  // The pieces of the button's picture land one after another, and later on a
+  // busy machine. A button left looking hovered never gets there.
+  auto difference_at_rest = [&](NSBitmapImageRep* rest, NSString* shot) {
+    int difference = 0;
+    for (int i = 0; i < 20; ++i) {
+      difference = control_test::Difference(rest, picture(shot));
+      if (difference <= 4) {
+        break;
+      }
+      Frames(150);
+    }
+    return difference;
+  };
   leave(700);
   NSBitmapImageRep* rest = picture(@"rest");
   controls.Move(over, 700);
@@ -206,8 +220,7 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ButtonIsAtRestAfterLibrary) {
   ASSERT_GT(control_test::Difference(rest, hovered), 60)
       << "the picture shows the hover";
   leave(900);
-  ASSERT_LE(control_test::Difference(rest, picture(@"left")), 4)
-      << "without the Library";
+  ASSERT_LE(difference_at_rest(rest, @"left"), 4) << "without the Library";
   for (bool escape : {false, true}) {
     SCOPED_TRACE(escape ? "Escape" : "Back to tabs");
     press(over);
@@ -219,10 +232,9 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ButtonIsAtRestAfterLibrary) {
       press(middle(@"Back to tabs"));
     }
     leave(900);
-    ASSERT_FALSE(Find(window, @"Back to tabs"));
-    EXPECT_LE(control_test::Difference(
-                  rest, picture(escape ? @"escaped" : @"back")),
-              4);
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return !Find(window, @"Back to tabs"); }));
+    EXPECT_LE(difference_at_rest(rest, escape ? @"escaped" : @"back"), 4);
   }
 }
 

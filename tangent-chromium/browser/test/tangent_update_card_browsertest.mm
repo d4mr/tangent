@@ -358,7 +358,8 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
         Press({.label = ready_ ? @"Update ready 1.3" : @"Update available 1.3",
                .shot = ready_ ? @"ready" : @"available",
                .feedback = Feedback::kInk,
-               .hover_ms = 100}));
+               .hover_ms = 100,
+               .opens_ms = 250}));
     NSString* action = ready_ ? @"Restart and update" : @"Download update";
     ASSERT_TRUE(Find(window_, action));
     EXPECT_FALSE(Find(second_, action));
@@ -1162,9 +1163,11 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
     EXPECT_FALSE(page->IsCrashed());
     EXPECT_EQ(page->GetLastCommittedURL(),
               embedded_test_server()->GetURL("/empty.html"));
-    EXPECT_FALSE(Find(window_, crash_scope_));
-    EXPECT_TRUE(Requests::SurfacesOf(page).empty());
-    EXPECT_FALSE(Find(window_, crash_help_));
+    // The page can finish loading before the next frame takes the card away.
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return Requests::SurfacesOf(page).empty() &&
+             !Find(window_, crash_scope_) && !Find(window_, crash_help_);
+    }));
   }
   void Help() {
     auto* page = view_->EffectiveActiveWebContents();

@@ -38,6 +38,10 @@ struct Target {
   NSRect guard = NSZeroRect;
   NSCursor* cursor = NSCursor.arrowCursor;
   int hover_ms = 200;
+  // Set for a control that opens by itself once the pointer has rested on it
+  // this long. Its hover has to be pictured before then, which a busy machine
+  // can miss, so a late picture is taken again.
+  int opens_ms = 0;
   // An independently animating sibling may abut the target. Exclude
   // only its measured frame, and only outside the expected paint.
   NSRect moving_sibling = NSZeroRect;
