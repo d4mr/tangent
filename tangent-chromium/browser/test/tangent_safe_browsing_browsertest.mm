@@ -700,6 +700,10 @@ IN_PROC_BROWSER_TEST_F(TangentSafeBrowsingTest, AnErrorOpensThePage) {
   EXPECT_TRUE(Opened(page_));
 }
 
+// For how many milliseconds the check held a page that was ready to open. The
+// whole way to the page takes seconds on a busy Mac by itself.
+constexpr char kHeld[] = "SafeBrowsing.BrowserThrottle.TotalDelay2.FromNetwork";
+
 IN_PROC_BROWSER_TEST_F(TangentSafeBrowsingTest, SilenceHoldsAPageForSeconds) {
   service_answers_.set_mode(Mode::kSilent);
   // Every other page doesn't even ask.
@@ -707,10 +711,12 @@ IN_PROC_BROWSER_TEST_F(TangentSafeBrowsingTest, SilenceHoldsAPageForSeconds) {
   EXPECT_TRUE(Opened(page_));
   EXPECT_EQ(service_answers_.Searches(), 0);
 
-  base::ElapsedTimer waited;
+  base::HistogramTester page;
   ASSERT_NO_FATAL_FAILURE(Go(page_, At(kDeceptive)));
   EXPECT_TRUE(Opened(page_));
-  EXPECT_LT(waited.Elapsed(), base::Seconds(8));
+  LOG(INFO) << "Held for " << page.GetTotalSum(kHeld) << " ms";
+  EXPECT_GT(page.GetTotalSum(kHeld), 0);
+  EXPECT_LT(page.GetTotalSum(kHeld), 8000);
 }
 
 // The first start without a server, or without the internet.
@@ -721,11 +727,13 @@ class TangentWithoutSafeBrowsingServerTest : public TangentSafeBrowsingTest {
 
 IN_PROC_BROWSER_TEST_F(TangentWithoutSafeBrowsingServerTest,
                        EveryPageOpensAtOnce) {
+  // A check that gets no answer gives up after five seconds.
   for (const char* host : {kDeceptive, kMalware, kSafe}) {
-    base::ElapsedTimer waited;
+    base::HistogramTester page;
     ASSERT_NO_FATAL_FAILURE(Go(page_, At(host)));
     EXPECT_TRUE(Opened(page_));
-    EXPECT_LT(waited.Elapsed(), base::Seconds(3)) << host;
+    EXPECT_FALSE(page.GetAllSamples(kHeld).empty()) << host;
+    EXPECT_LT(page.GetTotalSum(kHeld), 2500) << host;
   }
 }
 

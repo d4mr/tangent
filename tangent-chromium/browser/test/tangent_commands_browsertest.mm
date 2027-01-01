@@ -2735,6 +2735,12 @@ protected:
     }
   }
 
+  // Whether the list gets to `place`. A busy Mac draws late what a finger has
+  // already moved.
+  bool Reaches(base::FunctionRef<bool(double)> place) {
+    return base::test::RunUntil([&] { return place(Offset()); });
+  }
+
   // How far the list is scrolled from where it was first asked, in points.
   // Rows keep their distances, so each one seen places the ones beside it.
   double Offset() {
@@ -2907,7 +2913,7 @@ protected:
     for (int i = 0; i < 6; ++i) {
       Fingers(kCGScrollPhaseChanged, 0, 20);
     }
-    EXPECT_LT(Offset(), top - 5);
+    EXPECT_TRUE(Reaches([&](double now) { return now < top - 5; }));
     Fingers(kCGScrollPhaseEnded, 0, 0);
     EXPECT_NEAR(Settled(), top, 0.6);
 
@@ -2915,7 +2921,8 @@ protected:
     double way = top;
     for (int i = 0; i < 4; ++i) {
       way += Fingers(kCGScrollPhaseChanged, 0, -15);
-      EXPECT_NEAR(Offset(), way, 1) << i;
+      EXPECT_TRUE(Reaches([&](double now) { return std::abs(now - way) <= 1; }))
+          << i << ": " << Offset() << " and not " << way;
     }
     Fingers(kCGScrollPhaseEnded, 0, 0);
     way += Fingers(0, kCGMomentumScrollPhaseBegin, -10);

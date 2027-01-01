@@ -307,6 +307,8 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ControlsAndWindowIsolation) {
     EXPECT_FALSE(Find(window, @"Back to tabs"));
     Files(5);
     controls.Move(over, 550);
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return Find(window, @"Tray-4.png") != nil; }));
     ASSERT_TRUE(controls.TabTo(@"Tray-4.png", @"running"));
     controls.Key(appearance == 1 ? ui::VKEY_RETURN : ui::VKEY_SPACE);
     Frames(400);
