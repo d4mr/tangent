@@ -98,6 +98,7 @@ BrowserWindowFeatures::Init -> construct TangentTabListGateway
 BrowserWindowFeatures::Init -> tangent::IsTangentLogicalBrowser
 ChromeContentBrowserClient::CanCreateWindow -> tangent::MaybeOpenPeekForNewWindow
 ChromeContentBrowserClient::CreateThrottlesForNavigation -> tangent::MaybeAddPeekNavigationThrottle
+ChromeContentBrowserClient::IsPageItsOwnWindow -> tangent::DisplayContextRegistry::IsInViewportWindow
 ChromeRuntimeAPIDelegate::OpenOptionsPage -> Navigate
 ChromeRuntimeAPIDelegate::OpenOptionsPage -> ui::mojom::WindowOpenDisposition::kSingletonTab
 ChromeViewsDelegate::OnBeforeWidgetInit -> tangent::surfaces::PresentUnownedSurface
@@ -131,6 +132,7 @@ OpenStartupTabsInBrowserWithProfile -> ui::mojom::WindowOpenDisposition::kNewFor
 ProfileBrowserCollection::FindTabbedBrowser -> tangent::IsNeverATabTarget
 ProfileBrowserCollection::FindTabbedBrowser -> tangent::WindowShowingProfile
 RenderViewContextMenu::OpenLinkInSplitView -> tangent::MaybeOpenContextMenuLinkInSplit
+PictureInPictureBrowserFrameView::AddedToWidget -> tangent::LetTwoFingersMoveDocumentPip
 ShowAppInstalledNotification -> ui::mojom::WindowOpenDisposition::kSingletonTab
 tabs::TabFeatures::Init -> tangent::WatchWebStorePresentation
 tabs::TabFeatures::WillDiscardContents -> tangent::WatchWebStorePresentation
@@ -138,7 +140,7 @@ TabListBridge::MoveTabGroupToWindow -> tangent::IsTangentLogicalBrowser
 TabListBridge::MoveTabGroupToWindow -> tangent::TangentTabListGateway::RefuseForeignInsertion
 TabListBridge::MoveTabToWindow -> tangent::IsTangentLogicalBrowser
 TabListBridge::MoveTabToWindow -> tangent::TangentTabListGateway::RefuseForeignInsertion
-VideoOverlayWindowNativeWidgetMac::HandleNativeEvent -> tangent::PipDragPointer::LandOn
+VideoOverlayWindowViews::BeginPinchResize -> tangent::PipMotion::BeginPinch
 chrome::BrowserCommandController::ExecuteCommandWithDispositionAndContext -> tangent::BrowserForUnhandledCommand
 chrome::BrowserCommandController::IsCommandEnabled -> tangent::BrowserForUnhandledCommand
 chrome::BrowserCommandController::SupportsCommand -> tangent::BrowserForUnhandledCommand
@@ -252,6 +254,10 @@ content::VideoPictureInPictureWindowControllerImpl::RequestMute -> media::mojom:
 
 # Physical receipts, model ownership, native attachment, and explicit tab-wide audio commands.
 [physical]
+# Asks what native window a page is in, also while it is being placed.
+tangent::DisplayContextRegistry::IsInViewportWindow -> content::WebContents::GetTopLevelNativeWindow
+# The one page of a page's own picture in picture window.
+tangent::DocumentPipGestures::PageAt -> BrowserView::GetActiveWebContents
 # Observe each browser or locate a specific session before tagging it.
 tangent::TangentAgentSessions::Start -> BrowserCollection::ForEach
 tangent::TangentWindowTagController::TangentWindowTagController -> BrowserCollection::ForEach
@@ -457,6 +463,8 @@ webui_dialog::ChromeWebUIDialog::Show -> webui_dialog::ChromeWebUIDialog
 # its active page, even with one presenter (plain delegate regression).
 [untyped-bubbles]
 AiOverlayToolbarButton::OnOptionsButtonPressed -> views::BubbleDialogDelegate
+# In the picture in picture window it is given, never on a host.
+AutoPipSettingOverlayView::ShowBubble -> AutoPipSettingView
 BatterySaverBubbleView::CreateBubble -> views::BubbleDialogModelHost
 BookmarkBubbleView::ShowBubble -> views::BubbleDialogModelHost
 ChromeLabsCoordinator::Show -> ChromeLabsBubbleView

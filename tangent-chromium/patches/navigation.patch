@@ -25,19 +25,20 @@ index c165f33..b18c0a5 100644
    base::FilePath GetDefaultDownloadDirectory() override;
    std::string GetDefaultDownloadName() override;
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 3e90c02..d22dd56 100644
+index 9bf9d52..a2f111e 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -382,6 +382,8 @@
+@@ -382,6 +382,9 @@
  #include "content/public/browser/navigation_handle.h"
  #include "content/public/browser/network_service_instance.h"
  #include "content/public/browser/permission_controller.h"
 +#include "tangent/browser/privacy/tracking_param_throttle.h"
++#include "tangent/browser/tabs/display_context.h"
 +#include "tangent/browser/tabs/peek_navigation.h"
  #include "content/public/browser/permission_descriptor_util.h"
  #include "content/public/browser/render_frame_host.h"
  #include "content/public/browser/render_process_host.h"
-@@ -962,35 +963,7 @@ bool IsIsolatedWebAppUrl(const GURL& url) {
+@@ -963,35 +966,7 @@ bool IsIsolatedWebAppUrl(const GURL& url) {
  }
  #endif
  
@@ -74,7 +75,20 @@ index 3e90c02..d22dd56 100644
  
  #if !BUILDFLAG(IS_ANDROID)
  bool IsFileOrDirectoryPickerWithoutGestureAllowed(
-@@ -4603,6 +4576,8 @@ bool ChromeContentBrowserClient::CanCreateWindow(
+@@ -4591,6 +4566,12 @@ bool ChromeContentBrowserClient::IsUnboundedElementAllowedForSubframesOf(
+   return search::IsNewTabPageOrigin(origin);
+ }
+ 
++bool ChromeContentBrowserClient::IsPageItsOwnWindow(
++    content::WebContents* page) {
++  return tangent::DisplayContextRegistry::GetInstance()->IsInViewportWindow(
++      page);
++}
++
+ bool ChromeContentBrowserClient::CanCreateWindow(
+     RenderFrameHost* opener,
+     const GURL& opener_url,
+@@ -4604,6 +4585,8 @@ bool ChromeContentBrowserClient::CanCreateWindow(
      const blink::mojom::WindowFeatures& features,
      bool user_gesture,
      bool opener_suppressed,
@@ -83,7 +97,7 @@ index 3e90c02..d22dd56 100644
      bool* no_javascript_access) {
    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
    CHECK(opener, base::NotFatalUntil::M163);
-@@ -4628,6 +4603,12 @@ bool ChromeContentBrowserClient::CanCreateWindow(
+@@ -4629,6 +4612,12 @@ bool ChromeContentBrowserClient::CanCreateWindow(
      return false;
    }
  
@@ -96,7 +110,7 @@ index 3e90c02..d22dd56 100644
    // This block gives the Contextual Tasks feature the opportunity to intercept
    // tab creation in the event it doesn't go directly through the feature's
    // navigation throttle. When a new tab/window is created, it is done before
-@@ -5352,12 +5333,8 @@ ChromeContentBrowserClient::GetForcedColorsForWebContents(
+@@ -5353,12 +5342,8 @@ ChromeContentBrowserClient::GetForcedColorsForWebContents(
  
  void ChromeContentBrowserClient::BrowserURLHandlerCreated(
      BrowserURLHandler* handler) {
@@ -111,7 +125,7 @@ index 3e90c02..d22dd56 100644
    for (auto& part : extra_parts_) {
      part->BrowserURLHandlerCreated(handler);
    }
-@@ -5371,9 +5348,7 @@ void ChromeContentBrowserClient::BrowserURLHandlerCreated(
+@@ -5372,9 +5357,7 @@ void ChromeContentBrowserClient::BrowserURLHandlerCreated(
    handler->AddHandlerPair(&chrome::android::HandleAndroidNativePageURL,
                            &chrome::android::HandleAndroidNativePageURLReverse);
  #else   // BUILDFLAG(IS_ANDROID)
@@ -122,7 +136,7 @@ index 3e90c02..d22dd56 100644
  #endif  // BUILDFLAG(IS_ANDROID)
  
    // chrome: & friends.
-@@ -5911,6 +5887,8 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
+@@ -5912,6 +5895,8 @@ void ChromeContentBrowserClient::RemovePresentationObserver(
  void ChromeContentBrowserClient::CreateThrottlesForNavigation(
      content::NavigationThrottleRegistry& registry) {
    CreateAndAddChromeThrottlesForNavigation(registry);
@@ -131,8 +145,7 @@ index 3e90c02..d22dd56 100644
  }
  
  void ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
-@@ -6346,6 +6324,9 @@
-           // Only the copy pushed to renderers carries this; the throttle
+@@ -6348,6 +6333,9 @@ std::unique_ptr<blink::URLLoaderThrottle> CreateGoogleURLLoaderThrottle(
            // built here reads the block from its own process instead.
            net::HttpRequestHeaders()
  #endif
@@ -141,11 +154,20 @@ index 3e90c02..d22dd56 100644
 +          0u
        );
    return std::make_unique<GoogleURLLoaderThrottle>(
+ #if BUILDFLAG(IS_ANDROID)
 diff --git a/chrome/browser/chrome_content_browser_client.h b/chrome/browser/chrome_content_browser_client.h
-index 0c6a70d..984aa30 100644
+index c8852e2..4b33885 100644
 --- a/chrome/browser/chrome_content_browser_client.h
 +++ b/chrome/browser/chrome_content_browser_client.h
-@@ -528,6 +528,8 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
+@@ -516,6 +516,7 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
+   // TODO(crbug.com/571879162): Remove this temporary allowlist.
+   bool IsUnboundedElementAllowedForSubframesOf(
+       const url::Origin& origin) override;
++  bool IsPageItsOwnWindow(content::WebContents* page) override;
+   bool CanCreateWindow(content::RenderFrameHost* opener,
+                        const GURL& opener_url,
+                        const GURL& opener_top_level_frame_url,
+@@ -528,6 +529,8 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
                         const blink::mojom::WindowFeatures& features,
                         bool user_gesture,
                         bool opener_suppressed,
@@ -193,11 +215,34 @@ index 9789fd0..4e0faa9 100644
            &no_javascript_access);
  
    // If this frame isn't allowed to create a window, return early (before we
+diff --git a/content/browser/renderer_host/render_widget_host_view_mac.h b/content/browser/renderer_host/render_widget_host_view_mac.h
+index 119556d..53db899 100644
+--- a/content/browser/renderer_host/render_widget_host_view_mac.h
++++ b/content/browser/renderer_host/render_widget_host_view_mac.h
+@@ -201,6 +201,7 @@ class CONTENT_EXPORT RenderWidgetHostViewMac
+ 
+   void TransformPointToRootSurface(gfx::PointF* point) override;
+   gfx::Rect GetBoundsInScreen() override;
++  gfx::Rect GetBoundsInScreenWithoutTransform() override;
+   void UpdateScreenInfo() override;
+   viz::ScopedSurfaceIdAllocator DidUpdateVisualProperties(
+       const cc::RenderFrameMetadata& metadata) override;
 diff --git a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
-index bf665ab..9270fc5 100644
+index 0950f62..3dd9c0d 100644
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -837,6 +837,8 @@ bool ContentBrowserClient::CanCreateWindow(
+@@ -824,6 +824,10 @@ bool ContentBrowserClient::IsUnboundedElementAllowedForSubframesOf(
+   return false;
+ }
+ 
++bool ContentBrowserClient::IsPageItsOwnWindow(WebContents* page) {
++  return false;
++}
++
+ bool ContentBrowserClient::CanCreateWindow(
+     RenderFrameHost* opener,
+     const GURL& opener_url,
+@@ -837,6 +841,8 @@ bool ContentBrowserClient::CanCreateWindow(
      const blink::mojom::WindowFeatures& features,
      bool user_gesture,
      bool opener_suppressed,
@@ -207,10 +252,21 @@ index bf665ab..9270fc5 100644
    *no_javascript_access = false;
    return true;
 diff --git a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
-index de8fddb..b6272a3 100644
+index 2fa1be2..ef2d49a 100644
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
-@@ -1308,6 +1308,8 @@ class CONTENT_EXPORT ContentBrowserClient {
+@@ -1291,6 +1291,10 @@ class CONTENT_EXPORT ContentBrowserClient {
+   virtual bool IsUnboundedElementAllowedForSubframesOf(
+       const url::Origin& origin);
+ 
++  // Whether scripts are told that the page fills its window. The window may
++  // hold more than one page and an interface that is none of their business.
++  virtual bool IsPageItsOwnWindow(WebContents* page);
++
+   // Returns true if the given page is allowed to open a window of the given
+   // type. If true is returned, |no_javascript_access| will indicate whether
+   // the window that is created should be scriptable/in the same process.
+@@ -1308,6 +1312,8 @@ class CONTENT_EXPORT ContentBrowserClient {
        const blink::mojom::WindowFeatures& features,
        bool user_gesture,
        bool opener_suppressed,

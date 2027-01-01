@@ -452,31 +452,21 @@ index 9079ca6..81a7d81 100644
    auto text = is_muted_ ? IDS_PICTURE_IN_PICTURE_UNMUTE_TEXT
                          : IDS_PICTURE_IN_PICTURE_MUTE_TEXT;
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h
-index 51526b8..ba0ec55 100644
+index 51526b8..942e698 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h
-@@ -5,6 +5,11 @@
+@@ -5,6 +5,9 @@
  #ifndef CHROME_BROWSER_UI_VIEWS_OVERLAY_VIDEO_OVERLAY_WINDOW_NATIVE_WIDGET_MAC_H_
  #define CHROME_BROWSER_UI_VIEWS_OVERLAY_VIDEO_OVERLAY_WINDOW_NATIVE_WIDGET_MAC_H_
  
 +// TANGENT_PIP_NATIVE_WIDGET_MAC_H_INCLUDES
 +#include <memory>
 +
-+#include "base/memory/raw_ptr.h"
-+#include "base/memory/weak_ptr.h"
  #include "ui/views/widget/native_widget_mac.h"
  
  class VideoOverlayWindowViews;
-@@ -21,11 +26,33 @@ class VideoOverlayWindowNativeWidgetMac : public views::NativeWidgetMac {
+@@ -23,9 +26,16 @@ class VideoOverlayWindowNativeWidgetMac : public views::NativeWidgetMac {
  
-   ~VideoOverlayWindowNativeWidgetMac() override;
- 
-+ protected:
-+  // TANGENT_PIP_NATIVE_WIDGET_MAC_H
-+ public:
-+  // Returns whether macOS natural scroll direction is enabled.
-+  static bool IsNaturalScrollDirectionEnabled();
-+
   protected:
    // NativeWidgetMac:
 +  void InitNativeWidget(views::Widget::InitParams params) override;
@@ -486,26 +476,17 @@ index 51526b8..ba0ec55 100644
        remote_cocoa::mojom::CreateWindowParams* params) override;
 +
 + private:
-+  struct ScrollDragMonitorState;
-+  void InstallLocalScrollMonitor();
-+  void EnsureGlobalScrollMonitor();
-+  void MaybeRemoveGlobalScrollMonitor();
-+  void StopScrollDrag(bool swallow_momentum);
-+  void StopPinchResize();
-+  void RemoveScrollMonitors();
-+  bool HandleNativeEvent(void* ns_event, bool is_local);
-+
-+  raw_ptr<VideoOverlayWindowViews> overlay_window_ = nullptr;
-+  std::unique_ptr<ScrollDragMonitorState> scroll_drag_state_;
-+  base::WeakPtrFactory<VideoOverlayWindowNativeWidgetMac> weak_factory_{this};
++  // TANGENT_PIP_NATIVE_WIDGET_MAC_H
++  class Gestures;
++  std::unique_ptr<Gestures> gestures_;
  };
  
  #endif  // CHROME_BROWSER_UI_VIEWS_OVERLAY_VIDEO_OVERLAY_WINDOW_NATIVE_WIDGET_MAC_H_
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
-index ba3d0d2..870e2bc 100644
+index ba3d0d2..ba89bd3 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.mm
-@@ -5,16 +5,339 @@
+@@ -5,9 +5,37 @@
  #include "chrome/browser/ui/views/overlay/video_overlay_window_native_widget_mac.h"
  
  #import <Cocoa/Cocoa.h>
@@ -514,297 +495,39 @@ index ba3d0d2..870e2bc 100644
 +#include "chrome/browser/ui/views/overlay/constants.h"
  #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
  #include "components/remote_cocoa/common/native_widget_ns_window.mojom.h"
-+#include "ui/gfx/geometry/point.h"
-+
-+#include "tangent/browser/ui/views/tangent_pip_drag.h"
++#include "tangent/browser/ui/views/tangent_pip_gestures.h"
++#include "tangent/browser/ui/views/tangent_pip_motion.h"
 +
 +// TANGENT_PIP_NATIVE_WIDGET_MAC_MM
-+struct VideoOverlayWindowNativeWidgetMac::ScrollDragMonitorState {
-+  id local_monitor = nil;
-+  id global_monitor = nil;
-+  bool drag_active = false;
-+  bool pinch_active = false;
-+  bool swallow_momentum = false;
-+  tangent::PipDragPointer pointer;
-+  tangent::PipDragSpeed speed;
++class VideoOverlayWindowNativeWidgetMac::Gestures
++    : public tangent::PipGestureWindow {
++ public:
++  explicit Gestures(VideoOverlayWindowViews* window) : window_(window) {}
++
++  NSWindow* PipWindow() override {
++    return window_->GetNativeWindow().GetNativeNSWindow();
++  }
++  tangent::PipMotion& Motion() override { return window_->pip_motion(); }
++  bool KeepsFingersAt(const gfx::Point& point) override {
++    return window_->KeepsFingersAt(point);
++  }
++  content::RenderWidgetHost* PageAt(const gfx::Point&) override {
++    return nullptr;
++  }
++  void BeginPinch() override { window_->BeginPinchResize(); }
++  void Moved() override { window_->MovedByFingers(); }
++
++ private:
++  const raw_ptr<VideoOverlayWindowViews> window_;
++  tangent::PipGestures gestures_{this};
 +};
  
  VideoOverlayWindowNativeWidgetMac::VideoOverlayWindowNativeWidgetMac(
      VideoOverlayWindowViews* widget)
--    : NativeWidgetMac(widget) {}
-+    : NativeWidgetMac(widget),
-+      overlay_window_(widget),
-+      scroll_drag_state_(std::make_unique<ScrollDragMonitorState>()) {}
-+
-+VideoOverlayWindowNativeWidgetMac::~VideoOverlayWindowNativeWidgetMac() {
-+  RemoveScrollMonitors();
-+}
-+
-+// static
-+bool VideoOverlayWindowNativeWidgetMac::IsNaturalScrollDirectionEnabled() {
-+  id value = [[NSUserDefaults standardUserDefaults]
-+      objectForKey:@"com.apple.swipescrolldirection"];
-+  return value ? [value boolValue] : true;
-+}
-+
-+void VideoOverlayWindowNativeWidgetMac::InstallLocalScrollMonitor() {
-+  if (!scroll_drag_state_ || scroll_drag_state_->local_monitor) {
-+    return;
-+  }
-+  base::WeakPtr<VideoOverlayWindowNativeWidgetMac> weak =
-+      weak_factory_.GetWeakPtr();
-+  const NSEventMask mask = NSEventMaskScrollWheel | NSEventMaskMagnify;
-+  scroll_drag_state_->local_monitor = [NSEvent
-+      addLocalMonitorForEventsMatchingMask:mask
-+                                   handler:^NSEvent*(NSEvent* event) {
-+                                     if (!weak) {
-+                                       return event;
-+                                     }
-+                                     return weak->HandleNativeEvent(
-+                                                (__bridge void*)event, true)
-+                                                ? nil
-+                                                : event;
-+                                   }];
-+}
-+
-+void VideoOverlayWindowNativeWidgetMac::EnsureGlobalScrollMonitor() {
-+  if (!scroll_drag_state_ || scroll_drag_state_->global_monitor) {
-+    return;
-+  }
-+  base::WeakPtr<VideoOverlayWindowNativeWidgetMac> weak =
-+      weak_factory_.GetWeakPtr();
-+  const NSEventMask mask = NSEventMaskScrollWheel | NSEventMaskMagnify;
-+  scroll_drag_state_->global_monitor = [NSEvent
-+      addGlobalMonitorForEventsMatchingMask:mask
-+                                    handler:^(NSEvent* event) {
-+                                      if (weak) {
-+                                        weak->HandleNativeEvent(
-+                                            (__bridge void*)event, false);
-+                                      }
-+                                    }];
-+}
-+
-+void VideoOverlayWindowNativeWidgetMac::MaybeRemoveGlobalScrollMonitor() {
-+  if (!scroll_drag_state_ || scroll_drag_state_->drag_active ||
-+      scroll_drag_state_->pinch_active) {
-+    return;
-+  }
-+  if (scroll_drag_state_->global_monitor) {
-+    [NSEvent removeMonitor:scroll_drag_state_->global_monitor];
-+    scroll_drag_state_->global_monitor = nil;
-+  }
-+}
-+
-+void VideoOverlayWindowNativeWidgetMac::StopScrollDrag(
-+    bool swallow_momentum) {
-+  if (scroll_drag_state_) {
-+    scroll_drag_state_->drag_active = false;
-+    scroll_drag_state_->swallow_momentum = swallow_momentum;
-+    scroll_drag_state_->pointer.Show();
-+    MaybeRemoveGlobalScrollMonitor();
-+  }
-+  if (overlay_window_) {
-+    overlay_window_->ResetScrollDragRemainder();
-+  }
-+}
-+
-+void VideoOverlayWindowNativeWidgetMac::StopPinchResize() {
-+  if (scroll_drag_state_) {
-+    scroll_drag_state_->pinch_active = false;
-+    MaybeRemoveGlobalScrollMonitor();
-+  }
-+}
+@@ -16,6 +44,47 @@
+ VideoOverlayWindowNativeWidgetMac::~VideoOverlayWindowNativeWidgetMac() =
+     default;
  
--VideoOverlayWindowNativeWidgetMac::~VideoOverlayWindowNativeWidgetMac() =
--    default;
-+void VideoOverlayWindowNativeWidgetMac::RemoveScrollMonitors() {
-+  if (!scroll_drag_state_) {
-+    return;
-+  }
-+  scroll_drag_state_->drag_active = false;
-+  scroll_drag_state_->pinch_active = false;
-+  scroll_drag_state_->swallow_momentum = false;
-+  scroll_drag_state_->pointer.Show();
-+  if (scroll_drag_state_->local_monitor) {
-+    [NSEvent removeMonitor:scroll_drag_state_->local_monitor];
-+    scroll_drag_state_->local_monitor = nil;
-+  }
-+  if (scroll_drag_state_->global_monitor) {
-+    [NSEvent removeMonitor:scroll_drag_state_->global_monitor];
-+    scroll_drag_state_->global_monitor = nil;
-+  }
-+}
-+
-+bool VideoOverlayWindowNativeWidgetMac::HandleNativeEvent(
-+    void* ns_event,
-+    bool is_local) {
-+  if (!overlay_window_ || !scroll_drag_state_ || !ns_event) {
-+    return false;
-+  }
-+  NSEvent* event = (__bridge NSEvent*)ns_event;
-+  NSWindow* pip_window = GetNativeWindow().GetNativeNSWindow();
-+  if (!pip_window || ![pip_window isVisible]) {
-+    if (scroll_drag_state_->drag_active) {
-+      StopScrollDrag(false);
-+    }
-+    if (scroll_drag_state_->pinch_active) {
-+      StopPinchResize();
-+    }
-+    return false;
-+  }
-+
-+  // 1. Pinch in / pinch out to shrink and expand the PiP size.
-+  if ([event type] == NSEventTypeMagnify) {
-+    const NSEventPhase phase = [event phase];
-+    const float mag = static_cast<float>([event magnification]);
-+    if (scroll_drag_state_->pinch_active) {
-+      if (phase == NSEventPhaseEnded) {
-+        StopPinchResize();
-+        return true;
-+      }
-+      if (phase == NSEventPhaseCancelled) {
-+        const bool departing_pip_cancel =
-+            [event window] == pip_window &&
-+            !NSPointInRect([NSEvent mouseLocation], [pip_window frame]);
-+        if (!departing_pip_cancel) {
-+          StopPinchResize();
-+        }
-+        return true;
-+      }
-+      overlay_window_->ApplyPinchResizeDelta(mag);
-+      return true;
-+    }
-+    if (!is_local ||
-+        (phase != NSEventPhaseBegan && phase != NSEventPhaseChanged)) {
-+      return false;
-+    }
-+    const NSPoint screen_pt = [NSEvent mouseLocation];
-+    const NSRect frame = [pip_window frame];
-+    if (!NSPointInRect(screen_pt, frame)) {
-+      return false;
-+    }
-+    const gfx::Point local_pt(
-+        static_cast<int>(screen_pt.x - frame.origin.x),
-+        static_cast<int>(frame.size.height - (screen_pt.y - frame.origin.y)));
-+    if (overlay_window_->ShouldIgnoreScrollDragAtPoint(local_pt)) {
-+      return false;
-+    }
-+    scroll_drag_state_->pinch_active = true;
-+    overlay_window_->BeginPinchResize();
-+    EnsureGlobalScrollMonitor();
-+    overlay_window_->ApplyPinchResizeDelta(mag);
-+    return true;
-+  }
-+
-+  // 2. Two fingers move the window. AppKit already scales the deltas, but
-+  // for scrolling; PipDragSpeed makes them the pointer's.
-+  if ([event type] != NSEventTypeScrollWheel ||
-+      ![event hasPreciseScrollingDeltas]) {
-+    return false;
-+  }
-+
-+  const NSEventPhase phase = [event phase];
-+  const NSEventPhase momentum = [event momentumPhase];
-+  float raw_dx = static_cast<float>([event scrollingDeltaX]);
-+  float raw_dy = static_cast<float>([event scrollingDeltaY]);
-+  if (![event isDirectionInvertedFromDevice]) {
-+    raw_dx = -raw_dx;
-+    raw_dy = -raw_dy;
-+  }
-+  auto finish_drag = [&](bool swallow_momentum) {
-+    scroll_drag_state_->pointer.LandOn(
-+        pip_window.frame, NSMaxY(NSScreen.screens.firstObject.frame));
-+    StopScrollDrag(swallow_momentum);
-+  };
-+  auto move = [&] {
-+    const float gain = static_cast<float>(scroll_drag_state_->speed.GainFor(
-+        std::hypot(raw_dx, raw_dy), event.timestamp));
-+    overlay_window_->MoveByScrollDragDelta(raw_dx * gain, raw_dy * gain);
-+  };
-+
-+  if (scroll_drag_state_->drag_active) {
-+    // Once initiated over PiP, keep dragging regardless of cursor location
-+    // until the user physically lifts their fingers off the trackpad.
-+    if (phase == NSEventPhaseEnded) {
-+      finish_drag(/*swallow_momentum=*/true);
-+      return true;
-+    }
-+    if (phase == NSEventPhaseCancelled) {
-+      // Ignore synthetic Cancelled delivered to the departing PiP window
-+      // after PiP slides out from under the cursor while fingers are down.
-+      const bool departing_pip_cancel =
-+          [event window] == pip_window &&
-+          !NSPointInRect([NSEvent mouseLocation], [pip_window frame]);
-+      if (!departing_pip_cancel) {
-+        finish_drag(/*swallow_momentum=*/true);
-+      }
-+      return true;
-+    }
-+    if (phase == NSEventPhaseNone && momentum != NSEventPhaseNone) {
-+      const bool keep_swallowing =
-+          momentum != NSEventPhaseEnded && momentum != NSEventPhaseCancelled;
-+      finish_drag(keep_swallowing);
-+      return true;
-+    }
-+    if (phase == NSEventPhaseChanged || phase == NSEventPhaseBegan ||
-+        phase == NSEventPhaseStationary || phase == NSEventPhaseMayBegin) {
-+      move();
-+      return true;
-+    }
-+    return false;
-+  }
-+
-+  // Swallow trailing inertial momentum from a just-finished PiP drag so
-+  // the window now under the cursor never accidentally flick-scrolls.
-+  if (scroll_drag_state_->swallow_momentum) {
-+    if (phase == NSEventPhaseBegan || phase == NSEventPhaseMayBegin) {
-+      scroll_drag_state_->swallow_momentum = false;
-+    } else if (momentum != NSEventPhaseNone) {
-+      if (momentum == NSEventPhaseEnded ||
-+          momentum == NSEventPhaseCancelled) {
-+        scroll_drag_state_->swallow_momentum = false;
-+      }
-+      return is_local;
-+    } else {
-+      scroll_drag_state_->swallow_momentum = false;
-+    }
-+  }
-+
-+  if (!is_local || scroll_drag_state_->pinch_active) {
-+    return false;
-+  }
-+  if (phase != NSEventPhaseMayBegin && phase != NSEventPhaseBegan &&
-+      phase != NSEventPhaseChanged) {
-+    return false;
-+  }
-+
-+  const NSPoint screen_pt = [NSEvent mouseLocation];
-+  const NSRect frame = [pip_window frame];
-+  if (!NSPointInRect(screen_pt, frame)) {
-+    return false;
-+  }
-+  const gfx::Point local_pt(
-+      static_cast<int>(screen_pt.x - frame.origin.x),
-+      static_cast<int>(frame.size.height - (screen_pt.y - frame.origin.y)));
-+  if (overlay_window_->ShouldIgnoreScrollDragAtPoint(local_pt)) {
-+    return false;
-+  }
-+
-+  if (phase == NSEventPhaseMayBegin) {
-+    overlay_window_->BeginScrollDrag();
-+    return true;
-+  }
-+
-+  scroll_drag_state_->pointer.Hide(pip_window);
-+  scroll_drag_state_->speed = tangent::PipDragSpeed::OfThisMac();
-+  scroll_drag_state_->drag_active = true;
-+  scroll_drag_state_->swallow_momentum = false;
-+  overlay_window_->BeginScrollDrag();
-+  EnsureGlobalScrollMonitor();
-+  move();
-+  return true;
-+}
-+
 +void VideoOverlayWindowNativeWidgetMac::InitNativeWidget(
 +    views::Widget::InitParams params) {
 +  views::NativeWidgetMac::InitNativeWidget(std::move(params));
@@ -836,20 +559,21 @@ index ba3d0d2..870e2bc 100644
 +      }
 +    }
 +  }
-+  InstallLocalScrollMonitor();
++  gestures_ = std::make_unique<Gestures>(
++      static_cast<VideoOverlayWindowViews*>(GetWidget()));
 +}
 +
 +void VideoOverlayWindowNativeWidgetMac::OnWindowDestroying(
 +    gfx::NativeWindow window) {
-+  RemoveScrollMonitors();
-+  overlay_window_ = nullptr;
++  gestures_.reset();
 +  views::NativeWidgetMac::OnWindowDestroying(window);
 +}
- 
++
  void VideoOverlayWindowNativeWidgetMac::PopulateCreateWindowParams(
      const views::Widget::InitParams& widget_params,
+     remote_cocoa::mojom::CreateWindowParams* params) {
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
-index b402f16..38193c1 100644
+index b402f16..3136755 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
 @@ -56,6 +56,7 @@
@@ -965,148 +689,31 @@ index b402f16..38193c1 100644
  #endif  // BUILDFLAG(IS_MAC)
  
  #if BUILDFLAG(IS_CHROMEOS)
-@@ -724,6 +799,174 @@ void VideoOverlayWindowViews::OnMouseEvent(ui::MouseEvent* event) {
+@@ -724,6 +799,58 @@ void VideoOverlayWindowViews::OnMouseEvent(ui::MouseEvent* event) {
    views::Widget::OnMouseEvent(event);
  }
  
 +// TANGENT_PIP_SCROLL_DRAG
-+bool VideoOverlayWindowViews::ShouldIgnoreScrollDragAtPoint(
-+    const gfx::Point& point) {
++bool VideoOverlayWindowViews::KeepsFingersAt(const gfx::Point& point) {
 +  return live_caption_dialog_ && live_caption_dialog_->GetVisible() &&
 +         GetLiveCaptionDialogBounds().Contains(point);
 +}
 +
-+void VideoOverlayWindowViews::BeginScrollDrag() {
-+  const gfx::Rect current = GetWindowBoundsInScreen();
-+  scroll_drag_origin_x_ = static_cast<float>(current.x());
-+  scroll_drag_origin_y_ = static_cast<float>(current.y());
-+  scroll_drag_origin_valid_ = true;
-+}
-+
-+void VideoOverlayWindowViews::ResetScrollDragRemainder() {
-+  scroll_drag_origin_valid_ = false;
-+}
-+
 +void VideoOverlayWindowViews::BeginPinchResize() {
-+  pinch_start_bounds_ = GetWindowBoundsInScreen();
-+  pinch_cumulative_scale_ = 1.0f;
 +  UpdateMaxSize(GetWorkAreaForWindow());
++  pip_motion_.BeginPinch(
++      min_size_, max_size_,
++      gfx::SizeF(natural_size_.IsEmpty() ? GetBounds().size()
++                                         : natural_size_));
 +}
 +
-+void VideoOverlayWindowViews::ApplyPinchResizeDelta(float magnification) {
-+  if (pinch_start_bounds_.IsEmpty() || magnification == 0.0f) {
-+    return;
-+  }
-+  const float factor = std::clamp(1.0f + magnification, 0.5f, 2.0f);
-+  pinch_cumulative_scale_ *= factor;
-+  const float aspect =
-+      !natural_size_.IsEmpty()
-+          ? static_cast<float>(natural_size_.width()) /
-+                static_cast<float>(natural_size_.height())
-+          : static_cast<float>(pinch_start_bounds_.width()) /
-+                static_cast<float>(std::max(1, pinch_start_bounds_.height()));
-+  const float start_w = static_cast<float>(pinch_start_bounds_.width());
-+  const float min_w = std::max(static_cast<float>(min_size_.width()),
-+                               static_cast<float>(min_size_.height()) * aspect);
-+  const float max_w = std::max(
-+      min_w,
-+      std::min(static_cast<float>(max_size_.width()),
-+               static_cast<float>(max_size_.height()) * aspect));
-+  const float min_scale = min_w / std::max(1.0f, start_w);
-+  const float max_scale = max_w / std::max(1.0f, start_w);
-+  pinch_cumulative_scale_ =
-+      std::clamp(pinch_cumulative_scale_, min_scale, max_scale);
-+
-+  const int new_w =
-+      std::max(min_size_.width(),
-+               static_cast<int>(std::round(start_w * pinch_cumulative_scale_)));
-+  const int new_h =
-+      std::max(min_size_.height(),
-+               static_cast<int>(std::round(static_cast<float>(new_w) / aspect)));
-+  const gfx::Point center = pinch_start_bounds_.CenterPoint();
-+  gfx::Rect proposed(center.x() - new_w / 2, center.y() - new_h / 2,
-+                     new_w, new_h);
-+  const gfx::Rect work_area = GetWorkAreaForWindow();
-+  if (!work_area.IsEmpty()) {
-+    proposed.AdjustToFit(work_area);
-+  }
-+  SetBounds(proposed);
-+  hide_controls_timer_.Reset();
-+}
-+
-+void VideoOverlayWindowViews::MoveByScrollDragDelta(float dx, float dy) {
-+  if (dx == 0.0f && dy == 0.0f) {
-+    return;
-+  }
-+  const gfx::Rect current = GetWindowBoundsInScreen();
-+  if (!scroll_drag_origin_valid_) {
-+    scroll_drag_origin_x_ = static_cast<float>(current.x());
-+    scroll_drag_origin_y_ = static_cast<float>(current.y());
-+    scroll_drag_origin_valid_ = true;
-+  }
-+  scroll_drag_origin_x_ += dx;
-+  scroll_drag_origin_y_ += dy;
-+  gfx::Rect proposed(static_cast<int>(std::lround(scroll_drag_origin_x_)),
-+                     static_cast<int>(std::lround(scroll_drag_origin_y_)),
-+                     current.width(), current.height());
-+  const auto& displays = display::Screen::Get()->GetAllDisplays();
-+  const gfx::Rect work_area =
-+      display::Screen::Get()
-+          ->GetDisplayNearestPoint(proposed.CenterPoint())
-+          .work_area();
-+  if (!work_area.IsEmpty()) {
-+    if (displays.size() <= 1) {
-+      const int min_x = work_area.x();
-+      const int max_x = std::max(min_x, work_area.right() - proposed.width());
-+      const int min_y = work_area.y();
-+      const int max_y = std::max(min_y, work_area.bottom() - proposed.height());
-+      scroll_drag_origin_x_ = std::clamp(
-+          scroll_drag_origin_x_, static_cast<float>(min_x),
-+          static_cast<float>(max_x));
-+      scroll_drag_origin_y_ = std::clamp(
-+          scroll_drag_origin_y_, static_cast<float>(min_y),
-+          static_cast<float>(max_y));
-+      proposed.set_x(static_cast<int>(std::lround(scroll_drag_origin_x_)));
-+      proposed.set_y(static_cast<int>(std::lround(scroll_drag_origin_y_)));
-+    } else {
-+      bool has_left = false;
-+      bool has_right = false;
-+      bool has_above = false;
-+      bool has_below = false;
-+      for (const auto& d : displays) {
-+        const gfx::Rect wa = d.work_area();
-+        if (wa.x() < work_area.x()) has_left = true;
-+        if (wa.right() > work_area.right()) has_right = true;
-+        if (wa.y() < work_area.y()) has_above = true;
-+        if (wa.bottom() > work_area.bottom()) has_below = true;
-+      }
-+      if (!has_left && scroll_drag_origin_x_ < static_cast<float>(work_area.x())) {
-+        scroll_drag_origin_x_ = static_cast<float>(work_area.x());
-+      }
-+      const float max_x = static_cast<float>(work_area.right() - proposed.width());
-+      if (!has_right && scroll_drag_origin_x_ > max_x) {
-+        scroll_drag_origin_x_ = max_x;
-+      }
-+      if (!has_above && scroll_drag_origin_y_ < static_cast<float>(work_area.y())) {
-+        scroll_drag_origin_y_ = static_cast<float>(work_area.y());
-+      }
-+      const float max_y = static_cast<float>(work_area.bottom() - proposed.height());
-+      if (!has_below && scroll_drag_origin_y_ > max_y) {
-+        scroll_drag_origin_y_ = max_y;
-+      }
-+      proposed.set_x(static_cast<int>(std::lround(scroll_drag_origin_x_)));
-+      proposed.set_y(static_cast<int>(std::lround(scroll_drag_origin_y_)));
-+    }
-+  }
-+  if (proposed.origin() != current.origin()) {
-+    SetBounds(proposed);
-+  }
++void VideoOverlayWindowViews::MovedByFingers() {
 +  hide_controls_timer_.Reset();
 +}
 +
 +void VideoOverlayWindowViews::OnScrollEvent(ui::ScrollEvent* event) {
 +  // Let the live caption dialog handle its own scroll if open under cursor.
-+  if (ShouldIgnoreScrollDragAtPoint(event->location())) {
++  if (KeepsFingersAt(event->location())) {
 +    views::Widget::OnScrollEvent(event);
 +    return;
 +  }
@@ -1114,7 +721,7 @@ index b402f16..38193c1 100644
 +  const ui::EventMomentumPhase phase = event->momentum_phase();
 +  if (phase == ui::EventMomentumPhase::MAY_BEGIN ||
 +      phase == ui::EventMomentumPhase::END) {
-+    ResetScrollDragRemainder();
++    pip_motion_.EndMove();
 +    if (phase == ui::EventMomentumPhase::MAY_BEGIN) {
 +      event->SetHandled();
 +      event->StopPropagation();
@@ -1126,13 +733,14 @@ index b402f16..38193c1 100644
 +  float dy = event->y_offset();
 +#if BUILDFLAG(IS_MAC)
 +  // Always follow the physical direction of the user's two fingers.
-+  if (!VideoOverlayWindowNativeWidgetMac::IsNaturalScrollDirectionEnabled()) {
++  if (!tangent::IsNaturalScrollDirectionEnabled()) {
 +    dx = -dx;
 +    dy = -dy;
 +  }
 +#endif  // BUILDFLAG(IS_MAC)
 +
-+  MoveByScrollDragDelta(dx, dy);
++  pip_motion_.MoveBy(dx, dy);
++  MovedByFingers();
 +  event->SetHandled();
 +  event->StopPropagation();
 +}
@@ -1140,7 +748,7 @@ index b402f16..38193c1 100644
  bool VideoOverlayWindowViews::ShowControlsForGestureIfNecessary(
      ui::GestureEvent* event) {
    if (event->type() != ui::EventType::kGestureTap) {
-@@ -1136,7 +1379,8 @@ void VideoOverlayWindowViews::SetUpViews() {
+@@ -1136,7 +1263,8 @@ void VideoOverlayWindowViews::SetUpViews() {
    auto origin = std::make_unique<views::Label>(
        std::u16string(), views::style::CONTEXT_LABEL, views::style::STYLE_BODY_4,
        gfx::DirectionalityMode::DIRECTIONALITY_AS_URL);
@@ -1150,7 +758,7 @@ index b402f16..38193c1 100644
    origin->SetBackgroundColor(SK_ColorTRANSPARENT);
    origin->SetHorizontalAlignment(gfx::ALIGN_LEFT);
    origin->SetElideBehavior(gfx::ELIDE_HEAD);
-@@ -1167,10 +1411,10 @@ void VideoOverlayWindowViews::SetUpViews() {
+@@ -1167,10 +1295,10 @@ void VideoOverlayWindowViews::SetUpViews() {
                  overlay->Replay10Seconds();
                },
                base::Unretained(this)),
@@ -1164,7 +772,7 @@ index b402f16..38193c1 100644
  
    auto forward_10_seconds_button =
        std::make_unique<SimpleOverlayWindowImageButton>(
-@@ -1179,10 +1423,9 @@ void VideoOverlayWindowViews::SetUpViews() {
+@@ -1179,10 +1307,9 @@ void VideoOverlayWindowViews::SetUpViews() {
                  overlay->Forward10Seconds();
                },
                base::Unretained(this)),
@@ -1177,7 +785,7 @@ index b402f16..38193c1 100644
  
    auto previous_track_controls_view =
        std::make_unique<SimpleOverlayWindowImageButton>(
-@@ -1195,9 +1438,7 @@ void VideoOverlayWindowViews::SetUpViews() {
+@@ -1195,9 +1322,7 @@ void VideoOverlayWindowViews::SetUpViews() {
                  }
                },
                base::Unretained(this)),
@@ -1188,7 +796,7 @@ index b402f16..38193c1 100644
            l10n_util::GetStringUTF16(
                IDS_PICTURE_IN_PICTURE_PREVIOUS_TRACK_CONTROL_ACCESSIBLE_TEXT));
    previous_track_controls_view->SetSize(kActionButtonSize);
-@@ -1213,21 +1454,21 @@ void VideoOverlayWindowViews::SetUpViews() {
+@@ -1213,21 +1338,21 @@ void VideoOverlayWindowViews::SetUpViews() {
                  }
                },
                base::Unretained(this)),
@@ -1217,7 +825,7 @@ index b402f16..38193c1 100644
            /*drag_state_change_callback=*/
            base::BindRepeating(
                &VideoOverlayWindowViews::OnProgressDragStateChanged,
-@@ -1248,17 +1489,18 @@ void VideoOverlayWindowViews::SetUpViews() {
+@@ -1248,17 +1373,18 @@ void VideoOverlayWindowViews::SetUpViews() {
    auto timestamp = std::make_unique<views::Label>(std::u16string(),
                                                    views::style::CONTEXT_LABEL,
                                                    views::style::STYLE_BODY_4);
@@ -1241,7 +849,7 @@ index b402f16..38193c1 100644
    live_status->SetVisible(false);
  
    auto live_caption_button = std::make_unique<OverlayWindowLiveCaptionButton>(
-@@ -1376,11 +1618,15 @@ void VideoOverlayWindowViews::SetUpViews() {
+@@ -1376,11 +1502,15 @@ void VideoOverlayWindowViews::SetUpViews() {
    vc_controls_container_view_ = controls_container_view_->AddChildView(
        std::move(vc_controls_container_view));
  
@@ -1258,7 +866,7 @@ index b402f16..38193c1 100644
  
  #if BUILDFLAG(IS_CHROMEOS)
    if (PictureInPicturePinButton::IsEnabled()) {
-@@ -1446,9 +1692,15 @@ void VideoOverlayWindowViews::OnRootViewReady() {
+@@ -1446,9 +1576,15 @@ void VideoOverlayWindowViews::OnRootViewReady() {
        std::make_unique<HighlightBorderOverlay>(this, nullptr);
  #endif  // BUILDFLAG(IS_CHROMEOS)
  
@@ -1274,7 +882,7 @@ index b402f16..38193c1 100644
  
    views::View* const contents_view = GetContentsView();
    for (std::unique_ptr<views::View>& child : view_holder_) {
-@@ -1503,8 +1755,13 @@ void VideoOverlayWindowViews::UpdateLayerBoundsWithLetterboxing(
+@@ -1503,8 +1639,13 @@ void VideoOverlayWindowViews::UpdateLayerBoundsWithLetterboxing(
    UpdateControlsBounds();
  
    // Update the surface layer bounds to scale with window size changes.
@@ -1288,7 +896,7 @@ index b402f16..38193c1 100644
    video_view_->SetBoundsRect(video_bounds);
    video_view_->layer()->AsSurface()->SetSurfaceSize(video_bounds.size());
  
-@@ -1532,23 +1789,22 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+@@ -1532,23 +1673,22 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
    UpdateResizeHandleBounds(quadrant);
  #endif
  
@@ -1326,7 +934,7 @@ index b402f16..38193c1 100644
  #if BUILDFLAG(IS_CHROMEOS)
    // TODO(crbug.com/581276704): Use this as `kOriginRightMargin` on ChromeOS
    // when `ash::features::kPipAutoLayoutToggle` is removed.
-@@ -1574,23 +1830,13 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+@@ -1574,23 +1714,13 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
        bounds.x(), bounds.y() + bounds.height() - kBottomControlsHeight,
        bounds.width(), kBottomControlsHeight);
  
@@ -1351,7 +959,7 @@ index b402f16..38193c1 100644
    } else {
      title_view_->SetSize(bounds.size());
    }
-@@ -1612,7 +1858,7 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+@@ -1612,7 +1742,7 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
    favicon_view_->SetPosition(favicon_view_bounds.origin());
  
    gfx::Point origin_position(favicon_view_bounds.right() + kFaviconRightMargin,
@@ -1360,7 +968,7 @@ index b402f16..38193c1 100644
    origin_->SetPosition(origin_position);
    origin_->SetSize(
        {top_controls_bounds.width() - origin_position.x() - origin_right_margin,
-@@ -1633,24 +1879,25 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+@@ -1633,24 +1763,25 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
    const bool showing_vc_controls = show_toggle_camera_button_ ||
                                     show_toggle_microphone_button_ ||
                                     show_hang_up_button_;
@@ -1401,7 +1009,7 @@ index b402f16..38193c1 100644
  
    // If any VC control is visible, then we will hide the playback controls
    // and just show VC controls.
-@@ -1675,12 +1922,12 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+@@ -1675,12 +1806,12 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
    // The previous and next track buttons are placed on the top left/right
    // edges of the bottom controls area.
    previous_track_controls_view_->SetPosition(
@@ -1418,7 +1026,7 @@ index b402f16..38193c1 100644
  
    // The previous and next track buttons are always both visible if at least
    // one of them is visible.
-@@ -1699,16 +1946,16 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+@@ -1699,16 +1830,16 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
    // one of those buttons takes up and use that to calculate the width and x
    // position of the progress view.
    constexpr int kPreviousNextTrackWidthPlusHorizontalMargins =
@@ -1439,7 +1047,7 @@ index b402f16..38193c1 100644
  
    gfx::Point timestamp_position(
        bottom_controls_bounds.x() + kTimestampHorizontalMargin,
-@@ -1729,17 +1976,19 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
+@@ -1729,17 +1860,19 @@ void VideoOverlayWindowViews::OnUpdateControlsBounds() {
    live_status_->SetVisible(is_live_);
  
    gfx::Rect live_caption_button_bounds(
@@ -1463,10 +1071,18 @@ index b402f16..38193c1 100644
    }
  
 diff --git a/chrome/browser/ui/views/overlay/video_overlay_window_views.h b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
-index b3c0a61..5aef6dd 100644
+index b3c0a61..140e904 100644
 --- a/chrome/browser/ui/views/overlay/video_overlay_window_views.h
 +++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
-@@ -128,8 +128,16 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+@@ -17,6 +17,7 @@
+ #include "content/public/browser/immersive_playback_options.h"
+ #include "content/public/browser/overlay_window.h"
+ #include "content/public/browser/video_picture_in_picture_window_controller.h"
++#include "tangent/browser/ui/views/tangent_pip_motion.h"
+ #include "ui/display/display.h"
+ #include "ui/display/display_observer.h"
+ #include "ui/gfx/geometry/size.h"
+@@ -128,8 +129,15 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
    void OnNativeWidgetRemovingFromCompositor() override;
    void OnNativeWidgetSizeChanged(const gfx::Size& new_size) override;
    void OnKeyEvent(ui::KeyEvent* event) override;
@@ -1474,27 +1090,22 @@ index b3c0a61..5aef6dd 100644
    void OnMouseEvent(ui::MouseEvent* event) override;
 +  void OnScrollEvent(ui::ScrollEvent* event) override;
    void OnGestureEvent(ui::GestureEvent* event) override;
-+  bool ShouldIgnoreScrollDragAtPoint(const gfx::Point& point);
-+  void BeginScrollDrag();
-+  void MoveByScrollDragDelta(float dx, float dy);
-+  void ResetScrollDragRemainder();
++  tangent::PipMotion& pip_motion() { return pip_motion_; }
++  // Whether the captions' settings are at `point` and use two fingers.
++  bool KeepsFingersAt(const gfx::Point& point);
 +  void BeginPinchResize();
-+  void ApplyPinchResizeDelta(float magnification);
++  void MovedByFingers();
  
    // display::DisplayObserver:
    void OnDisplayMetricsChanged(const display::Display& display,
-@@ -513,7 +521,14 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
+@@ -513,7 +521,10 @@ class VideoOverlayWindowViews : public content::VideoOverlayWindow,
    raw_ptr<OverlayWindowLiveCaptionButton> live_caption_button_ = nullptr;
    raw_ptr<OverlayWindowLiveCaptionDialog> live_caption_dialog_ = nullptr;
    raw_ptr<AutoPipSettingOverlayView> overlay_view_ = nullptr;
 +  // TANGENT_PIP_MEMBERS_H
    raw_ptr<views::View> title_view_ = nullptr;
 +  raw_ptr<views::View> border_overlay_view_ = nullptr;
-+  float scroll_drag_origin_x_ = 0.0f;
-+  float scroll_drag_origin_y_ = 0.0f;
-+  bool scroll_drag_origin_valid_ = false;
-+  gfx::Rect pinch_start_bounds_;
-+  float pinch_cumulative_scale_ = 1.0f;
++  tangent::PipMotion pip_motion_{this};
  
  #if BUILDFLAG(IS_CHROMEOS)
    // Generates a nine patch layer painted with a highlight border for ChromeOS
@@ -2082,7 +1693,7 @@ index d96d3a7..44a92aa 100644
  
  bool PictureInPictureWindowManager::IsInPictureInPicture() const {
 diff --git a/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.cc b/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.cc
-index aae263c..3ac2a33 100644
+index aae263c..89c4634 100644
 --- a/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.cc
 +++ b/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.cc
 @@ -37,6 +37,11 @@
@@ -2322,17 +1933,26 @@ index aae263c..3ac2a33 100644
  }
  
  void PictureInPictureBrowserFrameView::AddedToWidget() {
-@@ -561,6 +623,9 @@ void PictureInPictureBrowserFrameView::AddedToWidget() {
+@@ -561,6 +623,10 @@ void PictureInPictureBrowserFrameView::AddedToWidget() {
    // TODO(crbug.com/40279642): Don't force dark mode once we support a
    // light mode window.
    GetWidget()->SetColorModeOverride(ui::ColorProviderKey::ColorMode::kDark);
 +#if BUILDFLAG(IS_MAC)
 +  tangent::ApplyDocumentPipWindowStyleMac(GetWidget());
++  two_fingers_ = tangent::LetTwoFingersMoveDocumentPip(this);
 +#endif
  
  // Fade in animation is disabled for Document and Video Picture-in-Picture on
  // Windows. On Windows, resizable windows can not be translucent. See
-@@ -829,7 +894,7 @@ ui::ImageModel PictureInPictureBrowserFrameView::GetLocationIcon(
+@@ -602,6 +668,7 @@ void PictureInPictureBrowserFrameView::AddedToWidget() {
+ }
+ 
+ void PictureInPictureBrowserFrameView::RemovedFromWidget() {
++  two_fingers_.RunAndReset();
+   widget_observation_.Reset();
+   window_event_observer_.reset();
+   child_dialog_observer_helper_.reset();
+@@ -829,7 +896,7 @@ ui::ImageModel PictureInPictureBrowserFrameView::GetLocationIcon(
  std::optional<ui::ColorId>
  PictureInPictureBrowserFrameView::GetLocationIconBackgroundColorOverride()
      const {
@@ -2341,7 +1961,7 @@ index aae263c..3ac2a33 100644
  }
  
  ///////////////////////////////////////////////////////////////////////////////
-@@ -843,7 +908,7 @@ PictureInPictureBrowserFrameView::GetIconLabelBubbleSurroundingForegroundColor()
+@@ -843,7 +910,7 @@ PictureInPictureBrowserFrameView::GetIconLabelBubbleSurroundingForegroundColor()
  
  SkColor PictureInPictureBrowserFrameView::GetIconLabelBubbleBackgroundColor()
      const {
@@ -2350,7 +1970,7 @@ index aae263c..3ac2a33 100644
  }
  
  ///////////////////////////////////////////////////////////////////////////////
-@@ -997,8 +1062,7 @@ gfx::Rect PictureInPictureBrowserFrameView::ConvertTopBarControlViewBounds(
+@@ -997,8 +1064,7 @@ gfx::Rect PictureInPictureBrowserFrameView::ConvertTopBarControlViewBounds(
  
  gfx::Rect PictureInPictureBrowserFrameView::GetLocationIconViewBounds() const {
    CHECK(location_icon_view_, base::NotFatalUntil::M162);
@@ -2360,7 +1980,7 @@ index aae263c..3ac2a33 100644
  }
  
  gfx::Rect PictureInPictureBrowserFrameView::GetContentSettingViewBounds(
-@@ -1027,23 +1091,12 @@ LocationIconView* PictureInPictureBrowserFrameView::GetLocationIconView() {
+@@ -1027,23 +1093,12 @@ LocationIconView* PictureInPictureBrowserFrameView::GetLocationIconView() {
  }
  
  void PictureInPictureBrowserFrameView::UpdateContentSettingsIcons() {
@@ -2388,16 +2008,25 @@ index aae263c..3ac2a33 100644
  
  void PictureInPictureBrowserFrameView::UpdateTopBarView(bool render_active) {
 diff --git a/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h b/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h
-index d5294f5..728bfce 100644
+index d5294f5..dae26f6 100644
 --- a/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h
 +++ b/chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h
-@@ -265,6 +265,9 @@ class PictureInPictureBrowserFrameView
+@@ -7,6 +7,7 @@
+ 
+ #include <optional>
+ 
++#include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_observation.h"
+@@ -265,6 +266,10 @@ class PictureInPictureBrowserFrameView
    std::unique_ptr<LocationBarModel> location_bar_model_;
  
    raw_ptr<views::FlexLayoutView> top_bar_container_view_ = nullptr;
 +  // TANGENT_DOC_PIP_MEMBERS
 +  raw_ptr<views::FlexLayoutView> origin_pill_view_ = nullptr;
 +  raw_ptr<views::View> border_overlay_view_ = nullptr;
++  base::ScopedClosureRunner two_fingers_;
  
    // An icon to the left of the window title, which reuses the location icon in
    // the location bar of a normal browser. Since the web contents to PiP is

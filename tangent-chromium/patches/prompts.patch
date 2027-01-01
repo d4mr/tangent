@@ -790,10 +790,21 @@ index 593a58f..6f3d4f8 100644
        [_currentCursor set];
      }
 diff --git a/content/browser/renderer_host/render_widget_host_view_mac.mm b/content/browser/renderer_host/render_widget_host_view_mac.mm
-index 71a351a..56ab71e 100644
+index 71a351a..98cd16e 100644
 --- a/content/browser/renderer_host/render_widget_host_view_mac.mm
 +++ b/content/browser/renderer_host/render_widget_host_view_mac.mm
-@@ -562,6 +562,7 @@ void SendVisibleTimeRequestToDelegatedFrameHost(
+@@ -55,8 +55,10 @@
+ #include "content/common/features.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_plugin_guest_manager.h"
++#include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/render_widget_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/common/content_client.h"
+ #include "content/public/common/page_visibility_state.h"
+ #include "media/base/media_switches.h"
+ #include "skia/ext/platform_canvas.h"
+@@ -562,6 +564,7 @@ void SendVisibleTimeRequestToDelegatedFrameHost(
  
  void RenderWidgetHostViewMac::Hide() {
    is_visible_ = false;
@@ -801,7 +812,7 @@ index 71a351a..56ab71e 100644
    ns_view_->SetVisible(is_visible_);
    browser_compositor_->SetViewVisible(is_visible_);
    WasOccluded();
-@@ -831,6 +832,10 @@ void SendVisibleTimeRequestToDelegatedFrameHost(
+@@ -831,6 +834,10 @@ void SendVisibleTimeRequestToDelegatedFrameHost(
      } else {
        [NSApp updateWindows];
      }
@@ -812,7 +823,22 @@ index 71a351a..56ab71e 100644
    }
  }
  
-@@ -2052,12 +2057,12 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+@@ -1567,6 +1574,14 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
+   return window_frame_in_screen_dip_;
+ }
+ 
++// The window as the page's scripts see it.
++gfx::Rect RenderWidgetHostViewMac::GetBoundsInScreenWithoutTransform() {
++  WebContents* page = GetWebContents();
++  return page && GetContentClient()->browser()->IsPageItsOwnWindow(page)
++             ? GetViewBounds()
++             : GetBoundsInScreen();
++}
++
+ blink::mojom::PointerLockResult RenderWidgetHostViewMac::LockPointer(
+     bool request_unadjusted_movement) {
+   if (pointer_locked_) {
+@@ -2052,12 +2067,12 @@ void CombineTextNodesAndMakeCallback(SpeechCallback callback,
        SetTextInputActive(true);
      }
    } else {

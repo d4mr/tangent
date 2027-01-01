@@ -28,12 +28,16 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/picture_in_picture_browser_frame_view.h"
 #include "chrome/browser/ui/views/overlay/constants.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test_utils.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
+#include "tangent/browser/test/chrome_control_test.h"
+#include "tangent/browser/test/pip_fingers_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
 #include "tangent/browser/ui/views/tangent_document_pip_views.h"
+#include "tangent/browser/ui/views/tangent_pip_motion.h"
 #include "ui/views/bubble/bubble_border.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/test/button_test_api.h"
@@ -199,6 +203,28 @@ class TangentDocumentPipTest : public TangentWorkspacePresentationTest {
   PictureInPictureBrowserFrameView* OpenDocPip(int width, int height) {
     return OpenDocPipFrom(contents(), width, height);
   }
+
+  // One in the middle of the screen, never near an edge: a window dragged over
+  // it lands on the next screen, which may be the one a person is looking at.
+  views::Widget* OpenInTheMiddle() {
+    PictureInPictureWindowManager::GetInstance()->ClearCachedBounds();
+    auto* frame = OpenDocPip(360, 260);
+    if (!frame) {
+      return nullptr;
+    }
+    views::Widget* window = frame->GetWidget();
+    const gfx::Point middle =
+        window->GetWorkAreaBoundsInScreen().CenterPoint();
+    window->SetBounds(gfx::Rect(middle.x() - 180, middle.y() - 150, 360, 300));
+    EXPECT_TRUE(content::WaitForRenderFrameReady(
+        PipPage()->GetPrimaryMainFrame()));
+    control_test::Frames(400);
+    return window;
+  }
+
+  static content::WebContents* PipPage() {
+    return PictureInPictureWindowManager::GetInstance()->GetChildWebContents();
+  }
 };
 
 IN_PROC_BROWSER_TEST_F(TangentDocumentPipTest,
@@ -354,6 +380,117 @@ IN_PROC_BROWSER_TEST_F(TangentDocumentPipTest,
 
   run_choice(AutoPipSettingView::UiResult::kAllowOnce, "doc_pip_narrow_autopip.png");
   run_choice(AutoPipSettingView::UiResult::kBlock, "");
+
+  PictureInPictureWindowManager::GetInstance()->ExitPictureInPicture();
+  base::RunLoop().RunUntilIdle();
+}
+
+// Google Meet's window goes with two fingers as the video's does, and as far.
+IN_PROC_BROWSER_TEST_F(TangentDocumentPipTest, TwoFingersMoveAndPinchResizes) {
+  views::Widget* window = OpenInTheMiddle();
+  ASSERT_TRUE(window);
+  control_test::PipFingers fingers(
+      window->GetNativeWindow().GetNativeNSWindow());
+  // On the bar there is no page to ask, so it goes at the first step.
+  for (const bool on_bar : {true, false}) {
+    SCOPED_TRACE(on_bar ? "bar" : "page");
+    fingers.Point(0, on_bar ? -130 : 20);
+    PipDragSpeed speed = PipDragSpeed::OfThisMac();
+    gfx::PointF expected(window->GetWindowBoundsInScreen().origin());
+    const int way = on_bar ? 1 : -1;
+    const double start = on_bar ? 1000 : 2000;
+    for (int i = 0; i < 6; ++i) {
+      NSEvent* event =
+          fingers.Step(i ? kCGScrollPhaseChanged : kCGScrollPhaseBegan,
+                       8 * way, 6 * way, start + i / 120.0);
+      const double sign = event.directionInvertedFromDevice ? 1 : -1;
+      const double x = event.scrollingDeltaX * sign;
+      const double y = event.scrollingDeltaY * sign;
+      const double gain = speed.GainFor(std::hypot(x, y), event.timestamp);
+      expected.Offset(x * gain, y * gain);
+      if (on_bar) {
+        EXPECT_TRUE(fingers.hidden());
+      }
+    }
+    // Nothing is lost while the page is asked.
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      const gfx::Point at = window->GetWindowBoundsInScreen().origin();
+      return std::abs(at.x() - expected.x()) <= 1 &&
+             std::abs(at.y() - expected.y()) <= 1;
+    })) << window->GetWindowBoundsInScreen().ToString()
+        << " expected " << expected.ToString();
+    EXPECT_TRUE(fingers.hidden());
+    fingers.Step(kCGScrollPhaseEnded, 0, 0, start + 1);
+    EXPECT_FALSE(fingers.hidden());
+    const gfx::PointF middle =
+        gfx::RectF(window->GetWindowBoundsInScreen()).CenterPoint();
+    ASSERT_EQ(fingers.landings().size(), 1u);
+    EXPECT_NEAR(fingers.landings()[0].x(), middle.x(), 1);
+    EXPECT_NEAR(fingers.landings()[0].y(), middle.y(), 1);
+    fingers.landings().clear();
+  }
+
+  fingers.Point(0, 20);
+  const gfx::Rect before = window->GetWindowBoundsInScreen();
+  fingers.Pinch(kCGGesturePhaseBegan, 0.1);
+  fingers.Pinch(kCGGesturePhaseChanged, 0.1);
+  fingers.Pinch(kCGGesturePhaseEnded, 0);
+  const gfx::Rect after = window->GetWindowBoundsInScreen();
+  EXPECT_NEAR(after.width(), before.width() * 1.21, 1);
+  EXPECT_NEAR(after.height(), before.height() * 1.21, 1);
+  EXPECT_NEAR(after.CenterPoint().x(), before.CenterPoint().x(), 1);
+  EXPECT_NEAR(after.CenterPoint().y(), before.CenterPoint().y(), 1);
+
+  PictureInPictureWindowManager::GetInstance()->ExitPictureInPicture();
+  base::RunLoop().RunUntilIdle();
+}
+
+// A chat in the window scrolls, and coming to its end doesn't send the window
+// away. Later the same fingers move the window.
+IN_PROC_BROWSER_TEST_F(TangentDocumentPipTest, APageThatScrollsKeepsFingers) {
+  views::Widget* window = OpenInTheMiddle();
+  ASSERT_TRUE(window);
+  ASSERT_TRUE(content::ExecJs(PipPage(), R"JS(
+    document.body.innerHTML =
+        '<div id=chat style="height:100%;overflow:auto">' +
+        '<div style="height:900px">Messages</div></div>';
+    new Promise(done => requestAnimationFrame(() =>
+        requestAnimationFrame(done)));
+  )JS"));
+  const auto scrolled = [&] {
+    return content::EvalJs(PipPage(),
+                           "document.getElementById('chat').scrollTop")
+        .ExtractDouble();
+  };
+  control_test::PipFingers fingers(
+      window->GetNativeWindow().GetNativeNSWindow());
+  fingers.Point(0, 20);
+  const gfx::Rect before = window->GetWindowBoundsInScreen();
+  // Which way scrolls down depends on this Mac's setting.
+  const int down = IsNaturalScrollDirectionEnabled() ? -1 : 1;
+  const auto flick = [&](int step, double seconds) {
+    for (int i = 0; i < 8; ++i) {
+      fingers.Step(i ? kCGScrollPhaseChanged : kCGScrollPhaseBegan, 0, step,
+                   seconds + i / 120.0);
+    }
+    fingers.Step(kCGScrollPhaseEnded, 0, 0, seconds + 0.2);
+  };
+  // To the end and on, without a rest.
+  int way = down * 120;
+  flick(way, 1000);
+  if (scrolled() == 0) {
+    way = -way;
+    flick(way, 1001);
+  }
+  EXPECT_GT(scrolled(), 0);
+  flick(way, 1002);
+  flick(way, 1003);
+  EXPECT_EQ(window->GetWindowBoundsInScreen(), before);
+  EXPECT_FALSE(fingers.hidden());
+  EXPECT_TRUE(fingers.landings().empty());
+  control_test::Frames(1200);
+  flick(way / 10, 1010);
+  EXPECT_NE(window->GetWindowBoundsInScreen(), before);
 
   PictureInPictureWindowManager::GetInstance()->ExitPictureInPicture();
   base::RunLoop().RunUntilIdle();
