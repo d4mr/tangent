@@ -255,6 +255,46 @@ double AheadSeconds() { return Ahead() / 1e9; }
 // A time that the system just stamped, in seconds since the Mac started.
 double Converted(double stamp) { return stamp + AheadSeconds(); }
 
+// How far the clock was ahead at the end of each step of the driver. An event
+// waits before it is read, and is read more than once. It happened at one time.
+struct Past {
+  std::atomic<int64_t> real;
+  std::atomic<int64_t> ahead;
+};
+Past past[1 << 14];
+std::atomic<uint64_t> steps;
+int64_t ahead_at_start;
+
+void Remember(int64_t real) {
+  Past& step = past[steps % std::size(past)];
+  step.real = real;
+  step.ahead = Ahead();
+  ++steps;
+}
+
+// How far it was ahead at that real time. Older ones than these 16 seconds are
+// made up by a test. All of them get the same answer, which keeps their
+// distances.
+int64_t AheadAt(int64_t real) {
+  const uint64_t end = steps;
+  if (!end) {
+    return ahead_at_start;
+  }
+  if (const Past& latest = past[(end - 1) % std::size(past)]; real >= latest.real) {
+    return latest.ahead;
+  }
+  // The driver writes over the oldest meanwhile.
+  uint64_t first = end > std::size(past) - 64 ? end - std::size(past) + 64 : 0, last = end - 1;
+  if (real < past[first % std::size(past)].real) {
+    return ahead_at_start;
+  }
+  while (last - first > 1) {
+    const uint64_t middle = (first + last) / 2;
+    (past[middle % std::size(past)].real <= real ? first : last) = middle;
+  }
+  return past[first % std::size(past)].ahead;
+}
+
 void GotMessage() { Now().page->message.store(RealNow(), std::memory_order_release); }
 
 // Around a wait for messages.
@@ -1209,6 +1249,7 @@ void* Drive(void*) {
       page.ahead += ahead;
     }
     const int64_t now = RealNow();
+    Remember(now);
     spent[why] += now - last;
     if (now - buried > 20'000'000) {
       Bury(clock);
@@ -1244,6 +1285,7 @@ __attribute__((constructor)) void Start() {
       });
   CFRunLoopAddObserver(CFRunLoopGetMain(), observer, kCFRunLoopCommonModes);
   if (Now().drives) {
+    ahead_at_start = Ahead();
     pthread_t driver;
     pthread_create(&driver, nullptr, &Drive, nullptr);
     // Only the browser opens the interface.
@@ -1262,7 +1304,7 @@ __attribute__((constructor)) void Start() {
   // An event is stamped by the system, or by a test with the system's uptime.
   // One that the app made carries the app's own time already.
   Convert(NSEvent.class, @selector(timestamp), [](double time) {
-    return time > RealNow() / 1e9 + 0.5 ? time : Converted(time);
+    return time > RealNow() / 1e9 + 0.5 ? time : time + AheadAt(time * 1e9) / 1e9;
   });
 }
 

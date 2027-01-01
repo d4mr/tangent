@@ -81,6 +81,15 @@ static void Main() {
     dispatch_async(dispatch_get_global_queue(0, 0), ^{ Work(0.3); });
     Loop(1); });
   printf("unseen_system %f\n", System() - real);
+  // An event happened at one time, whenever it is read.
+  auto event = [](double at) { return [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+      location:NSZeroPoint modifierFlags:0 timestamp:at windowNumber:0 context:nil eventNumber:0
+      clickCount:0 pressure:0]; };
+  NSEvent *happened = event(System()), *made_up = event(10), *next = event(10.25);
+  double first = happened.timestamp, old = made_up.timestamp;
+  Loop(1);
+  printf("same_event %f\n", happened.timestamp - first);
+  printf("made_up %f\n", next.timestamp - old);
 }
 static void Waits() {
   @autoreleasepool {
@@ -221,6 +230,11 @@ class FastClockTest(unittest.TestCase):
 
     def test_a_stopped_clock_stands_still(self) -> None:
         self.assertLess(self.fast("stop")["stopped"], 0.01)
+
+    def test_an_event_happened_at_one_time(self) -> None:
+        for seen in (self.fast("events"), self.run_program("--single-process-tests")):
+            self.assertAlmostEqual(seen["same_event"], 0, delta=0.0001)
+            self.assertAlmostEqual(seen["made_up"], 0.25, delta=0.0001)
 
     def test_the_next_start_goes_on_from_the_last(self) -> None:
         first, second = self.fast("again"), self.fast("again")
