@@ -58,6 +58,7 @@ struct Paint {
   int bright_top = 0, bright_bottom = 0;
   // A two-point antialias / scale fringe and a little grain are fine.
   bool spills() const { return outside > 4 * scale * scale; }
+  bool reacts() const { return changed > 4 * scale * scale; }
 };
 
 // Compare on the captured pixel grid. Nothing if they can't be compared.
@@ -149,7 +150,8 @@ void CheckPaint(NSBitmapImageRep* before,
   EXPECT_FALSE(compared->spills())
       << "feedback spilled outside control, " << outside << " pixels";
   if (target.feedback == Feedback::kDisabled) {
-    EXPECT_LE(changed, 4 * scale * scale) << "disabled control reacted";
+    EXPECT_FALSE(compared->reacts())
+        << "disabled control reacted, " << changed << " pixels";
     return;
   }
   if (target.feedback == Feedback::kUnderline) {
@@ -619,34 +621,28 @@ void ChromeControl::Click(Target target) {
                  std::floor(point.x),
                  std::floor(NSHeight(window_.contentView.bounds) - point.y)));
   auto* hover = Save(nil);
-  for (int tries = 0;
-       target.opens_ms && tries < 5 &&
-       base::TimeTicks::Now() - entered >= base::Milliseconds(target.opens_ms);
-       ++tries) {
-    LOG(WARNING) << "Hover of " << base::SysNSStringToUTF8(target.label)
-                 << " was pictured late, once it could have opened";
-    Move([window_ convertPointToScreen:NSMakePoint(100, 200)], 600);
-    entered = base::TimeTicks::Now();
-    Move(screen, target.hover_ms);
-    hover = Save(nil);
-  }
   // macOS can show a frame seconds after Tangent drew it, so a lost state and
   // a late picture look the same at first. Look again for a while: only a
   // state that never arrives fails.
-  const auto arrived = [&](NSBitmapImageRep* from, NSBitmapImageRep* to) {
-    if (!Painted(from, to, window_.frame, target.paint)) {
-      return false;
+  const auto arrived = [&](NSBitmapImageRep* from, NSBitmapImageRep* to,
+                           bool pressing) {
+    const auto compared = Compare(from, to, window_.frame, target);
+    if (!compared) {
+      return true;
+    }
+    if (target.feedback == Feedback::kDisabled) {
+      return !compared->spills() && !compared->reacts();
     }
     // Whatever else the last step changed can be late as well. Some presses
-    // take the card away, and there that is no spill.
-    const auto compared = Compare(from, to, window_.frame, target);
-    return target.ends_on_down || target.navigates || !compared ||
-           !compared->spills();
+    // take the card or the page away, and there that is no spill.
+    return Painted(from, to, window_.frame, target.paint) &&
+           ((pressing && (target.ends_on_down || target.navigates)) ||
+            !compared->spills());
   };
   const auto wait_for = [&](NSBitmapImageRep* from, NSBitmapImageRep* to,
-                            const char* state) {
+                            const char* state, bool pressing) {
     int late = 0;
-    while (late < 3000 && !arrived(from, to)) {
+    while (late < 3000 && !arrived(from, to, pressing)) {
       Frames(50);
       late += 50;
       to = Save(nil);
@@ -657,17 +653,36 @@ void ChromeControl::Click(Target target) {
     }
     return to;
   };
-  // A disclosure with a dwell timer keeps its single sample.
-  if (!target.opens_ms && target.feedback != Feedback::kDisabled) {
-    hover = wait_for(rest, hover, "Hover");
-    if (!arrived(rest, hover)) {
-      // The picture at rest can itself be late, and show the last hover or
-      // the list before the last press.
-      Move(NSMakePoint(NSMinX(rect) - 6, NSMidY(rect)), 1000);
-      rest = Save(nil);
-      Move(screen, target.hover_ms);
-      hover = wait_for(rest, Save(nil), "Second hover");
+  // The picture at rest can itself be late, and show the last hover or the
+  // page before the last press. And a tooltip, or whatever a control with a
+  // dwell timer opens, shows up in a picture of the hover that is taken late.
+  // So both are taken again, with the pointer coming from another side.
+  const std::array<NSPoint, 4> beside = {
+      NSMakePoint(NSMinX(rect) - 6, screen.y),
+      NSMakePoint(screen.x, NSMinY(rect) - 6),
+      NSMakePoint(NSMaxX(rect) + 6, screen.y),
+      NSMakePoint(screen.x, NSMaxY(rect) + 6)};
+  for (size_t tries = 0;; ++tries) {
+    bool in_time = true;
+    if (target.opens_ms) {
+      in_time = base::TimeTicks::Now() - entered <
+                base::Milliseconds(target.opens_ms);
+    } else {
+      hover = wait_for(rest, hover, "Hover", false);
     }
+    if (tries == beside.size() || (in_time && arrived(rest, hover, false))) {
+      break;
+    }
+    LOG(WARNING) << "Taking the hover of "
+                 << base::SysNSStringToUTF8(target.label) << " again";
+    Move(target.opens_ms
+             ? [window_ convertPointToScreen:NSMakePoint(100, 200)]
+             : beside[tries],
+         1000);
+    rest = Save(nil);
+    entered = base::TimeTicks::Now();
+    Move(screen, target.hover_ms);
+    hover = Save(nil);
   }
   auto stable = [&] {
     id current = Locate(target.label);
@@ -680,7 +695,7 @@ void ChromeControl::Click(Target target) {
   Frames();
   auto* held = Save(nil);
   if (target.feedback != Feedback::kDisabled) {
-    held = wait_for(hover, held, "Press");
+    held = wait_for(hover, held, "Press", true);
   }
   if (target.ends_on_down || target.swaps_on_down) {
     EXPECT_FALSE(Locate(target.label));
@@ -762,13 +777,17 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
   if (!window_.isKeyWindow) {
     [window_ makeKeyWindow];
     Frames();
-    if (!window_.isKeyWindow)
+    if (!window_.isKeyWindow) {
+      ADD_FAILURE() << "the window doesn't become the key window";
       return false;
+    }
   }
   SCOPED_TRACE(base::SysNSStringToUTF8(label));
   id initial = Locate(label);
-  if (!initial || (view_ && ![initial isAccessibilityEnabled]))
+  if (!initial || (view_ && ![initial isAccessibilityEnabled])) {
+    ADD_FAILURE() << (initial ? "the control is disabled" : "no such control");
     return false;
+  }
   if (!view_) {
     NSRect rect = [initial accessibilityFrame];
     NSView* button = Hit(
@@ -796,6 +815,7 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
   if (!welcome_ &&
       view_->GetFocusManager()->GetFocusedView() != view_->chrome_pane()) {
     if (!chrome::ExecuteCommand(view_->browser(), IDC_FOCUS_NEXT_PANE)) {
+      ADD_FAILURE() << "the focus can't move to the next pane";
       return false;
     }
     Frames();
@@ -823,6 +843,8 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
     }
     Key(ui::VKEY_TAB);
   }
+  ADD_FAILURE() << "Tab never reaches it, and it is "
+                << (Locate(label) ? "still there" : "gone");
   return false;
 }
 
