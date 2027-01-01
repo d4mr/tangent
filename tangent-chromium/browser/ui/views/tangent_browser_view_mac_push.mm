@@ -898,6 +898,7 @@ std::vector<TangentDownloadRowInfo> FfiDownloadRows(
     ffi_row.total_bytes = row.total_bytes;
     ffi_row.state = static_cast<uint8_t>(row.state);
     ffi_row.actions = row.actions;
+    ffi_row.reason = row.reason.c_str();
     ffi_rows.push_back(ffi_row);
   }
   return ffi_rows;

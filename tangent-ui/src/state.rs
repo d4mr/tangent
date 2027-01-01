@@ -1184,6 +1184,8 @@ pub struct DownloadRow {
     /// The commands the host accepts for this download right now. Controls
     /// are drawn from this alone; the host refuses anything else.
     pub actions: DownloadActions,
+    /// Why a held download waits, in Chromium's words; empty for any other.
+    pub reason: String,
 }
 
 impl DownloadRow {
@@ -1199,6 +1201,16 @@ impl DownloadRow {
         [C::Pause, C::Resume, C::Retry, C::Cancel]
             .into_iter()
             .filter(|command| self.actions.allows(*command))
+    }
+
+    /// The answers a held download's warning takes, Chromium's preferred one
+    /// first. Empty when it isn't held, or can only be answered on its page.
+    pub fn answers(&self) -> Vec<crate::host_event::DownloadCommand> {
+        use crate::host_event::DownloadCommand as C;
+        [C::Discard, C::Keep]
+            .into_iter()
+            .filter(|command| self.actions.allows(*command))
+            .collect()
     }
 
     /// Whether the row may leave the list. A download that offers Cancel is
@@ -1227,6 +1239,8 @@ pub struct DownloadActions {
     pub resume: bool,
     pub cancel: bool,
     pub retry: bool,
+    pub keep: bool,
+    pub discard: bool,
 }
 
 impl DownloadActions {
@@ -1237,6 +1251,8 @@ impl DownloadActions {
             C::Resume => self.resume,
             C::Cancel => self.cancel,
             C::Retry => self.retry,
+            C::Keep => self.keep,
+            C::Discard => self.discard,
         }
     }
 }

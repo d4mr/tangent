@@ -15,6 +15,7 @@ fn row(id: u32, filename: &str, kind: &str) -> DownloadRow {
         total_bytes: None,
         state: DownloadState::Complete,
         actions: crate::state::DownloadActions::default(),
+        reason: String::new(),
     }
 }
 
@@ -25,7 +26,7 @@ fn in_flight(id: u32, state: DownloadState) -> DownloadRow {
             pause: state == DownloadState::InProgress,
             resume: state == DownloadState::Paused,
             cancel: true,
-            retry: false,
+            ..Default::default()
         },
         ..row(id, "file.zip", "Zip Archive")
     }
@@ -52,12 +53,24 @@ fn controls_are_exactly_the_hosts_actions_in_a_fixed_order() {
     use DownloadCommand as C;
     let mut download = row(1, "a.zip", "Zip Archive");
     assert_eq!(download.commands().count(), 0);
-    download.actions = A { pause: true, resume: false, cancel: true, retry: false };
+    download.actions = A { pause: true, resume: false, cancel: true, retry: false, ..Default::default() };
     assert_eq!(download.commands().collect::<Vec<_>>(), vec![C::Pause, C::Cancel]);
-    download.actions = A { pause: false, resume: true, cancel: true, retry: false };
+    download.actions = A { pause: false, resume: true, cancel: true, retry: false, ..Default::default() };
     assert_eq!(download.commands().collect::<Vec<_>>(), vec![C::Resume, C::Cancel]);
-    download.actions = A { pause: false, resume: false, cancel: false, retry: true };
+    download.actions = A { pause: false, resume: false, cancel: false, retry: true, ..Default::default() };
     assert_eq!(download.commands().collect::<Vec<_>>(), vec![C::Retry]);
+}
+
+/// Keep and Delete are answers under the row, never controls on it, and
+/// Chromium's preferred one comes first.
+#[test]
+fn a_held_downloads_answers_are_not_controls() {
+    use DownloadCommand as C;
+    let mut download = row(1, "a.dmg", "Disk image");
+    assert!(download.answers().is_empty());
+    download.actions = crate::state::DownloadActions { keep: true, discard: true, ..Default::default() };
+    assert_eq!(download.answers(), vec![C::Discard, C::Keep]);
+    assert_eq!(download.commands().count(), 0);
 }
 
 /// Removing a running download would cancel it unasked; it offers Cancel.

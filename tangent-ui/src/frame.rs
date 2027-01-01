@@ -82,6 +82,7 @@ pub(crate) mod secant_extension_popup;
 pub(crate) mod secant_extension_side_panel;
 pub(crate) mod secant_extensions;
 mod secant_favicons;
+mod secant_held;
 pub(crate) mod secant_history;
 mod secant_host;
 

@@ -34,6 +34,7 @@
 #include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
@@ -314,6 +315,65 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
       surfaces::TangentTabSurfaces::SurfacesOf(DisplayedPage()).empty());
   AnswerCard(first, 0);
   EXPECT_TRUE(base::test::RunUntil([&] { return Downloads().empty(); }));
+}
+
+// The row answers where there is no card at all, through the same warning. A
+// command the live download does not take is refused, and a second answer to a
+// settled question does nothing.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, AHeldRowAnswersWithNoTab) {
+  HoldDiskImages();
+  std::vector<GpuiDownloadRowInfo> rows;
+  SetActiveDownloadsPushCallbackForTesting(base::BindLambdaForTesting(
+      [&](const std::vector<GpuiDownloadRowInfo>& list) { rows = list; }));
+  for (const bool keep : {true, false}) {
+    ASSERT_EQ(DisplayedPage(), nullptr);
+    manager()->DownloadUrl(std::make_unique<download::DownloadUrlParameters>(
+        embedded_test_server()->GetURL("/Installer.dmg"),
+        TRAFFIC_ANNOTATION_FOR_TESTS));
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return rows.size() == 1u && rows[0].state == GpuiDownloadState::kHeld &&
+             rows[0].actions ==
+                 (kGpuiDownloadActionKeep | kGpuiDownloadActionDiscard);
+    }));
+    EXPECT_FALSE(rows[0].reason.empty());
+    const uint32_t id = rows[0].id;
+    DownloadItem* item = manager()->GetDownload(id);
+    ASSERT_NE(item, nullptr);
+    Command(item, "cancel");
+    view_->OnGpuiEvent(
+        base::StringPrintf(R"({"type":"downloads_remove","id":%u})", id));
+    EXPECT_EQ(item->GetState(), DownloadItem::IN_PROGRESS);
+    EXPECT_TRUE(item->IsDangerous());
+    view_->OnGpuiEvent(CommandEvent(id, keep ? "keep" : "discard"));
+    ASSERT_TRUE(base::test::RunUntil([&] { return rows.empty(); }));
+    if (keep) {
+      ASSERT_TRUE(base::test::RunUntil(
+          [&] { return item->GetState() == DownloadItem::COMPLETE; }));
+      view_->OnGpuiEvent(CommandEvent(id, "discard"));
+      EXPECT_EQ(manager()->GetDownload(id), item);
+      EXPECT_EQ(item->GetState(), DownloadItem::COMPLETE);
+      item->Remove();
+    } else {
+      EXPECT_EQ(manager()->GetDownload(id), nullptr);
+    }
+  }
+}
+
+// Answering in the row takes the card off the page.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest, AHeldRowsAnswerEndsTheCard) {
+  HoldDiskImages();
+  content::WebContents* page = OpenPage("about:blank");
+  manager()->DownloadUrl(std::make_unique<download::DownloadUrlParameters>(
+      embedded_test_server()->GetURL("/Installer.dmg"),
+      TRAFFIC_ANNOTATION_FOR_TESTS));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return surfaces::TangentTabSurfaces::SurfacesOf(page).size() == 1u;
+  }));
+  Command(Downloads().front(), "keep");
+  EXPECT_TRUE(surfaces::TangentTabSurfaces::SurfacesOf(page).empty());
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return Downloads().front()->GetState() == DownloadItem::COMPLETE;
+  }));
 }
 
 // The accessor can be null until the first transfer. Opening an empty

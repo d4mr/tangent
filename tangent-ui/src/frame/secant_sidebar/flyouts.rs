@@ -1,10 +1,14 @@
 //! The sidebar's hover panels share one dwell timer per window. The anchor
 //! comes from the actual row, including its scroll and disclosure offsets.
+use std::cell::Cell;
+
 use super::*;
+use crate::frame::secant_media_chip::ExpandAnim;
 use crate::frame::{
-    drag_regions::probe_keys, secant_favicons, secant_library, secant_overlay::OverlayPaint,
+    drag_regions::probe_keys, secant_favicons, secant_held, secant_library, secant_overlay::OverlayPaint,
 };
 use crate::state::{DownloadKind, DownloadRow, DownloadState, LibrarySection};
+use crate::host_event::DownloadCommand;
 use secant::list::{VirtualList, virtual_list};
 
 pub(crate) const STATUS: &str = "download-status";
@@ -39,6 +43,8 @@ struct Anchors {
     trigger: Option<[f32; 4]>,
     tray: Option<[f32; 4]>,
     link: Option<[f32; 4]>,
+    /// How tall each open question is, drawn in full.
+    questions: Vec<(String, f32)>,
 }
 
 pub(super) fn hover(act: &mut Act, target: Trigger, inside: bool) {
@@ -134,15 +140,23 @@ pub(crate) fn follow_layout(ui: &mut Ui) {
                 .or_else(|| ui.rect_of_key_in(probe_keys::SIDEBAR_URL_BAR, "copy"))
         })
         .flatten();
+    // As tall as it is now, a file in it open or not.
+    let tall = ui.rect_of_key(PANEL).filter(|_| hover.target == Some(Trigger::Downloads) && hover.dwell == Dwell::Open)
+        .map(|[_, _, _, h]| h);
     let cover = match (tray, ui.rect_of_key("space-sheet")) {
         (Some([_, bottom, _, _]), Some([_, y, _, h])) if count > 0 => {
             // A tall media or update card can occupy the entire covered area.
             // Keep fading that slot even when no tab is underneath the files.
-            Some((y + h - (bottom - recent_height(count, bottom))).max(0.0))
+            Some((y + h - (bottom - tall.unwrap_or_else(|| recent_height(count as f32 * FILE_ROW, bottom)))).max(0.0))
         }
         _ => None,
     };
+    let questions = paint.recent.iter().filter(|dl| dl.state == DownloadState::Held)
+        .map(|dl| recent_question(dl.id)).chain([QUESTION.to_owned()])
+        .filter_map(|key| ui.rect_of_key(&key).map(|[_, _, _, h]| (key, h)))
+        .collect();
     let anchors = Anchors {
+        questions,
         cover,
         trigger,
         tray,
@@ -225,11 +239,21 @@ fn file_mark(dl: &DownloadRow, size: f32, dark: bool) -> El {
     secant_library::thumb(DownloadKind::of(dl), dl.icon_png.as_ref(), size, dark)
 }
 
-const FILE_ROW: f32 = 56.0;
+/// As tall as the row it covers, which a pointed-at file is drawn as.
+const FILE_ROW: f32 = STATUS_HEIGHT;
 const REVEAL: Spring = Spring::new(0.19, 0.0);
 
-fn recent_height(count: usize, bottom: f32) -> f32 {
-    (count as f32 * FILE_ROW).min((bottom - super::LIGHTS_HEIGHT).max(0.0))
+fn recent_question(id: u32) -> String {
+    format!("recent-question-{id}")
+}
+
+/// Between the last file and the downloads button, so that file is drawn
+/// where the sidebar's own row is. The button is 2 points inside its rail.
+const TRAY_GAP: f32 = FOOTER_GAP + 2.0;
+
+/// The files, and the gap that keeps the last one's highlight off the rail.
+fn recent_height(rows: f32, bottom: f32) -> f32 {
+    (rows + TRAY_GAP).min((bottom - super::LIGHTS_HEIGHT).max(0.0))
 }
 
 /// Fade only the content being covered. The actual space underlay, its
@@ -334,8 +358,130 @@ pub(crate) fn approval_notice(cx: &mut Cx, paint: &OverlayPaint) -> Option<El> {
         .pass_through().exit(|s| s.opacity(0.)).animate_look(REVEAL))
 }
 
+/// The held file's row opens where it stands, as the update card does.
+#[derive(Default)]
+struct Opening {
+    over: Cell<bool>,
+    entered: Cell<Option<f64>>,
+    pinned: Cell<bool>,
+    closed: Cell<bool>,
+    motion: Cell<ExpandAnim>,
+}
+
+impl Opening {
+    fn close(&self) {
+        self.pinned.set(false);
+        self.closed.set(self.over.get());
+    }
+
+    /// Whether the row is open now, and how far its motion has got. `asks`:
+    /// there is a question to open on.
+    fn advance(&self, cx: &mut Cx, asks: bool) -> (bool, f32) {
+        let now = cx.now();
+        let still = cx.reduced_motion() || cx.instant();
+        if !asks {
+            // Answered. The row closes; the next question opens afresh.
+            self.pinned.set(false);
+            self.closed.set(false);
+            self.entered.set(None);
+        } else if self.over.get() && self.entered.get().is_none() {
+            self.entered.set(Some(now));
+        }
+        let due = self.entered.get().map(|start| start + DWELL);
+        let open = asks && !self.closed.get() && (self.pinned.get() || due.is_some_and(|due| now >= due));
+        let mut motion = self.motion.get();
+        let (reveal, running) = motion.advance(if open { 1.0 } else { 0.0 }, now, still);
+        self.motion.set(motion);
+        cx.animate_while(running);
+        if asks && !open && !self.closed.get() {
+            cx.rebuild_at("download-dwell", due);
+        }
+        (open, reveal)
+    }
+}
+
+/// The row's own part: a press opens or closes it.
+fn opener(heading: El, state: &Rc<Opening>, open: bool) -> El {
+    let (down, toggle) = (state.clone(), state.clone());
+    heading
+        .expanded(open)
+        .pressed(|s| s.opacity(0.62))
+        .animate_look(secant::motion::SNAPPY)
+        // The dwell must not put an answer under a button held down.
+        .on_pointer_down(move |act, p| {
+            if !open && p.button == secant::Button::Primary {
+                down.closed.set(true);
+                act.request_frame();
+            }
+        })
+        .on_press(move |act| {
+            if open {
+                toggle.close();
+            } else {
+                toggle.closed.set(false);
+                toggle.pinned.set(true);
+            }
+            act.request_frame();
+        })
+}
+
+/// The whole row, question and all: it opens while the pointer rests on it,
+/// and closes when the pointer or the keyboard leaves, or on Escape.
+fn opens(card: El, state: &Rc<Opening>, open: bool, heading: String) -> El {
+    let (over, outside, left, escape) = (state.clone(), state.clone(), state.clone(), state.clone());
+    card
+        .on_hover(move |act, inside| {
+            over.over.set(inside);
+            if !inside {
+                over.entered.set(None);
+                over.closed.set(false);
+            }
+            act.request_frame();
+        })
+        .on_press_outside(move |act| {
+            outside.pinned.set(false);
+            act.request_frame();
+        })
+        .on_focus_leave(move |act| {
+            left.pinned.set(false);
+            act.request_frame();
+        })
+        .on_key(move |act, key| {
+            if !open || key.key != Key::Escape || key.modifiers != Modifiers::NONE {
+                return Handled::No;
+            }
+            if !key.repeat {
+                escape.close();
+                act.focus_key(&heading);
+                act.request_frame();
+            }
+            Handled::Yes
+        })
+}
+
+/// What an open row adds: every line of the reason, and the answers.
+fn question(cx: &Cx, key: String, dl: &DownloadRow, size: f32, side: f32, asked: Option<f64>, (open, reveal): (bool, f32), answer: impl Fn(&mut Act, DownloadCommand) + 'static) -> El {
+    let body = column().key(key).fill_width().shrink(0.0)
+        .padding_sides([side, 0.0, side, 10.0]).gap(10.0).opacity(reveal)
+        .child(secant_held::reason(&dl.reason, size))
+        .child(secant_held::answers(cx, &dl.filename, &dl.answers(), asked, answer));
+    if open { body } else { body.pass_through() }
+}
+
+/// How tall the question `key` is, drawn in full, as of the last frame.
+fn question_height(cx: &Cx, key: &str) -> f32 {
+    cx.read::<Anchors>().questions.iter().find(|(of, _)| of == key).map_or(0.0, |(_, height)| *height)
+}
+
+const STATUS_HEIGHT: f32 = 54.0;
+const QUESTION: &str = "download-question";
+const DWELL: f64 = 0.25;
+
 /// Keep the transfer visible without covering a tab. Finished files yield
 /// the slot after a short receipt, with a single wakeup for its removal.
+/// A held file comes first: it is the one that waits on an answer, and its
+/// row opens under the pointer, or on a press, with the reason and the
+/// answers. It needs no tab, unlike the card on the page.
 pub(super) fn status(cx: &mut Cx, host: &Rc<Host>) -> Option<El> {
     // The one transfer and when its receipt ends, and nothing else of the
     // window: this is built inside the sidebar, which would otherwise be
@@ -344,7 +490,8 @@ pub(super) fn status(cx: &mut Cx, host: &Rc<Host>) -> Option<El> {
         if paint.library.is_some() {
             return None;
         }
-        if let Some(row) = paint.recent.iter().find(|row| row.state != DownloadState::Complete) {
+        let held = paint.recent.iter().find(|row| row.state == DownloadState::Held);
+        if let Some(row) = held.or_else(|| paint.recent.iter().find(|row| row.state != DownloadState::Complete)) {
             return Some((row.clone(), None));
         }
         let arrival = paint.arrival?;
@@ -357,31 +504,73 @@ pub(super) fn status(cx: &mut Cx, host: &Rc<Host>) -> Option<El> {
         }
         cx.rebuild_at("download-receipt", Some(end));
     }
-    let dl = &dl;
+    Some(cx.component("download-status", |cx| status_card(cx, host, &dl)))
+}
+
+fn status_card(cx: &mut Cx, host: &Rc<Host>, dl: &DownloadRow) -> El {
     let g = glaze(cx);
-    let host = host.clone();
     let detail = transfer_detail(dl);
-    Some(
-        row().key(STATUS).fill_width().height(54.0)
-            .padding_xy(10.0, 0.0).gap(9.0).align(Align::Center)
-            .radius(11.0).squircle().fill(g.tile)
-            .role(Role::Button).label(format!("{} · {detail}", dl.filename))
-            .focusable()
-            .native_cursor(Cursor::Pointer)
-            .hover(move |s| s.fill(g.tile_hover)).pressed(move |s| s.fill(g.tile_press))
-            .on_press(move |_| host.request(RootRequest::OpenLibrary(LibrarySection::Downloads)))
-            .child(file_mark(dl, 30.0, cx.theme().dark))
-            .child(
-                column().grow().min_width(0.0).gap(3.0)
-                    .child(text(dl.filename.clone()).font_size(12.5).weight(550.0).ink(Ink::Primary).truncate())
-                    .child(text(detail).font_size(11.0).ink(Ink::Quiet).truncate())
-                    .children(progress(dl)),
-            ),
-    )
+    let offered = dl.answers();
+    let asks = !offered.is_empty();
+    let state = cx.state("opening", || Rc::new(Opening::default())).get(cx);
+    let (open, reveal) = state.advance(cx, asks);
+    let asked = secant_held::asked(cx, dl.id, &dl.reason, open);
+
+    let mut heading = row().key("download-heading").fill_width().height(STATUS_HEIGHT).shrink(0.0)
+        .padding_xy(10.0, 0.0).gap(9.0).align(Align::Center).radius(11.0).squircle()
+        .role(Role::Button).label(format!("{} · {detail}", dl.filename))
+        .focusable()
+        .native_cursor(Cursor::Pointer)
+        .child(file_mark(dl, 30.0, cx.theme().dark))
+        .child(
+            column().grow().min_width(0.0).gap(3.0)
+                .child(text(dl.filename.clone()).font_size(12.5).weight(550.0).ink(Ink::Primary).truncate())
+                .child(text(detail).font_size(11.0).ink(Ink::Quiet).truncate())
+                .children(progress(dl)),
+        );
+    if asks {
+        heading = opener(heading, &state, open);
+    } else {
+        let host = host.clone();
+        heading = heading
+            .pressed(move |s| s.fill(g.tile_press))
+            .on_press(move |_| host.request(RootRequest::OpenLibrary(LibrarySection::Downloads)));
+    }
+
+    let height = question_height(cx, QUESTION);
+    let mut card = column().key(STATUS).fill_width().height(STATUS_HEIGHT + height * reveal)
+        .clip().radius(11.0).squircle().fill(g.tile)
+        .hover(move |s| s.fill(g.tile_hover))
+        .child(heading);
+    card = opens(card, &state, open, "download-heading".into());
+    if asks && (open || reveal > 0.0) {
+        let (host, id) = (host.clone(), dl.id);
+        card = card.child(question(cx, QUESTION.into(), dl, 11.5, 10.0, asked, (open, reveal), move |_, command| {
+            host.emit(HostEvent::DownloadsCommand { id, command });
+        }));
+    }
+    card
 }
 
 fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width: f32) -> El {
-    let height = recent_height(paint.recent.len(), bottom);
+    // A held file's row opens in place, as the one above the tray does.
+    // Where each row starts, top to bottom, and where the last one ends.
+    let mut tops = vec![0.0];
+    let mut openings = Vec::new();
+    for dl in paint.recent.iter().rev() {
+        let mut row = FILE_ROW;
+        openings.push((!dl.answers().is_empty()).then(|| {
+            cx.component(&format!("recent-{}", dl.id), |cx| {
+                let state = cx.state("opening", || Rc::new(Opening::default())).get(cx);
+                let (open, reveal) = state.advance(cx, true);
+                row += question_height(cx, &recent_question(dl.id)) * reveal;
+                (state, open, reveal, secant_held::asked(cx, dl.id, &dl.reason, open))
+            })
+        }));
+        tops.push(tops[tops.len() - 1] + row);
+    }
+    let whole = tops[paint.recent.len()];
+    let height = recent_height(whole, bottom);
     // PANEL is the live input claim. Only its clipped child survives
     // dismissal. Independent row exits lose the scroll offset and clip
     // when Secant reparents them to the nearest surviving ancestor.
@@ -401,21 +590,23 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
     let mut list = column()
         .key(LIST)
         .size(width, height)
+        // Inset as the tabs are, so a highlight never meets the edges.
+        .padding_sides([SIDEBAR_INSET, 0.0, SIDEBAR_INSET, TRAY_GAP])
         .clip()
         .enter(|s| s.opacity(0.0))
         .exit(|s| s.opacity(0.0).translate(0.0, RISE))
         .animate_look(REVEAL);
     let mut range = 0..count;
-    if height < FILE_ROW * count as f32 {
+    if height < whole + TRAY_GAP {
         list = list.scroll();
         if !paint.sidebar_extras.assistive_navigation && !cx.focused() {
             let visible = cx.scroll_window(LIST, 3.0 * FILE_ROW);
-            range.start = ((visible.start / FILE_ROW).floor() as usize).min(count);
-            range.end = ((visible.end.max(height) / FILE_ROW).ceil() as usize).min(count);
+            range.start = tops[1..].partition_point(|end| *end <= visible.start);
+            range.end = tops[..count].partition_point(|top| *top < visible.end.max(height)).max(range.start);
         }
     }
     if range.start > 0 {
-        list = list.child(el().height(range.start as f32 * FILE_ROW));
+        list = list.child(el().height(tops[range.start]));
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -437,6 +628,7 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
         } else {
             transfer_detail(dl)
         };
+        let opening = &openings[index];
         let file = row().key(format!("recent-{id}"));
         let file = if complete {
             file.on_context_menu(secant_library::download_context(host, id))
@@ -449,24 +641,16 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
         let file = file
             .fill_width()
             .height(FILE_ROW)
+            .shrink(0.0)
             .align(Align::Center)
-            .padding_xy(8.0, 0.0)
+            .padding_xy(10.0, 0.0)
             .gap(12.0)
             .native_cursor(Cursor::Pointer)
             .role(Role::Button)
             .label(dl.filename.clone())
             .focusable()
-            .radius(10.0)
-            .hover(move |s| s.fill(g.row_hover))
-            .pressed(|s| s.fill(Tok::Press))
-            .on_press(move |act| {
-                dismiss(act);
-                if complete {
-                    open.emit(HostEvent::DownloadsOpen { id });
-                } else {
-                    open.request(RootRequest::OpenLibrary(LibrarySection::Downloads));
-                }
-            })
+            .radius(11.0)
+            .squircle()
             .child(file_mark(dl, 40.0, cx.theme().dark))
             .child(
                 column()
@@ -491,16 +675,40 @@ fn recent(cx: &mut Cx, host: &Rc<Host>, paint: &OverlayPaint, bottom: f32, width
             );
         // Hover and press snap their own look. Keep the spring on an
         // inert parent so pointing at a moving file cannot snap its rise.
-        let slot = column().key(format!("recent-slot-{id}")).fill_width().height(FILE_ROW);
+        let slot = column().key(format!("recent-slot-{id}")).fill_width().height(tops[index + 1] - tops[index]);
         let slot = if index < visible_rows {
             slot.enter(move |s| s.translate(0.0, shift)).animate_look(REVEAL)
         } else {
             slot
         };
-        list = list.child(slot.child(file));
+        let slot = if let Some((state, open, reveal, asked)) = opening {
+            let heading = opener(file, state, *open);
+            let mut card = column().fill_width().grow().clip().radius(11.0).squircle()
+                .hover(move |s| s.fill(g.tile))
+                .child(heading);
+            card = opens(card, state, *open, format!("recent-{id}"));
+            if *open || *reveal > 0.0 {
+                let host = host.clone();
+                card = card.child(question(cx, recent_question(id), dl, 12.0, 10.0, *asked, (*open, *reveal), move |act, command| {
+                    dismiss(act);
+                    host.emit(HostEvent::DownloadsCommand { id, command });
+                }));
+            }
+            slot.child(card)
+        } else {
+            slot.child(file.hover(move |s| s.fill(g.tile)).pressed(move |s| s.fill(g.tile_press)).on_press(move |act| {
+                dismiss(act);
+                if complete {
+                    open.emit(HostEvent::DownloadsOpen { id });
+                } else {
+                    open.request(RootRequest::OpenLibrary(LibrarySection::Downloads));
+                }
+            }))
+        };
+        list = list.child(slot);
     }
     if range.end < count {
-        list = list.child(el().height((count - range.end) as f32 * FILE_ROW));
+        list = list.child(el().height(whole - tops[range.end]));
     }
     let next = cx.now() + refresh as f64;
     cx.rebuild_at("recent-age", Some(next));

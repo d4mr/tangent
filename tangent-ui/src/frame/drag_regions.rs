@@ -38,7 +38,7 @@ const MARGIN: f32 = 2.0;
 /// Half-width of the host's sidebar-resize zone (`SetSidebarResizeZoneGpuiMac`
 /// publishes a 12px strip straddling the island's left edge). Drag zones stay
 /// clear of the full strip so the resize grab always wins at the edge.
-const RESIZE_STRIP_HALF: f32 = 6.0;
+pub(super) const RESIZE_STRIP_HALF: f32 = 6.0;
 
 /// Zones narrower or shorter than this are dropped: a sliver is useless as a
 /// grab target and only risks swallowing edge clicks.

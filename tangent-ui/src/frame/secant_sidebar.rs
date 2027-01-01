@@ -3542,7 +3542,7 @@ mod drag_drop_tests {
             paint.recent = download.then(|| DownloadRow {
                 filename: "test.pdf".into(), kind: "pdf".into(), host: "example.com".into(), time_unix_sec: 0,
                 id: 22, icon_png: None, received_bytes: 25, total_bytes: Some(100), state: DownloadState::InProgress,
-                actions: Default::default(),
+                actions: Default::default(), reason: String::new(),
             }).into_iter().collect();
             root.layout(paint.clone(), 1028., 800., f64::from(8-mask));
             let ui = root.read_ui();
@@ -3574,7 +3574,7 @@ mod drag_drop_tests {
         let mut file = DownloadRow {
             filename: "Installer.dmg".into(), kind: "DMG".into(), host: "example.com".into(),
             time_unix_sec: 0, id: 22, icon_png: None, received_bytes: 25, total_bytes: Some(100),
-            state: DownloadState::Held, actions: Default::default(),
+            state: DownloadState::Held, actions: Default::default(), reason: String::new(),
         };
         let old = DownloadRow { id: 21, filename: "Other.dmg".into(), state: DownloadState::Complete, ..file.clone() };
         let snapshot = || OverlayPaint::capture(&host.state.borrow(), &crate::theme::Theme::default_dark(), &Default::default());
@@ -3629,6 +3629,176 @@ mod drag_drop_tests {
         assert!(root.ui().rect_of_key("download-status").is_none());
     }
 
+    use crate::state::{DownloadRow, DownloadState};
+
+    /// A held file alone in a window, its sidebar `width` wide.
+    fn held_file(width: f32, keep: bool) -> (Rc<Host>, OverlayRoot, DownloadRow) {
+        let (host, _) = setup_host(vec![]);
+        let (root, _) = hover_root(&host);
+        let file = DownloadRow {
+            filename: "Installer.dmg".into(), kind: "DMG".into(), host: "example.com".into(),
+            time_unix_sec: 0, id: 22, icon_png: None, received_bytes: 100, total_bytes: Some(100),
+            state: DownloadState::Held, reason: "It may be dangerous".into(),
+            actions: crate::state::DownloadActions { keep, discard: true, ..Default::default() },
+        };
+        let mut state = host.state.borrow_mut();
+        state.width = 1028.;
+        state.height = 800.;
+        state.sidebar_width = width.into();
+        state.set_active_downloads(vec![file.clone()], 0.);
+        drop(state);
+        test_frame::take_events();
+        (host, root, file)
+    }
+
+    fn run(host: &Rc<Host>, root: &mut OverlayRoot, from: f64, to: f64) {
+        let paint = OverlayPaint::capture(&host.state.borrow(), &crate::theme::Theme::default_dark(), &Default::default());
+        for frame in 0..=((to - from) * 60.).ceil() as u32 {
+            root.layout(paint.clone(), 1028., 800., (from + f64::from(frame) / 60.).min(to));
+        }
+    }
+
+    fn click(root: &mut OverlayRoot, (x, y): (f32, f32)) {
+        root.ui().input(Input::PointerMove { x, y });
+        root.ui().input(Input::PointerDown { x, y });
+        root.ui().input(Input::PointerUp { x, y });
+    }
+
+    /// What was asked of the host by `now`. A press is carried out by the
+    /// next frame.
+    fn commands(host: &Rc<Host>, root: &mut OverlayRoot, now: f64) -> Vec<String> {
+        run(host, root, now, now);
+        test_frame::take_events().into_iter().filter(|e| e.contains("downloads_command")).collect()
+    }
+
+    /// No card, no page: the row itself opens under the pointer and answers,
+    /// at any sidebar width. A press in the first moment was meant for what
+    /// was there before, and a second question never takes the first's.
+    #[test]
+    fn a_held_file_is_answered_from_its_row() {
+        for width in [200., 300.] {
+            let (host, mut root, file) = held_file(width, true);
+            run(&host, &mut root, 0., 0.2);
+            let [x, y, w, h] = root.ui().rect_of_key(flyouts::STATUS).unwrap();
+            assert!(root.ui().find_label("Keep Installer.dmg").is_none());
+            root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+            run(&host, &mut root, 0.2, 0.4);
+            assert!(root.ui().find_label("Keep Installer.dmg").is_none(), "opened in passing");
+            run(&host, &mut root, 0.4, 0.75);
+            let keep = root.ui().find_label("Keep Installer.dmg").unwrap();
+            click(&mut root, keep);
+            assert!(commands(&host, &mut root, 0.75).is_empty(), "the opening took a press");
+            run(&host, &mut root, 0.75, 1.3);
+            let [_, top, _, tall] = root.ui().rect_of_key(flyouts::STATUS).unwrap();
+            assert!(tall > h + 50. && (top + tall - y - h).abs() < 0.5, "the foot moved");
+            let keep = root.ui().find_label("Keep Installer.dmg").unwrap();
+            let delete = root.ui().find_label("Delete Installer.dmg").unwrap();
+            assert!(keep.0 < delete.0 && keep.1 == delete.1);
+            // Dragging off takes the press back.
+            root.ui().input(Input::PointerDown { x: keep.0, y: keep.1 });
+            root.ui().input(Input::PointerMove { x: 600., y: 200. });
+            root.ui().input(Input::PointerUp { x: 600., y: 200. });
+            assert!(commands(&host, &mut root, 1.3).is_empty());
+            root.ui().input(Input::PointerMove { x: keep.0, y: keep.1 });
+            run(&host, &mut root, 1.3, 2.3);
+            click(&mut root, keep);
+            let [sent] = commands(&host, &mut root, 2.3).try_into().unwrap();
+            assert!(sent.contains(r#""id":22,"command":"keep""#), "{sent}");
+            // The same file asks something else: the second click of a
+            // double click must not answer it.
+            let other = DownloadRow { reason: "It was sent insecurely".into(), ..file };
+            host.state.borrow_mut().set_active_downloads(vec![other], 2.4);
+            run(&host, &mut root, 2.4, 2.5);
+            click(&mut root, keep);
+            assert!(commands(&host, &mut root, 2.5).is_empty(), "one click answered two questions");
+            // Leaving closes it, and it is as tall as before.
+            root.ui().input(Input::PointerMove { x: 600., y: 200. });
+            run(&host, &mut root, 2.5, 3.2);
+            assert!(root.ui().find_label("Keep Installer.dmg").is_none());
+            assert_eq!(root.ui().rect_of_key(flyouts::STATUS).unwrap()[3], h);
+        }
+    }
+
+    /// Return opens the row, Tab reaches the answers, Escape closes it.
+    #[test]
+    fn a_held_file_is_answered_from_the_keyboard() {
+        let (host, mut root, _) = held_file(240., true);
+        run(&host, &mut root, 0., 0.2);
+        let key = |root: &mut OverlayRoot, key| { root.ui().input(Input::KeyDown { key, modifiers: Modifiers::NONE, repeat: false }); };
+        for _ in 0..40 {
+            if root.ui().focused_key() == Some("download-heading") {
+                break;
+            }
+            key(&mut root, Key::Tab);
+        }
+        key(&mut root, Key::Enter);
+        run(&host, &mut root, 0.2, 1.);
+        assert!(root.ui().find_label("Delete Installer.dmg").is_some());
+        key(&mut root, Key::Escape);
+        run(&host, &mut root, 1., 1.6);
+        assert!(root.ui().find_label("Delete Installer.dmg").is_none());
+        assert_eq!(root.ui().focused_key(), Some("download-heading"));
+        key(&mut root, Key::Enter);
+        run(&host, &mut root, 1.6, 2.4);
+        key(&mut root, Key::Tab);
+        assert_eq!(root.ui().focused_key(), Some("held-Keep"));
+        key(&mut root, Key::Tab);
+        key(&mut root, Key::Enter);
+        let [sent] = commands(&host, &mut root, 2.4).try_into().unwrap();
+        assert!(sent.contains(r#""command":"discard""#), "{sent}");
+    }
+
+    /// A file Chromium won't keep offers only Delete; one it can't ask about
+    /// here opens the Library. A held file shows ahead of a running one.
+    #[test]
+    fn a_held_file_offers_what_the_host_takes() {
+        let (host, mut root, file) = held_file(240., false);
+        let running = DownloadRow {
+            id: 23, filename: "Movie.mp4".into(), state: DownloadState::InProgress, received_bytes: 5,
+            reason: String::new(), actions: Default::default(), ..file.clone()
+        };
+        host.state.borrow_mut().set_active_downloads(vec![running, file.clone()], 0.);
+        run(&host, &mut root, 0., 0.2);
+        let [x, y, w, h] = root.ui().rect_of_key(flyouts::STATUS).unwrap();
+        root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+        run(&host, &mut root, 0.2, 1.3);
+        assert!(root.ui().find_label("Delete Installer.dmg").is_some());
+        assert!(root.ui().find_label("Keep Installer.dmg").is_none());
+        host.state.borrow_mut().set_active_downloads(vec![DownloadRow { actions: Default::default(), ..file }], 1.3);
+        run(&host, &mut root, 1.3, 2.);
+        assert!(root.ui().find_label("Delete Installer.dmg").is_none());
+        root.take_requests();
+        click(&mut root, (x + w / 2., y + h / 2.));
+        run(&host, &mut root, 2., 2.);
+        assert!(root.take_requests().contains(&RootRequest::OpenLibrary(crate::state::LibrarySection::Downloads)));
+    }
+
+    /// The recent downloads cover the row, so a held file opens there too: a
+    /// row like any other until the pointer rests on it.
+    #[test]
+    fn the_recent_downloads_answer_a_held_file() {
+        for width in [200., 300.] {
+            let (host, mut root, _) = held_file(width, true);
+            run(&host, &mut root, 0., 0.2);
+            let [x, y, w, h] = root.ui().rect_of_key_in(probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
+            root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+            let under = root.ui().rect_of_key(flyouts::STATUS).unwrap();
+            run(&host, &mut root, 0.2, 1.2);
+            assert!(root.ui().find_label("Delete Installer.dmg").is_none());
+            let [x, y, w, h] = root.ui().rect_of_key("recent-22").unwrap();
+            assert_eq!([x, y, w, h], under, "a file's highlight is not where the sidebar's row is");
+            root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+            run(&host, &mut root, 1.2, 2.2);
+            let [_, top, _, _] = root.ui().rect_of_key("recent-22").unwrap();
+            let [_, _, _, more] = root.ui().rect_of_key("recent-question-22").unwrap();
+            assert!((y - top - more).abs() < 0.5, "it opens upwards, its foot in place");
+            let delete = root.ui().find_label("Delete Installer.dmg").unwrap();
+            click(&mut root, delete);
+            let [sent] = commands(&host, &mut root, 2.2).try_into().unwrap();
+            assert!(sent.contains(r#""command":"discard""#), "{sent}");
+        }
+    }
+
     #[test]
     fn download_notice_expires_without_pointer_input_and_never_replays_history() {
         use crate::state::{DownloadRow, DownloadState};
@@ -3638,7 +3808,7 @@ mod drag_drop_tests {
         let mut file = DownloadRow {
             filename: "Installer.dmg".into(), kind: "DMG".into(), host: "example.com".into(),
             time_unix_sec: 0, id: 22, icon_png: None, received_bytes: 100, total_bytes: Some(100),
-            state: DownloadState::Held, actions: Default::default(),
+            state: DownloadState::Held, actions: Default::default(), reason: String::new(),
         };
         {
             let mut state = host.state.borrow_mut();
@@ -3695,7 +3865,7 @@ mod drag_drop_tests {
             received_bytes: 4096,
             total_bytes: Some(4096),
             state: DownloadState::Complete,
-            actions: Default::default(),
+            actions: Default::default(), reason: String::new(),
         }).collect();
         let tick = |root: &mut OverlayRoot, frame: u32| {
             root.layout(paint.clone(), 1028., 800., frame as f64 / 120.);
@@ -3733,7 +3903,7 @@ mod drag_drop_tests {
         let max = root.ui().scroll_state("recent-files").unwrap().max;
         jump(root.ui(), max);
         let bottom = root.ui().rect_of_key("recent-1").unwrap();
-        assert!((bottom[1] + bottom[3] - y).abs() < 1.);
+        assert!((bottom[1] + bottom[3] + FOOTER_GAP + 2. - y).abs() < 1.);
         root.ui().input(Input::PointerLeave);
         for frame in 82..=93 { tick(&mut root, frame); }
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_none());
@@ -3762,7 +3932,7 @@ mod drag_drop_tests {
         paint.recent.push(crate::state::DownloadRow {
             filename: "report.pdf".into(), kind: "pdf".into(), host: "example.com".into(),
             time_unix_sec: 0, id: 14, icon_png: None, received_bytes: 4096, total_bytes: Some(4096),
-            state: crate::state::DownloadState::Complete, actions: Default::default(),
+            state: crate::state::DownloadState::Complete, actions: Default::default(), reason: String::new(),
         });
         for id in [13, 12, 11] {
             paint.recent.push(crate::state::DownloadRow { id, filename: format!("{id}.pdf"), ..paint.recent[0].clone() });
@@ -3792,9 +3962,10 @@ mod drag_drop_tests {
         assert!(mask.strength > 0.95);
         let oldest = root.ui().rect_of_key("recent-11").unwrap();
         let file = root.ui().rect_of_key("recent-14").unwrap();
-        assert_eq!(file[1] - oldest[1], 3.0 * 56.0);
-        assert_eq!(file[1] + file[3], tray[1]);
-        assert_eq!(file[0], 0.0);
+        assert_eq!(file[1] - oldest[1], 3.0 * 54.0);
+        // Its highlight is inset as a tab's is, and clear of the rail.
+        assert_eq!(file[1] + file[3] + FOOTER_GAP + 2., tray[1]);
+        assert_eq!(file[0], SIDEBAR_INSET);
         hover_at(&mut root, &paint, file, 2.0);
         assert!(root.ui().rect_of_key(flyouts::PANEL).is_some());
         let [x, y, w, h] = file;

@@ -1158,7 +1158,7 @@ bool LoadAndVerifyGpuiDylib(const std::vector<std::string>& search_paths,
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x750e9fda33db3c6eull, 0x2d3ef324ffbaa933ull,
+        0x6549d0cb4dfaf3daull, 0x80ed919df49290d9ull,
         0xfb14c15d97d83cffull, 0xa9744c9223a40f24ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
@@ -1291,6 +1291,7 @@ bool LoadAndVerifyGpuiDylib(const std::vector<std::string>& search_paths,
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, total_bytes);
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, state);
     TANGENT_ABI_FIELD(TangentDownloadRowInfo, actions);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, reason);
     TANGENT_ABI_STRUCT(TangentMediaPictureInfo);
     TANGENT_ABI_FIELD(TangentMediaPictureInfo, id);
     TANGENT_ABI_FIELD(TangentMediaPictureInfo, png);

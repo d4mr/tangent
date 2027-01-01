@@ -716,7 +716,10 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   ASSERT_TRUE(base::test::RunUntil([&] {
     return active.size() == 1u && active[0].state == GpuiDownloadState::kHeld;
   }));
-  EXPECT_EQ(active[0].actions, 0);
+  // The row asks what the card asks, and nothing else can be done to it.
+  EXPECT_EQ(active[0].actions,
+            kGpuiDownloadActionKeep | kGpuiDownloadActionDiscard);
+  EXPECT_EQ(active[0].reason, facts.summary);
   const uint32_t download_id = active[0].id;
   const SurfaceId id = TangentTabSurfaces::SurfacesOf(contents())[0].id;
   EXPECT_TRUE(TangentTabSurfaces::Dispatch(

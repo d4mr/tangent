@@ -323,10 +323,15 @@ pub(crate) struct LiveDownload {
     pub filename: String,
     pub kind: DownloadKind,
     pub fraction: Option<f32>,
+    /// Whether bytes are still to come, so there is progress to show.
+    pub arriving: bool,
     pub status: String,
     pub paused: bool,
     pub icon: Option<crate::state::Png>,
     pub commands: Vec<DownloadCommand>,
+    /// A held download's question and its answers; no answers, no question.
+    pub reason: String,
+    pub answers: Vec<DownloadCommand>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -397,10 +402,14 @@ impl SidebarState {
                         filename: dl.filename.clone(),
                         kind: DownloadKind::of(dl),
                         fraction: dl.fraction(),
+                        // A held file can be all here already.
+                        arriving: dl.state != DownloadState::Held || dl.fraction().is_some_and(|f| f < 1.0),
                         status: download_status(dl).unwrap_or_default(),
                         paused: dl.state == DownloadState::Paused,
                         icon: dl.icon_png.clone(),
                         commands: dl.commands().collect(),
+                        reason: dl.reason.clone(),
+                        answers: dl.answers(),
                     })
                     .collect();
                 let mut last_group = None;
@@ -589,6 +598,8 @@ pub(crate) fn download_verb(command: DownloadCommand) -> &'static str {
         DownloadCommand::Resume => "Resume",
         DownloadCommand::Retry => "Retry",
         DownloadCommand::Cancel => "Cancel",
+        DownloadCommand::Keep => "Keep",
+        DownloadCommand::Discard => "Delete",
     }
 }
 

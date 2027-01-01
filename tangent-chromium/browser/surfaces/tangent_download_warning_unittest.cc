@@ -128,6 +128,28 @@ TEST_F(TangentDownloadWarningTest, ADownloadThatDoesNotWaitHasNoCard) {
   EXPECT_TRUE(Live().empty());
 }
 
+// A row offers what the card does, and a file Chromium will not keep cannot be
+// kept from it either.
+TEST_F(TangentDownloadWarningTest, ARowTakesOnlyWhatTheWarningOffers) {
+  EXPECT_FALSE(warnings_.Describe(&item_).can_discard);
+  EXPECT_FALSE(warnings_.Answer(&item_, /*keep=*/false));
+  HoldAsDangerous();
+  const HeldDownload held = warnings_.Describe(&item_);
+  EXPECT_TRUE(held.can_keep);
+  EXPECT_TRUE(held.can_discard);
+  EXPECT_EQ(held.reason, Facts().summary);
+  EXPECT_CALL(item_, ValidateDangerousDownload());
+  EXPECT_TRUE(warnings_.Answer(&item_, /*keep=*/true));
+
+  warnings_.Forget(&item_);
+  ON_CALL(item_, GetDangerType())
+      .WillByDefault(Return(download::DOWNLOAD_DANGER_TYPE_DANGEROUS_CONTENT));
+  warnings_.Sync(&item_);
+  EXPECT_TRUE(warnings_.Describe(&item_).can_discard);
+  EXPECT_FALSE(warnings_.Describe(&item_).can_keep);
+  EXPECT_FALSE(warnings_.Answer(&item_, /*keep=*/true));
+}
+
 TEST_F(TangentDownloadWarningTest, DiscardRemovesTheDownload) {
   HoldAsDangerous();
   EXPECT_CALL(item_, Remove());

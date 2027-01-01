@@ -24,8 +24,8 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 const SPACE_FTUX_RS: &str = include_str!("../src/frame/space_ftux.rs");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x750e_9fda_33db_3c6e;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x2d3e_f324_ffba_a933;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x6549_d0cb_4dfa_f3da;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x80ed_919d_f492_90d9;
 const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xfb14_c15d_97d8_3cff;
 const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xa974_4c92_23a4_0f24;
 
@@ -341,7 +341,7 @@ fn download_constants_agree_across_the_boundary() {
             (format!("DOWNLOAD_{name}"), surface_constant_value(value.trim().trim_end_matches(';')))
         })
         .collect();
-    assert_eq!(header.len(), 10, "parsed {} header download constants", header.len());
+    assert_eq!(header.len(), 12, "parsed {} header download constants", header.len());
     assert_eq!(header, rust);
 }
 
@@ -817,11 +817,11 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentDownloadRowInfo
     assert_layout!(DownloadRowInfo {
-        size: 80, align: 8,
+        size: 88, align: 8,
         offsets: {
             filename: 0, kind: 8, host: 16, time_unix_sec: 24,
             id: 32, icon_png: 40, icon_png_len: 48, received_bytes: 56,
-            total_bytes: 64, state: 72, actions: 73,
+            total_bytes: 64, state: 72, actions: 73, reason: 80,
         }
     });
 

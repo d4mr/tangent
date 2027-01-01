@@ -707,6 +707,9 @@ pub struct DownloadRowInfo {
     pub state: u8,
     /// `TANGENT_DOWNLOAD_ACTION_*` bits: the commands the host accepts now.
     pub actions: u8,
+    /// Why a held download waits, in Chromium's words; empty for any other.
+    /// Appended LAST (ABI evolution rule).
+    pub reason: *const c_char,
 }
 
 /// An image file's picture for its Media tile. Matches
@@ -737,6 +740,10 @@ const DOWNLOAD_ACTION_RESUME: u8 = 1 << 1;
 const DOWNLOAD_ACTION_CANCEL: u8 = 1 << 2;
 /// `TANGENT_DOWNLOAD_ACTION_RETRY`.
 const DOWNLOAD_ACTION_RETRY: u8 = 1 << 3;
+/// `TANGENT_DOWNLOAD_ACTION_KEEP`.
+const DOWNLOAD_ACTION_KEEP: u8 = 1 << 4;
+/// `TANGENT_DOWNLOAD_ACTION_DISCARD`.
+const DOWNLOAD_ACTION_DISCARD: u8 = 1 << 5;
 
 /// A download row, or `None` when the host sent a state or an action bit
 /// this build does not know: guessing would draw a control the host refuses.
@@ -755,7 +762,13 @@ unsafe fn download_row_from_ffi(row: &DownloadRowInfo) -> Option<crate::state::D
         | DOWNLOAD_ACTION_RESUME
         | DOWNLOAD_ACTION_CANCEL
         | DOWNLOAD_ACTION_RETRY;
-    if row.actions & !known != 0 {
+    // Only a held download has a question to answer.
+    let answers = if state == DownloadState::Held {
+        DOWNLOAD_ACTION_KEEP | DOWNLOAD_ACTION_DISCARD
+    } else {
+        0
+    };
+    if row.actions & !(known | answers) != 0 {
         return None;
     }
     let actions = DownloadActions {
@@ -763,6 +776,8 @@ unsafe fn download_row_from_ffi(row: &DownloadRowInfo) -> Option<crate::state::D
         resume: row.actions & DOWNLOAD_ACTION_RESUME != 0,
         cancel: row.actions & DOWNLOAD_ACTION_CANCEL != 0,
         retry: row.actions & DOWNLOAD_ACTION_RETRY != 0,
+        keep: row.actions & DOWNLOAD_ACTION_KEEP != 0,
+        discard: row.actions & DOWNLOAD_ACTION_DISCARD != 0,
     };
     Some(crate::state::DownloadRow {
         filename: unsafe { c_str_to_string(row.filename) },
@@ -775,6 +790,7 @@ unsafe fn download_row_from_ffi(row: &DownloadRowInfo) -> Option<crate::state::D
         total_bytes: (row.total_bytes > 0).then_some(row.total_bytes),
         state,
         actions,
+        reason: unsafe { c_str_to_string(row.reason) },
     })
 }
 
@@ -4392,8 +4408,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x750e_9fda_33db_3c6e,
-    0x2d3e_f324_ffba_a933,
+    0x6549_d0cb_4dfa_f3da,
+    0x80ed_919d_f492_90d9,
     0xfb14_c15d_97d8_3cff,
     0xa974_4c92_23a4_0f24,
 ];
@@ -5508,6 +5524,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 total_bytes,
                 state,
                 actions,
+                reason,
             });
             abi_struct!(MediaPictureInfo { id, png, png_len });
             abi_struct!(ProfileInfo { key, name });

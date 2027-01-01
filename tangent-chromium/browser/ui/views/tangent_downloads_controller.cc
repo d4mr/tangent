@@ -32,6 +32,7 @@
 #include "components/keyed_service/core/service_access_type.h"
 #include "content/public/browser/download_manager.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "tangent/browser/surfaces/tangent_download_warning.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_file_pictures.h"
@@ -122,11 +123,16 @@ bool CanRetry(download::DownloadItem* item) {
 // rule both the pushed rows (which controls GPUI draws) and the gateway
 // (whether a command runs) read. Pause, Resume and Cancel are Chromium's own
 // enablement (DownloadItemModel::IsCommandEnabled). A download held for a
-// safety decision has none: its warning surface is that decision's only
-// gateway (TangentDownloadWarning).
+// safety decision has only Keep and Discard, and only while its warning takes
+// them: the warning is that decision's one gateway (TangentDownloadWarning).
 uint8_t ActionsFor(download::DownloadItem* item) {
   if (item->IsDangerous() || item->IsInsecure()) {
-    return 0;
+    if (item->GetState() != download::DownloadItem::IN_PROGRESS) {
+      return 0;
+    }
+    const surfaces::HeldDownload held = surfaces::HeldDownloadFor(item);
+    return (held.can_keep ? kGpuiDownloadActionKeep : 0) |
+           (held.can_discard ? kGpuiDownloadActionDiscard : 0);
   }
   DownloadItemModel model(item);
   DownloadCommands commands(model.GetWeakPtr());
@@ -156,6 +162,10 @@ uint8_t ActionBit(TangentDownloadsController::Command command) {
       return kGpuiDownloadActionCancel;
     case TangentDownloadsController::Command::kRetry:
       return kGpuiDownloadActionRetry;
+    case TangentDownloadsController::Command::kKeep:
+      return kGpuiDownloadActionKeep;
+    case TangentDownloadsController::Command::kDiscard:
+      return kGpuiDownloadActionDiscard;
   }
 }
 
@@ -204,6 +214,9 @@ GpuiDownloadRowInfo RowFor(download::DownloadItem* item) {
   row.total_bytes = item->GetTotalBytes();
   row.state = StateOf(item);
   row.actions = ActionsFor(item);
+  if (row.state == GpuiDownloadState::kHeld) {
+    row.reason = surfaces::HeldDownloadFor(item).reason;
+  }
   return row;
 }
 
@@ -264,6 +277,12 @@ TangentDownloadsController::ParseCommand(std::string_view command) {
   }
   if (command == "retry") {
     return Command::kRetry;
+  }
+  if (command == "keep") {
+    return Command::kKeep;
+  }
+  if (command == "discard") {
+    return Command::kDiscard;
   }
   return std::nullopt;
 }
@@ -651,6 +670,10 @@ void TangentDownloadsController::HandleDownloadsCommand(uint32_t id,
     RetryDownload(manager, item);
     return;
   }
+  if (command == Command::kKeep || command == Command::kDiscard) {
+    surfaces::AnswerHeldDownload(item, command == Command::kKeep);
+    return;
+  }
   DownloadItemModel model(item);
   DownloadCommands commands(model.GetWeakPtr());
   switch (command) {
@@ -664,6 +687,8 @@ void TangentDownloadsController::HandleDownloadsCommand(uint32_t id,
       model.ExecuteCommand(&commands, DownloadCommands::CANCEL);
       break;
     case Command::kRetry:
+    case Command::kKeep:
+    case Command::kDiscard:
       NOTREACHED();
   }
   // The item's own update notifications re-push both projections.

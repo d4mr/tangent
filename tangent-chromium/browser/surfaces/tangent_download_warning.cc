@@ -188,6 +188,19 @@ class DownloadWarning : public SurfaceClient,
     return true;
   }
 
+  HeldDownload Describe() const {
+    const DownloadWarningFacts facts = BuildFacts();
+    HeldDownload held;
+    for (const auto& action : facts.actions) {
+      held.can_keep |= action.key == KeyOf(DownloadCommands::KEEP);
+      held.can_discard |= action.key == KeyOf(DownloadCommands::DISCARD);
+    }
+    if (held.can_keep || held.can_discard) {
+      held.reason = facts.summary;
+    }
+    return held;
+  }
+
   // DownloadBubbleSecurityViewInfoObserver: the verdict changed (a scan
   // finished, Safe Browsing answered).
   void OnInfoChanged() override { Publish(); }
@@ -365,6 +378,22 @@ void DownloadWarnings::Clear() {
   warnings_.clear();
 }
 
+HeldDownload DownloadWarnings::Describe(
+    const download::DownloadItem* item) const {
+  const auto it = warnings_.find(item);
+  return it == warnings_.end() ? HeldDownload() : it->second->Describe();
+}
+
+bool DownloadWarnings::Answer(const download::DownloadItem* item, bool keep) {
+  const auto it = warnings_.find(item);
+  // The warning checks that it offers the answer, as it does for its card.
+  return it != warnings_.end() &&
+         it->second->OnSurfaceAction(SurfaceAnswer(
+             SurfaceAction::kChoose,
+             {*KeyOf(keep ? DownloadCommands::KEEP
+                          : DownloadCommands::DISCARD)}));
+}
+
 namespace {
 
 // The per-profile glue: every download notification of one manager drives
@@ -380,6 +409,8 @@ class DownloadWarningWatcher : public base::SupportsUserData::Data,
     static const char kKey = 0;
     return &kKey;
   }
+
+  DownloadWarnings& warnings() { return warnings_; }
 
   // download::AllDownloadItemNotifier::Observer:
   void OnDownloadCreated(content::DownloadManager*,
@@ -408,7 +439,27 @@ class DownloadWarningWatcher : public base::SupportsUserData::Data,
   download::AllDownloadItemNotifier notifier_;
 };
 
+DownloadWarnings* WarningsFor(download::DownloadItem* item) {
+  content::BrowserContext* context =
+      content::DownloadItemUtils::GetBrowserContext(item);
+  auto* watcher = context ? static_cast<DownloadWarningWatcher*>(
+                                context->GetUserData(
+                                    DownloadWarningWatcher::UserDataKey()))
+                          : nullptr;
+  return watcher ? &watcher->warnings() : nullptr;
+}
+
 }  // namespace
+
+HeldDownload HeldDownloadFor(download::DownloadItem* item) {
+  const DownloadWarnings* warnings = WarningsFor(item);
+  return warnings ? warnings->Describe(item) : HeldDownload();
+}
+
+bool AnswerHeldDownload(download::DownloadItem* item, bool keep) {
+  DownloadWarnings* warnings = WarningsFor(item);
+  return warnings && warnings->Answer(item, keep);
+}
 
 void HostHomelessDownloadWarnings() {
   HomelessWarnings().Notify();

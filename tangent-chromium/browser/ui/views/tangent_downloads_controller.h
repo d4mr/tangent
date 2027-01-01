@@ -54,7 +54,7 @@ class TangentDownloadsController
     : public download::AllDownloadItemNotifier::Observer {
  public:
   // A download control (the GPUI `downloads_command` event).
-  enum class Command { kPause, kResume, kCancel, kRetry };
+  enum class Command { kPause, kResume, kCancel, kRetry, kKeep, kDiscard };
   static std::optional<Command> ParseCommand(std::string_view command);
 
   // Rows per Library page. The panel asks for the next page with

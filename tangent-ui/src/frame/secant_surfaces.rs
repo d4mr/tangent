@@ -433,7 +433,7 @@ fn choice_mark(theme: &Theme, on: bool, dot: bool) -> El {
 /// How a card answer looks: the one filled primary, a secondary beside it,
 /// or a quiet text action beneath the pair.
 #[derive(Clone, Copy, PartialEq)]
-enum Look {
+pub(super) enum Look {
     Filled,
     Ghost,
     Quiet,
@@ -467,7 +467,7 @@ fn filled(el: El, theme: &Theme, shift: f32) -> El {
 }
 
 /// An answer's button, without its press.
-fn answer_face(theme: &Theme, label: &str, look: Look) -> El {
+pub(super) fn answer_face(theme: &Theme, label: &str, look: Look) -> El {
     let wash = Craft::of(theme).wash;
     let button = row()
         .height(if look == Look::Quiet { 26.0 } else { 30.0 })
@@ -509,9 +509,9 @@ fn answer_face(theme: &Theme, label: &str, look: Look) -> El {
 
 /// One answer of a card: its button, and how long its words are (a pair
 /// with long words stacks).
-struct Answer {
-    letters: usize,
-    el: El,
+pub(super) struct Answer {
+    pub(super) letters: usize,
+    pub(super) el: El,
 }
 
 fn look_button(cx: &Cx, label: &str, look: Look, press: impl Fn(&mut Act) + 'static) -> Answer {
@@ -524,7 +524,7 @@ const PAIR_LETTERS: usize = 18;
 /// A card's answers: a pair side by side with the primary trailing (one
 /// over the other when their words are long), a lone button full width,
 /// and the quiet actions in a low bar tight under them.
-fn answer_stack(pair: Vec<Answer>, quiet: Vec<Answer>) -> El {
+pub(super) fn answer_stack(pair: Vec<Answer>, quiet: Vec<Answer>) -> El {
     // Each answer of a row fills a cell of its own, so the cells share the
     // row evenly whatever a button's own padding is.
     let cell = |answer: Answer| row().grow().basis(0.0).min_width(0.0).child(answer.el.grow());

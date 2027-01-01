@@ -36,6 +36,11 @@ const TEXT: f32 = crate::components::MENU_ROW_TEXT;
 const CONTROL: f32 = crate::components::ROW_CONTROL_SIZE;
 const CONTROL_GAP: f32 = 2.0;
 const SHOW_MORE_H: f32 = 36.0;
+/// Around the panel's content.
+const PANEL_PAD: f32 = 14.0;
+/// The scrollbar's own room, between the cards and the strip that resizes the
+/// sidebar: a list scrolls this much past its cards.
+const SCROLL_GUTTER: f32 = PANEL_PAD - super::drag_regions::RESIZE_STRIP_HALF;
 
 /// The Library for one window, with the measures it is drawn at.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +67,11 @@ pub(crate) struct LibraryModel {
 }
 
 impl LibraryModel {
+    /// A list's width: the cards', and the scrollbar's room beside them.
+    fn scroll_width(&self) -> f32 {
+        self.lib.panel_width - 2.0 * PANEL_PAD + SCROLL_GUTTER
+    }
+
     pub(crate) fn capture(lib: LibraryProjection, theme: &Theme, strip_width: f32, visible_width: f32, height: f32) -> Self {
         Self {
             lib,
@@ -148,6 +158,8 @@ fn control_icon(command: DownloadCommand) -> Option<secant::vector::Icon> {
         DownloadCommand::Resume => secant_kit::chrome::phosphor("play"),
         DownloadCommand::Retry => Some(glyph(Glyph::Reload)),
         DownloadCommand::Cancel => Some(glyph(Glyph::Close)),
+        // Answered in words, under the row.
+        DownloadCommand::Keep | DownloadCommand::Discard => None,
     }
 }
 
@@ -268,7 +280,8 @@ fn media_grid(
     if !unasked.is_empty() {
         host.request(RootRequest::Library(LibraryPress::Pictures(unasked)));
     }
-    grid.fill_width().grow()
+    // The tiles keep their width; the scrollbar gets the room beside them.
+    grid.width(model.scroll_width()).grow()
 }
 
 /// A picture in a tile `width` by `height`. It fills the tile, and what is
@@ -571,7 +584,7 @@ pub(crate) fn element(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>) -> El 
         .label(lib::LIBRARY_LABEL)
         .width(l.panel_width)
         .fill_height()
-        .padding_sides([14.0, lib::TRAFFIC_LIGHTS_CLEAR + 2.0, 14.0, 12.0])
+        .padding_sides([PANEL_PAD, lib::TRAFFIC_LIGHTS_CLEAR + 2.0, PANEL_PAD, 12.0])
         .gap(10.0)
         .on_press_through(|_| {})
         .child(header)
@@ -681,7 +694,7 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
     let body = match &l.empty {
         Some(empty) => empty_state(cx, model, empty, g, dark),
         None => {
-            let mut list = column().key("library-list").fill_width().grow().scroll().gap(10.0).padding_sides([0.0, 2.0, 0.0, 10.0]);
+            let mut list = column().key("library-list").width(model.scroll_width()).grow().scroll().gap(10.0).padding_sides([0.0, 2.0, SCROLL_GUTTER, 10.0]);
 
             // Live / In-Progress downloads in elevated `glaze` cards with glint progress bar.
             if !l.live.is_empty() {
@@ -765,19 +778,21 @@ fn downloads(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark:
         .child(body)
 }
 
-fn live_card(cx: &Cx, model: &LibraryModel, host: &Rc<Host>, dl: &LiveDownload, g: Glaze, dark: bool) -> El {
+fn live_card(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, dl: &LiveDownload, g: Glaze, dark: bool) -> El {
     let on_card = OnCard::of(cx.theme(), g);
     let frac = dl.fraction.unwrap_or(0.24).clamp(0.05, 1.0);
     let accent = if dl.paused { paint(model.muted) } else { Paint::Ink(Ink::Accent) };
-    let mut fill_bar = el().grow_by(frac).fill_height().radius(2.25).fill(accent);
-    if !dl.paused && !cx.reduced_motion() {
+    let mut fill_bar = el().key("live-fill").grow_by(frac).fill_height().radius(2.25).fill(accent);
+    // Only an unknown size moves: a known one stands at what has arrived.
+    if dl.fraction.is_none() && !dl.paused && !cx.reduced_motion() {
         fill_bar = fill_bar.cycle(Cycle::Glint { period: 1.6, spans: 5.0 });
     }
     let track = row()
         .fill_width()
         .height(4.5)
         .radius(2.25)
-        .fill(g.well)
+        // The well is as light as a light theme's card.
+        .fill(if dark { g.well } else { Paint::black(0.08) })
         .clip()
         .child(fill_bar)
         .child(el().grow_by((1.0 - frac).max(0.001)))
@@ -791,6 +806,8 @@ fn live_card(cx: &Cx, model: &LibraryModel, host: &Rc<Host>, dl: &LiveDownload, 
             DownloadCommand::Resume => ("play", Glyph::More),
             DownloadCommand::Retry => ("arrow-clockwise", Glyph::Reload),
             DownloadCommand::Cancel => ("x", Glyph::Close),
+            // Answered in words, under the row.
+            DownloadCommand::Keep | DownloadCommand::Discard => continue,
         };
         let symbol = if command == DownloadCommand::Cancel {
             icon(&glyph(Glyph::Close)).size(18.0, 18.0).ink(Ink::Quiet).decorative()
@@ -805,7 +822,21 @@ fn live_card(cx: &Cx, model: &LibraryModel, host: &Rc<Host>, dl: &LiveDownload, 
         ctrls = ctrls.child(btn);
     }
 
+    // The Library has room for the question, so it is always open here.
+    let question = (!dl.answers.is_empty()).then(|| {
+        let asked = cx.component(&format!("held-{}", dl.id), |cx| super::secant_held::asked(cx, dl.id, &dl.reason, true));
+        let (host, id) = (host.clone(), dl.id);
+        column()
+            .fill_width()
+            .gap(10.0)
+            .child(super::secant_held::reason(&dl.reason, 11.5))
+            .child(super::secant_held::answers(cx, &dl.filename, &dl.answers, asked, move |_, command| {
+                host.request(RootRequest::Library(LibraryPress::Command(id, command)));
+            }))
+    });
+
     column()
+        .key(format!("live-{}", dl.id))
         .fill_width()
         .padding(11.0)
         .gap(8.0)
@@ -829,7 +860,8 @@ fn live_card(cx: &Cx, model: &LibraryModel, host: &Rc<Host>, dl: &LiveDownload, 
                 )
                 .child(ctrls),
         )
-        .child(track)
+        .children(dl.arriving.then_some(track))
+        .children(question)
 }
 
 /// What a row's menu and Remove buttons take at its end.
@@ -964,7 +996,7 @@ fn download_row(
 fn media(cx: &mut Cx, model: &LibraryModel, host: &Rc<Host>, g: Glaze, dark: bool) -> El {
     let l = &model.lib;
     let search_el = search(cx, model, host, g);
-    let content_w = (l.panel_width - 28.0).max(160.0);
+    let content_w = (l.panel_width - 2.0 * PANEL_PAD).max(160.0);
     let tile_w = ((content_w - MEDIA_GAP) / 2.0).floor();
     let on_light = (!dark).then(|| OnCard::of(cx.theme(), g));
 
@@ -1176,7 +1208,7 @@ mod tests {
                     id, filename: if id == 7 { "Tangent-Nightly-202612191424 (2).dmg".into() } else { format!("report-{id}.pdf") },
                     kind: if id == 7 { "DMG" } else { "pdf" }.into(), host: "example.com".into(),
                     time_unix_sec: 0, icon_png: None, received_bytes: 4096, total_bytes: Some(4096),
-                    state: DownloadState::Complete, actions: Default::default(),
+                    state: DownloadState::Complete, actions: Default::default(), reason: String::new(),
                 });
             }
         });
@@ -1311,7 +1343,7 @@ mod tests {
                 id: 7, filename: "A long name of a picture that reaches the end of its row in any sidebar at all, however wide.jpg".into(),
                 kind: "JPEG".into(), host: site.into(),
                 time_unix_sec: 0, icon_png: None, received_bytes: 880_500, total_bytes: Some(880_500),
-                state: DownloadState::Complete, actions: Default::default(),
+                state: DownloadState::Complete, actions: Default::default(), reason: String::new(),
             });
         });
         frame.open_library(LibrarySection::Downloads);
@@ -1433,7 +1465,7 @@ mod tests {
             let row = |id, filename: &str, state| DownloadRow {
                 id, filename: filename.into(), kind: "JPEG".into(), host: "example.com".into(),
                 time_unix_sec: 0, icon_png: None, received_bytes: 4096, total_bytes: Some(8192),
-                state, actions: crate::state::DownloadActions { pause: true, cancel: true, ..Default::default() },
+                state, actions: crate::state::DownloadActions { pause: true, cancel: true, ..Default::default() }, reason: String::new(),
             };
             let (mut frame, window) = test_frame::mount(|window| {
                 window.sidebar_width = SIZE.0.into();
@@ -1499,6 +1531,80 @@ mod tests {
         }
     }
 
+    /// The Library asks about a held file in its row, and the scrollbar has
+    /// the room beside the cards, clear of the strip that resizes the sidebar.
+    #[test]
+    fn a_held_file_is_answered_here_and_the_scrollbar_is_off_the_cards() {
+        for section in [LibrarySection::Downloads, LibrarySection::Media] {
+            let (mut frame, state) = test_frame::mount(|state| {
+                let row = |id, state| DownloadRow {
+                    id, filename: format!("{id}.jpg"), kind: "JPEG".into(), host: "example.com".into(),
+                    time_unix_sec: 0, icon_png: None, received_bytes: 8, total_bytes: Some(8), state,
+                    actions: Default::default(), reason: String::new(),
+                };
+                state.sidebar_width = 382.0.into();
+                state.downloads_list = (1..40).map(|id| row(id, DownloadState::Complete)).collect();
+                state.active_downloads = vec![DownloadRow {
+                    actions: crate::state::DownloadActions { keep: true, discard: true, ..Default::default() },
+                    reason: "It may be dangerous".into(), ..row(99, DownloadState::Held)
+                }];
+            });
+            frame.open_library(section);
+            let model = LibraryModel::capture(frame.sidebar.library_projection().unwrap(), &Theme::default_dark(), 382., 382., 400.);
+            let host = Host::new(state.clone(), HostBridge::for_window(state));
+            let panel = host.clone();
+            let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &panel));
+            ui.frame_at(382., 400., 0.);
+            let list = if section == LibrarySection::Downloads { "library-list" } else { "library-grid" };
+            let [x, _, w, _] = ui.rect_of_key(list).unwrap();
+            let [fx, _, fw, _] = ui.rect_of_key(FIELD).unwrap();
+            assert!(x <= fx && x + w > fx + fw);
+            assert_eq!(x + w, 382. - super::super::drag_regions::RESIZE_STRIP_HALF);
+            if section == LibrarySection::Media {
+                continue;
+            }
+            let [cx, _, cw, _] = ui.rect_of_key("live-99").unwrap();
+            // The bar is 3 wide, 2 in from the list's edge.
+            assert!(cx + cw <= x + w - 5., "the scrollbar is on the cards");
+            let keep = ui.find_label("Keep 99.jpg").unwrap();
+            let click = |ui: &mut Ui| {
+                ui.input(Input::PointerMove { x: keep.0, y: keep.1 });
+                ui.input(Input::PointerDown { x: keep.0, y: keep.1 });
+                ui.input(Input::PointerUp { x: keep.0, y: keep.1 });
+                host.take_requests()
+            };
+            let press = RootRequest::Library(LibraryPress::Command(99, DownloadCommand::Keep));
+            assert!(!click(&mut ui).contains(&press), "a press meant for what was here before");
+            ui.frame_at(382., 400., 0.6);
+            assert!(click(&mut ui).contains(&press));
+        }
+    }
+
+    /// The line under a running download stands at how much has arrived. It
+    /// used to slide away from it, and most of the time showed nothing.
+    #[test]
+    fn a_running_downloads_line_stands_at_what_has_arrived() {
+        let (mut frame, state) = test_frame::mount(|state| {
+            state.sidebar_width = 382.0.into();
+            state.active_downloads = vec![DownloadRow {
+                id: 99, filename: "a.zip".into(), kind: "Archive".into(), host: "example.com".into(),
+                time_unix_sec: 0, icon_png: None, received_bytes: 75, total_bytes: Some(100),
+                state: DownloadState::InProgress, actions: Default::default(), reason: String::new(),
+            }];
+        });
+        frame.open_library(LibrarySection::Downloads);
+        let model = LibraryModel::capture(frame.sidebar.library_projection().unwrap(), &Theme::default_dark(), 382., 382., 400.);
+        let host = Host::new(state.clone(), HostBridge::for_window(state));
+        let mut ui = Ui::new(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &host));
+        ui.frame_at(382., 400., 0.);
+        let [cx, _, cw, _] = ui.rect_of_key("live-99").unwrap();
+        for frame in 0..30 {
+            ui.frame_at(382., 400., f64::from(frame) * 0.1);
+            let [x, _, w, _] = ui.rect_of_key("live-fill").unwrap();
+            assert!((x - cx - 11.).abs() < 0.5 && (w - 0.75 * (cw - 22.)).abs() < 1., "at {frame}: {x} {w}");
+        }
+    }
+
     /// Media with 200 pictures asks for those in view, once, and for others
     /// only when they are scrolled to.
     #[test]
@@ -1509,7 +1615,7 @@ mod tests {
                 state.downloads_list.push(DownloadRow {
                     id, filename: format!("photo-{id}.jpg"), kind: "JPEG".into(), host: "example.com".into(),
                     time_unix_sec: 0, icon_png: None, received_bytes: 4096, total_bytes: Some(4096),
-                    state: DownloadState::Complete, actions: Default::default(),
+                    state: DownloadState::Complete, actions: Default::default(), reason: String::new(),
                 });
             }
         });

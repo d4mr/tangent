@@ -57,6 +57,10 @@ Chromium's controller
   the tab shown by the profile's most recently focused window. While no window shows
   one, the warning waits and looks again whenever a window's tabs change. That is
   also the moment after a tab that a link opened only to download closed itself.
+- **A held download's row asks too.** The sidebar, the recent downloads and the
+  Library show its reason with Keep and Delete. An answer there goes to the same
+  `tangent_download_warning` as the card's, needs no tab, and ends the card. The
+  row offers only what the warning offers at that moment.
 
 ### Peek pages
 

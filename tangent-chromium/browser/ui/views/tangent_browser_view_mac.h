@@ -745,6 +745,9 @@ inline constexpr uint8_t kGpuiDownloadActionCancel =
     TANGENT_DOWNLOAD_ACTION_CANCEL;
 inline constexpr uint8_t kGpuiDownloadActionRetry =
     TANGENT_DOWNLOAD_ACTION_RETRY;
+inline constexpr uint8_t kGpuiDownloadActionKeep = TANGENT_DOWNLOAD_ACTION_KEEP;
+inline constexpr uint8_t kGpuiDownloadActionDiscard =
+    TANGENT_DOWNLOAD_ACTION_DISCARD;
 
 // One download, for both download pushes: a Downloads library row (searchable,
 // date-grouped list) and an entry of the in-flight set the Library leads with.
@@ -767,6 +770,7 @@ struct GpuiDownloadRowInfo {
   int64_t total_bytes = 0;  // <= 0 when unknown
   GpuiDownloadState state = GpuiDownloadState::kInProgress;
   uint8_t actions = 0;  // kGpuiDownloadAction* bits
+  std::string reason;   // why a held download waits; empty for any other
 };
 
 // An image file's picture for its tile in Library > Media (`id` as above).

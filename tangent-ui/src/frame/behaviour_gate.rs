@@ -2084,6 +2084,7 @@ pub(super) fn downloads_seed(state: &mut WindowState) {
         total_bytes: None,
         state: crate::state::DownloadState::Complete,
         actions: crate::state::DownloadActions::default(),
+        reason: String::new(),
     };
     state.downloads_list = vec![
         row(1, "receipt.pdf", "PDF document", "www.shop.example"),
@@ -2110,6 +2111,7 @@ fn download_controls_seed(state: &mut WindowState) {
         total_bytes: Some(100),
         state,
         actions,
+        reason: String::new(),
     };
     let running = row(5, "movie.mp4", DownloadState::InProgress, DownloadActions { pause: true, cancel: true, ..Default::default() });
     let paused = row(6, "backup.iso", DownloadState::Paused, DownloadActions { resume: true, cancel: true, ..Default::default() });
@@ -3577,7 +3579,7 @@ fn download_feedback_pngs() {
     let mut file = DownloadRow {
         filename: NAME.into(), kind: "Installer".into(), host: "tangent.place".into(),
         time_unix_sec: now, id: 22, icon_png: None, received_bytes: 0, total_bytes: Some(145_900_000),
-        state: DownloadState::Held, actions: Default::default(),
+        state: DownloadState::Held, actions: Default::default(), reason: String::new(),
     };
     let old = DownloadRow {
         id: 20, filename: "Getting started.pdf".into(), kind: "PDF".into(),
@@ -3630,6 +3632,97 @@ fn download_feedback_pngs() {
     assert!(root.ui().rect_of_key("download-status").is_some());
     render(&mut root, 361, "idle");
     assert!(root.ui().rect_of_key("download-status").is_none());
+}
+
+fn held_download() -> crate::state::DownloadRow {
+    crate::state::DownloadRow {
+        filename: "Nebula-arm64.dmg".into(), kind: "Installer".into(), host: "nebula.gg".into(),
+        time_unix_sec: 0, id: 22, icon_png: None, received_bytes: 90, total_bytes: Some(100),
+        state: crate::state::DownloadState::Held,
+        actions: crate::state::DownloadActions { keep: true, discard: true, ..Default::default() },
+        reason: "This file type isn't commonly downloaded and it may be dangerous".into(),
+    }
+}
+
+/// A held download's row at rest, open and with each answer pointed at, in
+/// the sidebar, the recent downloads and the Library, light and dark, at the
+/// usual and the narrowest sidebar.
+#[test]
+#[ignore = "writes PNGs; run on demand with TANGENT_SECANT_PNG_DIR"]
+fn held_download_pngs() {
+    use crate::state::{DownloadRow, DownloadState};
+    use secant::Input;
+    let dir = std::path::PathBuf::from(std::env::var("TANGENT_SECANT_PNG_DIR").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut gpu = secant::gpu::Headless::new().unwrap();
+    for look in ["Midnight", "Linen"] {
+        let preset = crate::theme::PRESETS.iter().position(|preset| preset.name == look).unwrap();
+        PNG_PRESET.set(preset);
+        for side in [300., 200.] {
+            for library in [false, true] {
+                let driver = SecantDriver::mount_product(png_seed);
+                let theme = active_theme(&driver.state.borrow());
+                {
+                    let mut state = driver.state.borrow_mut();
+                    state.width = 820.;
+                    state.height = 580.;
+                    state.sidebar_width = side.into();
+                    let held = held_download();
+                    let old = |id: u32| DownloadRow {
+                        id, filename: format!("Report {id}.pdf"), kind: "PDF".into(), state: DownloadState::Complete,
+                        actions: Default::default(), reason: String::new(), ..held.clone()
+                    };
+                    state.set_recent_downloads(vec![old(20)], 0, 0.);
+                    state.downloads_list = (1..=20).map(old).collect();
+                    state.downloads_total = 20;
+                    state.set_active_downloads(vec![held], 0.);
+                }
+                let (width, height) = (820., 580.);
+                let mut driver = driver;
+                if library {
+                    driver.command(crate::commands::Command::Downloads);
+                }
+                let mut root = driver.root.borrow_mut();
+                root.ui().set_reduced_motion(false);
+                let (r, g, b) = crate::theme::hsl_to_rgb(theme.frame_base.h, theme.frame_base.s, theme.frame_base.l);
+                let start = driver.now() + 1.;
+                let mut tick = 0;
+                let place = if library { "library" } else { "sidebar" };
+                let mut render = |root: &mut OverlayRoot, frames: u32, name: &str| {
+                    let paint = OverlayPaint::capture(&driver.state.borrow(), &theme, &driver.frame.root_facts());
+                    for _ in 0..frames {
+                        tick += 1;
+                        root.layout(paint.clone(), width, height, start + tick as f64 / 60.);
+                    }
+                    gpu.render_over(root.ui().scene(), width, height, 2., [r as f64, g as f64, b as f64, 1.]).unwrap()
+                        .write_png(dir.join(format!("held-{look}-{side}-{place}-{name}.png"))).unwrap();
+                };
+                render(&mut root, 60, "rest");
+                if library {
+                    let [x, y, w, h] = root.ui().rect_of_key("library-list").unwrap();
+                    root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+                    root.ui().input(Input::Scroll { x: x + w / 2., y: y + h / 2., dx: 0., dy: -40., precise: false, phase: secant::ScrollPhase::Wheel });
+                    render(&mut root, 8, "scrolled");
+                    continue;
+                }
+                let [x, y, w, h] = root.ui().rect_of_key("download-status").unwrap();
+                root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+                render(&mut root, 20, "opening");
+                render(&mut root, 40, "open");
+                for answer in ["Keep", "Delete"] {
+                    let (x, y) = root.ui().find_label(&format!("{answer} Nebula-arm64.dmg")).unwrap();
+                    root.ui().input(Input::PointerMove { x, y });
+                    render(&mut root, 20, &answer.to_lowercase());
+                }
+                let [x, y, w, h] = root.ui().rect_of_key_in(super::drag_regions::probe_keys::SIDEBAR_FOOTER, "downloads").unwrap();
+                root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+                render(&mut root, 60, "recent");
+                let [x, y, w, h] = root.ui().rect_of_key("recent-22").unwrap();
+                root.ui().input(Input::PointerMove { x: x + w / 2., y: y + h / 2. });
+                render(&mut root, 60, "recent-open");
+            }
+        }
+    }
 }
 
 /// The Secant overlay, headless, per theme preset, to PNG (2x): at rest,

@@ -136,6 +136,10 @@ pub enum DownloadCommand {
     /// Download the same URL again (a cancelled download, or an interrupted
     /// one that cannot resume).
     Retry,
+    /// Answer a held download's warning: take the file.
+    Keep,
+    /// Answer a held download's warning: delete the file.
+    Discard,
 }
 
 /// Where a host-drawn bubble hangs from: window-local logical points with a
@@ -940,6 +944,14 @@ mod tests {
         assert_eq!(
             wire(DownloadCommand::Retry),
             r#"{"type":"downloads_command","id":7,"command":"retry"}"#
+        );
+        assert_eq!(
+            wire(DownloadCommand::Keep),
+            r#"{"type":"downloads_command","id":7,"command":"keep"}"#
+        );
+        assert_eq!(
+            wire(DownloadCommand::Discard),
+            r#"{"type":"downloads_command","id":7,"command":"discard"}"#
         );
         assert_eq!(
             HostEvent::DownloadsShowMore.to_json().unwrap(),

@@ -289,7 +289,7 @@ typedef struct {
  * the Library list (tangent_gpui_window_set_downloads) and the in-flight set
  * (tangent_gpui_window_set_active_downloads). Strings and icon bytes are only
  * valid during the call — Rust copies.
- * Layout (64-bit): size 80, align 8. */
+ * Layout (64-bit): size 88, align 8. */
 typedef struct {
     const char* filename;       /* null-terminated UTF-8 */
     const char* kind;           /* file-kind label, null-terminated UTF-8 */
@@ -305,6 +305,8 @@ typedef struct {
     uint8_t state;              /* TANGENT_DOWNLOAD_STATE_* */
     uint8_t actions;            /* TANGENT_DOWNLOAD_ACTION_* bits: the commands
                                  * the host accepts for this row right now */
+    const char* reason;         /* why a held download waits, in Chromium's
+                                 * words; "" for any other. Appended LAST. */
 } TangentDownloadRowInfo;
 
 /* An image file's picture for its tile in Library > Media (Rust:
@@ -331,6 +333,9 @@ typedef struct {
 #define TANGENT_DOWNLOAD_ACTION_RESUME (1u << 1)
 #define TANGENT_DOWNLOAD_ACTION_CANCEL (1u << 2)
 #define TANGENT_DOWNLOAD_ACTION_RETRY (1u << 3)
+/* The answers to a held download's warning. Only a HELD row has them. */
+#define TANGENT_DOWNLOAD_ACTION_KEEP (1u << 4)
+#define TANGENT_DOWNLOAD_ACTION_DISCARD (1u << 5)
 
 /* An extension toolbar action (Rust: ExtensionActionInfo). Layout (64-bit):
  * size 48, align 8. Fields are append-only. */
