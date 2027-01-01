@@ -306,6 +306,21 @@ class TangentTabArchiveTest : public TangentWorkspacePresentationTest {
     Find(Window(), @"Address");
     Frames(500);
   }
+  // Another window on the same space, where the first doesn't cover all of it:
+  // macOS has a covered window draw nothing.
+  TangentBrowserView* ShowSecondWindow() {
+    TangentBrowserView* const second = AddViewport();
+    base::test::TestFuture<SelectionOutcome> selected;
+    service_->SelectSpace(second->viewport_id(), kSpace,
+                          selected.GetCallback());
+    if (selected.Get() != SelectionOutcome::kCommitted) {
+      return nullptr;
+    }
+    const NSRect frame = Window().frame;
+    [Window(second) setFrame:NSOffsetRect(frame, 80, -80) display:YES];
+    BringForward();
+    return second;
+  }
   void Run(int command, TangentBrowserView* view = nullptr) {
     WindowRunCommandGpuiMac((view ? view : view_.get())->gpui_handle(),
                             command);
@@ -1245,11 +1260,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, HistorySaysWhenATabWasArchived) {
 IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, AnOpenHistoryListsNewVisits) {
   ShowSpace();
   local_state().SetDict(kArchiveNotice, base::DictValue().Set("done", true));
-  TangentBrowserView* const second = AddViewport();
-  base::test::TestFuture<SelectionOutcome> selected;
-  service_->SelectSpace(second->viewport_id(), kSpace, selected.GetCallback());
-  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
-  BringForward();
+  TangentBrowserView* const second = ShowSecondWindow();
+  ASSERT_TRUE(second);
   const base::Time earlier = base::Time::Now() - base::Minutes(5);
   Visit("maps", {earlier});
   OpenHistory();
@@ -1296,11 +1308,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, AnOpenHistoryListsNewVisits) {
 IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, AScrolledHistoryStaysInPlace) {
   ShowSpace();
   local_state().SetDict(kArchiveNotice, base::DictValue().Set("done", true));
-  TangentBrowserView* const second = AddViewport();
-  base::test::TestFuture<SelectionOutcome> selected;
-  service_->SelectSpace(second->viewport_id(), kSpace, selected.GetCallback());
-  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
-  BringForward();
+  TangentBrowserView* const second = ShowSecondWindow();
+  ASSERT_TRUE(second);
   const base::Time start = base::Time::Now();
   for (int i = 0; i < 60; ++i) {
     Visit("row" + base::NumberToString(i), {start - base::Seconds(i)});
@@ -1592,11 +1601,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ATabThatCannotOpenSaysSo) {
   NSString* const message = @"Couldn’t open this tab. It’s still in History.";
   ShowSpace();
   local_state().SetDict(kArchiveNotice, base::DictValue().Set("done", true));
-  TangentBrowserView* const second = AddViewport();
-  base::test::TestFuture<SelectionOutcome> selected;
-  service_->SelectSpace(second->viewport_id(), kSpace, selected.GetCallback());
-  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
-  BringForward();
+  TangentBrowserView* const second = ShowSecondWindow();
+  ASSERT_TRUE(second);
   Put({Entry("tides", base::Minutes(5)), Entry("maps", base::Hours(3))});
   OpenArchived(second);
   ASSERT_TRUE(Shows(@"Page tides", second));
@@ -1651,10 +1657,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ATabThatCannotOpenSaysSo) {
 IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, TwoWindowsListTheSameTabs) {
   ShowSpace();
   local_state().SetDict(kArchiveNotice, base::DictValue().Set("done", true));
-  TangentBrowserView* const second = AddViewport();
-  base::test::TestFuture<SelectionOutcome> selected;
-  service_->SelectSpace(second->viewport_id(), kSpace, selected.GetCallback());
-  ASSERT_EQ(selected.Get(), SelectionOutcome::kCommitted);
+  TangentBrowserView* const second = ShowSecondWindow();
+  ASSERT_TRUE(second);
   OpenArchived();
   OpenArchived(second);
   ASSERT_TRUE(Shows(@"No archived tabs"));
