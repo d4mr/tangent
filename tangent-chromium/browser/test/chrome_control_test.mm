@@ -592,6 +592,11 @@ NSBitmapImageRep* ChromeControl::Save(NSString* state) {
     base::PlatformThread::Sleep(base::Milliseconds(10));
     rep = Picture(window_);
   }
+  // A window that hasn't drawn at all needs its tasks to do so.
+  for (int i = 0; rep && IsBlank(rep) && i < 50; ++i) {
+    Frames(100);
+    rep = Picture(window_);
+  }
   if (!rep) {
     return nil;
   }
@@ -735,12 +740,15 @@ void ChromeControl::Click(Target target) {
     held = wait_for(hover, held, "Press", true);
   }
   // Nothing may change under a disabled control, and a page that arrives
-  // between the two pictures looks like a change. Press again to tell.
-  for (int tries = 0; target.feedback == Feedback::kDisabled && tries < 4 &&
-                      !arrived(hover, held, true);
+  // between two pictures looks like a change. Take all three again to tell.
+  for (int tries = 0;
+       target.feedback == Feedback::kDisabled && tries < 4 &&
+       !(arrived(rest, hover, false) && arrived(hover, held, true));
        ++tries) {
     [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseUp)];
-    Frames(1000);
+    Move(beside[tries], 1000);
+    rest = Save(nil);
+    Move(screen, target.hover_ms);
     hover = Save(nil);
     [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
     Frames();
@@ -873,6 +881,9 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
   // past the control.
   for (int i = 0; i < 200; ++i) {
     if ([Locate(label) isAccessibilityFocused]) {
+      // Setup moves the focus by itself, maybe just now, and a control focused
+      // that way shows no ring.
+      already_focused = already_focused || (welcome_ && i == 0);
       Frames();
       NSString* focused = [shot stringByAppendingString:@"-focused"];
       auto* after = Save(focused);
@@ -887,7 +898,7 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
         after = Save(focused);
       }
       EXPECT_TRUE(already_focused || shows())
-          << "no visible keyboard focus ring";
+          << "no visible keyboard focus ring after " << i << " tabs";
       return true;
     }
     Key(ui::VKEY_TAB);

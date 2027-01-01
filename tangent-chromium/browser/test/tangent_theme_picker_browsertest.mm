@@ -9,6 +9,7 @@
 #include <numbers>
 
 #include "base/strings/string_number_conversions.h"
+#include "base/test/run_until.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "ui/events/event.h"
@@ -39,10 +40,16 @@ class TangentThemePickerTest : public TangentWorkspacePresentationTest {
   void Open() {
     OpenThemePickerGpuiMac(view_->gpui_handle(), space_);
     Frames(300);
-    ASSERT_TRUE(Control(@"Colour 1"));
+    ASSERT_TRUE(Appears(@"Colour 1"));
   }
 
   id Control(NSString* label) { return Find(Find(window_, @"Theme"), label); }
+  bool Appears(NSString* label) {
+    return base::test::RunUntil([&] { return Control(label) != nil; });
+  }
+  bool Goes(NSString* label) {
+    return base::test::RunUntil([&] { return Control(label) == nil; });
+  }
 
   NSPoint Centre(NSString* label) {
     NSRect rect = [Control(label) accessibilityFrame];
@@ -51,7 +58,7 @@ class TangentThemePickerTest : public TangentWorkspacePresentationTest {
   }
 
   void Press(NSString* label) {
-    ASSERT_TRUE(Control(label)) << base::SysNSStringToUTF8(label);
+    ASSERT_TRUE(Appears(label)) << base::SysNSStringToUTF8(label);
     NSPoint p = Centre(label);
     ChromeControl(view_, nil).Drag(p, p, 0, [](int) {});
   }
@@ -220,7 +227,7 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, ControlsAndSecondWindow) {
   Press(@"Add Colour");
   Press(@"Add Colour");
   ASSERT_EQ(Colours().size(), 3u);
-  ASSERT_TRUE(Control(@"Add Colour"));
+  ASSERT_TRUE(Appears(@"Add Colour"));
   EXPECT_FALSE([Control(@"Add Colour") isAccessibilityEnabled]);
   const auto full = Colours();
   Press(@"Add Colour");
@@ -255,12 +262,12 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, ControlsAndSecondWindow) {
   Frames(300);
   ASSERT_TRUE(control_test::Appears(other, @"Colour 2"));
   Key(ui::VKEY_ESCAPE);
-  EXPECT_FALSE(Control(@"Colour 1"));
+  EXPECT_TRUE(Goes(@"Colour 1"));
   EXPECT_TRUE(control_test::Appears(other, @"Colour 2"));
   Open();
   Press(@"Remove Colour");
   EXPECT_EQ(Colours().size(), 1u);
-  EXPECT_FALSE(Control(@"Link Colours"));
+  EXPECT_TRUE(Goes(@"Link Colours"));
   EXPECT_TRUE(control_test::Appears(other, @"Colour 1"));
 }
 
@@ -344,7 +351,7 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, Keyboard) {
   Key(ui::VKEY_UP);
   EXPECT_GT(Record().theme_translucency, 0);
   Key(ui::VKEY_ESCAPE);
-  EXPECT_FALSE(Control(@"Colour 1"));
+  EXPECT_TRUE(Goes(@"Colour 1"));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, LegacyColours) {
@@ -408,7 +415,7 @@ IN_PROC_BROWSER_TEST_F(TangentThemePickerTest, ColourStudy) {
         ASSERT_TRUE(camera.Save([name stringByAppendingString:@"-picker"]));
         Key(ui::VKEY_ESCAPE);
         Frames();
-        ASSERT_FALSE(Control(@"Colour 1"));
+        ASSERT_TRUE(Goes(@"Colour 1"));
         ASSERT_TRUE(camera.Save([name stringByAppendingString:@"-window"]));
         Open();
       }
