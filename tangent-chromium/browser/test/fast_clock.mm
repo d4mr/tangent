@@ -944,6 +944,15 @@ int posix_spawnp(pid_t* pid, const char* path, const posix_spawn_file_actions_t*
   return Spawn(real, pid, path, actions, attributes, argv, envp);
 }
 
+// The system's asks which library calls it, and looks through every name in the
+// program for that.
+int __cxa_atexit(void (*)(void*), void*, void*);
+extern void* __dso_handle;
+int atexit(void (*function)()) {
+  return __cxa_atexit([](void* f) { reinterpret_cast<void (*)()>(f)(); },
+                      reinterpret_cast<void*>(function), &__dso_handle);
+}
+
 // For the tests (chrome_control_test.mm).
 
 // Time stands still from a StopTestClock(true) to its StopTestClock(false).
@@ -1237,8 +1246,9 @@ __attribute__((constructor)) void Start() {
   if (Now().drives) {
     pthread_t driver;
     pthread_create(&driver, nullptr, &Drive, nullptr);
+    // Only the browser opens the interface.
+    _dyld_register_func_for_add_image(&Redirect);
   }
-  _dyld_register_func_for_add_image(&Redirect);
   Class link = NSClassFromString(@"CADisplayLink");
   Convert(link, @selector(timestamp), [](double stamp) {
     SawFrame();
