@@ -983,7 +983,7 @@ class TangentPeekParkingTest : public TangentPeekNavigationBrowserTest {
   }
 
   NSPoint Centre(TangentBrowserView* view, NSString* label) {
-    id control = control_test::Find(WindowOf(view), label);
+    id control = control_test::Await(WindowOf(view), label);
     EXPECT_TRUE(control) << base::SysNSStringToUTF8(label);
     const NSRect rect = [control accessibilityFrame];
     return NSMakePoint(NSMidX(rect), NSMidY(rect));
@@ -999,7 +999,7 @@ class TangentPeekParkingTest : public TangentPeekNavigationBrowserTest {
   // points: the badge is the only red thing in the sidebar.
   double Badge(TangentBrowserView* view, NSString* shot) {
     NSWindow* window = WindowOf(view);
-    id tile = control_test::Find(window, @"Peek anchor");
+    id tile = control_test::Await(window, @"Peek anchor");
     EXPECT_TRUE(tile);
     const char* folder = getenv("TANGENT_PEEK_SHOTS");
     NSString* prefix =

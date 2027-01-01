@@ -67,7 +67,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest, ChromeCursors) {
   Frames(600);
   auto check = [&](NSString* label, NSCursor* expected, id root = nil) {
     SCOPED_TRACE(base::SysNSStringToUTF8(label));
-    id item = Find(root ?: window, label);
+    id item = control_test::Await(root ?: window, label);
     ASSERT_TRUE(item);
     NSRect bounds = [item accessibilityFrame];
     ASSERT_FALSE(NSIsEmptyRect(bounds));
@@ -1526,7 +1526,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const auto press = [&](NSString* label, NSString* shot) {
     controls.Key(ui::VKEY_DOWN);
     Frames(400);
-    id row = Find(window, label);
+    id row = control_test::Await(window, label);
     ASSERT_TRUE(row);
     const NSRect frame = [row accessibilityFrame];
     controls.Click(

@@ -24,6 +24,8 @@ void Frames(int ms = 200);
 // Mac draws late.
 bool Appears(id node, NSString* label);
 bool Goes(id node, NSString* label);
+// Find, for as long as Appears looks.
+id Await(id node, NSString* label);
 // Until the page has drawn its first picture: Chromium drops the pointer and
 // keys before that, and a busy Mac takes seconds to get there.
 void Drawn(content::WebContents* page);

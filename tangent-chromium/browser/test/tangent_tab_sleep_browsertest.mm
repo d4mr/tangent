@@ -195,7 +195,7 @@ class TangentTabSleepTest : public TangentTabSleepDefaultTest {
     Frames(500);
   }
   void ClickRow(const std::string& tab, NSString* label) {
-    const id row = Find(Window(), label);
+    const id row = control_test::Await(Window(), label);
     ASSERT_TRUE(row) << base::SysNSStringToUTF8(label);
     const NSRect rect = [row accessibilityFrame];
     const NSPoint at = [Window()

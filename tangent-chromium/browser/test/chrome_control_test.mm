@@ -314,6 +314,10 @@ bool Goes(id node, NSString* label) {
   return ComesTrue([&] { return Find(node, label) == nil; });
 }
 
+id Await(id node, NSString* label) {
+  return Appears(node, label) ? Find(node, label) : nil;
+}
+
 void Drawn(content::WebContents* page) {
   ASSERT_TRUE(base::test::RunUntil([&] {
     return content::EvalJs(page,

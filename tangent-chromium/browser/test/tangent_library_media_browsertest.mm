@@ -158,7 +158,7 @@ class TangentLibraryMediaTest : public TangentWorkspacePresentationTest {
   }
 
   void Press(NSString* label) {
-    id item = Find(window_, label);
+    id item = control_test::Await(window_, label);
     ASSERT_TRUE(item) << base::SysNSStringToUTF8(label);
     const NSRect frame = [item accessibilityFrame];
     const NSPoint at = NSMakePoint(NSMidX(frame), NSMidY(frame));

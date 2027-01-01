@@ -425,7 +425,7 @@ class TangentRareStateTest : public TangentWorkspacePresentationTest,
   }
 
   void Disabled(NSString* label, NSString* shot) {
-    id node = Find(window_, label);
+    id node = control_test::Await(window_, label);
     ASSERT_TRUE(node);
     EXPECT_FALSE([node isAccessibilityEnabled]);
     if (!keyboard_)

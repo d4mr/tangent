@@ -658,7 +658,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 
   // Closed from its own button, the tab leaves with the folders to it.
   controls.Move(middle_of(@"Mood"));
-  id unload = control_test::Find(window, @"Unload Mood");
+  id unload = control_test::Await(window, @"Unload Mood");
   ASSERT_TRUE(unload);
   const NSRect r = [unload accessibilityFrame];
   press(NSMakePoint(NSMidX(r), NSMidY(r)));

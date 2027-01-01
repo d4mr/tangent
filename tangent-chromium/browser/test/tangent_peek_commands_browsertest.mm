@@ -415,7 +415,7 @@ IN_PROC_BROWSER_TEST_F(TangentPeekPageCommandTest,
     stripes(left);
     stripes(right);
     for (int way : {-1, 1}) {
-      id divider = control_test::Find(window, @"Resize split");
+      id divider = control_test::Await(window, @"Resize split");
       ASSERT_TRUE(divider);
       const NSRect grip = [divider accessibilityFrame];
       const NSPoint from = NSMakePoint(NSMidX(grip), NSMidY(grip));

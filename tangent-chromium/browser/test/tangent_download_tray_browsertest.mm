@@ -77,7 +77,7 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, FooterAndRecentFiles) {
   [window makeKeyWindow];
   control_test::ChromeControl controls(view_, nil);
   Frames(500);
-  id plus = Find(window, @"New Space");
+  id plus = control_test::Await(window, @"New Space");
   ASSERT_TRUE(plus);
   NSRect other = [plus accessibilityFrame];
   const NSPoint away = NSMakePoint(NSMidX(other), NSMidY(other));
@@ -95,7 +95,7 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, FooterAndRecentFiles) {
     for (int count : {0, 5, 32}) {
       SCOPED_TRACE(testing::Message() << moving << "/" << count);
       Files(count);
-      id button = Find(window, @"Downloads");
+      id button = control_test::Await(window, @"Downloads");
       ASSERT_TRUE(button);
       NSRect rect = [button accessibilityFrame];
       ASSERT_FALSE(NSIsEmptyRect(rect));
@@ -115,7 +115,7 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, FooterAndRecentFiles) {
   }
 
   // A press on the same button opens the Library, even after a dwell.
-  id button = Find(window, @"Downloads");
+  id button = control_test::Await(window, @"Downloads");
   ASSERT_TRUE(button);
   NSRect rect = [button accessibilityFrame];
   NSPoint over = NSMakePoint(NSMidX(rect), NSMidY(rect));
@@ -166,7 +166,7 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ButtonIsAtRestAfterLibrary) {
       view_, NSProcessInfo.processInfo.environment[@"TANGENT_TRAY_CAPTURE"]);
   Frames(500);
   auto middle = [&](NSString* label) {
-    id item = Find(window, label);
+    id item = control_test::Await(window, label);
     EXPECT_TRUE(item);
     NSRect r = [item accessibilityFrame];
     return NSMakePoint(NSMidX(r), NSMidY(r));
@@ -250,7 +250,7 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ControlsAndWindowIsolation) {
   control_test::ChromeControl controls(view_, nil);
   Frames(500);
   auto point = [&](NSString* label) {
-    id item = Find(window, label);
+    id item = control_test::Await(window, label);
     EXPECT_TRUE(item);
     NSRect r = [item accessibilityFrame];
     return NSMakePoint(NSMidX(r), NSMidY(r));
@@ -269,7 +269,7 @@ IN_PROC_BROWSER_TEST_F(TangentDownloadTrayTest, ControlsAndWindowIsolation) {
     const auto over = point(@"Downloads");
     const auto away = point(@"New Space");
     controls.Move(over, 500);
-    id group = Find(window, @"Recent downloads");
+    id group = control_test::Await(window, @"Recent downloads");
     ASSERT_TRUE(group);
     EXPECT_EQ(NSWidth([group accessibilityFrame]), 160);
     EXPECT_TRUE(control_test::Goes(other, @"Recent downloads"));

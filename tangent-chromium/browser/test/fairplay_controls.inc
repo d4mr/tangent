@@ -62,7 +62,7 @@
         [&] { return media_test::Notice(page).has_value(); }));
     Frames(550);
     crash_scope_ = @"This video needs Apple FairPlay";
-    id card = Find(window_, crash_scope_);
+    id card = control_test::Await(window_, crash_scope_);
     ASSERT_TRUE(card);
     ASSERT_TRUE(Appears(card, @"Dismiss"));
     EXPECT_TRUE((secure ? Appears : Goes)(card, @"Play with WebKit"));

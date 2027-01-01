@@ -1910,10 +1910,13 @@ class TangentImportFromSettingsTest : public TangentImportControlsTest {
     [Window() makeKeyWindow];
     Frames(300);
     // With the row in sight, and the keyboard on it if it was used.
-    id row = Find(Window(), kRow);
+    id row = control_test::Await(Window(), kRow);
     ASSERT_TRUE(row);
     EXPECT_GT(NSMinY([row accessibilityFrame]), NSMinY(Window().frame));
-    EXPECT_EQ(bool([row isAccessibilityFocused]), GetParam().keyboard);
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return bool([Find(Window(), kRow) isAccessibilityFocused]) ==
+             GetParam().keyboard;
+    }));
     EXPECT_EQ(FirstSetup(), setup_);
   }
   void SetUpOnMainThread() override {
