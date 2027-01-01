@@ -694,8 +694,8 @@ IN_PROC_BROWSER_TEST_F(TangentTabArchiveTest, ARestartKeepsTimesAndTheArchive) {
   }));
   const std::string six_id = TangentTabId::Get(six)->AsLowercaseString();
   const std::string three_id = TangentTabId::Get(three)->AsLowercaseString();
-  // Not loaded in this run, so its time can only be the session file's.
-  EXPECT_TRUE(six->GetController().NeedsReload());
+  // Nobody has looked at them in this run, though Chromium may have loaded them
+  // in the background. So their times can only be the session file's.
   EXPECT_LT((base::Time::Now() - LastUsed(six_id) - base::Hours(6)).magnitude(),
             base::Minutes(5));
   EXPECT_LT(

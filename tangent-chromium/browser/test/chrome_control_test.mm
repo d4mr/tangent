@@ -716,10 +716,11 @@ void ChromeControl::Click(Target target) {
   // The picture at rest can itself be late, and show the last hover or the
   // page before the last press. And a tooltip, or whatever a control with a
   // dwell timer opens, shows up in a picture of the hover that is taken late.
-  // So both are taken again, with the pointer coming from another side.
+  // So both are taken again, with the pointer coming from another side. From
+  // below first: a list keeps the row lit that the pointer left sideways.
   const std::array<NSPoint, 4> beside = {
-      NSMakePoint(NSMinX(rect) - 6, screen.y),
       NSMakePoint(screen.x, NSMinY(rect) - 6),
+      NSMakePoint(NSMinX(rect) - 6, screen.y),
       NSMakePoint(NSMaxX(rect) + 6, screen.y),
       NSMakePoint(screen.x, NSMaxY(rect) + 6)};
   for (size_t tries = 0;; ++tries) {
@@ -740,6 +741,9 @@ void ChromeControl::Click(Target target) {
              : beside[tries],
          1000);
     rest = Save(nil);
+    // A list can have made its rows anew by now.
+    control = Locate(target.label);
+    ASSERT_TRUE(control);
     entered = base::TimeTicks::Now();
     Move(screen, target.hover_ms);
     hover = Save(nil);
