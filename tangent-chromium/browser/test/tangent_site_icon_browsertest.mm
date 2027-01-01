@@ -12,6 +12,8 @@
 #include "base/strings/string_util.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "components/favicon/core/favicon_service.h"
+#include "content/public/browser/favicon_status.h"
+#include "content/public/browser/navigation_entry.h"
 #include "net/test/embedded_test_server/controllable_http_response.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/test/workspace_presentation_test.h"
@@ -321,7 +323,7 @@ IN_PROC_BROWSER_TEST_F(TangentSiteIconTest, AKnownPageStillGetsItsHomeIcon) {
   }));
   Frames(1000);
   EXPECT_EQ(home_asks_, 0);
-  held_->Send(net::HTTP_NOT_FOUND);
+  held_->Send("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
   held_->Done();
   ASSERT_TRUE(content::WaitForLoadStop(one_));
   EXPECT_TRUE(Becomes(@"ChatOne", Home));
