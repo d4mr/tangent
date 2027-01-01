@@ -116,7 +116,7 @@ impl BrowserFrame {
             WindowState::report_viewport_geometry(&self.state);
             return;
         }
-        self.state.borrow_mut().sidebar_transition_width = Some(px(from).into());
+        self.state.borrow_mut().sidebar_transition_width = Some(px(from));
         WindowState::report_viewport_geometry(&self.state);
         self.sidebar_width_ease = Some((from, to));
         self.sidebar_clock.start();
@@ -184,7 +184,7 @@ impl BrowserFrame {
         };
         let t = self.sidebar_clock.progress(super::anim::LAYOUT_MS);
         let width = from + (to - from) * eased_out_cubic(t);
-        self.state.borrow_mut().sidebar_transition_width = (t < 1.0).then_some(px(width.max(0.0)).into());
+        self.state.borrow_mut().sidebar_transition_width = (t < 1.0).then_some(px(width.max(0.0)));
         if t >= 1.0 {
             self.sidebar_width_ease = None;
             self.sidebar_clock.finish();
@@ -220,10 +220,10 @@ impl BrowserFrame {
         let changed = {
             let mut state = self.state.borrow_mut();
             let width = px((x - state.sidebar_grab).round().clamp(160.0, 420.0));
-            if !state.sidebar_resizing || state.sidebar_width == width.into() {
+            if !state.sidebar_resizing || state.sidebar_width == width {
                 false
             } else {
-                state.sidebar_width = width.into();
+                state.sidebar_width = width;
                 true
             }
         };
@@ -247,6 +247,9 @@ impl BrowserFrame {
         WindowState::report_viewport_geometry(&self.state);
     }
 }
+
+/// A space on its way out: it, its direction, and how far it has got.
+type PassingSpace = (crate::state::Space, f32, f32);
 
 impl SidebarState {
     pub(super) fn new(
@@ -361,10 +364,7 @@ impl SidebarState {
         space_slide: Option<crate::state::SpaceSlide>,
         swipe_live: bool,
         reduce_motion: bool,
-    ) -> (
-        Option<(crate::state::Space, f32, f32)>,
-        Option<(crate::state::SpaceSlide, f32)>,
-    ) {
+    ) -> (Option<PassingSpace>, Option<(crate::state::SpaceSlide, f32)>) {
         if swipe_live {
             return (None, None);
         }

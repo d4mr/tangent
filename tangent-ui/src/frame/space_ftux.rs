@@ -769,14 +769,13 @@ impl BrowserFrame {
         error: Option<String>,
     ) {
         let success = error.is_none();
-        if self.space_draft.borrow_mut().finish(generation, error) {
-            if success {
+        if self.space_draft.borrow_mut().finish(generation, error)
+            && success {
                 // The committed active-space push owns the exit direction and
                 // starts the one Draft→destination slide. Keep the immutable
                 // submitted snapshot presented if that push is still queued.
                 self.emit(crate::host_event::HostEvent::SpaceDraftClosed);
             }
-        }
     }
 
     pub(crate) fn on_active_space_pushed(

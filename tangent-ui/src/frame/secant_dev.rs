@@ -382,6 +382,7 @@ fn state_badge(label: &str, active: bool, p: Palette) -> El {
         .decorative()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn toggle_row(
     cx: &Cx,
     p: Palette,

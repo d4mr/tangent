@@ -360,7 +360,7 @@ fn control(name: &'static str, which: Glyph, hover: Hsla, ink: Hsla, press: impl
         .label(name)
         .press_keeps_focus()
         .cursor(Cursor::Pointer)
-        .hover(move |s| s.fill(hover.clone()))
+        .hover(move |s| s.fill(hover))
         .pressed(|s| s.fill(Tok::Press))
         .press_scale(0.94)
         .child(icon(&glyph(which)).size(14.0, 14.0).ink(paint(ink)).decorative())

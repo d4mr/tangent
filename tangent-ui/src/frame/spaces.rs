@@ -247,13 +247,16 @@ impl BrowserFrame {
 /// The icon picker's presentation: its motion, the target it shows (kept
 /// through the exit, after [`WindowState`]'s target is gone), how many times
 /// its search has started over, and the grid's cached results.
+/// What was asked of the grid (tab, query, group), and what it found.
+type IconResults = (crate::state::IconPickerTab, String, u8, Rc<[IconCell]>);
+
 #[derive(Default)]
 pub(super) struct IconPickerState {
     pub(super) presence: anim::Presence,
     pub(super) shown: Option<crate::state::IconPickerTarget>,
     pub(super) reset: u64,
     /// The grid's results, for this tab, query and group.
-    cells: RefCell<Option<(crate::state::IconPickerTab, String, u8, Rc<[IconCell]>)>>,
+    cells: RefCell<Option<IconResults>>,
 }
 
 const MAX_PICKER_RESULTS: usize = 320;

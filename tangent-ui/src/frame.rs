@@ -638,7 +638,7 @@ impl BrowserFrame {
             secant_sidebar::RootRequest::SidebarPeek(peek) => self.set_sidebar_peek(peek),
             secant_sidebar::RootRequest::DismissRebindNotice => self.dismiss_rebind_notice(),
             secant_sidebar::RootRequest::IconPicker(press) => self.icon_picker_from_chrome(press),
-            secant_sidebar::RootRequest::ThemePicker(press) => self.theme_picker.from_chrome(press),
+            secant_sidebar::RootRequest::ThemePicker(press) => self.theme_picker.take_press(press),
             secant_sidebar::RootRequest::Profile(press) => self.profile_sheet_from_chrome(press),
             secant_sidebar::RootRequest::Rename(press) => self.sidebar.rename_from_chrome(press),
             secant_sidebar::RootRequest::TabSelectionChanged => {}
@@ -1331,7 +1331,6 @@ impl BrowserFrame {
     /// Run one command from the command table, the one executor the
     /// palette, the menu bar and every accelerator reach. The table says
     /// where a command runs; this only carries it out.
-
     pub fn run_command(&mut self, command: crate::commands::Command) {
         use crate::commands::{Ordinal, Route, WindowCommand};
         if let Some(ctrl) = self.visible_onboarding() {
@@ -2029,9 +2028,7 @@ impl BrowserFrame {
         // sibling entity). The setter dedups.
         let space_accent = self.active_space_accent();
         let palette_mode = self.palette.mode();
-        {
-            self.sidebar.set_root_mirrors(space_accent, palette_mode)
-        };
+        self.sidebar.set_root_mirrors(space_accent, palette_mode);
 
         // THE Peek presentation report: the one site that hands the host the
         // live recede, the scrim colour, and the Peek page's presented rect
@@ -2062,7 +2059,7 @@ impl BrowserFrame {
                 ));
 
         let layout = SidebarLayout {
-            width: sidebar_width.into(),
+            width: sidebar_width,
             autohide: sidebar_autohide,
             peek: sidebar_peek,
             collapsed: collapsed_flag,

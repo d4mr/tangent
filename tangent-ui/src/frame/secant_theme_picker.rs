@@ -171,7 +171,7 @@ fn chip(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
             .tooltip(move || secant_kit::tooltip(&tip_theme, label).layer(Place::TOOLTIP))
             .child(glyph(mark, 13.5, if chosen { picker.chip_ink } else { picker.chip_quiet.alpha(0.75) }));
         if !chosen {
-            button = button.hover(move |s| s.fill(hover_tint.clone())).press_scale(0.94).pressed(|s| s.fill(Tok::Press));
+            button = button.hover(move |s| s.fill(hover_tint)).press_scale(0.94).pressed(|s| s.fill(Tok::Press));
             ask(button, ThemePress::Appearance(appearance), host)
         } else {
             button
@@ -328,7 +328,7 @@ fn field(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
                     model.border
                 }))
                 .border_place(BorderPlace::Inside)
-                .hover(move |s| s.fill(highlight.clone()))
+                .hover(move |s| s.fill(highlight))
                 .press_scale(0.94)
                 .pressed(|s| s.fill(Tok::Press))
                 .role(Role::Button)
@@ -535,7 +535,7 @@ fn presets(cx: &Cx, model: &ThemePickerModel, host: &Rc<Host>) -> El {
                     ring = if pot.active {
                         ring.hover(|s| s.fill(Tok::Hover))
                     } else {
-                        ring.hover(move |s| s.border(2.0, strong.clone()))
+                        ring.hover(move |s| s.border(2.0, strong))
                     };
                     ask(ring, ThemePress::Preset(line * per_row + at), host)
                 }))

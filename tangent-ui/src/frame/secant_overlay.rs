@@ -236,8 +236,10 @@ impl DrawnPage {
     }
 }
 
+type AnswersUrl = fn(&str) -> bool;
+
 /// Each page Tangent draws: its element, and the addresses it answers.
-const DRAWN_PAGES: [(&str, fn(&str) -> bool); 5] = [
+const DRAWN_PAGES: [(&str, AnswersUrl); 5] = [
     (super::secant_settings::PANEL, crate::state::is_tangent_settings_url),
     (super::secant_extensions::PANEL, crate::state::is_tangent_extensions_url),
     (super::secant_saved_data::PANEL, |url| crate::state::saved_data_for_url(url).is_some()),
@@ -291,7 +293,7 @@ impl OverlayPaint {
         let scrim = if state.fullscreen {
             None
         } else {
-            super::peek_strip_scrim(theme, state.effective_sidebar_width().into(), state.width as f32, state.peek_recede)
+            super::peek_strip_scrim(theme, state.effective_sidebar_width(), state.width as f32, state.peek_recede)
         };
         // Put away, the sidebar is not drawn; a space draft or the Library
         // overrides that.
@@ -2632,7 +2634,7 @@ mod tests {
             height: s.height as f32,
             sidebar_resizing: false,
             split_dragging: false,
-            scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width().into(), s.width as f32, s.peek_recede),
+            scrim: super::super::peek_strip_scrim(&theme, s.effective_sidebar_width(), s.width as f32, s.peek_recede),
             peek: None,
             peek_attached: false,
             agent: AgentOverlayPaint::new(&s, &theme, Some(&driven())),
@@ -2879,13 +2881,13 @@ mod tests {
         });
         root.set_size(400.0, 300.0);
         let mut schedule = Schedule::default();
-        let mut paint = OverlayPaint::default();
-        paint.site_menu = Some(super::super::secant_site_menu::SiteMenuModel {
+        let site_menu = Some(super::super::secant_site_menu::SiteMenuModel {
             menu: super::super::menus::SiteMenuProjection {
                 site: None, security: None, rows: vec![], zoom: 100, extensions: vec![], pending: None, arrival: 1.0,
             },
             left: 40.0, top: 40.0, tip: None,
         });
+        let paint = OverlayPaint { site_menu, ..Default::default() };
         let tick = |root: &mut OverlayRoot, schedule: &mut Schedule<_>, now| {
             tick_root(root, schedule, paint.clone(), now, |ui, now| {
                 host_frame(ui, 400.0, 300.0, now);

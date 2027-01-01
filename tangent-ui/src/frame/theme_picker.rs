@@ -706,7 +706,7 @@ impl ThemePickerState {
     }
 
     /// A press or drag on the picker.
-    pub(super) fn from_chrome(&mut self, press: ThemePress) {
+    pub(super) fn take_press(&mut self, press: ThemePress) {
         match press {
             ThemePress::Appearance(appearance) => self.set_picker_appearance(appearance),
             ThemePress::Preset(index) => {

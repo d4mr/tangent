@@ -152,7 +152,7 @@ pub(crate) fn element(cx: &mut Cx, model: &LandingModel, host: &Rc<Host>) -> El 
     let query = cx.state(&format!("landing-query-{}", landing.fresh), String::new);
     let typed = !query.get(cx).is_empty();
     let rows = landing.rows.iter().enumerate().map(|(i, row)| super::secant_command_bar::row(cx, row).key(format!("result-{i}")));
-    let (arm, edit, pick, submit) = (host.clone(), host.clone(), host.clone(), query.clone());
+    let (arm, edit, pick, submit) = (host.clone(), host.clone(), host.clone(), query);
     let mut bar = command_bar(cx, query)
         .inline(cx, FIELD, GLASS)
         .placeholder(super::page_identity::ADDRESS_PLACEHOLDER)

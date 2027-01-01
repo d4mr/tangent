@@ -197,22 +197,22 @@ fn unlink_preserves_raw_neighbours_through_colour_and_depth_edits() {
     BROWSER.with(|catalog| catalog.borrow_mut().spaces[0].theme.seed_colors = raw.to_vec());
     let picker = &mut frame.theme_picker;
     picker.open_for_space(test_frame::SPACE);
-    picker.from_chrome(ThemePress::ToggleLink);
-    picker.from_chrome(ThemePress::Select(1));
+    picker.take_press(ThemePress::ToggleLink);
+    picker.take_press(ThemePress::Select(1));
     let mut previous = raw[1];
     for press in [
         ThemePress::Nudge(ThemeControl::Field(Some(1)), 1., 0.),
         ThemePress::Nudge(ThemeControl::Depth, 1., 0.),
         ThemePress::Nudge(ThemeControl::Field(Some(1)), 1., 0.),
     ] {
-        picker.from_chrome(press);
+        picker.take_press(press);
         let changed = picker.target_space_theme().unwrap().seed_colors;
         assert_ne!(changed[1], previous);
         previous = changed[1];
         assert_eq!(changed[0], raw[0]);
         assert_eq!(changed[2], raw[2]);
     }
-    picker.from_chrome(ThemePress::Dismiss);
+    picker.take_press(ThemePress::Dismiss);
     assert!(state.borrow().space_theme_preview.is_none());
     assert_eq!(
         state
@@ -323,7 +323,7 @@ fn picked(theme: SpaceTheme, presses: &[ThemePress]) -> Working {
     let picker = &mut frame.theme_picker;
     picker.open_for_space(test_frame::SPACE);
     for press in presses {
-        picker.from_chrome(*press);
+        picker.take_press(*press);
     }
     picker.working.clone().unwrap()
 }

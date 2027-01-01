@@ -297,7 +297,7 @@ fn arrival(w: f32, h: f32, t: f32, film: Option<ExternalTexture>, sink: &ActionS
     // The icon's dot sits at (50,81) in the original 100-point view box.
     let mark = ease(7.35 * BEAT, 1.05 * BEAT);
     scene = scene.child(
-        MARK.with(|m| icon(m))
+        MARK.with(icon)
             .size(mark_size, mark_size)
             .left((w - mark_size) * 0.5)
             .top(y - mark_size * 0.81)
@@ -723,7 +723,7 @@ mod tests {
         for (name, beat) in [("sync", Beat::Sync), ("tone", Beat::Tone), ("search", Beat::Search), ("home", Beat::Home), ("import", Beat::Import)] {
             for preset in [0, 2, 8] { // Midnight, Pine, Linen
                 let mut model = OnboardingViewModel::from(&OnboardingController::new(false, 0.));
-                model.beat = beat.clone();
+                model.beat = beat;
                 model.preset = Some(preset);
                 let sink: ActionSink = Rc::new(|_| {});
                 let mut ui = brand::ui(PALETTES[0].spec(Appearance::Dark), move |cx| element(cx, &model, &sink, w, h));

@@ -208,6 +208,7 @@ fn ease_out_cubic(t: f32) -> f32 {
     1.0 - inv * inv * inv
 }
 
+#[allow(clippy::too_many_arguments)]
 fn icon_button(
     cx: &Cx,
     model: &MediaChipModel,
@@ -241,7 +242,7 @@ fn icon_button(
         .role(Role::Button)
         .label(label.to_string())
         .tooltip(move || secant_kit::tooltip(&tip_theme, tip_label.clone()).layer(Place::TOOLTIP))
-        .hover(move |s| s.fill(hover.clone()))
+        .hover(move |s| s.fill(hover))
         .pressed(|s| s.fill(Tok::Press))
         .press_scale(0.94)
         .press_keeps_focus()

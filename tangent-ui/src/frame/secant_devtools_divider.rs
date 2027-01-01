@@ -89,7 +89,7 @@ fn divider(model: &DividerModel, host: &Rc<Host>) -> El {
         .size(grip_w, grip_h)
         .radius(grip_w.min(grip_h) / 2.0)
         .fill(paint(if model.dragging { model.lit } else { model.rest }))
-        .group_hover(&group, move |s| s.fill(lit.clone()))
+        .group_hover(&group, move |s| s.fill(lit))
         .decorative();
     let (begin, host) = (host.clone(), host.clone());
     row()
@@ -173,7 +173,7 @@ impl CardDivider {
             .size(grip_w, grip_h)
             .radius(1.5)
             .fill(paint(if self.dragging { self.lit } else { self.rest }))
-            .group_hover(key, move |s| s.fill(lit.clone()))
+            .group_hover(key, move |s| s.fill(lit))
             .animate_look(secant::motion::SNAPPY)
             .decorative();
         row()

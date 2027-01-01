@@ -4374,7 +4374,7 @@ fn history_page_pngs() {
             driver.clock(250);
             let mut root = driver.root.borrow_mut();
             let image = headless.render(root.ui().scene(), w, height, 1.).unwrap();
-            image.write_png(&dir.join(format!("{name}-{index}.png"))).unwrap();
+            image.write_png(dir.join(format!("{name}-{index}.png"))).unwrap();
         };
         shoot(&mut driver, "history");
         driver.host(|state| {

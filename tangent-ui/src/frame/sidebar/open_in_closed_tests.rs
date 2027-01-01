@@ -90,6 +90,8 @@ fn uuid(id: u128) -> String {
     Uuid::from_u128(id).to_string()
 }
 
+type Change = fn(&mut WindowState);
+
 #[test]
 fn a_closed_folder_shows_only_its_open_tabs_in_order_and_reads_closed() {
     let mut cx = SecantDriver::mount_product(seed);
@@ -357,7 +359,7 @@ fn a_tab_comes_and_goes_in_a_closed_folder_with_the_lists_motion() {
     });
     cx.motion_frame(FRAME, |_, _| {});
     let below = ["Saved 120"];
-    let steps: [(f32, fn(&mut WindowState)); 4] = [
+    let steps: [(f32, Change); 4] = [
         // 114 with its two folders, then without them; then 102, the last.
         (116.0, |state| state.tabs.push(tab(2))),
         (-116.0, |state| close_tab(state, 2)),
@@ -402,7 +404,7 @@ fn open_in_closed_pngs() {
             tab.title = name.into();
         }
     }
-    let shots: [(&str, fn(&mut WindowState)); 5] = [
+    let shots: [(&str, Change); 5] = [
         ("one-open", |state| close_tab(state, 2)),
         ("three-levels", |state| {
             close_tab(state, 1);

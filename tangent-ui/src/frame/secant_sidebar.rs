@@ -1137,7 +1137,7 @@ fn reading_list(model: &ReadingListModel, host: &Rc<Host>) -> El {
                 .align(Align::Center)
                 .justify(Justify::Center)
                 .radius(7.0)
-                .fill(hover.clone())
+                .fill(hover)
                 .decorative()
                 .child(text(list.unread.to_string()).font_size(model.caption).ink(Ink::Quiet)),
         );
@@ -1200,7 +1200,7 @@ fn reading_row(model: &ReadingListModel, entry: &ReadingListRow, host: &Rc<Host>
         .radius(model.radius_sm)
         .squircle()
         .cursor(Cursor::Pointer)
-        .hover(move |s| s.fill(hover.clone()))
+        .hover(move |s| s.fill(hover))
         .role(Role::Button)
         .label(entry.title.clone())
         .child(slot)
@@ -1641,7 +1641,7 @@ fn animated_split_folder(
                     .border_place(secant::paint::BorderPlace::Inside)
                     .fill(Paint::Clear)
                     .hairline(Paint::Clear)
-                    .group_hover(SPLIT_FOLDER_GROUP, move |s| s.fill(card_fill.clone()).hairline(card_rim.clone()))
+                    .group_hover(SPLIT_FOLDER_GROUP, move |s| s.fill(card_fill).hairline(card_rim))
                     .pass_through()
                     .decorative(),
             );
@@ -1752,11 +1752,10 @@ fn split_group_folder(cx: &mut Cx, panes: &[&Entry], extras: &SidebarExtras, hos
         .focus_on_press(false)
         .drag(lead.id.clone())
         .on_press(move |_, _| {
-            if !is_renaming {
-                if any_in_other_window || !any_active {
+            if !is_renaming
+                && (any_in_other_window || !any_active) {
                     click_host.emit(HostEvent::TabSelected { target: select_target.clone() });
                 }
-            }
         })
         .on_disclose(move |_| {
             if !is_renaming {
@@ -2472,6 +2471,7 @@ fn remembered_column(cx: &mut Cx, theme: &secant::theme::Theme, model: &SidebarM
 /// coordinates) the parts that hold the drag's aim still as its rows move:
 /// the whole destination grid aims into favourites, and the header below
 /// it aims at the top of Saved.
+#[allow(clippy::too_many_arguments)]
 fn space_column(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, reading: Option<&ReadingListModel>, extras: &SidebarExtras, live: bool, steady: bool, focused: bool, catchers: &mut Vec<El>) -> El {
     let width = model.presence.width;
     let inner = width - 2.0 * SIDEBAR_INSET;

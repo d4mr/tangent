@@ -2857,11 +2857,10 @@ impl WindowState {
         }).filter(|active| section.contains(active));
 
         if toggle {
-            if self.selected_tabs.is_empty() {
-                if let Some(active) = active.as_ref().filter(|active| *active != clicked) {
+            if self.selected_tabs.is_empty()
+                && let Some(active) = active.as_ref().filter(|active| *active != clicked) {
                     self.selected_tabs.insert(active.clone());
                 }
-            }
             if !self.selected_tabs.remove(clicked) {
                 self.selected_tabs.insert(clicked.clone());
             }

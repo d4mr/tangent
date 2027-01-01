@@ -300,7 +300,7 @@ fn sign_in_pngs() {
             for (index, account) in facts.accounts.iter_mut().enumerate() {
                 account.picture = picture(&format!("account-{index}.png"));
             }
-            let (ui, _) = show(facts, spec.clone());
+            let (ui, _) = show(facts, spec);
             snapshot(&mut gpu, &ui, WINDOW, &format!("sign-in-{state}-{theme}"));
         }
     }
@@ -326,7 +326,7 @@ fn sign_in_beside_a_prompt_pngs() {
             site_icon: None,
             ..SignIn::sample()
         };
-        let mut ui = Ui::new(spec.clone(), move |cx| {
+        let mut ui = Ui::new(spec, move |cx| {
             let craft = Craft::of(cx.theme());
             let prompt = shell(cx, SurfaceId(8), "prompt")
                 .child(header(

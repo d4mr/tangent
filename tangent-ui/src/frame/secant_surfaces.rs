@@ -1345,7 +1345,7 @@ const GALLERY_GAP: f32 = 28.0;
 /// One sample: a host surface, or one of Tangent's own cards.
 #[derive(Clone, Debug, PartialEq)]
 enum Sample {
-    Card(Surface),
+    Card(Box<Surface>),
     Feedback(FeedbackCard),
     Crash(CrashReports),
 }
@@ -1495,7 +1495,7 @@ fn samples() -> Vec<(&'static str, Sample)> {
     let mut next = SAMPLE_IDS;
     let mut card = |name: &'static str, facts: SurfaceFacts| {
         next += 1;
-        (name, Sample::Card(Surface { id: SurfaceId(next), pane: Pane::Leading, facts }))
+        (name, Sample::Card(Box::new(Surface { id: SurfaceId(next), pane: Pane::Leading, facts })))
     };
     let request = |kind| PermissionRequest { kind, chromium_name: String::new() };
     let option = |key, label: &str, connected, paired, signal| ChooserOption { key, label: label.into(), connected, paired, signal };
@@ -1706,7 +1706,7 @@ pub(crate) fn sample_gallery_cards() -> (Vec<Surface>, Vec<FeedbackCard>, Prompt
     let (mut cards, mut feedback) = (Vec::new(), Vec::new());
     for (_, sample) in gallery.samples {
         match sample {
-            Sample::Card(surface) => cards.push(surface),
+            Sample::Card(surface) => cards.push(*surface),
             Sample::Feedback(card) => feedback.push(card),
             // Its facts are the window's (`PromptFacts::crash`), which the
             // gallery's stand-ins leave without one.
@@ -1732,7 +1732,10 @@ impl Gallery {
         let selected = samples
             .iter()
             .find_map(|(_, sample)| match sample {
-                Sample::Card(Surface { id, facts: SurfaceFacts::DeviceChooser(chooser), .. }) => chooser.options.first().map(|option| (*id, vec![option.key])),
+                Sample::Card(card) => match &card.facts {
+                    SurfaceFacts::DeviceChooser(chooser) => chooser.options.first().map(|option| (card.id, vec![option.key])),
+                    _ => None,
+                },
                 _ => None,
             })
             .into_iter()

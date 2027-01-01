@@ -136,6 +136,9 @@ fn capture_pane_glass(state: &WindowState) -> [bool; 4] {
     glass
 }
 
+/// A card's `(x, y, width, height)`, and its pane's index.
+type PlateSpec = ((f32, f32, f32, f32), Option<usize>);
+
 impl UnderlayFacts {
     pub(crate) fn capture(state: &WindowState, theme: &Theme) -> Self {
         Self {
@@ -192,7 +195,7 @@ impl UnderlayFacts {
     /// yields one rect per card, leaving every 8pt divider gap completely open
     /// so the ONE continuous full-window Secant frame shows seamlessly through
     /// the separator with identical translucency, gradient, and grain.
-    fn plate_specs(&self) -> Vec<((f32, f32, f32, f32), Option<usize>)> {
+    fn plate_specs(&self) -> Vec<PlateSpec> {
         if self.chrome_hidden || !self.page_expected {
             return Vec::new();
         }

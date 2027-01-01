@@ -1543,7 +1543,7 @@ fn profile_pill(profile_name: &str, dark: bool) -> El {
         .align(Align::Center)
         .min_width(0.0)
         .fill(fill)
-        .child(ico(ph::PROFILE, 11.0, ink.clone()))
+        .child(ico(ph::PROFILE, 11.0, ink))
         .child(text(profile_name.to_string()).font_size(11.0).weight(500.0).ink(ink).truncate())
 }
 
@@ -3420,6 +3420,7 @@ fn address_field_key(key_prefix: &str) -> String {
     format!("{PROFILE_FIELD_PREFIX}{}", key_prefix.trim_start_matches("settings-"))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn proxy_url_row(
     cx: &Cx,
     craft: &Craft,
@@ -4290,6 +4291,7 @@ mod tests {
         [left, top, right - left, bottom - top]
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn space(n: u128, name: &str, icon: &str, profile_key: &str, profile: &str, active: bool, tabs: usize, palette: usize) -> SettingsSpace {
         SettingsSpace {
             id: Uuid::from_u128(n),

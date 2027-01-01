@@ -50,7 +50,7 @@ fn panel(sky: &Bitmap, dark: bool) -> El {
             ),
         )
         .child(
-            MARK.with(|m| icon(m))
+            MARK.with(icon)
                 .left(26.)
                 .top(21.)
                 .size(31., 31.)

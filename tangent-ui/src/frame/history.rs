@@ -283,7 +283,6 @@ impl HistoryPanelState {
                 } else {
                     self.close();
                 }
-                return;
             }
             "down" => {
                 let n = self.state.borrow().history.len();
@@ -296,7 +295,7 @@ impl HistoryPanelState {
                     p.selection = p.selection.saturating_sub(1);
                 }
             }
-            _ => return,
+            _ => (),
         }
     }
 

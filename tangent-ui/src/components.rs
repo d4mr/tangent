@@ -21,7 +21,7 @@ pub const FIELD_HEIGHT: f32 = 50.0;
 
 /// What you type where you go: Landing's field, the command bar, History.
 pub fn field_text(theme: &Theme) -> Pixels {
-    (theme.text.palette_input * 1.25).into()
+    theme.text.palette_input * 1.25
 }
 
 /// The ONE row height every menu and result list uses (the command bar,

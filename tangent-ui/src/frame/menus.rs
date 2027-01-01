@@ -171,7 +171,7 @@ fn setting_rows(facts: Option<&SiteControls>, zoom: i32, context: EngineContext)
             let hue = if permission.kind == PermissionKind::Microphone { HUE_MIC } else { HUE_CAMERA };
             let action = SiteControlAction::Permission { row };
             SettingRow {
-                id: format!("site-permission-{row}").into(),
+                id: format!("site-permission-{row}"),
                 kind: RowKind::Permission(permission.kind),
                 in_use: permission.in_use.then_some(hue),
                 title: permission.title.clone(),
@@ -259,6 +259,9 @@ impl BrowserFrame {
 
 }
 
+/// A row of the site menu, as [`SiteMenuProjection::rows`] holds it.
+pub(crate) type SiteRow = (String, RowKind, Option<f32>, String, String, Option<bool>);
+
 /// What a chrome drawing the open menu shows: this opening's facts (none
 /// until Chromium's push for it lands), the rows they make (zoom's last),
 /// and the extensions with the one whose popup is pending.
@@ -266,7 +269,7 @@ impl BrowserFrame {
 pub(crate) struct SiteMenuProjection {
     pub site: Option<String>,
     pub security: Option<SecurityLevel>,
-    pub rows: Vec<(String, RowKind, Option<f32>, String, String, Option<bool>)>,
+    pub rows: Vec<SiteRow>,
     pub zoom: i32,
     /// Each extension and whether it is pinned.
     pub extensions: Vec<(super::secant_top_bar::Pinned, bool)>,

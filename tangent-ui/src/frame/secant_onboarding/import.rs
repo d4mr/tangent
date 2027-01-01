@@ -635,7 +635,7 @@ fn keychain_preview(item: &str) -> El {
                         .child(ornament("key", 27., GOLD)),
                 )
                 .child(
-                    text(&format!(
+                    text(format!(
                         "Tangent wants to use your confidential information stored in “{item}” in your keychain."
                     ))
                     .grow()
@@ -854,11 +854,10 @@ fn companion_beside(item: &str, importing: bool, prompt: [f32; 4], w: f32, h: f3
 }
 
 pub(super) fn panel(cx: &mut Cx, t: &Transfer, import_only: bool, prompt: Option<[f32; 4]>, w: f32, h: f32, sink: &ActionSink) -> El {
-    if t.page == Page::Committing {
-        if let Some(browser) = t.keychain_prompt.as_deref() {
+    if t.page == Page::Committing
+        && let Some(browser) = t.keychain_prompt.as_deref() {
             return keychain_companion_frame(&keychain_label(browser), true, prompt, w, h);
         }
-    }
     let wide = (w - 48.).clamp(260., 476.);
     let compact = h < 500.;
     let key = format!("transfer-list-{:?}", t.page);

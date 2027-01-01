@@ -540,12 +540,12 @@ fn wash(dark: bool, [_, _, width, height]: [f32; 4], [x, y]: [f32; 2], radius: f
 
 /// A short link: underlined under the pointer, fainter under a press.
 fn link(words: &str, size: f32, width: f32, ink: Paint) -> El {
-    let line = ink.clone();
+    let line = ink;
     stack()
         .decorative()
         .pressed(|s| s.opacity(0.65))
         .child(text(words.to_string()).font_size(size).weight(500.0).ink(ink).left(4.0).top(3.0))
-        .child(el().left(4.0).top(size + 4.5).size(width, 1.0).decorative().hover(move |s| s.fill(line.clone())))
+        .child(el().left(4.0).top(size + 4.5).size(width, 1.0).decorative().hover(move |s| s.fill(line)))
 }
 
 /// The icon at `index` of the artwork, as `DrawAccountIcon` finds it.

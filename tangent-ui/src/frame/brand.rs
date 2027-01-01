@@ -50,7 +50,7 @@ thread_local! {
 // These marks accompany an accessible emblem or an explicitly labelled
 // sentence. Avoid a second reading of the name.
 pub(super) fn wordmark(height: f32) -> El {
-    WORD.with(|word| icon(word))
+    WORD.with(icon)
         .key("brand-wordmark")
         .size(3.4 * height, height)
         .ink(Ink::Primary)
@@ -128,7 +128,7 @@ fn sticker_shadow_darkens_without_clipping() {
         let width = shadow.width() as usize;
         let height = shadow.height() as usize;
         let mut visible = false;
-        for (i, pixel) in shadow.pixels().chunks_exact(4).enumerate() {
+        for (i, pixel) in shadow.pixels().as_chunks::<4>().0.iter().enumerate() {
             if pixel[3] == 0 {
                 continue;
             }

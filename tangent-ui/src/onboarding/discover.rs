@@ -383,13 +383,12 @@ fn parse_arc_storable_sidebar(text: &str) -> Result<ArcSidebarSummary, String> {
         if let Some(top_apps) = obj.get("topAppsContainerIDs").and_then(Value::as_array) {
             let mut iter = top_apps.iter();
             while let Some(first) = iter.next() {
-                if let Some(key_obj) = first.as_object() {
-                    if let Some(container_id) = iter.next().and_then(Value::as_str) {
+                if let Some(key_obj) = first.as_object()
+                    && let Some(container_id) = iter.next().and_then(Value::as_str) {
                         let profile_dir = extract_arc_profile_dir(key_obj);
                         let count = count_under(container_id);
                         *summary.favorites_by_profile.entry(profile_dir).or_insert(0) += count;
                     }
-                }
             }
         }
 
@@ -417,11 +416,10 @@ fn parse_arc_storable_sidebar(text: &str) -> Result<ArcSidebarSummary, String> {
             let mut saved_items = 0usize;
             if let Some(cids) = space.get("containerIDs").and_then(Value::as_array) {
                 for cid in cids {
-                    if let Some(id_str) = cid.as_str() {
-                        if id_str != "pinned" && id_str != "unpinned" {
+                    if let Some(id_str) = cid.as_str()
+                        && id_str != "pinned" && id_str != "unpinned" {
                             saved_items = saved_items.saturating_add(count_under(id_str));
                         }
-                    }
                 }
             }
 
@@ -452,19 +450,16 @@ fn extract_arc_profile_dir(profile_obj: &serde_json::Map<String, Value>) -> Stri
     if profile_obj.contains_key("default") {
         return "Default".to_string();
     }
-    if let Some(custom) = profile_obj.get("custom").and_then(Value::as_object) {
-        if let Some(dir) = custom
+    if let Some(custom) = profile_obj.get("custom").and_then(Value::as_object)
+        && let Some(dir) = custom
             .get("_0")
             .and_then(Value::as_object)
             .and_then(|inner| inner.get("directoryBasename"))
             .and_then(Value::as_str)
             .or_else(|| custom.get("_0").and_then(Value::as_str))
-        {
-            if !dir.trim().is_empty() {
+            && !dir.trim().is_empty() {
                 return dir.trim().to_string();
             }
-        }
-    }
     "Default".to_string()
 }
 
@@ -583,11 +578,10 @@ fn parse_gecko_profiles_ini(root: &Path, text: &str) -> Vec<(String, String, Pat
             if header.starts_with("Profile") {
                 current = Some(HashMap::new());
             }
-        } else if let Some(sec) = current.as_mut() {
-            if let Some((k, v)) = line.split_once('=') {
+        } else if let Some(sec) = current.as_mut()
+            && let Some((k, v)) = line.split_once('=') {
                 sec.insert(k.trim().to_string(), v.trim().to_string());
             }
-        }
     }
     if let Some(sec) = current.take() {
         sections.push(sec);
