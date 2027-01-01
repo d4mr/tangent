@@ -4,17 +4,11 @@
 #ifndef TANGENT_BROWSER_WEBKIT_TANGENT_WEBKIT_CONTENT_BLOCKER_H_
 #define TANGENT_BROWSER_WEBKIT_TANGENT_WEBKIT_CONTENT_BLOCKER_H_
 
-#include <string_view>
-
 #ifdef __OBJC__
 @class NSObject;
 #endif
 
 namespace tangent::webkit {
-
-// Returns the lightweight JSON WKContentRuleList blocking top third-party ad
-// and tracker domains inside WebKit tabs.
-std::string_view GetLightweightWebKitTrackerRulesJson();
 
 #ifdef __OBJC__
 // Attaches or removes Tangent's lightweight WKContentRuleList on the supplied

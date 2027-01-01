@@ -5,11 +5,16 @@
 
 #import <Foundation/Foundation.h>
 
-#include <vector>
+#include <string>
+#include <string_view>
 
+#include "base/json/json_writer.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/values.h"
 
 @protocol TangentWKContentRuleListStore <NSObject>
 + (id<TangentWKContentRuleListStore>)defaultStore;
@@ -30,24 +35,112 @@ namespace {
 
 NSString* const kRuleListIdentifier = @"place.tangent.webkit.trackers.v1";
 
-// Lightweight third-party ad and analytics tracker ruleset in WebKit Content
-// Blocker JSON format. Strictly scoped to `third-party` loads so first-party
-// site functionality and authentication flows are never broken.
-constexpr char kTrackerRulesJson[] = R"json([
-  {"trigger":{"url-filter":"^https?://([^/]+\\.)?(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google\\.com|pagead2\\.googlesyndication\\.com)/","load-type":["third-party"]},"action":{"type":"block"}},
-  {"trigger":{"url-filter":"^https?://([^/]+\\.)?(google-analytics\\.com|googletagmanager\\.com|googletagservices\\.com|stats\\.g\\.doubleclick\\.net)/","load-type":["third-party"]},"action":{"type":"block"}},
-  {"trigger":{"url-filter":"^https?://([^/]+\\.)?(connect\\.facebook\\.net|pixel\\.facebook\\.com|an\\.facebook\\.com)/","load-type":["third-party"]},"action":{"type":"block"}},
-  {"trigger":{"url-filter":"^https?://([^/]+\\.)?(ads\\.linkedin\\.com|px\\.ads\\.linkedin\\.com|snap\\.licdn\\.com)/","load-type":["third-party"]},"action":{"type":"block"}},
-  {"trigger":{"url-filter":"^https?://([^/]+\\.)?(analytics\\.tiktok\\.com|ads\\.tiktok\\.com|business-api\\.tiktok\\.com)/","load-type":["third-party"]},"action":{"type":"block"}},
-  {"trigger":{"url-filter":"^https?://([^/]+\\.)?(ads-twitter\\.com|static\\.ads-twitter\\.com|analytics\\.twitter\\.com)/","load-type":["third-party"]},"action":{"type":"block"}},
-  {"trigger":{"url-filter":"^https?://([^/]+\\.)?(bat\\.bing\\.com|clarity\\.ms|c\\.bing\\.com)/","load-type":["third-party"]},"action":{"type":"block"}},
-  {"trigger":{"url-filter":"^https?://([^/]+\\.)?(amazon-adsystem\\.com|aax\\.amazon-adsystem\\.com)/","load-type":["third-party"]},"action":{"type":"block"}},
-  {"trigger":{"url-filter":"^https?://([^/]+\\.)?(criteo\\.com|criteo\\.net|outbrain\\.com|taboola\\.com)/","load-type":["third-party"]},"action":{"type":"block"}},
-  {"trigger":{"url-filter":"^https?://([^/]+\\.)?(adnxs\\.com|rubiconproject\\.com|pubmatic\\.com|openx\\.net|casalemedia\\.com|indexww\\.com|3lift\\.com|sharethrough\\.com|smartadserver\\.com|advertising\\.com|adsrvr\\.org|bidswitch\\.net|lijit\\.com|spotxchange\\.com|teads\\.tv|yieldmo\\.com)/","load-type":["third-party"]},"action":{"type":"block"}},
-  {"trigger":{"url-filter":"^https?://([^/]+\\.)?(scorecardresearch\\.com|quantserve\\.com|demdex\\.net|omtrdc\\.net|2o7\\.net|everesttech\\.net|krxd\\.net|bluekai\\.com|exelator\\.com|rlcdn\\.com|tapad\\.com|liveramp\\.com|crwdcntrl\\.net|agkn\\.com|mathtag\\.com|mookie1\\.com|turn\\.com)/","load-type":["third-party"]},"action":{"type":"block"}},
-  {"trigger":{"url-filter":"^https?://([^/]+\\.)?(hotjar\\.com|hotjar\\.io|fullstory\\.com|mouseflow\\.com|crazyegg\\.com|luckyorange\\.com|inspectlet\\.com)/","load-type":["third-party"]},"action":{"type":"block"}},
-  {"trigger":{"url-filter":"^https?://([^/]+\\.)?(mixpanel\\.com|mxpnl\\.com|amplitude\\.com|segment\\.io|segment\\.com|heapanalytics\\.com|kissmetrics\\.com|chartbeat\\.com|chartbeat\\.net|parsely\\.com|newrelic\\.com|nr-data\\.net|braze\\.com|branch\\.io|app\\.link|appsflyer\\.com|adjust\\.com)/","load-type":["third-party"]},"action":{"type":"block"}}
-])json";
+// Third-party ad and analytics trackers, each with every site below it. Only
+// `third-party` loads are blocked, so first-party site functionality and
+// authentication flows are never broken.
+constexpr std::string_view kTrackerSites[] = {
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "adservice.google.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "googletagservices.com",
+    "connect.facebook.net",
+    "pixel.facebook.com",
+    "an.facebook.com",
+    "ads.linkedin.com",
+    "snap.licdn.com",
+    "analytics.tiktok.com",
+    "ads.tiktok.com",
+    "business-api.tiktok.com",
+    "ads-twitter.com",
+    "analytics.twitter.com",
+    "bat.bing.com",
+    "clarity.ms",
+    "c.bing.com",
+    "amazon-adsystem.com",
+    "criteo.com",
+    "criteo.net",
+    "outbrain.com",
+    "taboola.com",
+    "adnxs.com",
+    "rubiconproject.com",
+    "pubmatic.com",
+    "openx.net",
+    "casalemedia.com",
+    "indexww.com",
+    "3lift.com",
+    "sharethrough.com",
+    "smartadserver.com",
+    "advertising.com",
+    "adsrvr.org",
+    "bidswitch.net",
+    "lijit.com",
+    "spotxchange.com",
+    "teads.tv",
+    "yieldmo.com",
+    "scorecardresearch.com",
+    "quantserve.com",
+    "demdex.net",
+    "omtrdc.net",
+    "2o7.net",
+    "everesttech.net",
+    "krxd.net",
+    "bluekai.com",
+    "exelator.com",
+    "rlcdn.com",
+    "tapad.com",
+    "liveramp.com",
+    "crwdcntrl.net",
+    "agkn.com",
+    "mathtag.com",
+    "mookie1.com",
+    "turn.com",
+    "hotjar.com",
+    "hotjar.io",
+    "fullstory.com",
+    "mouseflow.com",
+    "crazyegg.com",
+    "luckyorange.com",
+    "inspectlet.com",
+    "mixpanel.com",
+    "mxpnl.com",
+    "amplitude.com",
+    "segment.io",
+    "segment.com",
+    "heapanalytics.com",
+    "kissmetrics.com",
+    "chartbeat.com",
+    "chartbeat.net",
+    "parsely.com",
+    "newrelic.com",
+    "nr-data.net",
+    "braze.com",
+    "branch.io",
+    "app.link",
+    "appsflyer.com",
+    "adjust.com",
+};
+
+// One rule a site. WebKit's patterns have no `|`, and a single pattern that it
+// can't read makes it refuse the whole list.
+std::string BuildTrackerRulesJson() {
+  base::ListValue rules;
+  for (std::string_view site : kTrackerSites) {
+    std::string pattern;
+    base::ReplaceChars(site, ".", "\\.", &pattern);
+    rules.Append(
+        base::DictValue()
+            .Set("trigger",
+                 base::DictValue()
+                     .Set("url-filter", base::StrCat({"^https?://([^/]+\\.)?",
+                                                      pattern, "/"}))
+                     .Set("load-type", base::ListValue().Append("third-party")))
+            .Set("action", base::DictValue().Set("type", "block")));
+  }
+  return base::WriteJson(rules).value();
+}
 
 struct BlockerCache {
   id __strong compiled_list = nil;
@@ -63,10 +156,6 @@ BlockerCache& GetCache() {
 }
 
 }  // namespace
-
-std::string_view GetLightweightWebKitTrackerRulesJson() {
-  return kTrackerRulesJson;
-}
 
 void ApplyWebKitContentBlocker(id user_content_controller, bool enabled) {
   if (!user_content_controller) {
@@ -116,7 +205,7 @@ void ApplyWebKitContentBlocker(id user_content_controller, bool enabled) {
   }
 
   cache.compile_in_flight = true;
-  NSString* json = base::SysUTF8ToNSString(kTrackerRulesJson);
+  NSString* json = base::SysUTF8ToNSString(BuildTrackerRulesJson());
   [store compileContentRuleListForIdentifier:kRuleListIdentifier
                       encodedContentRuleList:json
                            completionHandler:^(id rule_list, NSError* error) {

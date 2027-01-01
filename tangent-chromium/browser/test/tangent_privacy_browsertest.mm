@@ -1,9 +1,10 @@
 // Copyright 2026 The Tangent Authors
 // Use of this source code is governed by the MIT license in the LICENSE file.
 
+#import <Foundation/Foundation.h>
+
 #include <string>
 
-#include "base/json/json_reader.h"
 #include "base/test/run_until.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sync/prefs/chrome_syncable_prefs_database.h"
@@ -28,8 +29,32 @@
 #include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/webkit/tangent_webkit_content_blocker.h"
+#include "tangent/browser/webkit/tangent_webkit_loader.h"
 #include "tangent/common/tangent_privacy_prefs.h"
 #include "third_party/blink/public/common/peerconnection/webrtc_ip_handling_policy.h"
+
+// Keeps what a WebKit page would block by.
+@interface TangentRuleListRecorder : NSObject
+@property(nonatomic, readonly) NSMutableArray* lists;
+- (void)addContentRuleList:(id)list;
+- (void)removeAllContentRuleLists;
+@end
+
+@implementation TangentRuleListRecorder
+@synthesize lists = _lists;
+- (instancetype)init {
+  if ((self = [super init])) {
+    _lists = [NSMutableArray array];
+  }
+  return self;
+}
+- (void)addContentRuleList:(id)list {
+  [_lists addObject:list];
+}
+- (void)removeAllContentRuleLists {
+  [_lists removeAllObjects];
+}
+@end
 
 namespace tangent {
 namespace {
@@ -99,14 +124,6 @@ IN_PROC_BROWSER_TEST_F(TangentPrivacyBrowserTest,
   EXPECT_TRUE(prefs->GetBoolean(privacy::kFingerprintingProtectionPref));
   EXPECT_TRUE(prefs->GetBoolean(privacy::kStripTrackingParamsPref));
   EXPECT_TRUE(prefs->GetBoolean(privacy::kWebKitContentBlockingPref));
-
-  // Lightweight WebKit tracker rules JSON must be valid JSON array.
-  auto parsed_rules = base::JSONReader::Read(
-      webkit::GetLightweightWebKitTrackerRulesJson(),
-      base::JSON_PARSE_CHROMIUM_EXTENSIONS);
-  ASSERT_TRUE(parsed_rules.has_value());
-  ASSERT_TRUE(parsed_rules->is_list());
-  EXPECT_GT(parsed_rules->GetList().size(), 5u);
 
   // Balanced HTTPS-First automatically exempts loopback and non-unique .test
   // hosts, so local embedded_test_server navigations work without turning it off.
@@ -183,6 +200,23 @@ IN_PROC_BROWSER_TEST_F(TangentPrivacyBrowserTest,
       content::EvalJs(wc, kCanvasHashJs).ExtractString();
   EXPECT_EQ(alpha_unshielded, beta_unshielded);
   EXPECT_NE(alpha_1, alpha_unshielded);
+}
+
+// WebKit refuses a whole list for one pattern it can't read, so only WebKit
+// can say whether the list is good.
+IN_PROC_BROWSER_TEST_F(TangentPrivacyBrowserTest, WebKitTakesTheTrackerRules) {
+  ASSERT_TRUE(webkit::EnsureWebKitLoaded());
+  TangentRuleListRecorder* page = [[TangentRuleListRecorder alloc] init];
+  webkit::ApplyWebKitContentBlocker(page, true);
+  ASSERT_TRUE(base::test::RunUntil([&] { return page.lists.count == 1; }));
+  EXPECT_TRUE([page.lists.firstObject
+      isKindOfClass:NSClassFromString(@"WKContentRuleList")]);
+  // The next page has them at once, and the switch in Settings takes them off.
+  TangentRuleListRecorder* next = [[TangentRuleListRecorder alloc] init];
+  webkit::ApplyWebKitContentBlocker(next, true);
+  EXPECT_EQ(next.lists.count, 1u);
+  webkit::ApplyWebKitContentBlocker(next, false);
+  EXPECT_EQ(next.lists.count, 0u);
 }
 
 }  // namespace
