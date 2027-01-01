@@ -277,14 +277,18 @@ def discard(path: Path) -> None:
 
 def collect(out: Path, max_age_hours: float | None, keep: int | None,
             min_free_gb: float | None, protect: frozenset[Path] = frozenset(),
-            now: dt.datetime | None = None) -> list[tuple[Path, str]]:
+            now: dt.datetime | None = None,
+            owner: Path | None = None) -> list[tuple[Path, str]]:
     """Discard expired snapshots, then the oldest while disk is short.
 
     Returns (snapshot, reason) for each one discarded. A snapshot in PROTECT,
-    or one some process is running from, is never discarded.
+    or one some process is running from, is never discarded. With OWNER, only
+    age ends another checkout's: it may be about to test a fresh one.
     """
     now = now or dt.datetime.now().astimezone()
     present = snapshots(out)
+    ours = [(path, manifest) for path, manifest in present
+            if owner is None or Path(manifest["checkout"]) == owner]
     doomed: dict[Path, str] = {}
     if max_age_hours is not None:
         for path, manifest in present:
@@ -293,7 +297,7 @@ def collect(out: Path, max_age_hours: float | None, keep: int | None,
                 doomed[path] = f"older than {max_age_hours:g} h"
     if keep is not None:
         by_checkout: dict[str, list[Path]] = {}
-        for path, manifest in present:
+        for path, manifest in ours:
             by_checkout.setdefault(manifest["checkout"], []).append(path)
         for paths in by_checkout.values():
             for path in paths[:-keep] if keep else paths:
@@ -309,7 +313,7 @@ def collect(out: Path, max_age_hours: float | None, keep: int | None,
         # space cannot tell us how many to drop. Drop the oldest unused one per
         # call; the guard hook runs often and continues while still short.
         if free_gb(out) < min_free_gb:
-            for path, _ in present:
+            for path, _ in ours:
                 if path.exists() and path not in protect and not in_use(path):
                     discard(path)
                     discarded.append((path, f"free space below {min_free_gb:g} GB"))
@@ -379,7 +383,8 @@ def main() -> int:
                     protect |= {resolve(args.checkout, os.environ[key])}
             if args.command == "gc":
                 gone = collect(out, args.max_age_hours, args.keep,
-                               args.min_free_gb, protect)
+                               args.min_free_gb, protect,
+                               owner=args.checkout.resolve())
             else:
                 gone = collect(out, None, None, args.min_free_gb, protect)
             for path, reason in gone:

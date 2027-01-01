@@ -311,6 +311,25 @@ class SnapshotTest(unittest.TestCase):
         self.assertTrue(second.exists())
         self.assertEqual(build_snapshot.collect(self.src / "out", None, None, 0.0), [])
 
+    def test_a_build_short_of_disk_discards_only_its_own(self) -> None:
+        self.serve(self.theirs)
+        theirs = [self.create(self.theirs)]
+        time.sleep(1.1)
+        theirs.append(self.create(self.theirs))
+        self.serve(self.mine)
+        mine = [self.create(self.mine)]
+        time.sleep(1.1)
+        mine.append(self.create(self.mine))
+        result = self.run_py("gc", "--checkout", str(self.mine), "--keep", "1",
+                             "--min-free-gb", "1e9", "--protect", str(mine[1]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(mine[0].exists())
+        self.assertTrue(mine[1].exists() and theirs[0].exists() and theirs[1].exists())
+        # None of its own is left to discard: still not theirs.
+        self.run_py("gc", "--checkout", str(self.mine), "--min-free-gb", "1e9",
+                    "--protect", str(mine[1]))
+        self.assertTrue(theirs[0].exists() and theirs[1].exists())
+
     def test_discard_hides_the_snapshot_before_removing_it(self) -> None:
         snapshot = self.create(self.mine)
         build_snapshot.discard(snapshot)
