@@ -19,9 +19,7 @@
 #include "base/strings/sys_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/run_until.h"
-#include "base/threading/platform_thread.h"
 #include "base/time/time.h"
-#include "base/timer/elapsed_timer.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "content/public/test/browser_test_utils.h"
@@ -33,6 +31,10 @@
 #include "ui/events/event.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/widget/widget.h"
+
+// The clock of the tests has the real one (fast_clock.mm). Without it, time is
+// real and nothing stops it.
+extern "C" __attribute__((weak)) void StopTestClock(bool stop) {}
 
 namespace tangent::control_test {
 namespace {
@@ -294,17 +296,39 @@ void Frames(int ms) {
 }
 
 namespace {
-bool ComesTrue(base::FunctionRef<bool()> condition) {
-  const base::ElapsedTimer waited;
+// How late macOS shows a frame has nothing to do with the app's clock, which
+// can run faster (fast_clock.mm). The system's own uptime is always real time.
+double RealSeconds() {
+  return NSProcessInfo.processInfo.systemUptime;
+}
+
+// The app's time stands still, while the Mac does something for the test.
+class StoppedClock {
+ public:
+  StoppedClock() { StopTestClock(true); }
+  StoppedClock(const StoppedClock&) = delete;
+  StoppedClock& operator=(const StoppedClock&) = delete;
+  ~StoppedClock() { StopTestClock(false); }
+};
+
+// For what macOS does by itself. Foundation sleeps in real time.
+void LetMacWork(double seconds) {
+  StoppedClock stopped;
+  [NSThread sleepForTimeInterval:seconds];
+}
+}  // namespace
+
+bool ComesTrue(base::FunctionRef<bool()> condition, double seconds) {
+  const double until = RealSeconds() + seconds;
   while (!condition()) {
-    if (waited.Elapsed() > base::Seconds(5)) {
+    if (RealSeconds() > until) {
       return false;
     }
     Frames(50);
+    LetMacWork(0.02);
   }
   return true;
 }
-}  // namespace
 
 bool Appears(id node, NSString* label) {
   return ComesTrue([&] { return Find(node, label) != nil; });
@@ -544,6 +568,7 @@ NSBitmapImageRep* AtRest(TakePicture take) {
   NSBitmapImageRep* last = take();
   for (int i = 0; i < 20; ++i) {
     Frames(300);
+    LetMacWork(0.3);
     NSBitmapImageRep* next = take();
     if (Difference(last, next) <= 4) {
       return next;
@@ -558,11 +583,8 @@ namespace {
 int DifferenceOnce(NSBitmapImageRep* from,
                    TakePicture take,
                    base::FunctionRef<bool(int)> enough) {
-  int difference = Difference(from, take());
-  for (int i = 0; i < 20 && !enough(difference); ++i) {
-    Frames(150);
-    difference = Difference(from, take());
-  }
+  int difference;
+  ComesTrue([&] { return enough(difference = Difference(from, take())); }, 3);
   return difference;
 }
 }  // namespace
@@ -585,16 +607,26 @@ bool IsBlank(NSBitmapImageRep* rep) {
   return std::all_of(bytes, bytes + size, [](auto byte) { return !byte; });
 }
 
-NSBitmapImageRep* Picture(NSWindow* window) {
+// `screen` of `window`, in screen coordinates. Nothing else is fetched: the
+// picture of a whole window takes macOS many times as long.
+NSBitmapImageRep* Picture(NSWindow* window, NSRect screen) {
   using Capture = CGImageRef (*)(CGRect, CGWindowListOption, CGWindowID,
                                  CGWindowImageOption);
   auto capture =
       reinterpret_cast<Capture>(dlsym(RTLD_DEFAULT, "CGWindowListCreateImage"));
   if (!capture)
     return nil;
+  // A card that leaves by itself doesn't while it is photographed.
+  StoppedClock stopped;
   CGImageRef image =
-      capture(CGRectNull, kCGWindowListOptionIncludingWindow,
-              window.windowNumber, kCGWindowImageBoundsIgnoreFraming);
+      capture(NSEqualRects(screen, window.frame)
+                  ? CGRectNull
+                  : CGRectMake(NSMinX(screen),
+                               NSMaxY(NSScreen.screens.firstObject.frame) -
+                                   NSMaxY(screen),
+                               NSWidth(screen), NSHeight(screen)),
+              kCGWindowListOptionIncludingWindow, window.windowNumber,
+              kCGWindowImageBoundsIgnoreFraming);
   if (!image)
     return nil;
   NSBitmapImageRep* rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
@@ -605,25 +637,31 @@ NSBitmapImageRep* Picture(NSWindow* window) {
   return rep;
 }
 
+// macOS sometimes gives an empty picture of a window that shows something. The
+// next one is asked for without running the window's tasks, which would move on
+// what it shows. But a window that hasn't drawn yet needs them to do so, and
+// while another app keeps the graphics busy, both can take seconds.
+NSBitmapImageRep* Shown(NSWindow* window, NSRect screen) {
+  NSBitmapImageRep* rep = Picture(window, screen);
+  const double start = RealSeconds();
+  while (rep && IsBlank(rep) && RealSeconds() < start + 10) {
+    LetMacWork(0.01);
+    if (RealSeconds() > start + 1) {
+      Frames(50);
+    }
+    rep = Picture(window, screen);
+  }
+  EXPECT_FALSE(rep && IsBlank(rep)) << "macOS gave no picture of the window";
+  return rep;
+}
+
 }  // namespace
 
 NSBitmapImageRep* ChromeControl::Save(NSString* state) {
-  NSBitmapImageRep* rep = Picture(window_);
-  // Without running the window's tasks, which would move on what it shows.
-  for (int i = 0; rep && IsBlank(rep) && i < 20; ++i) {
-    base::PlatformThread::Sleep(base::Milliseconds(10));
-    rep = Picture(window_);
+  NSBitmapImageRep* rep = Shown(window_, window_.frame);
+  if (rep) {
+    Write(rep, state);
   }
-  // A window that hasn't drawn at all needs its tasks to do so.
-  for (int i = 0; rep && IsBlank(rep) && i < 50; ++i) {
-    Frames(100);
-    rep = Picture(window_);
-  }
-  if (!rep) {
-    return nil;
-  }
-  EXPECT_FALSE(IsBlank(rep)) << "macOS gave no picture of the window";
-  Write(rep, state);
   return rep;
 }
 
@@ -660,7 +698,16 @@ void ChromeControl::Click(Target target) {
                    << base::SysNSStringToUTF8(NSStringFromPoint(point));
   // Keep PNG encoding and comparisons off the input path. A disclosure
   // may have a dwell timer, so sample its hover before that timer expires.
-  auto* rest = Save(nil);
+  // Someone who keeps the pictures wants the window around the control too.
+  const NSRect frame =
+      prefix_ && target.shot
+          ? window_.frame
+          : NSIntersectionRect(
+                NSIntegralRect(NSInsetRect(
+                    NSUnionRect(target.guard, target.paint), -8, -8)),
+                window_.frame);
+  const auto picture = [&] { return Shown(window_, frame); };
+  auto* rest = picture();
   // Deliver entry and motion within the target, including after the view
   // under the previous pointer location has just been removed. Keep the
   // total dwell unchanged for disclosures.
@@ -684,13 +731,13 @@ void ChromeControl::Click(Target target) {
              gfx::Point(
                  std::floor(point.x),
                  std::floor(NSHeight(window_.contentView.bounds) - point.y)));
-  auto* hover = Save(nil);
+  auto* hover = picture();
   // macOS can show a frame seconds after Tangent drew it, so a lost state and
   // a late picture look the same at first. Look again for a while: only a
   // state that never arrives fails.
   const auto arrived = [&](NSBitmapImageRep* from, NSBitmapImageRep* to,
                            bool pressing) {
-    const auto compared = Compare(from, to, window_.frame, target);
+    const auto compared = Compare(from, to, frame, target);
     if (!compared) {
       return true;
     }
@@ -699,21 +746,26 @@ void ChromeControl::Click(Target target) {
     }
     // Whatever else the last step changed can be late as well. Some presses
     // take the card or the page away, and there that is no spill.
-    return Painted(from, to, window_.frame, target.paint) &&
+    return Painted(from, to, frame, target.paint) &&
            ((pressing && (target.ends_on_down || target.navigates)) ||
             !compared->spills());
   };
   const auto wait_for = [&](NSBitmapImageRep* from, NSBitmapImageRep* to,
                             const char* state, bool pressing) {
-    int late = 0;
-    while (late < 3000 && !arrived(from, to, pressing)) {
-      Frames(50);
-      late += 50;
-      to = Save(nil);
-    }
+    const double start = RealSeconds();
+    bool late = false;
+    ComesTrue(
+        [&] {
+          if (late) {
+            to = picture();
+          }
+          return arrived(from, to, pressing) || !(late = true);
+        },
+        3);
     if (late) {
       LOG(WARNING) << state << " of " << base::SysNSStringToUTF8(target.label)
-                   << " painted " << late << " ms after the dwell";
+                   << " painted " << int((RealSeconds() - start) * 1000)
+                   << " ms after the dwell";
     }
     return to;
   };
@@ -744,13 +796,13 @@ void ChromeControl::Click(Target target) {
              ? [window_ convertPointToScreen:NSMakePoint(100, 200)]
              : beside[tries],
          1000);
-    rest = Save(nil);
+    rest = picture();
     // A list can have made its rows anew by now.
     control = Locate(target.label);
     ASSERT_TRUE(control);
     entered = base::TimeTicks::Now();
     Move(screen, target.hover_ms);
-    hover = Save(nil);
+    hover = picture();
   }
   auto stable = [&] {
     id current = Locate(target.label);
@@ -761,7 +813,7 @@ void ChromeControl::Click(Target target) {
   stable();
   [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
   Frames();
-  auto* held = Save(nil);
+  auto* held = picture();
   if (target.feedback != Feedback::kDisabled) {
     held = wait_for(hover, held, "Press", true);
   }
@@ -773,12 +825,12 @@ void ChromeControl::Click(Target target) {
        ++tries) {
     [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseUp)];
     Move(beside[tries], 1000);
-    rest = Save(nil);
+    rest = picture();
     Move(screen, target.hover_ms);
-    hover = Save(nil);
+    hover = picture();
     [NSApp sendEvent:Mouse(window_, point, NSEventTypeLeftMouseDown)];
     Frames();
-    held = Save(nil);
+    held = picture();
   }
   if (target.ends_on_down || target.swaps_on_down) {
     EXPECT_FALSE(Locate(target.label));
@@ -793,14 +845,14 @@ void ChromeControl::Click(Target target) {
   const auto* result =
       testing::UnitTest::GetInstance()->current_test_info()->result();
   const int parts = result->total_part_count();
-  CheckPaint(rest, hover, window_.frame, target, false);
+  CheckPaint(rest, hover, frame, target, false);
   // A missing hover and one that was there before look the same in numbers.
   if (result->total_part_count() > parts) {
     KeepFailed({{rest, @"rest"}, {hover, @"hover"}, {held, @"pressed"}},
                target.label);
   }
   if (target.swaps_on_down) {
-    EXPECT_TRUE(Painted(hover, held, window_.frame, target.paint));
+    EXPECT_TRUE(Painted(hover, held, frame, target.paint));
     return;
   }
   if (target.ends_on_down || target.navigates) {
@@ -809,7 +861,7 @@ void ChromeControl::Click(Target target) {
     target.feedback = Feedback::kFill;
     target.guard = target.paint;
   }
-  CheckPaint(hover, held, window_.frame, target, true);
+  CheckPaint(hover, held, frame, target, true);
 }
 void ChromeControl::Key(ui::KeyboardCode code) {
   if (!view_ || welcome_) {
@@ -910,11 +962,17 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
         return ShowsFocus(before, after, window_.frame,
                           [Locate(label) accessibilityFrame]);
       };
+      const double start = RealSeconds();
       int late = 0;
-      for (; !already_focused && late < 15000 && !shows(); late += 100) {
-        Frames(100);
-        after = Save(focused);
-      }
+      ComesTrue(
+          [&] {
+            if (late) {
+              after = Save(focused);
+            }
+            return already_focused || shows() ||
+                   !(late = (RealSeconds() - start) * 1000 + 1);
+          },
+          15);
       if (late) {
         LOG(WARNING) << "Focus ring of " << base::SysNSStringToUTF8(label)
                      << " painted " << late << " ms late";

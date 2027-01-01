@@ -11,6 +11,8 @@ set -euo pipefail
 
 TANGENT_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 TANGENT_PROJECT_ROOT="$(dirname "$TANGENT_SCRIPT_DIR")"
+# shellcheck source=scripts/lib/browser-groups.sh
+source "$TANGENT_SCRIPT_DIR/lib/browser-groups.sh"
 # Set by build_chromium_snapshot: the snapshot this run's Chromium tests use.
 TANGENT_SNAPSHOT=""
 
@@ -162,34 +164,14 @@ run_full_pyramid() {
     run_test_binary tangent_sync_unittests || return $?
     run_semantic_checks || return $?
 
-    local unit_filter parallel_filter serial_filter
+    local unit_filter
     unit_filter="$(test_filter unit_tests)" || return $?
-    parallel_filter="$(test_filter tangent_browser_tests)" || return $?
-    serial_filter="$(test_filter serial)" || return $?
     run_test_binary unit_tests \
         --gtest_filter="$unit_filter" \
         || return $?
 
-    # Six parallel jobs take about half the time of one. Each launcher job has
-    # its own temp --user-data-dir.
-    # TANGENT_BROWSER_TEST_ARGS (word-split, optional) adds launcher/browser
-    # switches. TANGENT_TEST_DISPLAY is handled by test-snapshot.sh.
-    local -a browser_test_args=()
-    read -r -a browser_test_args <<< "${TANGENT_BROWSER_TEST_ARGS:-}"
-    run_test_binary tangent_browser_tests \
-        --gtest_filter="$parallel_filter" \
-        --test-launcher-jobs=6 \
-        ${browser_test_args[@]+"${browser_test_args[@]}"} \
-        || return $?
-    # Tests that assert a frame rate measure the machine as much as the code:
-    # six parallel browsers push a held hidden tab below its 55 fps floor. They
-    # run one at a time after the parallel batch, and so do the load-sensitive
-    # tests listed above.
-    run_test_binary tangent_browser_tests \
-        --gtest_filter="$serial_filter" \
-        --test-launcher-jobs=1 \
-        ${browser_test_args[@]+"${browser_test_args[@]}"} \
-        || return $?
+    # TANGENT_TEST_DISPLAY is handled by test-snapshot.sh.
+    run_browser_groups run_test_binary || return $?
 
     local target
     for target in \
@@ -204,6 +186,10 @@ run_self_test() {
     local -a events=()
     local fail_event=""
     local TANGENT_UPGRADE_FROM="fixture-baseline"
+    unset TANGENT_TEST_CLOCK TANGENT_TEST_JOBS TANGENT_BROWSER_TEST_ARGS
+
+    local serial
+    serial="$(test_filter serial)"
 
     record_event() {
         local event="$1"
@@ -242,16 +228,18 @@ run_self_test() {
         record_event "profile-upgrade"
     }
     run_test_binary() {
-        local binary="$1" arg serial=""
+        local binary="$1" arg group=""
         shift
         if [ "$binary" = tangent_sync_unittests ] && [ "$#" -ne 0 ]; then
             echo "FAIL: run every sync test" >&2
             return 1
         fi
         for arg in "$@"; do
-            [ "$arg" = "--test-launcher-jobs=1" ] && serial=":serial"
+            [ "$arg" = "--gtest_filter=$serial" ] && group=":serial"
         done
-        record_event "run:$binary$serial"
+        [ "$binary" = tangent_browser_tests ] &&
+            group="$group:clock-$TANGENT_TEST_CLOCK:frames-$TANGENT_TEST_CLOCK_FRAMES"
+        record_event "run:$binary$group"
     }
     run_signin_surfaces_gate() {
         record_event "signin-surfaces-gate"
@@ -280,8 +268,8 @@ run_self_test() {
         "run:tangent_sync_unittests"
         "semantic-checks"
         "run:unit_tests"
-        "run:tangent_browser_tests"
-        "run:tangent_browser_tests:serial"
+        "run:tangent_browser_tests:clock-16:frames-3"
+        "run:tangent_browser_tests:serial:clock-16:frames-1"
         "run:tangent_workspace_state_fuzzer"
         "run:tangent_gpui_event_router_fuzzer"
         "run:tangent_image_ingest_fuzzer"
@@ -306,7 +294,8 @@ run_self_test() {
         "webkit-link-gate" \
         "build-snapshot:chrome unit_tests tangent_sync_unittests tangent_browser_tests tangent_workspace_state_fuzzer tangent_gpui_event_router_fuzzer tangent_image_ingest_fuzzer" \
         "semantic-checks" \
-        "run:tangent_browser_tests:serial" \
+        "run:tangent_browser_tests:clock-16:frames-3" \
+        "run:tangent_browser_tests:serial:clock-16:frames-1" \
         "run:tangent_gpui_event_router_fuzzer"; do
         events=()
         fail_event="$mutation"
