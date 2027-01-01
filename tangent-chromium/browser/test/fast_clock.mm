@@ -16,6 +16,7 @@
 // is converted here. Without the variable, every function passes through.
 
 #import <AppKit/AppKit.h>
+#import <CoreVideo/CoreVideo.h>
 #import <QuartzCore/QuartzCore.h>
 #include <crt_externs.h>
 #include <dispatch/dispatch.h>
@@ -103,6 +104,36 @@ double AheadSeconds() { return Ahead() / 1e9; }
 // A time that the system stamped, in seconds since the Mac started.
 double Converted(double stamp) {
   return stamp + (Now().scale - 1) * (stamp - Now().start / 1e9);
+}
+
+// The same, in ticks. It and the time between two frames come with each frame.
+CVTimeStamp Converted(CVTimeStamp stamp) {
+  static const mach_timebase_info_data_t base = [] {
+    mach_timebase_info_data_t info;
+    mach_timebase_info(&info);
+    return info;
+  }();
+  const auto start = static_cast<int64_t>(static_cast<__int128>(Now().start) * base.denom /
+                                          base.numer);
+  const int64_t faster = Now().scale - 1;
+  if (stamp.hostTime) {
+    stamp.hostTime += faster * (static_cast<int64_t>(stamp.hostTime) - start);
+  }
+  stamp.videoRefreshPeriod *= Now().scale;
+  return stamp;
+}
+
+struct DisplayCallback {
+  CVDisplayLinkOutputCallback function;
+  void* context;
+};
+
+CVReturn RunDisplayCallback(CVDisplayLinkRef link, const CVTimeStamp* now,
+                            const CVTimeStamp* output, CVOptionFlags in, CVOptionFlags* out,
+                            void* context) {
+  const auto* callback = static_cast<const DisplayCallback*>(context);
+  const CVTimeStamp times[] = {Converted(*now), Converted(*output)};
+  return callback->function(link, &times[0], &times[1], in, out, callback->context);
 }
 
 // What is left of a wait, never rounded down to a poll.
@@ -360,6 +391,42 @@ void dispatch_source_set_timer(dispatch_source_t source, dispatch_time_t start, 
        leeway / scale);
 }
 
+// The display keeps its real rate, so to the app it is a slower one. Frames
+// stamped with real time would lie ever further in the app's past, and what
+// they animate would never end.
+CVReturn CVDisplayLinkSetOutputCallback(CVDisplayLinkRef link,
+                                        CVDisplayLinkOutputCallback function, void* context) {
+  REAL(CVDisplayLinkSetOutputCallback);
+  if (Now().scale == 1 || !function) {
+    return real(link, function, context);
+  }
+  // Kept to the end of the process: the last call can come after a new one is set.
+  return real(link, &RunDisplayCallback, new DisplayCallback{function, context});
+}
+
+CVReturn CVDisplayLinkGetCurrentTime(CVDisplayLinkRef link, CVTimeStamp* now) {
+  REAL(CVDisplayLinkGetCurrentTime);
+  const CVReturn result = real(link, now);
+  if (result == kCVReturnSuccess && Now().scale != 1) {
+    *now = Converted(*now);
+  }
+  return result;
+}
+
+CVTime CVDisplayLinkGetNominalOutputVideoRefreshPeriod(CVDisplayLinkRef link) {
+  REAL(CVDisplayLinkGetNominalOutputVideoRefreshPeriod);
+  CVTime period = real(link);
+  if (!(period.flags & kCVTimeIsIndefinite)) {
+    period.timeValue *= Now().scale;
+  }
+  return period;
+}
+
+double CGDisplayModeGetRefreshRate(CGDisplayModeRef mode) {
+  REAL(CGDisplayModeGetRefreshRate);
+  return real(mode) / Now().scale;
+}
+
 }  // extern "C"
 
 namespace {
@@ -463,11 +530,13 @@ __attribute__((constructor)) void Start() {
     return;
   }
   _dyld_register_func_for_add_image(&Redirect);
-  // The display keeps its real rate, so to the app it is a slower one.
   Class link = NSClassFromString(@"CADisplayLink");
   Convert(link, @selector(timestamp), &Converted);
   Convert(link, @selector(targetTimestamp), &Converted);
   Convert(link, @selector(duration), [](double time) { return time * Now().scale; });
+  for (SEL interval : {@selector(minimumRefreshInterval), @selector(maximumRefreshInterval)}) {
+    Convert(NSScreen.class, interval, [](double time) { return time * Now().scale; });
+  }
   // An event is stamped by the system, or by a test with the system's uptime.
   // One that the app made carries the app's own time already.
   Convert(NSEvent.class, @selector(timestamp), [](double time) {

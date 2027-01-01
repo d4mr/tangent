@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -20,6 +19,7 @@ extern "C" unsigned long long ticks() { return mach_absolute_time(); }
 """
 PROGRAM = r"""
 #import <AppKit/AppKit.h>
+#import <CoreVideo/CoreVideo.h>
 #import <QuartzCore/QuartzCore.h>
 #include <time.h>
 #include <mach/mach.h>
@@ -39,6 +39,14 @@ template <typename F> void Wait(const char* name, F f) {
   double a = Now(); f(); printf("%s %f\n", name, Now() - a);
 }
 static double Date() { timeval t; gettimeofday(&t, 0); return t.tv_sec + t.tv_usec / 1e6; }
+static CVReturn Frame(CVDisplayLinkRef, const CVTimeStamp* now, const CVTimeStamp*, CVOptionFlags,
+                      CVOptionFlags*, void* seen) {
+  auto* times = static_cast<double*>(seen);
+  times[0] = Now() - Ticks(now->hostTime);
+  times[1] = double(now->videoRefreshPeriod) / now->videoTimeScale;
+  __atomic_store_n(reinterpret_cast<long*>(times + 2), 1, __ATOMIC_RELEASE);
+  return kCVReturnSuccess;
+}
 int main(int argc, char** argv) {
   @autoreleasepool {
     double clocks[] = {Now(), CACurrentMediaTime(), CFAbsoluteTimeGetCurrent(), Date(),
@@ -76,6 +84,22 @@ int main(int argc, char** argv) {
         modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:0
         context:nil eventNumber:0 clickCount:0 pressure:0];
     printf("event %f\n", Now() - real.timestamp);
+    printf("waited %f\n", NSProcessInfo.processInfo.systemUptime - system);
+    // No frame comes while the display sleeps.
+    CVDisplayLinkRef link = nullptr; double seen[3] = {}; CVTimeStamp at = {};
+    if (!CVDisplayLinkCreateWithActiveCGDisplays(&link) && link) {
+      CVDisplayLinkSetOutputCallback(link, &Frame, seen);
+      CVDisplayLinkStart(link);
+      for (int i = 0; i < 100 && !__atomic_load_n(reinterpret_cast<long*>(seen + 2), __ATOMIC_ACQUIRE); ++i)
+        usleep(20000);
+      if (__atomic_load_n(reinterpret_cast<long*>(seen + 2), __ATOMIC_ACQUIRE)) {
+        CVTime period = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(link);
+        printf("frame %f\nperiod %f\nnominal %f\n", seen[0], seen[1],
+               double(period.timeValue) / period.timeScale);
+        if (!CVDisplayLinkGetCurrentTime(link, &at)) printf("current %f\n", Now() - Ticks(at.hostTime));
+      }
+      CVDisplayLinkStop(link);
+    }
   }
 }
 """
@@ -100,13 +124,12 @@ class FastClockTest(unittest.TestCase):
                         "AppKit", "-framework", "QuartzCore", "-Wl,-rpath,@executable_path",
                         "-o", "program"], cwd=cls.root, check=True)
 
-    def run_program(self, *args: str, **env: str) -> tuple[dict[str, float], float]:
+    def run_program(self, *args: str, **env: str) -> dict[str, float]:
         clean = {k: v for k, v in os.environ.items() if not k.startswith("TANGENT_TEST_CLOCK")}
-        began = time.monotonic()
         out = subprocess.run([self.root / "program", *args], env={**clean, **env}, text=True,
                              capture_output=True, check=True, timeout=30).stdout
         lines = (line.split() for line in out.splitlines())
-        return {name: float(value) for name, value in lines}, time.monotonic() - began
+        return {name: float(value) for name, value in lines}
 
     def check(self, seen: dict[str, float], scale: int) -> None:
         for name in WAITS:
@@ -115,23 +138,29 @@ class FastClockTest(unittest.TestCase):
         for i in range(6):
             self.assertAlmostEqual(seen[f"clock{i}"], seen["usleep"], delta=0.02 * scale)
         self.assertLess(abs(seen["event"]), 0.02 * scale)
+        if "frame" in seen:
+            self.assertLess(abs(seen["frame"]), 0.05 * scale)
+            self.assertLess(abs(seen["current"]), 0.05 * scale)
+            for period in ("period", "nominal"):
+                self.assertGreater(seen[period], scale / 250, period)
+                self.assertLess(seen[period], scale / 20, period)
 
     def test_without_the_variable_time_is_real(self) -> None:
-        seen, real = self.run_program("--type=renderer")
+        seen = self.run_program("--type=renderer")
         self.check(seen, 1)
-        self.assertGreater(real, 0.4 * len(WAITS))
+        self.assertGreater(seen["waited"], 0.4 * len(WAITS))
 
     def test_every_wait_keeps_its_length_on_a_faster_clock(self) -> None:
         for process in ("--type=renderer", "--single-process-tests"):
-            seen, real = self.run_program(process, TANGENT_TEST_CLOCK="4")
+            seen = self.run_program(process, TANGENT_TEST_CLOCK="4")
             self.check(seen, 4)
             self.assertLess(seen["system"], 0.2)
-            self.assertLess(real, 0.4 * len(WAITS) / 2)
+            self.assertLess(seen["waited"], 0.4 * len(WAITS) / 2)
 
     def test_the_launcher_keeps_real_time(self) -> None:
-        seen, real = self.run_program("--test-launcher-jobs=6", TANGENT_TEST_CLOCK="4")
+        seen = self.run_program("--test-launcher-jobs=6", TANGENT_TEST_CLOCK="4")
         self.check(seen, 1)
-        self.assertGreater(real, 0.4 * len(WAITS))
+        self.assertGreater(seen["waited"], 0.4 * len(WAITS))
 
     def test_no_build_target_lists_it(self) -> None:
         for path in SOURCE.parents[2].rglob("*.gn*"):
