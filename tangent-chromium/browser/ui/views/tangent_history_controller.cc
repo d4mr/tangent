@@ -27,6 +27,8 @@
 #include "content/public/browser/favicon_status.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/reload_type.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/archive/tab_archiver.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -105,6 +107,15 @@ GpuiHistoryEntryInfo RowOf(const ArchivedTab& tab) {
   }
   info.visit_time_unix_sec = tab.archived.ToTimeT();
   return info;
+}
+
+bool ShowsHistory(content::WebContents* page) {
+  if (!page) {
+    return false;
+  }
+  const std::string shown =
+      browser_view_internal::TangentDisplayUrl(page->GetVisibleURL());
+  return shown == "tangent://history" || shown == "tangent://history/";
 }
 
 void Mark(GpuiHistoryEntryInfo& info, const ArchivedTab& tab) {
@@ -218,51 +229,57 @@ void TangentHistoryController::ChooseNavigationEntry(content::WebContents* page,
   }
 }
 
-void TangentHistoryController::RebindProfile(Profile* profile) {
-  const std::string profile_key =
-      profile ? profile->GetBaseName().AsUTF8Unsafe() : std::string();
-  if (profile_key_ == profile_key) {
-    return;
-  }
-  StopFollowingHistory();
-  ObserveArchive(nullptr);
-  profile_key_ = profile_key;
-  query_profile_key_.clear();
-  history_query_text_.clear();
-  pager_.BeginQuery();
-  if (view_->gpui_handle()) {
-    SetHistoryGpuiMac(view_->gpui_handle(), {},
-                      base::Time::Now().LocalMidnight().ToTimeT(),
-                      query_generation_, /*has_more=*/false,
-                      /*archive_unreadable=*/false);
-  }
+Profile* TangentHistoryController::profile() const {
+  return web_contents()
+             ? Profile::FromBrowserContext(web_contents()->GetBrowserContext())
+             : nullptr;
 }
 
-void TangentHistoryController::HandleHistoryQuery(const std::string& text,
+void TangentHistoryController::HandleHistoryQuery(content::WebContents* page,
+                                                  const std::string& text,
                                                   uint64_t generation,
                                                   bool archived) {
-  query_generation_ = generation;
-  Profile* profile = view_->DisplayedProfile();
-  if (!profile) {
+  if (!ShowsHistory(page)) {
     return;
   }
-  RebindProfile(profile);
-  ObserveArchive(TabArchive::GetForProfile(profile));
+  Observe(page);
+  query_generation_ = generation;
+  ObserveArchive(TabArchive::GetForProfile(profile()));
   history_query_text_ = base::UTF8ToUTF16(text);
-  query_profile_key_ = profile_key_;
   archived_only_ = archived;
-  archived_limit_ = TangentHistoryPager::kPageSize;
+  Start();
+}
+
+void TangentHistoryController::Start() {
   StopFollowingHistory();
-  if (archived) {
+  archived_limit_ = TangentHistoryPager::kPageSize;
+  if (archived_only_) {
     Push();
     return;
   }
   if (history::HistoryService* const history =
           HistoryServiceFactory::GetForProfile(
-              profile, ServiceAccessType::EXPLICIT_ACCESS)) {
+              profile(), ServiceAccessType::EXPLICIT_ACCESS)) {
     history_observation_.Observe(history);
   }
-  RunQuery(profile, pager_.BeginQuery(), generation, Query::kFirstPage);
+  RunQuery(profile(), pager_.BeginQuery(), query_generation_,
+           Query::kFirstPage);
+}
+
+void TangentHistoryController::DidFinishNavigation(
+    content::NavigationHandle* navigation) {
+  if (navigation->IsInPrimaryMainFrame() && navigation->HasCommitted() &&
+      navigation->GetReloadType() != content::ReloadType::NONE &&
+      ShowsHistory(web_contents())) {
+    // The list on screen stays where it is, and so does what it follows.
+    const bool following = following_;
+    Start();
+    following_ = following;
+  }
+}
+
+void TangentHistoryController::WebContentsDestroyed() {
+  HandleHistoryClosed();
 }
 
 void TangentHistoryController::HandleHistoryFollow(uint64_t generation,
@@ -325,12 +342,10 @@ void TangentHistoryController::CatchUp() {
 }
 
 void TangentHistoryController::Refresh() {
-  Profile* const profile = view_->DisplayedProfile();
-  if (!profile || archived_only_ || !history_observation_.IsObserving() ||
-      profile->GetBaseName().AsUTF8Unsafe() != query_profile_key_) {
+  if (!profile() || archived_only_ || !history_observation_.IsObserving()) {
     return;
   }
-  RunQuery(profile, pager_.Refresh(), query_generation_, Query::kRefresh);
+  RunQuery(profile(), pager_.Refresh(), query_generation_, Query::kRefresh);
 }
 
 void TangentHistoryController::StopFollowingHistory() {
@@ -343,9 +358,7 @@ void TangentHistoryController::StopFollowingHistory() {
 }
 
 void TangentHistoryController::HandleHistoryLoadMore(uint64_t generation) {
-  Profile* profile = view_->DisplayedProfile();
-  if (!profile || generation != query_generation_ ||
-      profile->GetBaseName().AsUTF8Unsafe() != query_profile_key_) {
+  if (!profile() || generation != query_generation_) {
     return;
   }
   if (under_way_) {
@@ -358,7 +371,7 @@ void TangentHistoryController::HandleHistoryLoadMore(uint64_t generation) {
     return;
   }
   if (std::optional<history::QueryOptions> next = pager_.NextPage()) {
-    RunQuery(profile, std::move(*next), generation, Query::kOlderPage);
+    RunQuery(profile(), std::move(*next), generation, Query::kOlderPage);
   }
 }
 
@@ -394,9 +407,7 @@ void TangentHistoryController::OnHistoryQueryComplete(
     history::QueryResults results) {
   under_way_.reset();
   const bool more = std::exchange(more_after_refresh_, false);
-  Profile* profile = view_->DisplayedProfile();
-  if (!view_->gpui_handle() || !profile || generation != query_generation_ ||
-      profile->GetBaseName().AsUTF8Unsafe() != query_profile_key_) {
+  if (!view_->gpui_handle() || !profile() || generation != query_generation_) {
     return;
   }
   if (query == Query::kRefresh) {
@@ -405,8 +416,8 @@ void TangentHistoryController::OnHistoryQueryComplete(
     pager_.AcceptPage(results);
   }
   if (const auto next = more ? pager_.NextPage() : std::nullopt) {
-    // The panel waits for the older page; both are pushed together.
-    RunQuery(profile, *next, generation, Query::kOlderPage);
+    // The page waits for the older ones; both are pushed together.
+    RunQuery(profile(), *next, generation, Query::kOlderPage);
     return;
   }
   Push();
@@ -522,11 +533,9 @@ void TangentHistoryController::OnTabsRemoved(bool saved) {
 void TangentHistoryController::HandleHistoryDelete(const base::ListValue& urls,
                                                    const base::ListValue& tabs,
                                                    uint64_t generation) {
-  Profile* profile = view_->DisplayedProfile();
-  if (!profile || generation != query_generation_ ||
+  if (!profile() || generation != query_generation_ ||
       (archived_only_ ? tabs : urls).empty() ||
-      !(archived_only_ ? urls : tabs).empty() ||
-      profile->GetBaseName().AsUTF8Unsafe() != query_profile_key_) {
+      !(archived_only_ ? urls : tabs).empty()) {
     return;
   }
   // Only accept distinct addresses in the currently displayed results, or
@@ -559,7 +568,7 @@ void TangentHistoryController::HandleHistoryDelete(const base::ListValue& urls,
     selected.emplace_back(*url);
   }
   history::HistoryService* history = HistoryServiceFactory::GetForProfile(
-      profile, ServiceAccessType::EXPLICIT_ACCESS);
+      profile(), ServiceAccessType::EXPLICIT_ACCESS);
   if (!ids.empty()) {
     // History can't take these away: a page of Tangent's own has no visits.
     // The archive's own news brings the list up to date.
@@ -578,6 +587,7 @@ void TangentHistoryController::HandleHistoryDelete(const base::ListValue& urls,
 }
 
 void TangentHistoryController::HandleHistoryClosed() {
+  Observe(nullptr);
   StopFollowingHistory();
   ObserveArchive(nullptr);
 }

@@ -761,7 +761,8 @@ void TangentFrameRateTest::Surfaces() {
   Rest("library");
   Span("library.scroll", 300,
        [&] { Swipe(NSMakePoint(NSWidth(window_.frame) / 2, 560), 700, 0, -600); });
-  Span("library.close", 600, [&] { Key(ui::VKEY_ESCAPE); });
+  // History is a tab too.
+  Span("library.close", 600, [&] { Command(IDC_CLOSE_TAB); });
   SelectTab(tabs_[0]);
   Frames(400);
 

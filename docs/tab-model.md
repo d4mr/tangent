@@ -226,10 +226,22 @@ request.
 
 ### Pages Tangent draws
 
-Settings, Extensions and similar pages have no web contents to take the
-keyboard. `TangentBrowserView::SetDrawnPageKeyboard` is the one place that
-decides whether such a page has it, and tells text input, accessibility and the
-interface together.
+Settings, Extensions, History and similar pages are ordinary tabs. Each has a
+blank web page under a fixed address (`about:blank#tangent-history`), shown as
+`tangent://history`, and the interface draws over it. They open, close, split,
+move and come back after a restart as any tab does. A command that opens one
+goes to the tab the current space has it in, or makes one.
+
+Such a page has no web contents to take the keyboard.
+`TangentBrowserView::SetDrawnPageKeyboard` is the one place that decides whether
+it has it, and tells text input, accessibility and the interface together. Find
+goes to the page's own search field, if it has one.
+
+What someone searched for, picked and scrolled to in History belongs to the tab
+and lives in the window's interface (`HistoryPanelState`). A window asks for one
+list at a time. `TangentHistoryController` binds the query to the tab that shows
+History and reads that tab's profile, never the window's. While the tab is
+hidden its list waits, except that what is deleted leaves it at once.
 
 ### Docked DevTools split
 

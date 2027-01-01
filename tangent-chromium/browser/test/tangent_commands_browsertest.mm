@@ -767,7 +767,7 @@ IN_PROC_BROWSER_TEST_F(TangentCommandTableBrowserTest,
                        HistoryAndDownloadsOpenTangentsSurfacesNotStockPages) {
   const size_t history_before = TabsShowing("chrome://history");
   const size_t downloads_before = TabsShowing("chrome://downloads");
-  // Each surface announces itself as it opens: the history panel asks for
+  // Each surface announces itself as it opens: the History tab asks for
   // its first page of results, the Library for its downloads.
   for (const auto &[command, opened] :
        {std::pair{IDC_SHOW_HISTORY, events::kHistoryQuery},

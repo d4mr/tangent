@@ -47,12 +47,14 @@ bool TangentBrowserView::IsSecantOwnedPage(content::WebContents* contents) {
   if (SavedDataPage::Find(url.spec()) ||
       url.spec() == "about:blank#tangent-settings" ||
       url.spec() == "about:blank#tangent-extensions" ||
+      url.spec() == "about:blank#tangent-history" ||
       url.spec() == "about:blank#tangent-surfaces" ||
       url.spec() == "about:blank#tangent-dev") {
     return true;
   }
   return url.SchemeIs(content::kChromeUIScheme) &&
-         (url.host() == "settings" || url.host() == "extensions") &&
+         (url.host() == "settings" || url.host() == "extensions" ||
+          url.host() == "history") &&
          (url.path().empty() || url.path() == "/") &&
          !url.has_query() && !url.has_ref();
 }

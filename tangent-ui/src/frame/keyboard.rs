@@ -139,7 +139,6 @@ pub(super) struct KeySurfaces {
     /// An auth or find card's field, or the cards' keyboard cursor, holds the
     /// keyboard.
     surface_cards: bool,
-    history: bool,
     downloads: bool,
     palette: bool,
     peek: bool,
@@ -155,7 +154,6 @@ pub(super) enum KeyOwner {
     IconPicker,
     ThemePicker,
     SurfaceCards,
-    History,
     Downloads,
     Palette,
     ClosePeek { promote: bool },
@@ -180,7 +178,6 @@ impl KeySurfaces {
             icon_picker,
             theme_picker: frame.theme_picker.is_open(),
             surface_cards: frame.surface_keyboard_claimed(),
-            history: frame.history_panel.is_open(),
             downloads: frame.sidebar.downloads_panel_open(),
             palette: frame.palette.is_open(),
             peek,
@@ -190,7 +187,7 @@ impl KeySurfaces {
 
     /// The precedence is the stacking order. Escape discards a space draft or
     /// the profile sheet first, as one lifecycle. Rename, the icon picker, the
-    /// surface cards, history, the downloads library and the palette each own
+    /// surface cards, the downloads library and the palette each own
     /// every key while open, in that order. A Peek's Escape / Cmd-W / Cmd-O sit
     /// below all of them: an attached Peek must not swallow the Escape that
     /// cancels a rename or closes the palette.
@@ -208,8 +205,6 @@ impl KeySurfaces {
             KeyOwner::IconPicker
         } else if self.surface_cards {
             KeyOwner::SurfaceCards
-        } else if self.history {
-            KeyOwner::History
         } else if self.downloads {
             KeyOwner::Downloads
         } else if self.palette {
@@ -234,7 +229,6 @@ impl KeySurfaces {
     pub(super) fn claims_keyboard(&self) -> bool {
         self.palette
             || self.landing_focused
-            || self.history
             || self.downloads
             || self.space_draft
             || self.profile_creation
@@ -253,22 +247,16 @@ mod key_routing_tests {
         surfaces.owner(key, false)
     }
 
-    /// History, the downloads library and the palette stack in that
-    /// order, and each takes every key, not only Escape.
+    /// The downloads library and the palette stack in that order, and each
+    /// takes every key, not only Escape.
     #[test]
-    fn history_then_library_then_palette_own_the_keys() {
-        let all = KeySurfaces {
-            history: true,
+    fn library_then_palette_own_the_keys() {
+        let library_and_palette = KeySurfaces {
             downloads: true,
             palette: true,
             ..KeySurfaces::default()
         };
-        assert_eq!(route(all, "a"), KeyOwner::History);
-        assert_eq!(route(all, "escape"), KeyOwner::History);
-        let library_and_palette = KeySurfaces {
-            history: false,
-            ..all
-        };
+        assert_eq!(route(library_and_palette, "escape"), KeyOwner::Downloads);
         assert_eq!(route(library_and_palette, "a"), KeyOwner::Downloads);
         let palette = KeySurfaces {
             downloads: false,
@@ -280,7 +268,6 @@ mod key_routing_tests {
     #[test]
     fn rename_and_the_icon_picker_sit_above_every_panel() {
         let panels = KeySurfaces {
-            history: true,
             downloads: true,
             palette: true,
             ..KeySurfaces::default()
@@ -309,7 +296,6 @@ mod key_routing_tests {
     fn surface_cards_sit_between_the_icon_picker_and_the_panels() {
         let cards = KeySurfaces {
             surface_cards: true,
-            history: true,
             downloads: true,
             palette: true,
             peek: true,
@@ -396,10 +382,6 @@ mod key_routing_tests {
             },
             KeySurfaces {
                 surface_cards: true,
-                ..KeySurfaces::default()
-            },
-            KeySurfaces {
-                history: true,
                 ..KeySurfaces::default()
             },
             KeySurfaces {

@@ -3819,12 +3819,20 @@ pub unsafe extern "C" fn tangent_gpui_window_start_onboarding(handle: *mut c_voi
 /// the host executes — menu item, accelerator or a direct call — reaches
 /// here first; a claimed id runs in this window's one executor
 /// ([`frame::BrowserFrame::run_command`]) and the host stops. False = not
-/// Tangent's; the host's own handling continues.
+/// Tangent's; the host's own handling continues. Find on a page Tangent
+/// draws goes to that page's search field, if it has one.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_run_command(handle: *mut c_void, command: i32) -> bool {
     ffi_guard("tangent_gpui_window_run_command", || false, || {
         let Some(command) = commands::claimed(command) else {
-            return false;
+            let Some(handle) = window_from(handle).filter(|_| commands::is_find(command)) else {
+                return false;
+            };
+            let searches = handle.state.try_borrow().is_ok_and(|state| frame::secant_overlay::DrawnPage::finds(&state));
+            if searches {
+                frame::update_frame_later(&handle, |frame| frame.search_drawn_page());
+            }
+            return searches;
         };
         let Some(handle) = window_from(handle) else {
             // Claimed but no live window: still Tangent's, so the stock

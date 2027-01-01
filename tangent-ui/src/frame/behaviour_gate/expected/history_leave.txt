@@ -1,0 +1,119 @@
+script history_leave
+mount
+  zones present
+  model sidebar width 200
+  model space 00000000-0000-0000-0000-000000005ace "Work" active
+  model space 00000000-0000-0000-0000-00000000040e "Home"
+  model favorite saved:00000000-0000-0000-0000-000000001001 "Docs" unloaded
+  model favorite saved:00000000-0000-0000-0000-000000001002 "Mail"
+  model saved0 saved:00000000-0000-0000-0000-000000001003 "Notes"
+  model saved0 saved:00000000-0000-0000-0000-000000001004 "Reading" unloaded folder(2)
+  model saved1 saved:00000000-0000-0000-0000-000000001005 "Paper" unloaded
+  model saved1 saved:00000000-0000-0000-0000-000000001006 "Essay" unloaded
+  model today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model today live:00000000-0000-0000-0000-000000000003 "Gamma" audible
+  model order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  focus Window
+step 0: command History
+  event {"type":"navigate","target":"new_tab","input":"tangent://history"}
+step 1: host: its tab opens
+  event {"type":"history_query","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000014"},"text":"","generation":1}
+  claims 1
+  event {"type":"keyboard_claim_changed","claimed":true}
+  model - today live:00000000-0000-0000-0000-000000000002 "Beta" active
+  model - order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  model + today live:00000000-0000-0000-0000-000000000002 "Beta"
+  model + today live:00000000-0000-0000-0000-000000000014 "History" active
+  model + order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003 live:00000000-0000-0000-0000-000000000014
+  names + Group "Tangent History"
+  names + TextInput "Search history…"
+  names + RadioGroup "Show"
+  names + RadioButton "All"
+  names + RadioButton "Archived"
+  names + ProgressIndicator "Loading"
+  focus TextInput "Search history…"
+step 2: host: visits arrive
+  names - ProgressIndicator "Loading"
+  names + Button "Select"
+  names + Button "The Rust Book"
+  names + Button "Delete The Rust Book"
+  names + Button "Secant Guide"
+  names + Button "Delete Secant Guide"
+  names + Button "Daily Digest"
+  names + Button "Delete Daily Digest"
+step 3: key s
+  took key true
+  event {"type":"history_query","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000014"},"text":"s","generation":2}
+  names - Button "Select"
+  names - Button "The Rust Book"
+  names - Button "Delete The Rust Book"
+  names - Button "Secant Guide"
+  names - Button "Delete Secant Guide"
+  names - Button "Daily Digest"
+  names - Button "Delete Daily Digest"
+  names + Button "Clear search"
+  names + ProgressIndicator "Loading"
+step 4: host: matching visits arrive
+  names - ProgressIndicator "Loading"
+  names + Button "Select"
+  names + Button "The Rust Book"
+  names + Button "Delete The Rust Book"
+step 5: key escape
+  took key true
+  event {"type":"history_query","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000014"},"text":"","generation":3}
+  names - Button "Select"
+  names - Button "Clear search"
+  names - Button "The Rust Book"
+  names - Button "Delete The Rust Book"
+  names + ProgressIndicator "Loading"
+step 6: key escape
+  took key true
+  event {"type":"keyboard_claim_changed","claimed":false}
+  focus Window
+step 7: host: another tab shows
+  event {"type":"history_follow","generation":3,"following":false}
+  claims 0
+  model - today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model - today live:00000000-0000-0000-0000-000000000014 "History" active
+  model + today live:00000000-0000-0000-0000-000000000001 "Alpha" active
+  model + today live:00000000-0000-0000-0000-000000000014 "History"
+  names - Group "Tangent History"
+  names - TextInput "Search history…"
+  names - RadioGroup "Show"
+  names - RadioButton "All"
+  names - RadioButton "Archived"
+  names - ProgressIndicator "Loading"
+step 8: command History
+  event {"type":"tab_selected","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000014"}}
+step 9: host: its tab shows
+  event {"type":"history_query","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000014"},"text":"","generation":4}
+  claims 1
+  event {"type":"keyboard_claim_changed","claimed":true}
+  model - today live:00000000-0000-0000-0000-000000000001 "Alpha" active
+  model - today live:00000000-0000-0000-0000-000000000014 "History"
+  model + today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model + today live:00000000-0000-0000-0000-000000000014 "History" active
+  names + Group "Tangent History"
+  names + TextInput "Search history…"
+  names + RadioGroup "Show"
+  names + RadioButton "All"
+  names + RadioButton "Archived"
+  names + ProgressIndicator "Loading"
+  focus TextInput "Search history…"
+step 10: host: its tab closes
+  event {"type":"history_closed"}
+  claims 0
+  event {"type":"keyboard_claim_changed","claimed":false}
+  model - today live:00000000-0000-0000-0000-000000000001 "Alpha"
+  model - today live:00000000-0000-0000-0000-000000000014 "History" active
+  model - order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003 live:00000000-0000-0000-0000-000000000014
+  model + today live:00000000-0000-0000-0000-000000000001 "Alpha" active
+  model + order saved:00000000-0000-0000-0000-000000001001 saved:00000000-0000-0000-0000-000000001002 saved:00000000-0000-0000-0000-000000001003 saved:00000000-0000-0000-0000-000000001005 saved:00000000-0000-0000-0000-000000001006 live:00000000-0000-0000-0000-000000000001 live:00000000-0000-0000-0000-000000000002 live:00000000-0000-0000-0000-000000000003
+  names - Group "Tangent History"
+  names - TextInput "Search history…"
+  names - RadioGroup "Show"
+  names - RadioButton "All"
+  names - RadioButton "Archived"
+  names - ProgressIndicator "Loading"
+  focus Window

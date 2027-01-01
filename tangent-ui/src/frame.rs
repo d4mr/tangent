@@ -199,6 +199,7 @@ impl BrowserFrame {
             last_theme_backdrop: None,
             theme_picker,
             history_panel,
+            page_search: 0,
             palette,
             landing_input,
             top_bar,
@@ -370,8 +371,11 @@ pub struct BrowserFrame {
     last_theme_backdrop: Option<(u16, u16)>,
     /// The space theme picker.
     theme_picker: theme_picker::ThemePickerState,
-    /// The History browse panel. Its entries are `WindowState`'s.
+    /// The History pages of this window's tabs. Their entries are
+    /// `WindowState`'s.
     history_panel: history::HistoryPanelState,
+    /// Counts the times the shown page's search was asked for.
+    page_search: u64,
     /// Library · Spaces, the full-window overview: it follows
     /// `WindowState::library` itself, and the frame routes the Library's keys
     /// to it while Spaces shows.
@@ -1018,7 +1022,6 @@ impl BrowserFrame {
             || self.spaces_overview.is_moving()
             || self.site_menu.is_moving()
             || self.palette.is_moving()
-            || self.history_panel.is_moving()
             || self.icon_picker.presence.is_moving()
             || self.theme_picker.is_moving()
     }
@@ -1037,6 +1040,7 @@ impl BrowserFrame {
             draft: self.space_draft_projection(),
             library: self.sidebar.library_projection(),
             history: self.history_panel.projection(),
+            page_search: self.page_search,
             reading_list: self.sidebar.reading_list_projection(),
             overview: self.overview_projection(),
             extension_popup: self.extension_popup_projection(),
@@ -1328,6 +1332,11 @@ impl BrowserFrame {
         }
     }
 
+    /// Find, on a page Tangent draws: to the page's own search field.
+    pub(crate) fn search_drawn_page(&mut self) {
+        self.page_search += 1;
+    }
+
     /// Run one command from the command table, the one executor the
     /// palette, the menu bar and every accelerator reach. The table says
     /// where a command runs; this only carries it out.
@@ -1408,9 +1417,9 @@ impl BrowserFrame {
                     self.top_bar.copy_url();
                 }
             }
-            WindowCommand::History => self.open_history_panel(HistoryView::All),
+            WindowCommand::History => self.open_history(HistoryView::All),
             WindowCommand::Downloads => self.open_library(crate::state::LibrarySection::Downloads),
-            WindowCommand::ArchivedHistory => self.open_history_panel(HistoryView::Archived),
+            WindowCommand::ArchivedHistory => self.open_history(HistoryView::Archived),
             WindowCommand::ToggleWebKit => {
                 let request = {
                     let state = self.state.borrow();
@@ -1599,7 +1608,7 @@ impl BrowserFrame {
                 self.state.borrow_mut().about_open = true;
             }
             A::OpenLibrary => self.open_library(crate::state::LibrarySection::Downloads),
-            A::OpenHistory => self.open_history_panel(HistoryView::All),
+            A::OpenHistory => self.open_history(HistoryView::All),
             A::OpenNewSpaceDraft => self.open_space_draft(),
             A::OpenProfileSheet => {
                 let space_id = self.state.borrow().active_space_id;
@@ -1631,8 +1640,9 @@ impl BrowserFrame {
     }
 
     /// Show a page Tangent draws: the tab the current space has it open in, or
-    /// a new one. Before the window has a space no tab is its own, whatever
-    /// other spaces have open; the host keeps the page until there is one.
+    /// a new one. Of several, the one that shows. Before the window has a
+    /// space no tab is its own, whatever other spaces have open; the host
+    /// keeps the page until there is one.
     fn open_drawn_page(&mut self, url: &str, is_page: fn(&str) -> bool) {
         self.close_transient_ui();
         let existing = {
@@ -1640,7 +1650,8 @@ impl BrowserFrame {
             s.about_open = false;
             s.settings_open = false;
             let space = s.active_space_id;
-            s.tabs.iter().find(|t| Some(t.space_id) == space && is_page(&t.url)).map(|t| t.key.clone())
+            let open = || s.tabs.iter().filter(|t| Some(t.space_id) == space && is_page(&t.url)).map(|t| &t.key);
+            open().find(|key| Some(*key) == s.active_tab_id.as_ref()).or_else(|| open().next()).cloned()
         };
         self.emit(match existing {
             Some(target) => HostEvent::TabSelected { target },
@@ -1951,6 +1962,9 @@ impl BrowserFrame {
         // hidden sidebar can never strand `WindowState::library` (and the
         // widened content reflow).
         let library_open = self.drain_library_slide();
+        if self.history_panel.follow_tab() {
+            self.page_search += 1;
+        }
 
         // Space-switch/draft slide clock + drain. The positional sheet lives
         // in the sidebar view; this root owns the one shared clock and the
@@ -2457,7 +2471,6 @@ impl BrowserFrame {
             (s.editor.is_none(), s.sidebar_resizing)
         };
         let palette_open = self.palette.is_open();
-        let history_open = self.history_panel.is_open();
         let theme_open = self.theme_picker.is_open();
         let profile_creation_open = self.profile_creation.borrow().is_open();
         let swipe_none = self.swipe_ui.borrow().is_none();
@@ -2472,7 +2485,6 @@ impl BrowserFrame {
             && !self.transient_ui_open()
             && !self.state.borrow().translation_panel.as_ref().is_some_and(|p| p.visible)
             && !palette_open
-            && !history_open
             && !theme_open
             && space_ftux::ftux_allows_drag_zones(draft_open, profile_creation_open)
             && swipe_none
@@ -2483,7 +2495,7 @@ impl BrowserFrame {
             // Names the term holding the gate. RUST_LOG=debug.
             log::debug!(
                 "drag zones gate -> {}: state_ok={} resize={} lib={} \
-                 slide={} transient={} palette={} history={} \
+                 slide={} transient={} palette={} \
                  theme={} draft={} profile={} swipeNone={} \
                  sidebarSup={} peekInert={}",
                 zones_enabled,
@@ -2493,7 +2505,6 @@ impl BrowserFrame {
                 slide_live,
                 self.transient_ui_open(),
                 palette_open,
-                history_open,
                 theme_open,
                 draft_open,
                 profile_creation_open,

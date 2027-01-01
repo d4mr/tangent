@@ -41,7 +41,7 @@ source_set("frame_clock_policy") {
   public_deps = [ "//base" ]
 }
 
-# The history panel's paging window. Pure over HistoryService's result types,
+# A History page's paging window. Pure over HistoryService's result types,
 # so its unit tests link it without a BrowserView.
 source_set("history_pager") {
   sources = [

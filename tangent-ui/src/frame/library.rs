@@ -17,16 +17,13 @@ use crate::host_event::{DownloadCommand, HostEvent};
 use crate::state::{DownloadKind, DownloadRow, DownloadState, DownloadsPanel, LibrarySection, MediaPicture};
 
 impl BrowserFrame {
-    /// Open the Library: the tab strip slides right to reveal it. Root
-    /// delegate: FIRST close the history browse panel — the library displaces
-    /// it, silently — THEN open the library inside the
+    /// Open the Library: the tab strip slides right to reveal it, inside the
     /// sidebar view. Kept on the frame so the command executor
     /// (`BrowserFrame::run_command`) reaches it like every other surface.
     pub(super) fn open_library(
         &mut self,
         section: LibrarySection,
     ) {
-        self.history_panel.force_close();
         self.sidebar.open_library(section);
     }
 }

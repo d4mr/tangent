@@ -69,8 +69,6 @@ pub(crate) struct OverlayPaint {
     pub draft: Option<super::secant_space_draft::DraftModel>,
     /// The Library, while it is open or leaving (in the sidebar's place).
     pub library: Option<super::secant_library::LibraryModel>,
-    /// The History browse panel, while it is open or leaving.
-    pub history: Option<super::history::HistoryProjection>,
     /// The Reading List section, while it has entries.
     pub reading_list: Option<secant_sidebar::ReadingListModel>,
     /// Library · Spaces, while it is wanted or still leaving.
@@ -131,6 +129,10 @@ pub(crate) struct OverlayPaint {
     pub settings: Option<super::secant_settings::SettingsModel>,
     /// Native `tangent://extensions` page, while open.
     pub extensions: Option<super::secant_extensions::ExtensionsModel>,
+    /// Native `tangent://history` page, while open.
+    pub history: Option<super::secant_history::HistoryModel>,
+    /// Counts the times the shown page's search was asked for.
+    pub page_search: u64,
     /// Native `tangent://dev` UI Lab page, while open.
     pub dev: Option<super::secant_dev::DevModel>,
     /// Live `tangent://surfaces` preview gallery pane `(rect, has_top_bar)`.
@@ -207,6 +209,7 @@ pub(crate) struct DrawnPage(&'static str);
 impl DrawnPage {
     const SETTINGS: Self = Self("Settings");
     const EXTENSIONS: Self = Self("Extensions");
+    const HISTORY: Self = Self("History");
     const DEVELOPER: Self = Self("Developer");
     const SURFACES: Self = Self("Surfaces");
 
@@ -225,23 +228,40 @@ impl DrawnPage {
             Some(SavedData::Payments) => Self("Payments"),
             None if crate::state::is_tangent_settings_url(url) => Self::SETTINGS,
             None if crate::state::is_tangent_extensions_url(url) => Self::EXTENSIONS,
+            None if crate::state::is_tangent_history_url(url) => Self::HISTORY,
             None if crate::state::is_tangent_dev_url(url) => Self::DEVELOPER,
             None if crate::state::is_tangent_surfaces_url(url) => Self::SURFACES,
             None => return None,
         })
     }
 
+    /// Whether Find is for the page that shows and not for Chromium.
+    pub(crate) fn finds(state: &WindowState) -> bool {
+        state.peek.is_none() && Self::active(state).is_some_and(|page| page.search_field().is_some())
+    }
+
     fn is_saved_data(self) -> bool {
-        ![Self::SETTINGS, Self::EXTENSIONS, Self::DEVELOPER, Self::SURFACES].contains(&self)
+        ![Self::SETTINGS, Self::EXTENSIONS, Self::HISTORY, Self::DEVELOPER, Self::SURFACES].contains(&self)
+    }
+
+    /// The field that searches it, which Find goes to: a page drawn here has
+    /// no text Chromium could look through.
+    fn search_field(self) -> Option<&'static str> {
+        match self {
+            Self::EXTENSIONS => Some(super::secant_extensions::SEARCH_FIELD),
+            Self::HISTORY => Some(super::secant_history::FIELD),
+            _ => None,
+        }
     }
 }
 
 type AnswersUrl = fn(&str) -> bool;
 
 /// Each page Tangent draws: its element, and the addresses it answers.
-const DRAWN_PAGES: [(&str, AnswersUrl); 5] = [
+const DRAWN_PAGES: [(&str, AnswersUrl); 6] = [
     (super::secant_settings::PANEL, crate::state::is_tangent_settings_url),
     (super::secant_extensions::PANEL, crate::state::is_tangent_extensions_url),
+    (super::secant_history::PANEL, crate::state::is_tangent_history_url),
     (super::secant_saved_data::PANEL, |url| crate::state::saved_data_for_url(url).is_some()),
     (super::secant_dev::PANEL, crate::state::is_tangent_dev_url),
     (super::secant_surfaces::GALLERY_PANEL, crate::state::is_tangent_surfaces_url),
@@ -289,7 +309,6 @@ impl OverlayPaint {
             && self.icon_picker.is_none()
             && self.theme_picker.is_none()
             && self.library.is_none()
-            && self.history.is_none()
             && self.prompts.as_ref().is_none_or(|prompts| prompts.keys().is_empty())
             && !self.peek_attached
             && self.back_history.is_none()
@@ -324,6 +343,8 @@ impl OverlayPaint {
             .map(|(rect, bar)| (rect, bar, state.saved_data.clone()));
         let settings_pane = (!hide_native_pages).then(|| state.tangent_settings_pane()).flatten();
         let extensions_pane = (!hide_native_pages).then(|| state.tangent_extensions_pane()).flatten();
+        let history = (!hide_native_pages).then(|| state.tangent_history_pane()).flatten().zip(facts.history.clone())
+            .map(|((island, has_top_bar), history)| super::secant_history::HistoryModel { history, island, has_top_bar });
         let dev_pane = (!hide_native_pages).then(|| state.tangent_dev_pane()).flatten();
         let surfaces_gallery = (!hide_native_pages)
             .then(|| state.tangent_surfaces_pane())
@@ -332,17 +353,13 @@ impl OverlayPaint {
         let hide_top_bar_for_native = saved_data.as_ref().is_some_and(|(_, bar, _)| !bar)
             || settings_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
             || extensions_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
+            || (!hide_native_pages && state.tangent_history_pane().is_some_and(|(_, has_top_bar)| !has_top_bar))
             || dev_pane.is_some_and(|(_, has_top_bar)| !has_top_bar)
             || surfaces_gallery.as_ref().is_some_and(|(_, has_top_bar, _)| !has_top_bar);
         let has_top_bar = state.has_top_bar();
         let top_bar = (!state.fullscreen && !hide_top_bar_for_native && has_top_bar).then(|| TopBarModel::capture(state, facts));
         let sidebar_bar = (!state.fullscreen && !has_top_bar).then(|| TopBarModel::capture(state, facts));
         let command_bar = if state.fullscreen { None } else { facts.palette.clone() };
-        let history = if state.fullscreen {
-            None
-        } else {
-            facts.history.clone()
-        };
         let site_menu = if state.fullscreen {
             None
         } else if let Some(bar) = top_bar.as_ref() {
@@ -430,7 +447,7 @@ impl OverlayPaint {
         let site_menu_from_lock = state.site_menu_from_lock;
         let download_notice = state.download_arrival.filter(|a| a.after_hold)
             .map(|_| super::surfaces::card_column(crate::surfaces::Pane::Leading, &state.page_layout()));
-        Self { checking_mail: facts.checking_mail && !state.fullscreen, download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, drawn_page, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
+        Self { checking_mail: facts.checking_mail && !state.fullscreen, download_notice, recent: state.tray_downloads(), arrival: state.download_arrival, saved_revision: state.saved_revision, sidebar, drawn_page, top_bar, prompts, command_bar, site_menu, back_history: state.back_history.menu.clone(), translation: state.translation_panel.as_ref().filter(|p| p.visible).map(|p| p.model.clone()), landing, remote_active, onboarding, draft, library, history, reading_list, overview, extension_popup, extension_side_panel, dividers, split_divider, page_drop, edge, sidebar_extras, rebind, profile_sheet, icon_picker, theme_picker, width: state.width as f32, height: state.height as f32, sidebar_resizing: state.sidebar_resizing, split_dragging: state.split_drag.is_some(), scrim, peek, peek_attached, agent, theme: Some(theme_spec(theme)), backdrop: Some(composite_band_for_lightness(theme, theme.backdrop_lightness)), backdrop_under: Some(backdrop_under_color(theme)), webkit_active, about, saved_data, settings, extensions, page_search: facts.page_search, dev, surfaces_gallery, frameless_loading, site_menu_from_lock }
     }
 }
 
@@ -614,6 +631,7 @@ const SIDEBAR_VIEW: &str = "chrome-sidebar";
 const RESUME_ACCOUNT: &str = "resume-account";
 const SETTINGS_VIEW: &str = "chrome-settings";
 const EXTENSIONS_VIEW: &str = "chrome-extensions";
+const HISTORY_VIEW: &str = "chrome-history";
 const DEV_VIEW: &str = "chrome-dev";
 
 /// The root: every surface, in z-order.
@@ -689,6 +707,13 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
             let facts = (Through(host.clone()), extensions.clone(), overlay.width, overlay.height);
             root = root.child(cx.memo(EXTENSIONS_VIEW, facts, |cx, (host, extensions, width, height)| {
                 super::secant_extensions::element(cx, extensions, &host.0, *width, *height)
+            }));
+        }
+        if let Some(history) = &overlay.history {
+            root = start(root, is(DrawnPage::HISTORY), super::secant_history::PANEL);
+            let facts = (Through(host.clone()), history.clone());
+            root = root.child(cx.memo(HISTORY_VIEW, facts, |cx, (host, history)| {
+                super::secant_history::element(cx, history, &host.0)
             }));
         }
         if let Some(dev) = &overlay.dev {
@@ -815,10 +840,6 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
     if let (Some(sheet), Some(host)) = (&overlay.profile_sheet, &host) {
         root = root.child(super::secant_profile_sheet::element(cx, sheet, host, overlay.draft.is_some()));
     }
-    if let (Some(history), Some(host)) = (&overlay.history, &host) {
-        root = root.child(super::secant_history::element(cx, history, host, overlay.width));
-    }
-    // Over History too, whose presses it can answer.
     if let (Some(rebind), Some(host)) = (&overlay.rebind, &host) {
         root = root.child(super::secant_rebind_notice::element(cx, rebind, host));
     }
@@ -852,15 +873,6 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
             act.blur();
             host.request(secant_sidebar::RootRequest::IconPicker(super::spaces::IconPress::Dismiss));
         });
-    } else if let (Some(history), Some(host)) = (&overlay.history, &host)
-        && history.interactive
-    {
-        for chord in ["escape", "up", "down"] {
-            let host = host.clone();
-            root = root.shortcut_through(chord, move |_| {
-                host.request(secant_sidebar::RootRequest::History(super::history::HistoryPress::Key(chord.to_string())))
-            });
-        }
     } else if let (Some(library), Some(host)) = (&overlay.library, &host)
         && library.lib.interactive
     {
@@ -872,6 +884,16 @@ pub(crate) fn element(cx: &mut Cx, overlay: &OverlayPaint) -> El {
                 host.request(secant_sidebar::RootRequest::Library(super::library::LibraryPress::Key(key.to_string(), platform)))
             });
         }
+    } else if let (Some(history), Some(host)) = (&overlay.history, &host)
+        && overlay.drawn_page == Some(DrawnPage::HISTORY)
+        && (history.history.selecting || history.history.confirm.is_some())
+    {
+        // The page's Escape while it asks or someone picks, whatever in it
+        // has the keyboard.
+        let host = host.clone();
+        root = root.shortcut("escape", move |_| {
+            host.request(secant_sidebar::RootRequest::History(super::history::HistoryPress::Escape))
+        });
     }
     // The picker's Tab, under a draft too: only Escape is the draft's.
     if let (Some(picker), Some(host), None) = (&overlay.icon_picker, &host, &overlay.sidebar_extras.rename)
@@ -1038,10 +1060,10 @@ pub(crate) struct OverlayRoot {
     /// active kind, and its kind menu's radius.
     library_fresh: Option<u64>,
     library_focused_for: u64,
-    /// The History panel's opening on screen (none while leaving), and the
-    /// opening its search field last took focus for.
-    history_opened: Option<u64>,
-    history_focused_for: u64,
+    /// The last time the shown page's search was asked for, and the last
+    /// time its field took focus for that.
+    page_search: u64,
+    page_searched: u64,
     /// The host's keyboard focus is on the chrome (Ctrl-F6 and the like):
     /// Tab walks its controls and Escape gives the keyboard back.
     chrome_keyboard: bool,
@@ -1153,6 +1175,7 @@ pub(super) fn keyed_geometry(ui: &Ui) -> ChromeGeometry {
         .rect_of_key("settings-drag")
         .or_else(|| ui.rect_of_key(super::secant_saved_data::DRAG))
         .or_else(|| ui.rect_of_key(super::secant_extensions::DRAG_STRIP_KEY))
+        .or_else(|| ui.rect_of_key(super::secant_history::DRAG_STRIP_KEY))
         .or_else(|| ui.rect_of_key(super::secant_dev::DRAG_STRIP_KEY))
         .or_else(|| ui.rect_of_key(super::secant_surfaces::GALLERY_DRAG))
         .filter(|[_, _, w, h]| *w > 0.0 && *h > 0.0)
@@ -1180,7 +1203,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, page_held: None, half_pressed: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, page_search: 0, page_searched: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, page_held: None, half_pressed: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -1552,12 +1575,18 @@ impl OverlayRoot {
         {
             self.library_focused_for = fresh;
         }
-        // A freshly opened History panel's search field takes the keyboard.
-        if let Some(opened) = self.history_opened
-            && opened != self.history_focused_for
-            && self.ui.focus_key(super::secant_history::FIELD)
+        // Where History's list is, for when its tab shows again.
+        if let Some(model) = &self.ui.read::<OverlayPaint>().history
+            && let Some(list) = self.ui.scroll_state(&super::secant_history::list_key(model.history.generation))
         {
-            self.history_focused_for = opened;
+            model.history.scrolled.0.set(list.offset);
+        }
+        // The shown page's search was asked for: its field takes the keyboard.
+        if self.page_search != self.page_searched
+            && let Some(field) = self.ui.read::<OverlayPaint>().drawn_page.and_then(DrawnPage::search_field)
+            && self.ui.focus_key(field)
+        {
+            self.page_searched = self.page_search;
         }
         // An inline rename's field takes the keyboard, its text selected.
         if self.rename.is_some()
@@ -1614,6 +1643,7 @@ impl OverlayRoot {
             key.starts_with(super::secant_surfaces::FIELD_PREFIX)
                 || key.starts_with(super::secant_saved_data::FIELD_PREFIX)
                 || key == super::secant_extensions::SEARCH_FIELD
+                || key == super::secant_history::FIELD
                 || key.starts_with(super::secant_settings::PROFILE_FIELD_PREFIX)
         }) || modal_open;
         if on_field != self.card_field_focused {
@@ -1792,11 +1822,7 @@ impl OverlayRoot {
             .as_ref()
             .filter(|library| library.lib.interactive && library.lib.section != crate::state::LibrarySection::Spaces)
             .map(|library| library.lib.search_fresh);
-        self.history_opened = paint_spec
-            .history
-            .as_ref()
-            .filter(|history| history.interactive)
-            .map(|history| history.opened);
+        self.page_search = paint_spec.page_search;
         self.rename = paint_spec.sidebar_extras.rename.as_ref().map(|model| {
             self.rename_serial = model.serial;
             model.rename.clone()
@@ -2088,7 +2114,6 @@ impl OverlayRoot {
         let above = [
             flyouts::PANEL,
             PALETTE_PANEL,
-            super::secant_history::PANEL,
             super::secant_rebind_notice::PILL,
             super::secant_extension_popup::PANEL,
             secant_kit::chrome::SITE_MENU_GLASS,
@@ -2684,6 +2709,7 @@ mod tests {
             about: None,
             settings: None,
             extensions: None,
+            page_search: 0,
             dev: None,
             surfaces_gallery: None,
             frameless_loading: None,

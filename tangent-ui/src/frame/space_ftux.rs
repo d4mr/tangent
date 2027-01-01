@@ -658,7 +658,6 @@ impl BrowserFrame {
         self.clear_space_swipe();
         self.close_transient_ui();
         self.close_palette();
-        self.history_panel.force_close();
         self.sidebar.force_close_library_for_space_draft();
         self.close_icon_picker();
         self.theme_picker.force_close();

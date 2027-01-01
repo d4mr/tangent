@@ -1835,13 +1835,14 @@ void TangentBrowserView::OnEventHistoryClosed(const base::DictValue&) {
 void TangentBrowserView::OnEventHistoryQuery(const base::DictValue& event) {
   const std::string* text = event.FindString("text");
   const std::optional<double> generation = event.FindDouble("generation");
-  if (text && generation && *generation >= 0 && history_controller_) {
+  if (ParseTabTarget(event) && text && generation && *generation >= 0 &&
+      history_controller_) {
     const uint64_t query = static_cast<uint64_t>(*generation);
     if (event.FindBool("more").value_or(false)) {
       history_controller_->HandleHistoryLoadMore(query);
     } else {
       history_controller_->HandleHistoryQuery(
-          *text, query, event.FindBool("archived").value_or(false));
+          NavTargetContents(event), *text, query, event.FindBool("archived").value_or(false));
     }
   }
 }

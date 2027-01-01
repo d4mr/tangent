@@ -886,6 +886,9 @@ fn entry_icon(entry: &Entry) -> Option<SpaceIcon> {
         if crate::state::is_tangent_settings_url(&entry.url) {
             return Some(SpaceIcon::Glyph(Glyph::Cog));
         }
+        if crate::state::is_tangent_history_url(&entry.url) {
+            return Some(SpaceIcon::Glyph(Glyph::History));
+        }
         crate::state::saved_data_for_url(&entry.url).map(|kind| SpaceIcon::Glyph(super::secant_saved_data::section_icon(kind)))
     })
 }
@@ -2941,8 +2944,7 @@ fn strip(cx: &mut Cx, model: &SidebarModel, host: &Rc<Host>, draft: Option<&supe
                     pick.request(RootRequest::SwitchSpace(*space));
                 }
             })
-            // The Library button: through the root (opening it first displaces
-            // the history panel).
+            // The Library button: through the root.
             .on_downloads_hover(|act, over| flyouts::hover(act, flyouts::Trigger::Downloads, over))
             .on_downloads(move |_| library.request(RootRequest::OpenLibrary(crate::state::LibrarySection::Downloads)))
             .build(cx)

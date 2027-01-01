@@ -861,6 +861,11 @@ pub fn row(command: Command) -> &'static CommandRow {
         .expect("every command has a row")
 }
 
+/// Whether the host's `id` is Find, which runs in the host.
+pub fn is_find(id: i32) -> bool {
+    id == COMMAND_IDC_FIND
+}
+
 /// The command the host's `id` runs in Rust, if this table claims it.
 pub fn claimed(id: i32) -> Option<Command> {
     rows()

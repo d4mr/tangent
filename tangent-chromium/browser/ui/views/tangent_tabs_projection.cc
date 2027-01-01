@@ -42,6 +42,9 @@ std::string TabRowTitle(content::WebContents* contents) {
   if (shown == "tangent://extensions" || shown == "tangent://extensions/") {
     return "Extensions";
   }
+  if (shown == "tangent://history" || shown == "tangent://history/") {
+    return "History";
+  }
   if (shown == "tangent://surfaces" || shown == "tangent://surfaces/") {
     return "Surface Gallery";
   }
@@ -150,6 +153,7 @@ void TangentTabsProjection::SyncTabs() {
         tab.url == "tangent://settings" || tab.url == "tangent://settings/" ||
         tab.url == "tangent://extensions" ||
         tab.url == "tangent://extensions/" ||
+        tab.url == "tangent://history" || tab.url == "tangent://history/" ||
         tab.url == "tangent://surfaces" || tab.url == "tangent://surfaces/" ||
         tab.url == "tangent://dev" || tab.url == "tangent://dev/";
     // Split grouping is projected directly from Chromium's TabInterface.

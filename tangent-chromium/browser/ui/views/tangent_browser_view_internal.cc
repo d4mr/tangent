@@ -460,6 +460,9 @@ std::string TangentDisplayUrl(const GURL& url) {
   if (spec == "about:blank#tangent-extensions") {
     return "tangent://extensions";
   }
+  if (spec == "about:blank#tangent-history") {
+    return "tangent://history";
+  }
   if (spec == "about:blank#tangent-surfaces") {
     return "tangent://surfaces";
   }
@@ -499,6 +502,9 @@ GURL TangentNavigationUrl(const std::string& input) {
   if (base::EqualsCaseInsensitiveASCII(input, "about:blank#tangent-extensions")) {
     return GURL("about:blank#tangent-extensions");
   }
+  if (base::EqualsCaseInsensitiveASCII(input, "about:blank#tangent-history")) {
+    return GURL("about:blank#tangent-history");
+  }
   if (base::EqualsCaseInsensitiveASCII(input, "about:blank#tangent-surfaces")) {
     return GURL("about:blank#tangent-surfaces");
   }
@@ -515,6 +521,10 @@ GURL TangentNavigationUrl(const std::string& input) {
     if (base::EqualsCaseInsensitiveASCII(rest, "extensions") ||
         base::EqualsCaseInsensitiveASCII(rest, "extensions/")) {
       return GURL("about:blank#tangent-extensions");
+    }
+    if (base::EqualsCaseInsensitiveASCII(rest, "history") ||
+        base::EqualsCaseInsensitiveASCII(rest, "history/")) {
+      return GURL("about:blank#tangent-history");
     }
     if (base::EqualsCaseInsensitiveASCII(rest, "surfaces") ||
         base::EqualsCaseInsensitiveASCII(rest, "surfaces/")) {

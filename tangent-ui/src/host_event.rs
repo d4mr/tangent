@@ -315,6 +315,7 @@ pub enum HostEvent {
     ZoomReset,
 
     // --- History ---
+    /// The tab the last query was for is gone.
     HistoryClosed,
     /// Removes every visit to `urls`, and to the pages of the archived `tabs`,
     /// which go too.
@@ -332,10 +333,12 @@ pub enum HostEvent {
     },
     /// Run the History search. `generation` is echoed on the results push
     /// (`window_set_history`); a push for any other generation
-    /// is stale and dropped. Opening the panel sends the first one.
+    /// is stale and dropped. `target` is the tab that shows History: the query
+    /// is its profile's, and lasts until the next one or `HistoryClosed`.
     /// With `more`, it asks for the next older page of that same query
     /// instead; on the wire the key is present only then.
     HistoryQuery {
+        target: TabTarget,
         text: String,
         generation: u64,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -965,13 +968,13 @@ mod tests {
             r#"{"type":"downloads_show_more"}"#
         );
         assert_eq!(
-            HostEvent::HistoryQuery { text: "a".into(), generation: 2, more: false, archived: false }.to_json().unwrap(),
-            r#"{"type":"history_query","text":"a","generation":2}"#,
+            HostEvent::HistoryQuery { target: tab_target(), text: "a".into(), generation: 2, more: false, archived: false }.to_json().unwrap(),
+            r#"{"type":"history_query","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"text":"a","generation":2}"#,
             "a first page is the event it always was"
         );
         assert_eq!(
-            HostEvent::HistoryQuery { text: "a".into(), generation: 2, more: true, archived: false }.to_json().unwrap(),
-            r#"{"type":"history_query","text":"a","generation":2,"more":true}"#
+            HostEvent::HistoryQuery { target: tab_target(), text: "a".into(), generation: 2, more: true, archived: false }.to_json().unwrap(),
+            r#"{"type":"history_query","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"text":"a","generation":2,"more":true}"#
         );
     }
 

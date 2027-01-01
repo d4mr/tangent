@@ -1146,22 +1146,13 @@ pub struct ArchivedMark {
     pub unix_sec: i64,
 }
 
-/// What the History panel lists.
+/// What a History page lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HistoryView {
     #[default]
     All,
     /// Only tabs that were archived, newest archived first.
     Archived,
-}
-
-/// The open History browse panel's live state (its own search field).
-#[derive(Clone, Debug)]
-pub struct HistoryPanel {
-    pub input: String,
-    pub view: HistoryView,
-    /// The row ↑↓ are on.
-    pub armed: Option<ArmedVisit>,
 }
 
 /// A row by what it stands for: visits arrive above it while it is armed.
@@ -3468,6 +3459,21 @@ impl WindowState {
     }
 
     /// If a visible pane is displaying Tangent's own Secant-rendered
+    /// `tangent://history` tab, returns `(rect, has_top_bar)`.
+    pub fn tangent_history_pane(&self) -> Option<([f32; 4], bool)> {
+        self.secant_native_pane(is_tangent_history_url)
+    }
+
+    /// The tab whose History page this window shows.
+    pub(crate) fn shown_history_tab(&self) -> Option<&TabKey> {
+        self.tangent_history_pane()?;
+        match self.secant_native_half(is_tangent_history_url) {
+            Some((tab, _)) => Some(&tab.key),
+            None => self.active_tab_id.as_ref(),
+        }
+    }
+
+    /// If a visible pane is displaying Tangent's own Secant-rendered
     /// `tangent://extensions` tab, returns `(rect, has_top_bar)`.
     pub fn tangent_extensions_pane(&self) -> Option<([f32; 4], bool)> {
         self.secant_native_pane(is_tangent_extensions_url)
@@ -4743,6 +4749,19 @@ pub(crate) fn is_tangent_extensions_url(url: &str) -> bool {
         || trimmed.eq_ignore_ascii_case("about:blank#tangent-extensions")
 }
 
+/// True when `url` is Tangent's own Secant-rendered History tab
+/// (`tangent://history` or bare `chrome://history`, with no subpath or query).
+/// `chrome://history/syncedTabs` and the like continue rendering Chromium's
+/// stock WebUI.
+pub(crate) fn is_tangent_history_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.eq_ignore_ascii_case("chrome://history")
+        || trimmed.eq_ignore_ascii_case("chrome://history/")
+        || trimmed.eq_ignore_ascii_case("tangent://history")
+        || trimmed.eq_ignore_ascii_case("tangent://history/")
+        || trimmed.eq_ignore_ascii_case("about:blank#tangent-history")
+}
+
 /// True when `url` is Tangent's own Secant-rendered UI Lab / Dev Inspector tab
 /// (`tangent://dev`).
 pub(crate) fn is_tangent_dev_url(url: &str) -> bool {
@@ -4768,6 +4787,7 @@ pub(crate) fn is_secant_native_page_url(url: &str) -> bool {
         || saved_data_for_url(url).is_some()
         || is_tangent_surfaces_url(url)
         || is_tangent_extensions_url(url)
+        || is_tangent_history_url(url)
         || is_tangent_dev_url(url)
 }
 

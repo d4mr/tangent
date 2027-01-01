@@ -168,9 +168,6 @@ void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
   if (downloads_controller_) {
     downloads_controller_->RebindProfile(profile);
   }
-  if (history_controller_) {
-    history_controller_->RebindProfile(profile);
-  }
   if (palette_controller_) {
     palette_controller_->RebindProfile(profile);
   }

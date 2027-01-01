@@ -1,20 +1,24 @@
-//! History is a full-window Secant page. Chromium supplies the loaded
-//! visits for the current generation and reconciles confirmed removals. Tabs
-//! that were archived are marked on their visits, and can be listed alone.
-use std::collections::BTreeSet;
+//! History is a page Tangent draws in a tab (`tangent://history`). What someone
+//! searched for, picked and scrolled to belongs to the tab, and is there when
+//! they come back to it. Chromium supplies the loaded visits for the current
+//! generation and reconciles confirmed removals. Tabs that were archived are
+//! marked on their visits, and can be listed alone.
+use std::cell::Cell;
+use std::collections::{BTreeSet, HashMap};
 
 use super::*;
-use super::anim;
 use crate::host_event::HostEvent;
-use crate::state::{ArmedVisit, HistoryEntry, HistoryPanel, HistoryView};
+use crate::state::{ArmedVisit, HistoryEntry, HistoryView, TabKey, is_tangent_history_url};
 
-/// The History dialog's accessible name, and its search field's placeholder.
+/// The History page's accessible name, its heading, and its search field's
+/// placeholder.
+pub(crate) const HISTORY_PAGE_LABEL: &str = "Tangent History";
 pub(crate) const HISTORY_LABEL: &str = "History";
 pub(crate) const HISTORY_SEARCH_PLACEHOLDER: &str = "Search history…";
 /// The button that loads the next older page of visits.
 pub(crate) const HISTORY_SHOW_MORE: &str = "Show more";
 
-/// One entry in the History panel's list: a day heading or a visit row.
+/// One entry in the History page's list: a day heading or a visit row.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HistoryItem {
     Header { day: String, date: String },
@@ -66,30 +70,32 @@ fn row_id(entry: &HistoryEntry, view: HistoryView, midnight: i64) -> u64 {
 
 /// Where the armed row is in `state` now. One that is gone leaves the arming
 /// to the row in its place.
-fn armed_index(panel: &HistoryPanel, state: &WindowState) -> Option<usize> {
-    let armed = panel.armed?;
+fn armed_index(page: &HistoryPage, state: &WindowState) -> Option<usize> {
+    let armed = page.armed?;
     let last = state.history.len().checked_sub(1)?;
-    let id = |entry| row_id(entry, panel.view, state.history_midnight_unix_sec);
+    let id = |entry| row_id(entry, page.view, state.history_midnight_unix_sec);
     Some(state.history.iter().position(|entry| id(entry) == armed.id).unwrap_or(armed.index.min(last)))
 }
 
-/// What an empty panel says.
+/// What an empty page says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HistoryEmpty {
     pub title: &'static str,
     pub body: Option<&'static str>,
 }
 
-/// Everything the History panel shows, read from [`HistoryPanelState`] once
+/// How far down a list someone scrolled, for when they come back to it. The
+/// list on screen has the place itself and writes it here as it moves.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ScrollPlace(pub Rc<Cell<f32>>);
+
+/// Everything the History page shows, read from [`HistoryPanelState`] once
 /// per frame for the Secant overlay.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HistoryProjection {
-    /// Bumped on every `open()`: the Secant overlay focuses its search field
-    /// on each new opening.
-    pub opened: u64,
-    pub interactive: bool,
-    pub visibility: f32,
     pub input: String,
+    /// Another one when `input` was set from outside the search field.
+    pub field: u64,
     pub view: HistoryView,
     pub items: Vec<HistoryItem>,
     pub empty: HistoryEmpty,
@@ -99,19 +105,19 @@ pub(crate) struct HistoryProjection {
     /// The host adds new visits as they happen ([`HistoryPress::Follow`]).
     pub following: bool,
     pub generation: u64,
+    pub scrolled: ScrollPlace,
     pub selecting: bool,
     pub selected: usize,
     pub confirm: Option<usize>,
 }
 
-/// A press, edit or key on the Secant History panel, routed back through
+/// A press, edit or key on the History page, routed back through
 /// [`HistoryPanelState`]'s own paths.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum HistoryPress {
     Search(String),
     View(HistoryView),
     Select,
-    Toggle(String),
     ToggleAll,
     RemoveSelected,
     Confirm,
@@ -122,39 +128,65 @@ pub(crate) enum HistoryPress {
     ShowMore,
     /// Whether the list is at its top.
     Follow(bool),
-    Key(String),
-    Close,
+    /// Arm the row this far from the armed one.
+    Arm(isize),
+    /// Takes back the question, or else the picking.
+    Escape,
 }
 
-/// Selection is by [`HistoryTarget::key`]. The native history service removes
-/// all visits to the same address, even when a result appears on several days.
-pub(super) struct HistoryPanelState {
-    /// Shared per-window state — read for the history entries and the
-    /// midnight boundary; opening also displaces the sibling editors there.
-    state: Rc<RefCell<WindowState>>,
-    /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
-    bridge: HostBridge,
-    /// The panel's live state, kept through the exit so the leaving panel
-    /// still shows its rows; reset on every open. `None` = never opened.
-    panel: Option<HistoryPanel>,
-    /// Open or closed (the input fact), and the entry/exit it is in.
-    presence: anim::Presence,
-    /// Bumped on every `open()` so Secant focuses a freshly opened search field.
-    opened: u64,
-    /// What the host was last told of the current query's list; each starts
-    /// at its top.
-    following: bool,
+/// One tab's History page. Selection is by [`HistoryTarget::key`]. The native
+/// history service removes all visits to the same address, even when a result
+/// appears on several days.
+#[derive(Default)]
+struct HistoryPage {
+    input: String,
+    field: u64,
+    view: HistoryView,
+    /// The row ↑↓ are on.
+    armed: Option<ArmedVisit>,
     selecting: bool,
     selected: BTreeSet<String>,
     pending: BTreeSet<String>,
+    scrolled: ScrollPlace,
+}
+
+impl HistoryPage {
+    fn clear_selection(&mut self) {
+        self.selecting = false;
+        self.selected.clear();
+        self.pending.clear();
+    }
+}
+
+/// The History pages of one window's tabs. The window has one query at the
+/// host and one list of results ([`WindowState::history`]): those of the tab
+/// in `loaded`, which keeps them while another page shows.
+pub(super) struct HistoryPanelState {
+    /// Shared per-window state: which tab shows History, the history entries
+    /// and the midnight boundary.
+    state: Rc<RefCell<WindowState>>,
+    /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
+    bridge: HostBridge,
+    pages: HashMap<TabKey, HistoryPage>,
+    /// The tab whose History page this window showed in the last frame.
+    shown: Option<TabKey>,
+    /// The tab whose query the host answers.
+    loaded: Option<TabKey>,
+    /// What a command asked History to list, until its tab shows.
+    asked: Option<HistoryView>,
+    /// Counts the changes [`HistoryPage::field`] is told apart by.
+    fields: u64,
+    /// What the host was last told of the current query's list; each starts
+    /// at its top.
+    following: bool,
 }
 
 impl BrowserFrame {
-    /// Open the History browse panel. One-line delegate so the palette
-    /// command (`palette.rs`) keeps calling through the frame.
-    pub(super) fn open_history_panel(&mut self, view: HistoryView) {
-        self.close_transient_ui();
-        self.history_panel.open(view);
+    /// Show History in the tab the current space has it open in, or a new
+    /// one, with the keyboard in its search field.
+    pub(super) fn open_history(&mut self, view: HistoryView) {
+        self.history_panel.ask(view);
+        self.open_drawn_page("tangent://history", is_tangent_history_url);
     }
 }
 
@@ -163,66 +195,95 @@ impl HistoryPanelState {
         HistoryPanelState {
             state,
             bridge,
-            panel: None,
-            presence: anim::Presence::default(),
-            opened: 0,
+            pages: HashMap::new(),
+            shown: None,
+            loaded: None,
+            asked: None,
+            fields: 0,
             following: true,
-            selecting: false,
-            selected: BTreeSet::new(),
-            pending: BTreeSet::new(),
         }
     }
 
-    /// The entry or exit is still moving.
-    pub(super) fn is_moving(&self) -> bool {
-        self.presence.is_moving()
+    fn ask(&mut self, view: HistoryView) {
+        self.asked = Some(view);
+        // Whatever the last press here couldn't do can be tried again now.
+        self.state.borrow_mut().host_notice = None;
+    }
+
+    /// Follows the tab that shows History, once per frame. True when what a
+    /// command asked for shows now.
+    pub(super) fn follow_tab(&mut self) -> bool {
+        let shown = {
+            let state = self.state.borrow();
+            self.pages.retain(|key, _| state.tabs.iter().any(|tab| &tab.key == key));
+            state.shown_history_tab().cloned()
+        };
+        if self.loaded.as_ref().is_some_and(|key| !self.pages.contains_key(key)) {
+            self.loaded = None;
+            self.bridge.emit(HostEvent::HistoryClosed);
+        }
+        let came = shown != self.shown;
+        if came && self.shown.is_some() && self.shown == self.loaded {
+            // Nobody sees the list. It catches up when they come back.
+            self.follow(false);
+        }
+        self.shown = shown;
+        let Some(key) = self.shown.clone() else {
+            return false;
+        };
+        let asked = self.asked.take();
+        let page = self.pages.entry(key).or_default();
+        // An answer that was on its way can have been for a page that went.
+        let mut stale = came && (self.loaded != self.shown || self.state.borrow().history_loading);
+        if let Some(view) = asked {
+            page.clear_selection();
+            // History as it was left, unless it lists something else. What was
+            // just archived is in the list however it was searched before.
+            if page.view != view || view == HistoryView::Archived && !page.input.is_empty() {
+                page.view = view;
+                page.input.clear();
+                self.fields += 1;
+                page.field = self.fields;
+                stale = true;
+            }
+        }
+        if stale {
+            self.query();
+        }
+        asked.is_some()
+    }
+
+    /// The page in the shown tab, once the host has been asked for its list.
+    fn page(&self) -> Option<&HistoryPage> {
+        let key = self.shown.as_ref().filter(|_| self.shown == self.loaded)?;
+        self.pages.get(key)
+    }
+
+    fn page_mut(&mut self) -> Option<&mut HistoryPage> {
+        let key = self.shown.as_ref().filter(|_| self.shown == self.loaded)?;
+        self.pages.get_mut(key)
     }
 
     fn search_changed(&mut self, text: String) {
-        let Some(panel) = self.panel.as_mut() else {
+        let Some(page) = self.page_mut().filter(|page| page.input != text) else {
             return;
         };
-        if panel.input == text {
-            return;
-        }
-        panel.input = text.clone();
-        panel.armed = None;
-        self.clear_selection();
-        self.query(text);
-    }
-
-    pub(super) fn is_open(&self) -> bool {
-        self.presence.is_open()
-    }
-
-    /// Start a fresh search on each visit to the page.
-    pub(super) fn open(&mut self, view: HistoryView) {
-        self.opened += 1;
-        self.clear_selection();
-        // Whatever the last press here couldn't do can be tried again now.
-        self.state.borrow_mut().host_notice = None;
-        self.panel = Some(HistoryPanel {
-            input: String::new(),
-            view,
-            armed: None,
-        });
-        self.presence.set(true);
-        self.query(String::new());
+        page.input = text;
+        page.clear_selection();
+        self.query();
     }
 
     fn show(&mut self, view: HistoryView) {
-        let Some(panel) = self.panel.as_mut().filter(|panel| panel.view != view) else {
+        let Some(page) = self.page_mut().filter(|page| page.view != view) else {
             return;
         };
-        panel.view = view;
-        panel.armed = None;
-        let text = panel.input.clone();
-        self.clear_selection();
-        self.query(text);
+        page.view = view;
+        page.clear_selection();
+        self.query();
     }
 
     fn view(&self) -> HistoryView {
-        self.panel.as_ref().map_or(HistoryView::All, |panel| panel.view)
+        self.page().map_or(HistoryView::All, |page| page.view)
     }
 
     /// Those of `keys` that are still listed: another window, or the page
@@ -236,40 +297,30 @@ impl HistoryPanelState {
         state.history.iter().map(|entry| HistoryTarget::of(entry, view).key).filter(|key| keys.contains(key)).collect()
     }
 
-    fn clear_selection(&mut self) {
-        self.selecting = false;
-        self.selected.clear();
-        self.pending.clear();
-    }
-
-    fn close(&mut self) {
-        if !self.presence.is_open() {
+    /// Ask the host for the shown page's results, from their top; any earlier
+    /// query's are now stale.
+    fn query(&mut self) {
+        let Some(target) = self.shown.clone() else {
             return;
-        }
-        self.presence.set(false);
-        self.bridge.emit(HostEvent::HistoryClosed);
-    }
-
-    /// Closed by what opens in its place. The host hears of it as of any
-    /// close: it reads history for an open panel only.
-    pub(super) fn force_close(&mut self) {
-        self.close();
-    }
-
-    /// Ask the host for `text`'s results; any earlier query's are now stale.
-    fn query(&mut self, text: String) {
+        };
+        let Some(page) = self.pages.get_mut(&target) else {
+            return;
+        };
+        page.armed = None;
+        page.scrolled = ScrollPlace::default();
+        let (text, archived) = (page.input.clone(), page.view == HistoryView::Archived);
         self.following = true;
+        self.loaded = Some(target.clone());
         let generation = self.state.borrow_mut().next_history_query();
-        let archived = self.view() == HistoryView::Archived;
         self.bridge
-            .emit(HostEvent::HistoryQuery { text, generation, more: false, archived });
+            .emit(HostEvent::HistoryQuery { target, text, generation, more: false, archived });
     }
 
     /// Ask the host for the next older page of the current query. It answers
     /// with the whole loaded window under the same generation, so what is
     /// shown stays put until then.
     fn show_more(&self) {
-        let Some(panel) = self.panel.as_ref().filter(|_| self.presence.is_open()) else {
+        let (Some(target), Some(page)) = (self.shown.clone(), self.page()) else {
             return;
         };
         let (generation, has_more) = {
@@ -278,7 +329,7 @@ impl HistoryPanelState {
         };
         if has_more {
             self.state.borrow_mut().history_loading = true;
-            self.bridge.emit(HostEvent::HistoryQuery { text: panel.input.clone(), generation, more: true, archived: panel.view == HistoryView::Archived });
+            self.bridge.emit(HostEvent::HistoryQuery { target, text: page.input.clone(), generation, more: true, archived: page.view == HistoryView::Archived });
         }
     }
 
@@ -292,27 +343,27 @@ impl HistoryPanelState {
 
     /// Arm the row `step` away from the armed one; before the first is none.
     fn arm(&mut self, step: isize) {
-        let Some(panel) = self.panel.as_mut() else {
+        let shared = self.state.clone();
+        let state = shared.borrow();
+        let Some(page) = self.page_mut() else {
             return;
         };
-        let state = self.state.borrow();
-        let next = match armed_index(panel, &state) {
+        let next = match armed_index(page, &state) {
             Some(index) => index.checked_add_signed(step),
             None => (step > 0).then_some(0),
         };
-        panel.armed = next.and_then(|index| {
+        page.armed = next.and_then(|index| {
             let index = index.min(state.history.len().checked_sub(1)?);
-            let id = row_id(&state.history[index], panel.view, state.history_midnight_unix_sec);
+            let id = row_id(&state.history[index], page.view, state.history_midnight_unix_sec);
             Some(ArmedVisit { id, index })
         });
     }
 
-    /// Open the armed row (the first when none is armed) and close.
+    /// Open the armed row (the first when none is armed).
     fn open_armed(&mut self) {
         let target = {
             let s = self.state.borrow();
-            self.panel
-                .as_ref()
+            self.page()
                 .and_then(|p| s.history.get(armed_index(p, &s).unwrap_or(0)).map(|e| HistoryTarget::of(e, p.view)))
         };
         if let Some(target) = target {
@@ -320,35 +371,18 @@ impl HistoryPanelState {
         }
     }
 
-    fn history_key(&mut self, key: &str) {
-        match key {
-            "escape" => {
-                if !self.listed(&self.pending).is_empty() {
-                    self.pending.clear();
-                } else if self.selecting {
-                    self.clear_selection();
-                } else {
-                    self.close();
-                }
-            }
-            "down" => self.arm(1),
-            "up" => self.arm(-1),
-            _ => (),
-        }
-    }
-
-    /// Everything the Secant History panel shows while mounted.
+    /// Everything the History page shows, while a tab shows it.
     pub(crate) fn projection(&self) -> Option<HistoryProjection> {
-        let panel = self.panel.as_ref().filter(|_| self.presence.is_mounted())?;
-        let selected = self.listed(&self.selected);
-        let pending = self.listed(&self.pending).len();
+        let page = self.page()?;
+        let selected = self.listed(&page.selected);
+        let pending = self.listed(&page.pending).len();
         let state = self.state.borrow();
         let history = &state.history;
         let mut items = Vec::with_capacity(history.len());
         let mut last_date = String::new();
         let icons: std::collections::HashMap<_, _> = state.tabs.iter()
             .filter_map(|tab| Some((tab.url.as_str(), tab.favicon_png.as_ref()?))).collect();
-        let armed = armed_index(panel, &state);
+        let armed = armed_index(page, &state);
         for (ix, entry) in history.iter().enumerate() {
             let (day, date, time) = super::library::history_labels(entry.visit_time_unix_sec, state.history_midnight_unix_sec);
             if date != last_date {
@@ -360,15 +394,15 @@ impl HistoryPanelState {
             } else {
                 entry.title.clone()
             };
-            let target = HistoryTarget::of(entry, panel.view);
+            let target = HistoryTarget::of(entry, page.view);
             items.push(HistoryItem::Row {
-                id: row_id(entry, panel.view, state.history_midnight_unix_sec),
+                id: row_id(entry, page.view, state.history_midnight_unix_sec),
                 title,
                 host: entry.host.clone(),
                 icon: icons.get(entry.url.as_str()).copied().cloned(),
                 time,
                 // Where only archived tabs are listed, the time is this one.
-                archived: entry.archived.as_ref().filter(|_| panel.view == HistoryView::All)
+                archived: entry.archived.as_ref().filter(|_| page.view == HistoryView::All)
                     .map(|mark| super::library::archived_label(mark.unix_sec, entry.visit_time_unix_sec)),
                 checked: selected.contains(&target.key),
                 target,
@@ -376,87 +410,87 @@ impl HistoryPanelState {
             });
         }
         Some(HistoryProjection {
-            opened: self.opened,
-            interactive: self.presence.is_open(),
-            visibility: self.presence.visibility(),
-            input: panel.input.clone(),
-            view: panel.view,
+            input: page.input.clone(),
+            field: page.field,
+            view: page.view,
             items,
-            empty: empty(panel, &state),
+            empty: empty(page, &state),
             has_more: state.history_has_more,
             generation: state.history_query_generation,
             loading: state.history_loading,
             following: self.following,
-            selecting: self.selecting,
+            scrolled: page.scrolled.clone(),
+            selecting: page.selecting,
             selected: selected.len(),
             confirm: (pending > 0).then_some(pending),
         })
     }
 
-    /// One press, edit or key on the Secant History panel.
+    /// One press, edit or key on the History page.
     pub(crate) fn history_from_chrome(&mut self, press: HistoryPress) {
-        if !self.is_open() {
+        let asking = match self.page() {
+            Some(page) => !self.listed(&page.pending).is_empty(),
+            None => return,
+        };
+        if asking && !matches!(press, HistoryPress::Confirm | HistoryPress::Cancel | HistoryPress::Escape | HistoryPress::Search(_) | HistoryPress::Follow(_)) {
             return;
         }
-        if !self.listed(&self.pending).is_empty() && !matches!(press, HistoryPress::Confirm | HistoryPress::Cancel |
-            HistoryPress::Close | HistoryPress::Key(_) | HistoryPress::Search(_) | HistoryPress::Follow(_)) {
-            return;
-        }
+        let view = self.view();
         match press {
-            HistoryPress::Search(text) => self.search_changed(text),
-            HistoryPress::View(view) => self.show(view),
-            HistoryPress::Select => {
-                if self.selecting {
-                    self.clear_selection();
-                } else {
-                    self.selecting = true;
-                }
+            HistoryPress::Search(text) => return self.search_changed(text),
+            HistoryPress::View(view) => return self.show(view),
+            HistoryPress::OpenArmed => return self.open_armed(),
+            HistoryPress::ShowMore => return self.show_more(),
+            HistoryPress::Follow(following) => return self.follow(following),
+            HistoryPress::Arm(step) => return self.arm(step),
+            HistoryPress::Open(HistoryTarget { url, archived, .. }) if !self.page().is_some_and(|page| page.selecting) => {
+                return self.bridge.emit(HostEvent::HistoryOpen { url, archived });
             }
-            HistoryPress::Toggle(key) if self.selecting => {
-                if !self.selected.remove(&key) {
-                    self.selected.insert(key);
-                }
-            }
-            HistoryPress::Toggle(_) => {}
-            HistoryPress::ToggleAll => {
-                let view = self.view();
-                let all = self.state.borrow().history.iter().map(|row| HistoryTarget::of(row, view).key).collect();
-                self.selected = if self.selected == all { BTreeSet::new() } else { all };
-            }
-            HistoryPress::Open(target) if self.selecting => self.history_from_chrome(HistoryPress::Toggle(target.key)),
-            HistoryPress::Open(HistoryTarget { url, archived, .. }) => {
-                self.bridge.emit(HostEvent::HistoryOpen { url, archived });
-                self.close();
-            }
-            HistoryPress::OpenArmed => self.open_armed(),
-            HistoryPress::Delete(key) => self.pending = BTreeSet::from([key]),
-            HistoryPress::RemoveSelected => self.pending.clone_from(&self.selected),
-            HistoryPress::Cancel => self.pending.clear(),
             HistoryPress::Confirm => {
-                let keys: Vec<String> = self.listed(&self.pending).into_iter().collect();
+                let keys: Vec<String> = self.page().map(|page| self.listed(&page.pending)).unwrap_or_default().into_iter().collect();
                 if keys.is_empty() {
                     return;
                 }
                 let generation = self.state.borrow().history_query_generation;
-                self.clear_selection();
-                let (urls, tabs) = match self.view() {
+                let (urls, tabs) = match view {
                     HistoryView::All => (keys, Vec::new()),
                     HistoryView::Archived => (Vec::new(), keys),
                 };
                 self.bridge.emit(HostEvent::HistoryDelete { urls, tabs, generation });
             }
-            HistoryPress::ShowMore => self.show_more(),
-            HistoryPress::Follow(following) => self.follow(following),
-            HistoryPress::Key(key) => self.history_key(&key),
-            HistoryPress::Close => self.close(),
+            _ => {}
+        }
+        let all: BTreeSet<String> = if press == HistoryPress::ToggleAll {
+            self.state.borrow().history.iter().map(|row| HistoryTarget::of(row, view).key).collect()
+        } else {
+            BTreeSet::new()
+        };
+        let Some(page) = self.page_mut() else {
+            return;
+        };
+        match press {
+            HistoryPress::Select if !page.selecting => page.selecting = true,
+            HistoryPress::Select | HistoryPress::Confirm => page.clear_selection(),
+            HistoryPress::Open(HistoryTarget { key, .. }) if page.selecting => {
+                if !page.selected.remove(&key) {
+                    page.selected.insert(key);
+                }
+            }
+            HistoryPress::ToggleAll => page.selected = if page.selected == all { BTreeSet::new() } else { all },
+            HistoryPress::Delete(key) => page.pending = BTreeSet::from([key]),
+            HistoryPress::RemoveSelected => page.pending.clone_from(&page.selected),
+            HistoryPress::Cancel => page.pending.clear(),
+            HistoryPress::Escape if asking => page.pending.clear(),
+            HistoryPress::Escape => page.clear_selection(),
+            _ => {}
         }
     }
 }
 
-fn empty(panel: &HistoryPanel, state: &WindowState) -> HistoryEmpty {
+fn empty(page: &HistoryPage, state: &WindowState) -> HistoryEmpty {
     let says = |title, body| HistoryEmpty { title, body };
-    match panel.view {
-        HistoryView::All if panel.input.is_empty() => says("No browsing history", None),
+    match page.view {
+        HistoryView::All if page.input.is_empty() => says("No browsing history", None),
         HistoryView::All => says("No matching history", None),
         HistoryView::Archived if state.history_archive_unreadable => says(
             "Archived tabs can’t be shown",
@@ -465,7 +499,7 @@ fn empty(panel: &HistoryPanel, state: &WindowState) -> HistoryEmpty {
         HistoryView::Archived if state.seal.refuses_durable() => {
             says("No archived tabs", Some("Tabs in a private window are never archived."))
         }
-        HistoryView::Archived if panel.input.is_empty() => {
+        HistoryView::Archived if page.input.is_empty() => {
             says("No archived tabs", Some("Tabs you archive, or don’t use for a while, are listed here."))
         }
         HistoryView::Archived => says("No matching archived tabs", None),

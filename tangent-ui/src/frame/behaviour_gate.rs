@@ -2187,6 +2187,29 @@ fn history_seed(state: &mut WindowState) {
     page_seed(state);
 }
 
+/// What the host does with a new tab for `url`: it shows.
+fn show_tab(state: &mut WindowState, n: u128, url: &str) {
+    if !state.tabs.iter().any(|tab| tab.key == key(n)) {
+        let mut tab = tab(n, "History");
+        tab.url = url.into();
+        state.tabs.push(tab);
+    }
+    state.active_tab_id = Some(key(n));
+    state.url_text = url.into();
+}
+
+fn history_tab(state: &mut WindowState) {
+    show_tab(state, 20, "tangent://history");
+}
+
+/// The window with History open in a tab, its first query sent.
+fn with_history(command: crate::commands::Command) -> SecantDriver {
+    let mut driver = SecantDriver::mount_product(history_seed);
+    driver.command(command);
+    driver.host(history_tab);
+    driver
+}
+
 fn history_results(state: &mut WindowState) {
     state.history_loading = false;
     let midnight = 1_780_000_000;
@@ -2208,11 +2231,11 @@ fn history_results(state: &mut WindowState) {
 pub(super) fn history_scripts() -> Vec<Script> {
     use Role::Button;
     use Step::*;
-    let s = |name, steps| Script { name, seed: history_seed, scope: super::history::HISTORY_LABEL, steps };
+    let s = |name, steps| Script { name, seed: history_seed, scope: super::history::HISTORY_PAGE_LABEL, steps };
     let typed = |text: &'static str| -> Vec<Step> { text.char_indices().map(|(i, _)| Key(&text[i..i + 1])).collect() };
     vec![
         s("history_search", [
-            vec![Command(crate::commands::Command::History)],
+            vec![Command(crate::commands::Command::History), Host("its tab opens", history_tab)],
             typed("sec"),
             vec![Host("matching visits arrive", |state| {
                 history_results(state);
@@ -2222,6 +2245,7 @@ pub(super) fn history_scripts() -> Vec<Script> {
         .concat()),
         s("history_navigate", vec![
             Command(crate::commands::Command::History),
+            Host("its tab opens", history_tab),
             Host("visits arrive", history_results),
             Key("down"),
             Key("down"),
@@ -2230,6 +2254,7 @@ pub(super) fn history_scripts() -> Vec<Script> {
         ]),
         s("history_delete", vec![
             Command(crate::commands::Command::History),
+            Host("its tab opens", history_tab),
             Host("visits arrive", history_results),
             Hover(At::Named(Button, "Secant Guide")),
             Click(At::Named(Button, "Delete Secant Guide")),
@@ -2237,11 +2262,24 @@ pub(super) fn history_scripts() -> Vec<Script> {
             Host("deletion arrives", |state| state.history.retain(|visit| visit.title != "Secant Guide")),
             Click(At::Named(Button, "Daily Digest")),
         ]),
-        s("history_dismiss", vec![
+        s("history_leave", vec![
             Command(crate::commands::Command::History),
+            Host("its tab opens", history_tab),
+            Host("visits arrive", history_results),
+            Key("s"),
+            Host("matching visits arrive", |state| {
+                history_results(state);
+                state.history.truncate(1);
+            }),
             Key("escape"),
+            Key("escape"),
+            Host("another tab shows", |state| state.active_tab_id = Some(key(1))),
             Command(crate::commands::Command::History),
-            Click(At::Named(Button, "Done")),
+            Host("its tab shows", history_tab),
+            Host("its tab closes", |state| {
+                state.tabs.retain(|tab| tab.key != key(20));
+                state.active_tab_id = Some(key(1));
+            }),
         ]),
     ]
 }
@@ -3358,10 +3396,11 @@ fn the_secant_library_matches_its_logs() {
     assert!(failures.is_empty(), "{failures}");
 }
 
-/// The History page routes real result rows through the host contract.
+/// The History page in its tab routes real result rows through the host
+/// contract.
 #[test]
 fn the_secant_history_matches_its_logs() {
-    let names = ["history_search", "history_navigate", "history_delete", "history_dismiss"];
+    let names = ["history_search", "history_navigate", "history_delete", "history_leave"];
     let failures = secant_differences(history_scripts(), &names);
     assert!(failures.is_empty(), "{failures}");
 }
@@ -4062,15 +4101,16 @@ fn tab_stays_on_about() {
 }
 
 /// The line under Landing's field runs its commands: a press on History
-/// opens the History panel.
+/// opens History in a tab.
 #[test]
 fn landing_line_runs_its_commands() {
     let mut driver = SecantDriver::mount_product(page_seed);
     driver.host(|state| state.empty_state = true);
     let history = aim(&mut driver, &At::Named(Role::Button, "History")).expect("History on the line");
     driver.mouse(0, history.0, history.1, 0, 0, 1);
+    take_events();
     driver.mouse(1, history.0, history.1, 0, 0, 1);
-    assert!(driver.frame.history_panel.is_open());
+    assert!(take_events().contains(&r#"{"type":"navigate","target":"new_tab","input":"tangent://history"}"#.to_string()));
 }
 
 /// The places under Landing's field share its edges, and hold what they show
@@ -4186,9 +4226,10 @@ fn history_shows_more_only_while_the_host_holds_more() {
     let script = Script {
         name: "history_show_more",
         seed: history_seed,
-        scope: super::history::HISTORY_LABEL,
+        scope: super::history::HISTORY_PAGE_LABEL,
         steps: vec![
             Command(crate::commands::Command::History),
+            Host("its tab opens", history_tab),
             Host("a page lands, with more behind it", |state| {
                 one_visit(state);
                 state.history_has_more = true;
@@ -4200,27 +4241,27 @@ fn history_shows_more_only_while_the_host_holds_more() {
     };
     let log = run(&mut SecantDriver::mount_product(history_seed), &script);
     let asked: Vec<_> = log.iter().filter(|line| line.contains(r#""more":true"#)).collect();
-    assert_eq!(asked, [r#"  event {"type":"history_query","text":"","generation":1,"more":true}"#], "{log:#?}");
-    let last = log.iter().rposition(|line| line.starts_with("step 4")).expect("the last step ran");
+    assert_eq!(asked, [r#"  event {"type":"history_query","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000014"},"text":"","generation":1,"more":true}"#], "{log:#?}");
+    let last = log.iter().rposition(|line| line.starts_with("step 5")).expect("the last step ran");
     assert_eq!(log[last + 1], "  missing target", "no button once the host holds no more");
 }
 
-/// With nothing more to load, the panel has no such button.
+/// With nothing more to load, the page has no such button.
 #[test]
 fn history_without_more_has_no_button() {
     use Step::*;
     let script = Script {
         name: "history_no_more",
         seed: history_seed,
-        scope: super::history::HISTORY_LABEL,
-        steps: vec![Command(crate::commands::Command::History), Host("a page lands", one_visit)],
+        scope: super::history::HISTORY_PAGE_LABEL,
+        steps: vec![Command(crate::commands::Command::History), Host("its tab opens", history_tab), Host("a page lands", one_visit)],
     };
     let mut driver = SecantDriver::mount_product(history_seed);
     let log = run(&mut driver, &script);
     let a11y = driver.a11y();
-    let row = a11y.controls_in(super::history::HISTORY_LABEL).into_iter().find(|(name, _)| name.contains("The Rust Book")).expect("the visit is shown");
-    let (_, [_, panel_top, _, panel_height]) = a11y.dialogs()[0].clone();
-    assert!(row.1[1] + row.1[3] <= panel_top + panel_height, "the row is inside the panel: {row:?}, {log:#?}");
+    let row = a11y.controls_in(super::history::HISTORY_PAGE_LABEL).into_iter().find(|(name, _)| name.contains("The Rust Book")).expect("the visit is shown");
+    let [_, top, _, height] = driver.rect_of_key(super::secant_history::PANEL).unwrap();
+    assert!(row.1[1] + row.1[3] <= top + height, "the row is inside the page: {row:?}, {log:#?}");
     assert!(a11y.centre(Role::Button, super::history::HISTORY_SHOW_MORE).is_none());
 }
 
@@ -4359,11 +4400,20 @@ fn history_page_pngs() {
     let dir = std::path::PathBuf::from(std::env::var("TANGENT_SECANT_PNG_DIR").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
     let mut headless = secant::gpu::Headless::new().unwrap();
-    for (index, w, height) in [(0, 1220., 820.), (7, 720., 620.), (1, 420., 620.)] {
+    for (index, w, height, half) in [(0, 1220., 820., false), (7, 900., 620., false), (0, 900., 620., true), (7, 620., 620., false), (1, 560., 620., true)] {
         PNG_PRESET.set(index);
         let mut driver = SecantDriver::mount_product(png_seed);
         driver.resize(w, height);
         driver.command(crate::commands::Command::History);
+        driver.host(history_tab);
+        if half {
+            driver.host(|state| {
+                for tab in state.tabs.iter_mut().filter(|tab| tab.key == key(1) || tab.key == key(20)) {
+                    tab.split_group = 7;
+                }
+                state.page_panes = crate::devtools_dock::PaneFacts { split_ratio: Some(0.5), pane_count: 2, devtools: [false; 4], stacked: false };
+            });
+        }
         driver.host(|state| {
             history_results(state);
             let yesterday = state.history.pop().unwrap();
@@ -4385,7 +4435,8 @@ fn history_page_pngs() {
             driver.clock(250);
             let mut root = driver.root.borrow_mut();
             let image = headless.render(root.ui().scene(), w, height, 1.).unwrap();
-            image.write_png(dir.join(format!("{name}-{index}.png"))).unwrap();
+            let pane = if half { "-half" } else { "" };
+            image.write_png(dir.join(format!("{name}-{w}{pane}.png"))).unwrap();
         };
         shoot(&mut driver, "history");
         driver.host(|state| {
@@ -4393,6 +4444,18 @@ fn history_page_pngs() {
             state.history[3].archived = archived("tab-2", state.history[3].visit_time_unix_sec + 86_400);
         });
         shoot(&mut driver, "history-marked");
+        let press = |driver: &mut SecantDriver, press| {
+            driver.frame.history_panel.history_from_chrome(press);
+            driver.settle();
+        };
+        use super::history::HistoryPress;
+        press(&mut driver, HistoryPress::Select);
+        press(&mut driver, HistoryPress::ToggleAll);
+        shoot(&mut driver, "history-picking");
+        press(&mut driver, HistoryPress::RemoveSelected);
+        shoot(&mut driver, "history-asking");
+        press(&mut driver, HistoryPress::Escape);
+        press(&mut driver, HistoryPress::Escape);
         driver.command(crate::commands::Command::ArchivedHistory);
         driver.host(|state| {
             history_results(state);
@@ -4414,9 +4477,10 @@ fn history_removes_distinct_addresses_only_after_confirmation() {
     let script = Script {
         name: "history_batch",
         seed: history_seed,
-        scope: super::history::HISTORY_LABEL,
+        scope: super::history::HISTORY_PAGE_LABEL,
         steps: vec![
             Command(crate::commands::Command::History),
+            Host("its tab opens", history_tab),
             Host("visits arrive", |state| {
                 history_results(state);
                 let mut repeated = state.history[0].clone();
@@ -4447,8 +4511,7 @@ fn archived(id: &str, unix_sec: i64) -> Option<crate::state::ArchivedMark> {
 /// page. The mark is part of what assistive technology hears.
 #[test]
 fn a_history_row_brings_back_the_tab_that_was_archived_from_it() {
-    let mut driver = SecantDriver::mount_product(history_seed);
-    driver.command(crate::commands::Command::History);
+    let mut driver = with_history(crate::commands::Command::History);
     driver.host(|state| {
         history_results(state);
         state.history.truncate(2);
@@ -4472,7 +4535,6 @@ fn a_history_row_brings_back_the_tab_that_was_archived_from_it() {
         driver.mouse(1, x + 60., y + h / 2., 0, 0, 1);
         let events = super::test_frame::take_events();
         assert!(events.iter().any(|event| event == wanted), "{events:?}");
-        driver.command(crate::commands::Command::History);
         driver.host(|state| {
             history_results(state);
             state.history.truncate(1);
@@ -4497,9 +4559,10 @@ fn the_archived_filter_searches_opens_and_removes() {
     let script = Script {
         name: "history_archived",
         seed: history_seed,
-        scope: super::history::HISTORY_LABEL,
+        scope: super::history::HISTORY_PAGE_LABEL,
         steps: vec![
             Command(crate::commands::Command::History),
+            Host("its tab opens", history_tab),
             Host("visits arrive", history_results),
             Key("r"),
             Click(At::Named(RadioButton, "Archived")),
@@ -4519,12 +4582,11 @@ fn the_archived_filter_searches_opens_and_removes() {
     assert!(!log.iter().any(|line| line.contains("missing target")), "{log:#?}");
     let events: Vec<_> = log.iter().filter(|line| line.contains("history_") && line.contains("event")).map(|line| line.trim()).collect();
     assert_eq!(events, [
-        r#"event {"type":"history_query","text":"","generation":1}"#,
-        r#"event {"type":"history_query","text":"r","generation":2}"#,
-        r#"event {"type":"history_query","text":"r","generation":3,"archived":true}"#,
+        r#"event {"type":"history_query","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000014"},"text":"","generation":1}"#,
+        r#"event {"type":"history_query","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000014"},"text":"r","generation":2}"#,
+        r#"event {"type":"history_query","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000014"},"text":"r","generation":3,"archived":true}"#,
         r#"event {"type":"history_delete","urls":[],"tabs":["tab-2"],"generation":3}"#,
         r#"event {"type":"history_open","url":"https://news.example/story","archived":"tab-2"}"#,
-        r#"event {"type":"history_closed"}"#,
     ], "{log:#?}");
 }
 
@@ -4532,8 +4594,7 @@ fn the_archived_filter_searches_opens_and_removes() {
 #[test]
 fn an_empty_archived_filter_says_why() {
     let says = |change: fn(&mut WindowState)| {
-        let mut driver = SecantDriver::mount_product(history_seed);
-        driver.command(crate::commands::Command::ArchivedHistory);
+        let mut driver = with_history(crate::commands::Command::ArchivedHistory);
         driver.host(change);
         let projection = driver.frame.history_panel.projection().unwrap();
         assert_eq!(projection.view, crate::state::HistoryView::Archived);
@@ -4547,9 +4608,8 @@ fn an_empty_archived_filter_says_why() {
 
 #[test]
 fn history_keyboard_navigation_scrolls_long_lists_below_the_search_field() {
-    let mut driver = SecantDriver::mount_product(history_seed);
+    let mut driver = with_history(crate::commands::Command::History);
     driver.resize(760., 500.);
-    driver.command(crate::commands::Command::History);
     driver.host(|state| {
         one_visit(state);
         for i in 1..22 {
@@ -4593,8 +4653,7 @@ fn history_events() -> Vec<String> {
 /// Return opens, where it was. A row that is gone leaves it to its place.
 #[test]
 fn a_new_visit_moves_the_armed_history_row_and_not_the_arming() {
-    let mut driver = SecantDriver::mount_product(history_seed);
-    driver.command(crate::commands::Command::History);
+    let mut driver = with_history(crate::commands::Command::History);
     driver.host(history_results);
     let armed = |driver: &SecantDriver| {
         driver.frame.history_panel.projection().unwrap().items.into_iter().find_map(|item| match item {
@@ -4629,8 +4688,7 @@ fn a_new_visit_moves_the_armed_history_row_and_not_the_arming() {
 #[test]
 fn a_history_press_stays_with_the_row_it_began_on() {
     for at_the_bin in [false, true] {
-        let mut driver = SecantDriver::mount_product(history_seed);
-        driver.command(crate::commands::Command::History);
+        let mut driver = with_history(crate::commands::Command::History);
         driver.host(history_results);
         let [x, y, w, h] = history_row(&mut driver, 1);
         let (x, y) = (if at_the_bin { x + w - 24. } else { x + 60. }, y + h / 2.);
@@ -4652,21 +4710,12 @@ fn a_history_press_stays_with_the_row_it_began_on() {
 }
 
 /// The host hears once when the list leaves its top and once when it is back.
-/// Each new search starts at its top, and one that is closed asks for nothing.
+/// Each new search starts at its top.
 #[test]
 fn history_follows_new_visits_only_from_its_top() {
-    fn many(state: &mut WindowState) {
-        one_visit(state);
-        for i in 1..40 {
-            let mut visit = state.history[0].clone();
-            visit.url = format!("https://example.org/{i}");
-            state.history.push(visit);
-        }
-    }
-    let mut driver = SecantDriver::mount_product(history_seed);
+    let mut driver = with_history(crate::commands::Command::History);
     driver.resize(760., 500.);
-    driver.command(crate::commands::Command::History);
-    driver.host(many);
+    driver.host(many_visits);
     history_events();
     let wheel = |driver: &mut SecantDriver, dy: f32| {
         driver.scroll(3, 380., 350., 0., dy);
@@ -4690,11 +4739,177 @@ fn history_follows_new_visits_only_from_its_top() {
     wheel(&mut driver, -300.);
     history_events();
     driver.key(&Keystroke::parse("r"));
-    driver.host(many);
-    assert_eq!(history_events(), [r#"{"type":"history_query","text":"r","generation":2}"#]);
+    driver.host(many_visits);
+    assert_eq!(history_events(), [r#"{"type":"history_query","target":{"profile_key":"Default","tab_id":"00000000-0000-0000-0000-000000000014"},"text":"r","generation":2}"#]);
     wheel(&mut driver, -300.);
     assert_eq!(history_events(), [r#"{"type":"history_follow","generation":2,"following":false}"#]);
     driver.command(crate::commands::Command::Downloads);
     driver.settle();
-    assert_eq!(history_events(), [r#"{"type":"history_closed"}"#], "the Library took its place");
+    assert!(history_events().is_empty(), "the page stays beside the Library");
+}
+
+fn many_visits(state: &mut WindowState) {
+    one_visit(state);
+    for i in 1..40 {
+        let mut visit = state.history[0].clone();
+        visit.url = format!("https://example.org/{i}");
+        state.history.push(visit);
+    }
+}
+
+fn first_tab(state: &mut WindowState) {
+    state.active_tab_id = Some(key(1));
+    state.url_text = state.tabs[0].url.clone();
+}
+
+fn history_query(tab: u128, text: &str, generation: u64) -> String {
+    let id = key(tab).uuid();
+    format!(r#"{{"type":"history_query","target":{{"profile_key":"Default","tab_id":"{id}"}},"text":"{text}","generation":{generation}}}"#)
+}
+
+/// A History tab comes back as it was left: the same search, and the same
+/// rows in the same place, in its first frame. Nobody asks the host again.
+/// While it's hidden the host need not keep it up to date.
+#[test]
+fn history_keeps_its_place_while_another_tab_shows() {
+    let mut driver = with_history(crate::commands::Command::History);
+    driver.key(&Keystroke::parse("r"));
+    driver.host(many_visits);
+    history_events();
+    driver.host(first_tab);
+    assert_eq!(history_events(), [r#"{"type":"history_follow","generation":2,"following":false}"#]);
+    driver.host(history_tab);
+    assert_eq!(history_events(), [r#"{"type":"history_follow","generation":2,"following":true}"#]);
+    for _ in 0..3 {
+        driver.scroll(3, 700., 600., 0., -200.);
+        driver.settle();
+    }
+    let place = history_row(&mut driver, 12);
+    history_events();
+    driver.host(first_tab);
+    assert!(driver.rect_of_key(super::secant_history::PANEL).is_none());
+    driver.host(history_tab);
+    assert_eq!(history_row(&mut driver, 12), place);
+    assert_eq!(driver.frame.history_panel.projection().unwrap().input, "r");
+    assert!(history_events().is_empty());
+    // The command goes to the search, and changes nothing else.
+    driver.host(first_tab);
+    driver.command(crate::commands::Command::History);
+    driver.host(history_tab);
+    assert_eq!(driver.focused_key(), super::secant_history::FIELD);
+    assert_eq!(history_row(&mut driver, 12), place);
+    // Typed over, as the address is.
+    driver.key(&Keystroke::parse("x"));
+    assert_eq!(history_events(), [history_query(20, "x", 3)]);
+}
+
+/// Two History tabs are two pages: what one searches and picks is not the
+/// other's, and each asks for its own list when it shows.
+#[test]
+fn each_history_tab_has_a_page_of_its_own() {
+    fn another(state: &mut WindowState) {
+        show_tab(state, 21, "tangent://history");
+    }
+    let mut driver = with_history(crate::commands::Command::History);
+    driver.key(&Keystroke::parse("r"));
+    driver.host(history_results);
+    driver.frame.history_panel.history_from_chrome(super::history::HistoryPress::Select);
+    driver.frame.history_panel.history_from_chrome(super::history::HistoryPress::ToggleAll);
+    history_events();
+    driver.host(another);
+    let shown = |driver: &SecantDriver| {
+        let page = driver.frame.history_panel.projection().unwrap();
+        (page.input, page.selected, page.items.len())
+    };
+    assert_eq!(shown(&driver), (String::new(), 0, 0));
+    assert_eq!(history_events(), [
+        r#"{"type":"history_follow","generation":2,"following":false}"#.to_string(),
+        history_query(21, "", 3),
+    ]);
+    driver.host(history_tab);
+    assert_eq!(history_events(), [r#"{"type":"history_follow","generation":3,"following":false}"#.to_string(), history_query(20, "r", 4)]);
+    driver.host(history_results);
+    assert_eq!(shown(&driver), ("r".into(), 3, 5), "three visits on two days, all picked");
+    // Only the tab the host answers closes the query.
+    driver.host(|state| state.tabs.retain(|tab| tab.key != key(21)));
+    assert!(history_events().is_empty());
+    driver.host(|state| {
+        state.tabs.retain(|tab| tab.key != key(20));
+        first_tab(state);
+    });
+    assert_eq!(history_events(), [r#"{"type":"history_closed"}"#]);
+}
+
+/// Archived tabs are asked for by name, from the archive's notice: what was
+/// just archived is listed, whatever History was left at. Show History goes
+/// back from there.
+#[test]
+fn the_history_commands_show_what_they_name() {
+    use crate::commands::Command::{ArchivedHistory, History};
+    use crate::state::HistoryView::{All, Archived};
+    let mut driver = with_history(History);
+    driver.key(&Keystroke::parse("r"));
+    driver.host(history_results);
+    let mut ask = |command, view, input: &str, queries: usize| {
+        history_events();
+        driver.command(command);
+        driver.settle();
+        let page = driver.frame.history_panel.projection().unwrap();
+        assert_eq!((page.view, page.input.as_str(), history_events().len()), (view, input, queries), "{command:?}");
+    };
+    ask(ArchivedHistory, Archived, "", 1);
+    ask(ArchivedHistory, Archived, "", 0);
+    ask(History, All, "", 1);
+    ask(History, All, "", 0);
+}
+
+/// Find goes to the search of the page that shows, and only there: to
+/// Chromium a page drawn here is empty.
+#[test]
+fn find_goes_to_the_shown_pages_search() {
+    use super::secant_overlay::DrawnPage;
+    let mut driver = with_history(crate::commands::Command::History);
+    driver.host(history_results);
+    driver.key(&Keystroke::parse("escape"));
+    let search = super::secant_history::FIELD;
+    assert_ne!(driver.focused_key(), search);
+    assert!(DrawnPage::finds(&driver.state.borrow()));
+    driver.frame.search_drawn_page();
+    driver.settle();
+    assert_eq!(driver.focused_key(), search);
+    driver.host(first_tab);
+    assert!(!DrawnPage::finds(&driver.state.borrow()), "Chromium's page is Chromium's to search");
+    driver.host(|state| show_tab(state, 22, "tangent://settings"));
+    assert!(!DrawnPage::finds(&driver.state.borrow()));
+    driver.host(|state| show_tab(state, 23, "tangent://extensions"));
+    assert!(DrawnPage::finds(&driver.state.borrow()));
+}
+
+/// History fits its tab's half of a split, under that half's bar, and leaves
+/// the sidebar alone at every width.
+#[test]
+fn history_stays_in_its_pane() {
+    for (width, height) in [(1280., 800.), (900., 620.), (500., 500.)] {
+        for half in [false, true] {
+            let mut driver = with_history(crate::commands::Command::History);
+            driver.resize(width, height);
+            driver.host(history_results);
+            if half {
+                driver.host(|state| {
+                    for tab in state.tabs.iter_mut().filter(|tab| tab.key == key(1) || tab.key == key(20)) {
+                        tab.split_group = 7;
+                    }
+                    state.page_panes = crate::devtools_dock::PaneFacts { split_ratio: Some(0.5), pane_count: 2, devtools: [false; 4], stacked: false };
+                });
+            }
+            let ([x, y, w, h], has_bar) = driver.state.borrow().tangent_history_pane().unwrap();
+            assert_eq!(has_bar, half, "{width}");
+            assert_eq!(driver.rect_of_key(super::secant_history::PANEL), Some([x, y, w, h]));
+            assert_eq!(driver.rect_of_key(super::secant_history::DRAG_STRIP_KEY).is_some(), !half);
+            for control in [super::secant_history::FIELD, "history-view-all", "history-view-archived"] {
+                let [cx, _, cw, _] = driver.rect_of_key(control).unwrap();
+                assert!(cx >= x && cx + cw <= x + w, "{control} at {cx} + {cw} in {x} + {w}, {width}x{height} half {half}");
+            }
+        }
+    }
 }

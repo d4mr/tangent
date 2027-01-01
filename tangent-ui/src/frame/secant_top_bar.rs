@@ -54,8 +54,10 @@ pub(crate) struct RootFacts {
     pub draft: Option<super::space_ftux::DraftProjection>,
     /// The Library, while it is open or leaving.
     pub library: Option<super::library::LibraryProjection>,
-    /// The History browse panel, while it is open or leaving.
+    /// The History page, while a tab of this window shows it.
     pub history: Option<super::history::HistoryProjection>,
+    /// Counts the times the shown page's search was asked for.
+    pub page_search: u64,
     /// The Reading List section, while it has entries to show.
     pub reading_list: Option<super::sections::ReadingListProjection>,
     /// The Spaces overview, while it is wanted or still leaving.

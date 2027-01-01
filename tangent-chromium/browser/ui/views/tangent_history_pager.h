@@ -17,7 +17,7 @@
 
 namespace tangent {
 
-// The history panel's loaded window over one search. HistoryService is the
+// A History page's loaded window over one search. HistoryService is the
 // authority for visits; this is a disposable projection of the pages asked for
 // so far, and it decides only what to ask for next.
 //

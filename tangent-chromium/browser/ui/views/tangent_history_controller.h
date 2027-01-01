@@ -17,12 +17,14 @@
 #include "base/values.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_service_observer.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "tangent/browser/archive/tab_archive.h"
 #include "tangent/browser/ui/views/tangent_history_pager.h"
 
 namespace content {
+class NavigationHandle;
 class WebContents;
-}
+}  // namespace content
 
 namespace history {
 class QueryResults;
@@ -34,28 +36,33 @@ namespace tangent {
 
 class TangentBrowserView;
 
-// History browse panel for one Tangent window, split off TangentBrowserView
-// (the ReadingListBridge shape: owned unique_ptr, raw_ptr back-reference).
+// What the History pages of one Tangent window's tabs list (tangent://history,
+// which GPUI draws), split off TangentBrowserView (the ReadingListBridge shape:
+// owned unique_ptr, raw_ptr back-reference). A query is one tab's and reads
+// that tab's profile, whatever the window shows by the time it is answered; a
+// window has one at a time. Reloading the tab runs it again.
 // `history_query` runs a HistoryService::QueryHistory (empty text = most
 // recent) whose async result callback pushes set_history; `history_open` opens
 // the URL in a new tab of the active space; `history_delete` DeleteURLs then
 // reads the loaded rows again. Queries are cancelable (prior in-flight query
-// cancelled on each new one, and on panel close) via history_task_tracker_.
+// cancelled on each new one, and when the tab is gone) via
+// history_task_tracker_.
 // `history_query` with `more` loads the next older page through
 // TangentHistoryPager, and each push is the whole loaded window under the same
 // generation, with the pager's has_more fact.
 //
-// While the panel is open its loaded rows are read again as HistoryService
-// reports visits and titles, from any window, tab or device. A list scrolled
-// away from its top waits (`history_follow`), so that nothing moves under
+// The loaded rows are read again as HistoryService reports visits and titles,
+// from any window, tab or device. A list that is scrolled away from its top, or
+// whose tab is hidden, waits (`history_follow`), so that nothing moves under
 // what someone reads; what was deleted leaves at once wherever they are.
 //
 // Tabs that were archived are TabArchive's facts. They are joined onto the
 // loaded rows at each push, so paging never sees them; with `archived` the
-// rows are TabArchive's alone and HistoryService isn't asked. While the panel
-// is open, a change of the archive pushes again.
+// rows are TabArchive's alone and HistoryService isn't asked. A change of the
+// archive pushes again.
 class TangentHistoryController : public TabArchive::Observer,
-                                 public history::HistoryServiceObserver {
+                                 public history::HistoryServiceObserver,
+                                 public content::WebContentsObserver {
  public:
   explicit TangentHistoryController(TangentBrowserView* view);
   TangentHistoryController(const TangentHistoryController&) = delete;
@@ -72,15 +79,17 @@ class TangentHistoryController : public TabArchive::Observer,
                              int request,
                              int entry_id);
 
-  // `generation` names the query; the push answering it echoes it.
-  void HandleHistoryQuery(const std::string& text,
+  // `page` is the tab that shows History. `generation` names the query; the
+  // push answering it echoes it.
+  void HandleHistoryQuery(content::WebContents* page,
+                          const std::string& text,
                           uint64_t generation,
                           bool archived = false);
-  // Loads the next older page of the panel's current query. A request for a
+  // Loads the next older page of the current query. A request for a
   // superseded generation, or while a page is in flight, is dropped. While
   // the loaded rows are read again, it follows that.
   void HandleHistoryLoadMore(uint64_t generation);
-  // Whether the panel shows its list from the top.
+  // Whether the page is shown with its list at the top.
   void HandleHistoryFollow(uint64_t generation, bool following);
   // Brings back the archived tab, or opens `url` if `archived` names none.
   void HandleHistoryOpen(const std::string& url, const std::string& archived);
@@ -89,10 +98,10 @@ class TangentHistoryController : public TabArchive::Observer,
   void HandleHistoryDelete(const base::ListValue& urls,
                            const base::ListValue& tabs,
                            uint64_t generation);
-  void RebindProfile(Profile* profile);
 
-  // Cancels any in-flight HistoryService query (the StopPaletteAutocomplete
-  // precedent) and stops following history and the archive.
+  // The query's tab is gone. Cancels any in-flight HistoryService query (the
+  // StopPaletteAutocomplete precedent) and stops following history and the
+  // archive.
   void HandleHistoryClosed();
 
   // TabArchive::Observer:
@@ -108,8 +117,16 @@ class TangentHistoryController : public TabArchive::Observer,
                           const history::DeletionInfo& deletion) override;
   void HistoryServiceBeingDeleted(history::HistoryService* history) override;
 
+  // content::WebContentsObserver, of the query's tab:
+  void DidFinishNavigation(content::NavigationHandle* navigation) override;
+  void WebContentsDestroyed() override;
+
  private:
   enum class Query { kFirstPage, kOlderPage, kRefresh };
+  // The profile of the query's tab, or null without one.
+  Profile* profile() const;
+  // Reads the current query's first page.
+  void Start();
   void RunQuery(Profile* profile,
                 history::QueryOptions options,
                 uint64_t generation,
@@ -130,7 +147,7 @@ class TangentHistoryController : public TabArchive::Observer,
   void StopFollowingHistory();
 
   void ObserveArchive(TabArchive* archive);
-  // Everything loaded for the panel's current query.
+  // Everything loaded for the current query.
   void Push();
   // The archived tabs of the current query and page, and whether there are
   // more.
@@ -146,15 +163,13 @@ class TangentHistoryController : public TabArchive::Observer,
   int nav_step_ = -1;
   std::vector<int> nav_ids_;
 
-  // Cancels the prior in-flight HistoryService query on each new query and on
-  // panel close. `history_query_text_` is the panel's current search text,
+  // Cancels the prior in-flight HistoryService query on each new query and
+  // when its tab is gone. `history_query_text_` is the current search text,
   // retained so a delete can re-run the same query to reconcile the pushed
   // result set.
   base::CancelableTaskTracker history_task_tracker_;
   std::u16string history_query_text_;
-  std::string profile_key_;
-  std::string query_profile_key_;
-  // The generation of the panel's current query.
+  // The generation of the current query.
   uint64_t query_generation_ = 0;
   TangentHistoryPager pager_;
   base::ScopedObservation<history::HistoryService,

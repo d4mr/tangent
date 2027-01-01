@@ -64,7 +64,7 @@ pub(crate) enum DevAction {
     OpenAbout,
     /// Open the Library drawer.
     OpenLibrary,
-    /// Open the History panel.
+    /// Open History.
     OpenHistory,
     /// Open the New Space creation draft.
     OpenNewSpaceDraft,
