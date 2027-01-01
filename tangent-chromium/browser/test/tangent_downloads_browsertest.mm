@@ -11,6 +11,8 @@
 //   - a running download cannot be removed out from under its Cancel;
 //   - every in-flight download is pushed, each with its own controls;
 //   - a closed Library receives progress without a full history push;
+//   - a download held for approval shows its card on the tab in view, even
+//     when it was held while no tab was;
 //   - the Library reaches every match a page at a time.
 //
 // Downloads come from content::SlowDownloadHttpResponse, which sends a first
@@ -23,6 +25,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/files/file_util.h"
@@ -47,6 +50,8 @@
 #include "components/download/public/common/download_features.h"
 #include "components/download/public/common/download_item.h"
 #include "components/download/public/common/download_url_parameters.h"
+#include "components/prefs/pref_service.h"
+#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -56,6 +61,8 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
+#include "tangent/browser/surfaces/tangent_surface.h"
+#include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -201,8 +208,113 @@ class TangentDownloadsTest : public TangentBrowserTestBase {
     view_->OnGpuiEvent(CommandEvent(item->GetId(), std::move(command)));
   }
 
+  content::WebContents* DisplayedPage() {
+    return TangentWorkspaceService::GetInstance()->DisplayedContents(
+        view_->viewport_id());
+  }
+
+  content::WebContents* OpenPage(const std::string& url) {
+    base::DictValue event;
+    event.Set("type", "navigate");
+    event.Set("target", "new_tab");
+    event.Set("input", url);
+    std::string json;
+    CHECK(base::JSONWriter::Write(event, &json));
+    view_->OnGpuiEvent(json);
+    CHECK(base::test::RunUntil([&] { return DisplayedPage() != nullptr; }));
+    CHECK(content::WaitForLoadStop(DisplayedPage()));
+    return DisplayedPage();
+  }
+
+  // The file type alone decides, so a disk image from a site never visited
+  // before is held.
+  void HoldDiskImages() {
+    browser()->GetProfile()->GetPrefs()->SetBoolean(
+        prefs::kSafeBrowsingEnabled, false);
+  }
+
+  bool WaitForHeldDownload() {
+    return base::test::RunUntil([&] {
+      return Downloads().size() == 1u && Downloads().front()->IsDangerous();
+    });
+  }
+
+  // Answers the one card on `page` with its `index`th button.
+  void AnswerCard(content::WebContents* page, size_t index) {
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      return surfaces::TangentTabSurfaces::SurfacesOf(page).size() == 1u;
+    })) << "the held download has no card on the page in view";
+    const surfaces::Surface card =
+        surfaces::TangentTabSurfaces::SurfacesOf(page)[0];
+    const auto* facts =
+        std::get_if<surfaces::DownloadWarningFacts>(&card.facts);
+    ASSERT_NE(facts, nullptr);
+    EXPECT_EQ(facts->file_name, "Installer.dmg");
+    ASSERT_GT(facts->actions.size(), index);
+    EXPECT_TRUE(surfaces::TangentTabSurfaces::Dispatch(
+        page, card.id,
+        surfaces::SurfaceAnswer(surfaces::SurfaceAction::kChoose,
+                                {facts->actions[index].key})));
+  }
+
   raw_ptr<TangentBrowserView> view_ = nullptr;
 };
+
+// A link that opens a tab only to download closes that tab at once. While the
+// window goes back to the page it shows no tab, and the card used to look for
+// one only then: the row said "Waiting for approval" with nothing to approve.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
+                       ALinkThatOpensATabToDownloadAsksOnItsPage) {
+  HoldDiskImages();
+  content::WebContents* page = OpenPage("about:blank");
+  ASSERT_TRUE(content::NavigateToURL(
+      page, embedded_test_server()->GetURL("/title1.html")));
+  ASSERT_TRUE(content::ExecJs(page, R"JS(
+    const link = document.createElement('a');
+    link.href = '/Installer.dmg';
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.append(link);
+    link.click();
+  )JS"));
+  ASSERT_TRUE(WaitForHeldDownload());
+  ASSERT_TRUE(base::test::RunUntil([&] { return DisplayedPage() == page; }));
+  AnswerCard(page, 1);
+  EXPECT_TRUE(base::test::RunUntil([&] {
+    return Downloads().front()->GetState() == DownloadItem::COMPLETE;
+  }));
+  EXPECT_TRUE(surfaces::TangentTabSurfaces::SurfacesOf(page).empty());
+}
+
+// The same two facts forced apart: the download is held while the window
+// shows no tab at all. It stays held, undecided, and asks on the first tab
+// the window shows, once.
+IN_PROC_BROWSER_TEST_F(TangentDownloadsTest,
+                       ADownloadHeldWithNoTabAsksOnTheNextOne) {
+  HoldDiskImages();
+  ASSERT_EQ(DisplayedPage(), nullptr);
+  manager()->DownloadUrl(std::make_unique<download::DownloadUrlParameters>(
+      embedded_test_server()->GetURL("/Installer.dmg"),
+      TRAFFIC_ANNOTATION_FOR_TESTS));
+  ASSERT_TRUE(WaitForHeldDownload());
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(Downloads().front()->GetState(), DownloadItem::IN_PROGRESS);
+
+  content::WebContents* first = OpenPage("about:blank");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return surfaces::TangentTabSurfaces::SurfacesOf(first).size() == 1u;
+  }));
+  // Another tab takes neither the card nor a second one.
+  view_->OnGpuiEvent(
+      R"({"type":"navigate","target":"new_tab","input":"about:blank"})");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return DisplayedPage() && DisplayedPage() != first; }));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_TRUE(
+      surfaces::TangentTabSurfaces::SurfacesOf(DisplayedPage()).empty());
+  AnswerCard(first, 0);
+  EXPECT_TRUE(base::test::RunUntil([&] { return Downloads().empty(); }));
+}
 
 // The accessor can be null until the first transfer. Opening an empty
 // Library must already have requested and finished the history replay.

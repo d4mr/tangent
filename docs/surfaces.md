@@ -54,7 +54,9 @@ Chromium's controller
   audit reports it and it is answered as dismissed, so the page's request does
   not hang.
 - **A download outlives its tab.** Its card goes on the tab that started it, or on
-  the tab shown by the profile's most recently focused window.
+  the tab shown by the profile's most recently focused window. While no window shows
+  one, the warning waits and looks again whenever a window's tabs change. That is
+  also the moment after a tab that a link opened only to download closed itself.
 
 ### Peek pages
 

@@ -5,6 +5,7 @@
 
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
+#include "tangent/browser/surfaces/tangent_download_warning.h"
 #include "tangent/browser/surfaces/tangent_tab_capture.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view_internal.h"
@@ -83,6 +84,7 @@ void TangentTabsProjection::SyncTabs() {
   if (view_->surfaces_controller_) {
     view_->surfaces_controller_->Refresh();
   }
+  surfaces::HostHomelessDownloadWarnings();
 
   // Live order, selection, and pinned state come directly from each permanent
   // space host's TabStripModel. There is no reconciliation pass and no second

@@ -26,6 +26,10 @@ class DownloadWarning;
 // or not a window shows that profile; the watcher lives with the profile.
 void WatchDownloadWarnings(content::DownloadManager* manager);
 
+// A window's tabs changed: the warnings that found no tab to show on look
+// again.
+void HostHomelessDownloadWarnings();
+
 // The one owner of a profile's download warnings: at most one per item,
 // created when an item starts waiting on the user and destroyed when it stops,
 // is removed, or is destroyed. Driven by the profile's download notifications;
@@ -36,7 +40,7 @@ void WatchDownloadWarnings(content::DownloadManager* manager);
 // chosen command the way the stock bubble does. Its card lives on the tab
 // that started the download, or, when that tab is gone, on the tab shown by
 // the most recently focused window of the download's profile; it moves there
-// if its tab closes first.
+// if its tab closes first, and waits for such a tab while there is none.
 class DownloadWarnings {
  public:
   DownloadWarnings();

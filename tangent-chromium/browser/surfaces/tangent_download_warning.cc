@@ -8,10 +8,12 @@
 #include <utility>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/no_destructor.h"
 #include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
@@ -44,6 +46,12 @@
 namespace tangent::surfaces {
 
 namespace {
+
+// The warnings with no tab to show on.
+base::RepeatingClosureList& HomelessWarnings() {
+  static base::NoDestructor<base::RepeatingClosureList> warnings;
+  return *warnings;
+}
 
 // The commands a warning can offer (every one DownloadBubbleSecurityViewInfo
 // populates a button with) and the keys they cross the FFI as.
@@ -191,12 +199,18 @@ class DownloadWarning : public SurfaceClient,
     surface_ = ScopedSurface();
     host_ = nullptr;
     Observe(nullptr);
+    HostSoon();
+  }
+
+ private:
+  // Never at once: the callers are inside a tab's teardown or a window's
+  // projection, and a new card makes every window project again.
+  void HostSoon() {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(&DownloadWarning::Host, weak_factory_.GetWeakPtr()));
   }
 
- private:
   DownloadWarningFacts BuildFacts() const {
     DownloadWarningFacts facts;
     facts.file_name = base::UTF16ToUTF8(info_.title_text());
@@ -248,9 +262,14 @@ class DownloadWarning : public SurfaceClient,
   // Registers the card on the tab that started the download or, when that
   // tab is gone, on the tab shown by the profile's most recently focused
   // window (DisplayContextRegistry, the seam for profile-scoped services).
-  // No such tab: no card, and the download stays held (Chromium discards it
-  // at shutdown).
+  // No such tab: no card yet, and the download stays held (Chromium discards
+  // it at shutdown). That is a moment, not an answer: a link that opens a tab
+  // only to download closes it at once, and while the window goes back to the
+  // page no tab is shown. So it looks again whenever a window's tabs change.
   void Host() {
+    if (host_) {
+      return;
+    }
     content::WebContents* host =
         content::DownloadItemUtils::GetOriginalWebContents(item_);
     if (!host) {
@@ -265,9 +284,14 @@ class DownloadWarning : public SurfaceClient,
       }
     }
     if (!host) {
-      LOG(WARNING) << "download warning has no tab to show on";
+      if (!homeless_) {
+        LOG(WARNING) << "download warning waits for a tab to show on";
+        homeless_ = HomelessWarnings().Add(base::BindRepeating(
+            &DownloadWarning::HostSoon, base::Unretained(this)));
+      }
       return;
     }
+    homeless_ = {};
     Observe(host);
     host_ = host;
     Publish();
@@ -308,6 +332,8 @@ class DownloadWarning : public SurfaceClient,
   // The tab the card belongs on, while it is alive (cleared in
   // WebContentsDestroyed, before it dies).
   raw_ptr<content::WebContents> host_ = nullptr;
+  // Set while there is no such tab.
+  base::CallbackListSubscription homeless_;
   bool logged_shown_ = false;
   bool reported_unanswerable_ = false;
   DownloadBubbleSecurityViewInfo info_;
@@ -383,6 +409,10 @@ class DownloadWarningWatcher : public base::SupportsUserData::Data,
 };
 
 }  // namespace
+
+void HostHomelessDownloadWarnings() {
+  HomelessWarnings().Notify();
+}
 
 void WatchDownloadWarnings(content::DownloadManager* manager) {
   content::BrowserContext* context = manager->GetBrowserContext();
