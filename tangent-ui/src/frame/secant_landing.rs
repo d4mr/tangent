@@ -182,11 +182,10 @@ pub(crate) fn element(cx: &mut Cx, model: &LandingModel, host: &Rc<Host>) -> El 
     // A fresh field for each Cmd+T: what it holds starts empty.
     let query = cx.state(&format!("landing-query-{}", landing.fresh), String::new);
     let typed = !query.get(cx).is_empty();
-    let rows = landing
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(i, row)| super::secant_command_bar::row(cx, row).key(format!("result-{i}")));
+    let current = query.get(cx) == landing.input;
+    let rows = landing.rows.iter().enumerate().map(|(i, row)| {
+        super::secant_command_bar::row(cx, row, current).key(format!("result-{i}"))
+    });
     let (arm, edit, pick, submit) = (host.clone(), host.clone(), host.clone(), query);
     let mut bar = command_bar(cx, query)
         .inline(cx, FIELD, GLASS)

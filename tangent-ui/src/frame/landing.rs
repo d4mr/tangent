@@ -319,6 +319,7 @@ impl BrowserFrame {
             rows: input.rows(),
             armed: input.armed(),
             picked: input.selection > 0,
+            input: input.input.clone(),
             actions: LANDING_ACTIONS
                 .into_iter()
                 .filter(|action| offered.contains(action))
@@ -369,6 +370,8 @@ pub(crate) struct LandingProjection {
     pub armed: usize,
     /// The person armed it, with the arrows or the pointer.
     pub picked: bool,
+    /// The query the rows answer.
+    pub input: String,
     /// The places offered under the field.
     pub actions: Vec<crate::commands::Command>,
 }

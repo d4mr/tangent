@@ -38,7 +38,10 @@ fn kind(kind: PaletteRowKind) -> CommandKind {
 }
 
 /// One result as the kit draws it: the command bar's row, and Landing's.
-pub(crate) fn row(cx: &Cx, fact: &PaletteRowFact) -> CommandRow {
+/// `current` is whether it answers what the field holds. An edit is in the
+/// field before the root has heard of it, and until then Right must not take
+/// over a row of the words before.
+pub(crate) fn row(cx: &Cx, fact: &PaletteRowFact, current: bool) -> CommandRow {
     let mut line = command_row(cx, kind(fact.kind), fact.title.clone());
     if let Some(glyph) = fact.glyph {
         line = line.glyph(glyph);
@@ -50,7 +53,7 @@ pub(crate) fn row(cx: &Cx, fact: &PaletteRowFact) -> CommandRow {
     {
         line = line.icon(&bitmap);
     }
-    if let Some(words) = &fact.words {
+    if let Some(words) = fact.words.as_ref().filter(|_| current) {
         line = line.words(words.clone());
     }
     if let Some(detail) = &fact.detail {
@@ -74,11 +77,12 @@ pub(crate) fn element(
     let query = cx.state(&format!("command-query-{}", palette.opened), || {
         palette.input.clone()
     });
+    let current = query.get(cx) == palette.input;
     let rows = palette
         .rows
         .iter()
         .enumerate()
-        .map(|(i, fact)| row(cx, fact).key(format!("result-{i}")));
+        .map(|(i, fact)| row(cx, fact, current).key(format!("result-{i}")));
     let (arm, edit, pick, dismiss) = (host.clone(), host.clone(), host.clone(), host.clone());
     let mut bar = command_bar(cx, query);
     if palette.mode == crate::state::PaletteMode::SplitWith {
@@ -117,4 +121,60 @@ pub(crate) fn element(
             .align(Align::Center)
             .child(bar),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::secant_about::tests::{host, themes};
+    use super::*;
+    use std::cell::RefCell;
+
+    /// An edit is in the field before the palette has heard of it. A frame
+    /// drawn in between still has the rows of the words before, and Right must
+    /// not take one of those over.
+    #[test]
+    fn right_ignores_a_row_of_the_words_before() {
+        let host = host();
+        let input = Rc::new(RefCell::new(String::new()));
+        let heard = input.clone();
+        let (_, spec) = themes().next().unwrap();
+        let mut ui = Ui::new(spec, move |cx| {
+            let palette = PaletteProjection {
+                mode: crate::state::PaletteMode::NewTab,
+                input: heard.borrow().clone(),
+                rows: vec![PaletteRowFact {
+                    kind: PaletteRowKind::Search,
+                    title: "games".into(),
+                    words: Some("games".into()),
+                    detail: None,
+                    shortcut: None,
+                    favicon: None,
+                    glyph: None,
+                }],
+                armed: 1,
+                picked: false,
+                opened: 1,
+                arrival: 1.0,
+            };
+            element(cx, &palette, &host, 900.0)
+        });
+        let right = |ui: &mut Ui| {
+            ui.input(Input::KeyDown {
+                key: Key::Right,
+                modifiers: Modifiers::NONE,
+                repeat: false,
+            });
+            let length = ui.focused_field_len_utf16().unwrap();
+            ui.focused_field_substring_utf16(0, length).unwrap()
+        };
+        ui.frame(900.0, 640.0, 0.0);
+        assert!(ui.focus_key(FIELD));
+        ui.input(Input::Commit { text: "g".into() });
+        ui.frame(900.0, 640.0, 0.016);
+        assert_eq!(right(&mut ui), "g");
+        *input.borrow_mut() = "g".into();
+        ui.act(|act| act.request_frame());
+        ui.frame(900.0, 640.0, 0.016);
+        assert_eq!(right(&mut ui), "games");
+    }
 }
