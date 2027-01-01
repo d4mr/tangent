@@ -247,6 +247,15 @@ const DRAWN_PAGES: [(&str, AnswersUrl); 5] = [
     (super::secant_surfaces::GALLERY_PANEL, crate::state::is_tangent_surfaces_url),
 ];
 
+/// The focused control of a drawn page: the page's element and how wide it
+/// was, the control's key, and whether its focus showed.
+struct HeldPlace {
+    panel: &'static str,
+    width: f32,
+    key: String,
+    shown: bool,
+}
+
 /// Where the keyboard is when a drawn page takes it: before the page's first
 /// control, so Tab goes on into the page. Nothing shows there.
 const PAGE_START: &str = "drawn-page-start";
@@ -1045,6 +1054,8 @@ pub(crate) struct OverlayRoot {
     /// to give it back to, as a web page keeps its own focus.
     page_place: Option<(DrawnPage, String)>,
     page_resume: Option<(DrawnPage, String)>,
+    /// The focused control of a drawn page as of the last layout.
+    page_held: Option<HeldPlace>,
     /// A press is making this page's half the active one: what it put the
     /// focus on keeps it when the page gets the keyboard.
     half_pressed: Option<DrawnPage>,
@@ -1169,7 +1180,7 @@ impl OverlayRoot {
         ui.set_reduced_motion(super::anim::reduce_motion());
         // Copy and paste in every field are the system's.
         ui.set_clipboard(super::pasteboard::SystemPasteboard);
-        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, half_pressed: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
+        Self { ui, size: (0.0, 0.0), touched: false, zones: None, sidebar: None, theme: None, backdrop: None, backdrop_under: None, sidebar_width: None, opening: None, focused_opening: None, glass: None, claims: None, prompt_cards: Vec::new(), find_focus: Vec::new(), find_focused: Vec::new(), card_field_focused: false, site_button_x: None, lock_button_x: None, landing_fresh: None, settings_visit: None, settings_row: None, filter_lists: None, import_open: None, landing_focused_for: 0, landing_field_focused: false, draft_generation: None, draft_focused_for: 0, draft_profile_row: None, draft_menu_open: false, draft_menu_radius: 0.0, library_fresh: None, library_focused_for: 0, history_opened: None, history_focused_for: 0, chrome_keyboard: false, page_keyboard: false, page_started: None, page_place: None, page_resume: None, page_held: None, half_pressed: None, popup: None, popup_radius: 0.0, popup_panel_radius: 0.0, divider_keys: Vec::new(), overview_shown: false, overview_keys: false, overview_pressed: false, edge: None, split_rows: Vec::new(), rename: None, rename_serial: 0, rename_focused_for: 0, profile_sheet: None, profile_sheet_focused_for: 0, icon_picker_reset: None, icon_picker_focused_for: 0, theme_picker_radius: 0.0, theme_picker_open: false, peek_attached: false, swiping: false, live_space: None, page: None, page_shown: None, webkit_active: false, frost_fallback: false, focus_seen: None, key_fonts: false, composing: None }
     }
 
     /// Follow the one Reduce Motion mirror. Whether it changed: what shows
@@ -1413,6 +1424,7 @@ impl OverlayRoot {
     /// While the drawn page has the keyboard, some place in it has focus: the
     /// control it was on when the page last had it, or else the page's start.
     fn follow_page_keyboard(&mut self) {
+        self.keep_page_place();
         let page = self.ui.read::<OverlayPaint>().drawn_page;
         if self.page_started != page {
             self.page_started = None;
@@ -1446,6 +1458,32 @@ impl OverlayRoot {
                 self.page_resume = None;
             }
         }
+    }
+
+    /// A page lays itself out anew at another width: columns join, headings
+    /// go. A control then has another place in the tree, and its focus went
+    /// to a neighbor or nowhere. It follows the control.
+    fn keep_page_place(&mut self) {
+        let panel_of = |ui: &Ui| {
+            let path = ui.focused_path()?;
+            DRAWN_PAGES.into_iter().map(|(panel, _)| panel).find(|panel| path.split('/').any(|part| part == *panel))
+        };
+        let now = panel_of(&self.ui);
+        if let Some(held) = self.page_held.take()
+            && self.ui.rect_of_key(held.panel).is_some_and(|[_, _, width, _]| width != held.width)
+            && (now == Some(held.panel) || self.page_keyboard && !self.ui.has_focus())
+            && self.ui.focused_key() != Some(&held.key)
+        {
+            if held.shown {
+                self.ui.focus_key(&held.key);
+            } else {
+                self.ui.focus_key_quietly(&held.key);
+            }
+        }
+        self.page_held = panel_of(&self.ui).and_then(|panel| {
+            let [_, _, width, _] = self.ui.rect_of_key(panel)?;
+            Some(HeldPlace { panel, width, key: self.ui.focused_key()?.to_string(), shown: self.ui.focus_visible() })
+        });
     }
 
     /// uBlock Origin fetches filter lists by itself and tells nobody: the

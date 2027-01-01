@@ -566,6 +566,80 @@ fn a_page_tangent_draws_keeps_its_place_while_the_keyboard_is_elsewhere() {
     assert_eq!(focused_label(&mut cx), "Settings");
 }
 
+/// Walks Tab through the page from where the keyboard is, gives the page other
+/// widths at each stop, and lists the stops that lost it. Returns how many
+/// stops there were too.
+fn lost_at_other_widths(cx: &mut SecantDriver, page: &str, lost: &mut Vec<String>) -> usize {
+    let at = |cx: &mut SecantDriver| (cx.focused_key(), focused_label(cx));
+    let first = at(cx);
+    for stops in 1..200 {
+        let stop = at(cx);
+        for width in [620., 1280., 900., 1280.] {
+            cx.resize(width, 800.);
+            let now = at(cx);
+            if now != stop {
+                lost.push(format!("{page} at {width}: {stop:?} -> {now:?}"));
+                break;
+            }
+        }
+        cx.resize(1280., 800.);
+        if at(cx) != stop && !cx.focus_key(&stop.0) {
+            return stops;
+        }
+        keys(cx, "tab");
+        if at(cx) == first {
+            return stops;
+        }
+    }
+    panic!("Tab never comes round on {page}");
+}
+
+/// A page Tangent draws lays itself out again as its window gets narrower, or
+/// as a split takes half of it: the keyboard stays on its control.
+#[test]
+fn settings_keeps_the_keyboard_at_every_width() {
+    let sections = SettingsSection::GROUPS.into_iter().flat_map(|(_, sections)| sections).copied();
+    let (mut lost, mut stops) = (Vec::new(), 0);
+    for section in sections {
+        let mut cx = on_settings();
+        assert!(cx.focus_key(&format!("settings-nav-{}", section.slug())));
+        keys(&mut cx, "space");
+        stops += lost_at_other_widths(&mut cx, &format!("{section:?}"), &mut lost);
+    }
+    assert!(stops > 150, "only {stops} stops");
+    assert!(lost.is_empty(), "{}", lost.join("\n"));
+}
+
+#[test]
+fn extensions_keeps_the_keyboard_at_every_width() {
+    let mut cx = on_settings();
+    cx.host(|state| state.tabs[1].url = "about:blank#tangent-extensions".into());
+    keys(&mut cx, "tab");
+    let mut lost = Vec::new();
+    let stops = lost_at_other_widths(&mut cx, "Extensions", &mut lost);
+    assert!(stops > 5, "only {stops} stops");
+    assert!(lost.is_empty(), "{}", lost.join("\n"));
+}
+
+/// The same for a control that was pressed: its focus doesn't show, but Space
+/// still goes to it.
+#[test]
+fn a_pressed_control_keeps_the_keyboard_at_another_width() {
+    let mut cx = on_settings();
+    let key = "settings-nav-search";
+    let [x, y, w, h] = cx.rect_of_key(key).unwrap();
+    for kind in [2, 0, 1] {
+        cx.mouse(kind, x + w / 2., y + h / 2., 0, 0, 1);
+    }
+    assert_eq!(cx.focused_key(), key);
+    cx.resize(620., 800.);
+    assert_eq!(cx.focused_key(), key);
+    // A width that changes as the keyboard leaves doesn't bring it back.
+    cx.page_keyboard(false);
+    cx.resize(1280., 800.);
+    assert_eq!(cx.focused_key(), "");
+}
+
 #[test]
 fn another_page_takes_the_keyboard_at_its_own_start() {
     let mut cx = on_settings();

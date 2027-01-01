@@ -148,13 +148,13 @@ pub(crate) fn carry_section(from: &Ui, to: &mut Ui) -> bool {
 
 impl SettingsSection {
     /// The rail's quiet groups, in order.
-    const GROUPS: [(&'static str, &'static [Self]); 3] = [
+    pub(super) const GROUPS: [(&'static str, &'static [Self]); 3] = [
         ("Workspace", &[Self::General, Self::Search, Self::Spaces, Self::Profiles, Self::Shortcuts]),
         ("Web", &[Self::Engines, Self::AdBlocker, Self::Autofill, Self::Privacy]),
         ("Tangent", &[Self::About]),
     ];
 
-    fn slug(self) -> &'static str {
+    pub(super) fn slug(self) -> &'static str {
         match self {
             Self::General => "general",
             Self::Search => "search",
@@ -582,6 +582,7 @@ fn link_row(craft: &Craft, icon: &str, title: &str, detail: &str, keys: Option<S
 fn link_row_with_icon(craft: &Craft, leading: El, title: &str, detail: &str, keys: Option<String>, leads: Mark, on_press: impl Fn(&mut Act) + 'static) -> El {
     let wash = craft.wash;
     row()
+        .key(format!("settings-link-{}", title.to_lowercase().replace(' ', "-")))
         .fill_width()
         .min_height(52.0)
         .padding_xy(14.0, 10.0)
@@ -691,7 +692,7 @@ fn choice_mark(on: bool) -> El {
 /// card dimmed and takes its press away.
 fn choice_card(craft: &Craft, label: &str, chosen: bool, enabled: bool, body: El, on_press: impl Fn(&mut Act) + 'static) -> El {
     let c = *craft;
-    let shell = column().grow().basis(0.0).min_width(0.0).padding(9.0).gap(10.0).radius(14.0).squircle().role(Role::Radio).label(label).selected(chosen);
+    let shell = column().grow().basis(0.0).min_width(0.0).padding(9.0).gap(10.0).radius(14.0).squircle().key(format!("settings-choice-{}", label.to_lowercase().replace(' ', "-"))).role(Role::Radio).label(label).selected(chosen);
     let shell = if chosen {
         raised(shell, craft)
     } else {
@@ -3397,6 +3398,7 @@ fn surface_card(craft: &Craft, icon: &str, title: &str, detail: &str, on_press: 
         .press_scale(0.99).pressed(move |s| s.fill(pane_press(&c)))
         .animate_look(motion::SNAPPY)
         .cursor(Cursor::Pointer)
+        .key(format!("settings-card-{}", title.to_lowercase().replace(' ', "-")))
         .role(Role::Link)
         .label(title)
         .focusable()

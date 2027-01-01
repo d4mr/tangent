@@ -645,6 +645,17 @@ impl SecantDriver {
         self.root.borrow_mut().ui().rect_of_key(key)
     }
 
+    /// The key of the control that has the keyboard.
+    pub(super) fn focused_key(&mut self) -> String {
+        self.root.borrow_mut().ui().focused_key().unwrap_or_default().to_string()
+    }
+
+    pub(super) fn focus_key(&mut self, key: &str) -> bool {
+        let found = self.root.borrow_mut().ui().focus_key(key);
+        self.settle();
+        found
+    }
+
     /// The window takes a new size.
     pub(super) fn resize(&mut self, width: f32, height: f32) {
         self.size = (width, height);
