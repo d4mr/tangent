@@ -7,6 +7,9 @@
 # Browser windows use normal placement by default. Set TANGENT_TEST_DISPLAY
 # to desktop or offscreen for one run, or set tangent.testDisplay in local Git
 # config for this clone. Only offscreen mode requires Secant's display helper.
+# TANGENT_TEST_CLOCK=2 to 16 runs the browser's clock that many times as fast
+# as real time in tangent_browser_tests (browser/test/fast_clock.mm). The time
+# limits below are read from that clock, so they grow with it.
 #
 # The snapshot (scripts/lib/build_snapshot.py) is a copy-on-write clone of the
 # shared tree's out/Tangent taken right after this checkout's build, so the
@@ -82,11 +85,26 @@ case "$BINARY" in
         # Chromium's test launcher turns on a list of field trials that no
         # one who runs Tangent has. They can hide a crash that people would
         # see.
+        clock="${TANGENT_TEST_CLOCK:-1}"
+        case "$clock" in
+            1) ;;
+            [2-9] | 1[0-6]) echo "Running the browser's clock at $clock times real time" ;;
+            *)
+                echo "Unknown TANGENT_TEST_CLOCK '$clock'. Choose a whole number from 1 to 16." >&2
+                exit 2
+                ;;
+        esac
         # Six browsers at once on a busy Mac need more than Chromium's 30
         # seconds for the slowest steps, like uBlock reading its filter lists.
-        # Only a wait that fails takes this long. A later argument wins.
+        # Only a wait that fails takes this long. A test reads these limits from
+        # its own clock. The launcher waits in real time for a test that hangs,
+        # and compares the length a test reports: room for one failed wait.
+        wait=$((clock * 90000))
+        whole=$((wait + 60000 > 240000 ? wait + 60000 : 240000))
+        # A later argument wins.
         ARGS=("--tangent-dylib=$DYLIB" "--disable-field-trial-config"
-              "--ui-test-action-max-timeout=90000" "--test-launcher-timeout=240000"
+              "--ui-test-action-timeout=$((clock * 10000))"
+              "--ui-test-action-max-timeout=$wait" "--test-launcher-timeout=$whole"
               ${ARGS[@]+"${ARGS[@]}"})
         ;;
 esac
