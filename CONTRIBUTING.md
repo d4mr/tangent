@@ -87,6 +87,9 @@ Tests of the app run from a copy of the build, so the next build can start while
 `SNAPSHOT` is the path that the first command prints. A snapshot shares its disk space with the build until the build
 changes. The two newest of a checkout are kept for 12 hours.
 
+In a snapshot, `tangent_browser_tests` is linked as one file instead of a program with 520 libraries. Each process of a
+test then starts in a twentieth of the time. `scripts/lib/one_image.py` explains how.
+
 ### Browser test display
 
 Browser tests open windows on the desktop. To keep them off it, use the virtual display of the Secant checkout:

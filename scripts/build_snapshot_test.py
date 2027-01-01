@@ -200,7 +200,7 @@ class SnapshotTest(unittest.TestCase):
         fake = self.root / "fake-checkout"
         (fake / "scripts" / "lib").mkdir(parents=True)
         shutil.copy2(TEST_SNAPSHOT, fake / "scripts" / "test-snapshot.sh")
-        for name in ("build_snapshot.py", "chromium_tree.py"):
+        for name in ("build_snapshot.py", "chromium_tree.py", "one_image.py"):
             shutil.copy2(LIB / name, fake / "scripts" / "lib" / name)
         # The script reads its checkout from its own location: make it MINE.
         shutil.copytree(fake / "scripts", self.mine / "scripts")

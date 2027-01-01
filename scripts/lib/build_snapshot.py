@@ -8,7 +8,10 @@ those binaries -- and the tests take longer than the builds. So a build ends by
 cloning its output directory, and tests run from the clone outside the lock
 while the next checkout builds.
 
-A snapshot is `<tree>/src/out/Tangent-snap-<checkout>-<sha>[-dirty]-<time>`:
+A snapshot is
+`<tree>/src/out/Tangent-snap-<checkout>-<sha>[-dirty]-<time>.noindex`. macOS
+keeps a folder with that ending out of Spotlight, which would otherwise index
+165k files while the tests run. It is:
 - an APFS clone (clonefile(2), one syscall for the whole hierarchy: ~4 s and
   ~75 MB of metadata for 165k files) of the build directory. Its blocks are
   shared until the live tree rewrites them; only then do they cost disk.
@@ -18,6 +21,7 @@ A snapshot is `<tree>/src/out/Tangent-snap-<checkout>-<sha>[-dirty]-<time>`:
   when the build finished. Tests take the GPUI dylib from here, never from the
   checkout: cargo may rebuild the checkout's at any time, which SIGBUSes a
   process that has it mapped and pairs this C++ with another ABI.
+- with the browser test program linked as one file (one_image.py).
 It stays inside out/, because test binaries find src/ test data at ../../ from
 their own directory. Nothing in it points back into the live out/Tangent.
 
@@ -55,6 +59,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from chromium_tree import pointed_checkout, shared_chromium_dir  # noqa: E402
+import one_image  # noqa: E402
 
 PREFIX = "Tangent-snap-"
 PARTIAL = ".Tangent-snap-partial-"
@@ -62,6 +67,7 @@ TRASH = ".Tangent-snap-trash-"
 META = "tangent-snapshot"
 MANIFEST = "manifest.json"
 DYLIB = "libtangent_ui.dylib"
+ONE_IMAGE = ("tangent_browser_tests",)
 # Settings of a lab build that end up inside the binaries.
 LAB = ("TANGENT_LOCAL_LAB", "TANGENT_SYNC_ORIGIN")
 DEFAULT_MAX_AGE_HOURS = 12.0
@@ -192,7 +198,7 @@ def create(checkout: Path, build_dir: str, targets: list[str]) -> Path:
     dirty = bool(git(checkout, "status", "--porcelain", "--untracked-files=no"))
     created = dt.datetime.now().astimezone()
     name = (f"{PREFIX}{checkout.name}-{head[:9]}{'-dirty' if dirty else ''}-"
-            f"{created:%Y%m%d-%H%M%S}")
+            f"{created:%Y%m%d-%H%M%S}.noindex")
     partial = src / "out" / f"{PARTIAL}{name}"
     final = src / "out" / name
     if final.exists():
@@ -205,6 +211,13 @@ def create(checkout: Path, build_dir: str, targets: list[str]) -> Path:
         dylib = checkout / "tangent-ui" / "target" / "release" / DYLIB
         if dylib.is_file():
             clonefile(dylib, meta / DYLIB)
+        cloned = time.monotonic()
+        for program in ONE_IMAGE:
+            if program in targets:
+                try:
+                    one_image.link(partial, program)
+                except one_image.LinkError as error:
+                    raise SnapshotError(str(error)) from None
         manifest = {
             "checkout": str(checkout),
             "head": head,
@@ -216,7 +229,8 @@ def create(checkout: Path, build_dir: str, targets: list[str]) -> Path:
             "inputs": inputs(checkout),
             "dylib": str(meta / DYLIB) if dylib.is_file() else None,
             "created": created.isoformat(timespec="seconds"),
-            "clone_seconds": round(time.monotonic() - started, 2),
+            "clone_seconds": round(cloned - started, 2),
+            "link_seconds": round(time.monotonic() - cloned, 2),
         }
         (meta / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n")
         partial.rename(final)
