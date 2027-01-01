@@ -82,9 +82,6 @@ case "$BINARY" in
                 exit 2
                 ;;
         esac
-        # Chromium's test launcher turns on a list of field trials that no
-        # one who runs Tangent has. They can hide a crash that people would
-        # see.
         clock="${TANGENT_TEST_CLOCK:-1}"
         case "$clock" in
             1) ;;
@@ -101,7 +98,9 @@ case "$BINARY" in
         # and compares the length a test reports: room for one failed wait.
         wait=$((clock * 90000))
         whole=$((wait + 60000 > 240000 ? wait + 60000 : 240000))
-        # A later argument wins.
+        # Chromium's test launcher turns on a list of field trials that no
+        # one who runs Tangent has. They can hide a crash that people would
+        # see. A later argument wins.
         ARGS=("--tangent-dylib=$DYLIB" "--disable-field-trial-config"
               "--ui-test-action-timeout=$((clock * 10000))"
               "--ui-test-action-max-timeout=$wait" "--test-launcher-timeout=$whole"
