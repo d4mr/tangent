@@ -347,6 +347,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   Browser* host = AddBoundSpace(space);
   ASSERT_TRUE(host);
   SelectSpace(space);
+  SelectTab(AddTab(host, /*foreground=*/true));
+  AddTab(host, /*foreground=*/false,
+         GURL("data:text/html,<title>Zebra crossing</title>"));
   BrowserWindow* browser_window = view_;
   browser_window->SetFocusToLocationBar(/*is_user_initiated=*/true);
   const auto field = [&]() -> ui::TextInputClient* {
@@ -382,7 +385,10 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
     press(kVK_LeftArrow, NSLeftArrowFunctionKey,
           flags | NSEventModifierFlagFunction | NSEventModifierFlagNumericPad);
   };
-  const auto text = [&] {
+  const auto text = [&]() -> std::string {
+    if (!field()) {
+      return "(no field)";
+    }
     gfx::Range whole;
     std::u16string text;
     EXPECT_TRUE(field()->GetTextRange(&whole));
@@ -429,6 +435,17 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   press(kVK_ANSI_K, 'k', NSEventModifierFlagControl);
   EXPECT_EQ(text(), "");
 
+  // A period ends a word.
+  field()->InsertText(
+      u"www.example.com",
+      ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
+  backspace(kOption);
+  EXPECT_EQ(text(), "www.example.");
+  left(kOption);
+  EXPECT_EQ(selection(), std::pair(size_t{4}, size_t{4}));
+  press(kVK_ANSI_K, 'k', NSEventModifierFlagControl);
+  EXPECT_EQ(text(), "www.");
+
   // The Edit menu's commands, which Cmd-A and Cmd-Z also are.
   const auto edit = [&](SEL action) {
     NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:@""
@@ -473,15 +490,13 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       base::test::RunUntil([&] { return view_->GetWidget()->IsActive(); }));
   fill();
   chord(kCommand);
-  EXPECT_TRUE(base::test::RunUntil([&] { return text() == "x"; })) << text();
+  ASSERT_TRUE(base::test::RunUntil([&] { return text() == "x"; })) << text();
   chord(kCommand | kShift);
-  EXPECT_TRUE(base::test::RunUntil([&] { return text() == "one two three"; }))
+  ASSERT_TRUE(base::test::RunUntil([&] { return text() == "one two three"; }))
       << text();
 
   // Right at the end takes over the address of the highlighted row, here an
   // open tab, and Cmd-Z gives back what was typed.
-  AddTab(host, /*foreground=*/false,
-         GURL("data:text/html,<title>Zebra crossing</title>"));
   field()->SetEditableSelectionRange(gfx::Range(0, text().size()));
   field()->InsertText(
       u"zebra",
@@ -492,7 +507,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
           NSEventModifierFlagFunction | NSEventModifierFlagNumericPad);
     return text() != "zebra";
   }));
-  EXPECT_TRUE(text().starts_with("data:text/html,")) << text();
+  ASSERT_TRUE(text().starts_with("data:text/html,")) << text();
   chord(kCommand);
   EXPECT_TRUE(base::test::RunUntil([&] { return text() == "zebra"; }))
       << text();
