@@ -631,10 +631,11 @@ NSBitmapImageRep* Picture(NSWindow* window, NSRect screen) {
   return rep;
 }
 
-// Without running the window's tasks, which would move on what it shows.
+// Without running the window's tasks, which would move on what it shows. While
+// another app keeps the graphics busy, macOS gives nothing for seconds.
 NSBitmapImageRep* Shown(NSWindow* window, NSRect screen) {
   NSBitmapImageRep* rep = Picture(window, screen);
-  const double until = RealSeconds() + 1;
+  const double until = RealSeconds() + 10;
   while (rep && IsBlank(rep) && RealSeconds() < until) {
     base::PlatformThread::Sleep(base::Milliseconds(10));
     rep = Picture(window, screen);
