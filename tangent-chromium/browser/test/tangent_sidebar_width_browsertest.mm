@@ -7,7 +7,6 @@
 #include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
-#include "base/test/scoped_run_loop_timeout.h"
 #include "base/uuid.h"
 #include "content/public/test/browser_test_utils.h"
 #include "tangent/browser/test/chrome_control_test.h"
@@ -135,22 +134,21 @@ IN_PROC_BROWSER_TEST_F(TangentSidebarWidthTest, ThePageFollowsTheWholeDrag) {
   Frames(400);
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return view_->GetTangentLayout()->pages_settled(); }));
-  const auto follows = [&] {
-    return base::test::RunUntil([&] {
+  const auto follows = [&]() -> testing::AssertionResult {
+    const auto at_its_place = [&] {
       return view_->transplant_controller()->pane_host_view(0)->bounds().x() ==
              view_->GetGpuiContentBounds().x();
-    });
+    };
+    if (control_test::ComesTrue(at_its_place, /*seconds=*/2)) {
+      return testing::AssertionSuccess();
+    }
+    return testing::AssertionFailure() << base::StringPrintf(
+               "page at %d, sidebar ends at %d, pages settled: %d, drawn: %d",
+               view_->transplant_controller()->pane_host_view(0)->bounds().x(),
+               view_->GetGpuiContentBounds().x(),
+               view_->GetTangentLayout()->pages_settled(),
+               view_->GetWidget()->GetCompositor()->IsVisible());
   };
-  const auto stands = [&] {
-    return base::StringPrintf(
-        "page at %d, sidebar ends at %d, pages settled: %d, drawn: %d",
-        view_->transplant_controller()->pane_host_view(0)->bounds().x(),
-        view_->GetGpuiContentBounds().x(),
-        view_->GetTangentLayout()->pages_settled(),
-        view_->GetWidget()->GetCompositor()->IsVisible());
-  };
-  const base::test::ScopedRunLoopTimeout soon(FROM_HERE, base::Seconds(2),
-                                              base::BindLambdaForTesting(stands));
   // Taken hold of beside the edge, it doesn't jump to the pointer.
   const int before = view_->GetGpuiContentBounds().x();
   ASSERT_NO_FATAL_FAILURE(PressEdge(view_, kDefault + 4));
