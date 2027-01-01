@@ -58,14 +58,28 @@ struct Clock {
   int64_t start = 0;
 };
 
-int64_t RealNow() {
-  REAL(mach_absolute_time);
-  static const mach_timebase_info_data_t base = [] {
+// The system is asked for the length of a tick once: each call is a trip to the
+// kernel, and clocks are read all the time.
+const mach_timebase_info_data_t& Tick() {
+  static const mach_timebase_info_data_t tick = [] {
     mach_timebase_info_data_t info;
     mach_timebase_info(&info);
     return info;
   }();
-  return static_cast<int64_t>(static_cast<__int128>(real()) * base.numer / base.denom);
+  return tick;
+}
+
+int64_t Nanoseconds(uint64_t ticks) {
+  return static_cast<int64_t>(static_cast<__int128>(ticks) * Tick().numer / Tick().denom);
+}
+
+int64_t Ticks(int64_t ns) {
+  return static_cast<int64_t>(static_cast<__int128>(ns) * Tick().denom / Tick().numer);
+}
+
+int64_t RealNow() {
+  REAL(mach_absolute_time);
+  return Nanoseconds(real());
 }
 
 Clock Read() {
@@ -108,13 +122,7 @@ double Converted(double stamp) {
 
 // The same, in ticks. It and the time between two frames come with each frame.
 CVTimeStamp Converted(CVTimeStamp stamp) {
-  static const mach_timebase_info_data_t base = [] {
-    mach_timebase_info_data_t info;
-    mach_timebase_info(&info);
-    return info;
-  }();
-  const auto start = static_cast<int64_t>(static_cast<__int128>(Now().start) * base.denom /
-                                          base.numer);
+  const int64_t start = Ticks(Now().start);
   const int64_t faster = Now().scale - 1;
   if (stamp.hostTime) {
     stamp.hostTime += faster * (static_cast<int64_t>(stamp.hostTime) - start);
@@ -177,16 +185,12 @@ uint64_t mach_absolute_time() {
   if (Now().scale == 1) {
     return now;
   }
-  mach_timebase_info_data_t base;
-  mach_timebase_info(&base);
-  return now + static_cast<uint64_t>(static_cast<__int128>(Ahead()) * base.denom / base.numer);
+  return now + Ticks(Ahead());
 }
 
 uint64_t mach_continuous_time() {
   REAL(mach_continuous_time);
-  mach_timebase_info_data_t base;
-  mach_timebase_info(&base);
-  return real() + static_cast<uint64_t>(static_cast<__int128>(Ahead()) * base.denom / base.numer);
+  return real() + Ticks(Ahead());
 }
 
 uint64_t clock_gettime_nsec_np(clockid_t clock) {
@@ -450,17 +454,17 @@ const Replacement kReplacements[] = {
 };
 
 void Redirect(const mach_header* header, intptr_t slide) {
-  Dl_info info;
-  if (!dladdr(header, &info) || !strstr(info.dli_fname, "libtangent_ui")) {
-    return;
-  }
   const auto* load = reinterpret_cast<const load_command*>(
       reinterpret_cast<const mach_header_64*>(header) + 1);
   const symtab_command* symbols = nullptr;
   const dysymtab_command* dynamic = nullptr;
   const segment_command_64* linkedit = nullptr;
+  const char* name = "";
   for (uint32_t i = 0; i < header->ncmds; ++i) {
-    if (load->cmd == LC_SYMTAB) {
+    if (load->cmd == LC_ID_DYLIB) {
+      name = reinterpret_cast<const char*>(load) +
+             reinterpret_cast<const dylib_command*>(load)->dylib.name.offset;
+    } else if (load->cmd == LC_SYMTAB) {
       symbols = reinterpret_cast<const symtab_command*>(load);
     } else if (load->cmd == LC_DYSYMTAB) {
       dynamic = reinterpret_cast<const dysymtab_command*>(load);
@@ -470,6 +474,9 @@ void Redirect(const mach_header* header, intptr_t slide) {
     }
     load = reinterpret_cast<const load_command*>(reinterpret_cast<const char*>(load) +
                                                  load->cmdsize);
+  }
+  if (!strstr(name, "libtangent_ui")) {
+    return;
   }
   const char* file = reinterpret_cast<const char*>(slide + linkedit->vmaddr - linkedit->fileoff);
   const auto* table = reinterpret_cast<const nlist_64*>(file + symbols->symoff);
@@ -491,9 +498,9 @@ void Redirect(const mach_header* header, intptr_t slide) {
         if (symbol & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS)) {
           continue;
         }
-        const char* name = file + symbols->stroff + table[symbol].n_un.n_strx;
+        const char* import = file + symbols->stroff + table[symbol].n_un.n_strx;
         for (const Replacement& replacement : kReplacements) {
-          if (strcmp(name, replacement.name)) {
+          if (strcmp(import, replacement.name)) {
             continue;
           }
           const vm_address_t page = trunc_page(reinterpret_cast<vm_address_t>(&slots[slot]));
@@ -511,7 +518,7 @@ void Redirect(const mach_header* header, intptr_t slide) {
   }
   // Half a test on each clock would fail in ways that explain nothing.
   if (!redirected) {
-    fprintf(stderr, "TANGENT_TEST_CLOCK: no clock found in %s\n", info.dli_fname);
+    fprintf(stderr, "TANGENT_TEST_CLOCK: no clock found in %s\n", name);
     abort();
   }
 }

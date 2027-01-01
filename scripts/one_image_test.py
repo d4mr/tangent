@@ -64,9 +64,10 @@ class OneImageTest(unittest.TestCase):
         self.assertEqual(flags, ["-Lsdk/lib", "-Fsdk/private", "-Wl,-dead_strip", "-Lsdk/lib"])
 
     def test_replaces_the_program(self) -> None:
-        self.stand_in('while [ "$1" != -o ]; do shift; done\n'
+        self.stand_in('echo "$@" >> arguments; while [ "$1" != -o ]; do shift; done\n'
                       'echo one image > "$2"; chmod +x "$2"')
         one_image.link(self.build, "tests")
+        self.assertIn(one_image.PRIVATE, (self.build / "arguments").read_text())
         self.assertEqual((self.build / "tests").read_text(), "one image\n")
         self.assertEqual([p.name for p in self.build.glob("tests*")
                           if p.suffix not in (".rsp", ".o")], ["tests"])

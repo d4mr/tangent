@@ -31,6 +31,9 @@ from pathlib import Path
 
 CLANG = "../../third_party/llvm-build/Release+Asserts/bin/clang++"
 CLOCK = "../../tangent/browser/test/fast_clock.mm"
+# Nothing opens the program as a library. Without this, every process it starts
+# would look up 200,000 names in every other library before its first line runs.
+PRIVATE = "-Wl,-no_exported_symbols"
 # What the clock has to compile for, out of the program's linker flags.
 TARGET = ("--target=", "-mmacos-version-min=")
 # Objects that define the same symbols as others in the program. As libraries
@@ -117,7 +120,7 @@ def link(build: Path, program: str) -> None:
     response.write_text("\n".join(contents) + "\n")
     made = f"{program}.one-image"
     try:
-        run(build, *flags, "-Wl,--error-limit=0", "-o", made, f"@{response.name}")
+        run(build, *flags, PRIVATE, "-Wl,--error-limit=0", "-o", made, f"@{response.name}")
         os.replace(build / made, build / program)
     finally:
         (build / made).unlink(missing_ok=True)
