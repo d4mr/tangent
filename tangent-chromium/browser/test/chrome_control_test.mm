@@ -919,6 +919,11 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
       }
       return true;
     }
+    // macOS can say late that a control has the focus. Its ring is then in the
+    // first picture already, so the last one without the focus counts.
+    if (i) {
+      before = Save(nil);
+    }
     Key(ui::VKEY_TAB);
   }
   ADD_FAILURE() << "Tab never reaches it, and it is "
