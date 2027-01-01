@@ -18,8 +18,16 @@ namespace tangent {
 void TangentBrowserTestBase::SetUp() {
   // Focus and placement are independent. Keep the test process out of the
   // foreground. Only an offscreen run needs to intercept window placement.
-  ASSERT_TRUE([NSApplication.sharedApplication
-      setActivationPolicy:NSApplicationActivationPolicyProhibited]);
+  // macOS can refuse that for a moment while many apps start at once.
+  bool prohibited = false;
+  for (int i = 0; i < 50 && !prohibited; ++i) {
+    if (i) {
+      [NSThread sleepForTimeInterval:0.1];
+    }
+    prohibited = [NSApplication.sharedApplication
+        setActivationPolicy:NSApplicationActivationPolicyProhibited];
+  }
+  ASSERT_TRUE(prohibited);
   if (getenv("SECANT_OFFSCREEN_DISPLAY")) {
     ASSERT_TRUE(PrepareOffscreenDisplay())
         << "Cannot use the requested Secant Offscreen display";
