@@ -585,6 +585,12 @@ bool IsBlank(NSBitmapImageRep* rep) {
   return std::all_of(bytes, bytes + size, [](auto byte) { return !byte; });
 }
 
+// How late macOS shows a frame has nothing to do with the app's clock, which
+// can run faster (fast_clock.mm). The system's own uptime is always real time.
+double RealSeconds() {
+  return NSProcessInfo.processInfo.systemUptime;
+}
+
 NSBitmapImageRep* Picture(NSWindow* window) {
   using Capture = CGImageRef (*)(CGRect, CGWindowListOption, CGWindowID,
                                  CGWindowImageOption);
@@ -610,7 +616,8 @@ NSBitmapImageRep* Picture(NSWindow* window) {
 NSBitmapImageRep* ChromeControl::Save(NSString* state) {
   NSBitmapImageRep* rep = Picture(window_);
   // Without running the window's tasks, which would move on what it shows.
-  for (int i = 0; rep && IsBlank(rep) && i < 20; ++i) {
+  const double until = RealSeconds() + 1;
+  while (rep && IsBlank(rep) && RealSeconds() < until) {
     base::PlatformThread::Sleep(base::Milliseconds(10));
     rep = Picture(window_);
   }
@@ -705,15 +712,17 @@ void ChromeControl::Click(Target target) {
   };
   const auto wait_for = [&](NSBitmapImageRep* from, NSBitmapImageRep* to,
                             const char* state, bool pressing) {
-    int late = 0;
-    while (late < 3000 && !arrived(from, to, pressing)) {
+    const double start = RealSeconds();
+    bool late = false;
+    while (RealSeconds() < start + 3 && !arrived(from, to, pressing)) {
+      late = true;
       Frames(50);
-      late += 50;
       to = Save(nil);
     }
     if (late) {
       LOG(WARNING) << state << " of " << base::SysNSStringToUTF8(target.label)
-                   << " painted " << late << " ms after the dwell";
+                   << " painted " << int((RealSeconds() - start) * 1000)
+                   << " ms after the dwell";
     }
     return to;
   };
@@ -910,9 +919,9 @@ bool ChromeControl::TabTo(NSString* label, NSString* shot) {
         return ShowsFocus(before, after, window_.frame,
                           [Locate(label) accessibilityFrame]);
       };
-      int late = 0;
-      for (; !already_focused && late < 15000 && !shows(); late += 100) {
-        Frames(100);
+      const double until = RealSeconds() + 5;
+      while (!already_focused && RealSeconds() < until && !shows()) {
+        Frames(50);
         after = Save(focused);
       }
       if (late) {
