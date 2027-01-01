@@ -28,6 +28,8 @@
 #include "chrome/browser/performance_manager/policies/memory_saver_mode_policy.h"
 #include "chrome/browser/tab_contents/form_interaction_tab_helper.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/performance_manager/public/graph/page_node.h"
+#include "components/performance_manager/public/performance_manager.h"
 #include "components/performance_manager/public/user_tuning/prefs.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
@@ -498,8 +500,14 @@ IN_PROC_BROWSER_TEST_F(TangentTabSleepTest, WhatIsInUseStaysAwake) {
 
   const std::string counting = Open("counting");
   const std::string unused = Open("unused");
-  // An unread count, once the page has come to rest.
-  Frames(3000);
+  // An unread count, once the page has come to rest. Before that Chromium takes
+  // a new title for a part of loading.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return performance_manager::PerformanceManager::
+               GetPrimaryPageNodeForWebContents(Page(counting))
+                   ->GetLoadingState() ==
+           performance_manager::PageNode::LoadingState::kLoadedIdle;
+  }));
   ASSERT_TRUE(content::ExecJs(Page(counting), "document.title = '(1) Chat'"));
   ASSERT_TRUE(base::test::RunUntil(
       [&] { return Page(counting)->GetTitle() == u"(1) Chat"; }));
