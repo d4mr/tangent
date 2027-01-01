@@ -645,6 +645,7 @@ void UBlockBridge::Shutdown() {
   ClosePort();
   registry_observation_.Reset();
   process_manager_observation_.Reset();
+  loading_host_observation_.Reset();
   toolbar_observation_.Reset();
   profile_ = nullptr;
 }
@@ -739,12 +740,18 @@ void UBlockBridge::EnsureConnectedAndFetch() {
          : nullptr;
   if (!bg || !bg->main_frame_host() || !bg->render_process_host() ||
       !bg->has_loaded_once()) {
+    // However long that takes: a busy Mac can need many seconds. Without a
+    // page yet, OnBackgroundHostCreated comes back here.
+    loading_host_observation_.Reset();
+    if (bg) {
+      loading_host_observation_.Observe(bg);
+    }
     state_ = ConnectionState::kStarting;
     snapshot_.ready = false;
-    ScheduleRetryConnect();
     NotifyObservers();
     return;
   }
+  loading_host_observation_.Reset();
 
   extensions::MessageService* message_service =
       extensions::MessageService::Get(profile_);
@@ -1411,6 +1418,18 @@ void UBlockBridge::OnBackgroundHostClose(
     SyncChromiumState();
     NotifyObservers();
   }
+}
+
+void UBlockBridge::OnExtensionHostDestroyed(extensions::ExtensionHost*) {
+  loading_host_observation_.Reset();
+}
+
+void UBlockBridge::OnExtensionHostDidStopFirstLoad(
+    const extensions::ExtensionHost*) {
+  // Not from inside the host's own notification.
+  retry_timer_.Start(
+      FROM_HERE, base::TimeDelta(),
+      base::BindOnce(&UBlockBridge::Refresh, weak_factory_.GetWeakPtr()));
 }
 
 void UBlockBridge::OnToolbarActionAdded(

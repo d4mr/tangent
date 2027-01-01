@@ -24,6 +24,8 @@
 #include "base/values.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "components/keyed_service/core/keyed_service.h"
+#include "extensions/browser/extension_host.h"
+#include "extensions/browser/extension_host_observer.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_registry_observer.h"
 #include "extensions/browser/process_manager.h"
@@ -200,6 +202,7 @@ std::vector<std::string> BuildUpdatedWhitelist(
 class UBlockBridge : public KeyedService,
                      public extensions::ExtensionRegistryObserver,
                      public extensions::ProcessManagerObserver,
+                     public extensions::ExtensionHostObserver,
                      public ToolbarActionsModel::Observer {
  public:
   class Observer : public base::CheckedObserver {
@@ -300,6 +303,11 @@ class UBlockBridge : public KeyedService,
   void OnBackgroundHostCreated(extensions::ExtensionHost* host) override;
   void OnBackgroundHostClose(const extensions::ExtensionId& extension_id) override;
 
+  // extensions::ExtensionHostObserver:
+  void OnExtensionHostDestroyed(extensions::ExtensionHost* host) override;
+  void OnExtensionHostDidStopFirstLoad(
+      const extensions::ExtensionHost* host) override;
+
   // ToolbarActionsModel::Observer:
   void OnToolbarActionAdded(const ToolbarActionsModel::ActionId& id) override;
   void OnToolbarActionRemoved(const ToolbarActionsModel::ActionId& id) override;
@@ -346,6 +354,10 @@ class UBlockBridge : public KeyedService,
   base::ScopedObservation<extensions::ProcessManager,
                           extensions::ProcessManagerObserver>
       process_manager_observation_{this};
+  // uBO's background page while it loads for the first time.
+  base::ScopedObservation<extensions::ExtensionHost,
+                          extensions::ExtensionHostObserver>
+      loading_host_observation_{this};
   base::ScopedObservation<ToolbarActionsModel, ToolbarActionsModel::Observer>
       toolbar_observation_{this};
 
