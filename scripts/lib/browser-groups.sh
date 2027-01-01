@@ -20,6 +20,8 @@ run_browser_groups() {
             # These ask for a frame rate or are sensitive to load: a few
             # parallel browsers push a held hidden tab below its 55 fps floor.
             # Time is real while they draw.
+            # A WebKit tab has a CVDisplayLink, and macOS can crash on that
+            # link's own thread while many browsers run, on any clock.
             serial) frames=1 jobs=1 ;;
         esac
         # Every group runs, so one failure doesn't hide another.
