@@ -2393,8 +2393,21 @@ typedef void (^AccountPage)(TangentAccountSheet* sheet, NSDictionary* result);
        detail:@"Downloading the last 30 days…"
       request:@{@"op" : @"history"}
          then:^(TangentAccountSheet* sheet, NSDictionary* result) {
-           [sheet showPast:result];
+           [sheet readPast:result];
          }];
+}
+
+// The download comes in parts, and the page asks for each. Once it's gone
+// nothing asks, so the download ends and what waits behind it goes on.
+- (void)readPast:(NSDictionary*)result {
+  if (![result[@"more"] boolValue]) {
+    [self showPast:result];
+    return;
+  }
+  [self load:@{@"op" : @"history", @"more" : @YES}
+        then:^(TangentAccountSheet* sheet, NSDictionary* next) {
+          [sheet readPast:next];
+        }];
 }
 
 - (void)showPast:(NSDictionary*)result {
