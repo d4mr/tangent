@@ -140,6 +140,7 @@ HISTORY = [
     ("a copy that is too large holds everything up", "engine.rs", "put_or_lose(tx, &self.session, &mine, self.now, true, true)?;", "put(tx, &self.session, &mine, true, true)?;"),
     ("a moment shows what came later", "history.rs", "filter(|(at, c)| *at <= moment && counts(&c.key))", "filter(|(_, c)| counts(&c.key))"),
     ("what was added since isn't shown", "history.rs", "found.extend(now.into_iter().map(|(key, now)| Difference { key, then: None, now }));", ""),
+    ("going back opens what can't come back", "history.rs", ".filter(|k| lasts(k))", ""),
     ("a replaced store offers moments from before it", "history.rs", "filter(|(at, _)| *at > self.since)", "filter(|_| true)"),
     ("a deleted profile can be edited", "engine.rs", "            let now = self.corrected(now)?;\n            let new = self.version(key, now, how)?;\n            let tx = self.db.savepoint()?;\n            lose(&tx, &self.session, &new, now)?;\n            return Ok(tx.commit()?);\n", ""),
     ("an edit in a deleted profile is dropped", "engine.rs", "            lose(&tx, &self.session, &new, now)?;\n            return", "            return"),

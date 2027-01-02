@@ -198,6 +198,80 @@ fn every_moment_can_be_brought_back() {
     assert_eq!(wrong, 0, "of {count} histories");
 }
 
+/// Every kind in section 8, and whether it can be brought back.
+const ALL_KINDS: [(&str, bool); 26] = [
+    ("profile", true), ("space", true), ("item", true), ("password", true), ("passkey", true), ("address", true), ("card", true), ("iban", true),
+    ("setting", true), ("site-setting", true), ("search", true), ("permission", true), ("word", true), ("extension", true), ("extension-sites", true),
+    ("extension-data", true), ("device", false), ("form", false), ("tabs", false), ("archived", false), ("visit", false), ("visits-deleted", false),
+    ("sign-in", false), ("sign-in-joined", false), ("sign-in-ended", false), ("cookie", false),
+];
+
+/// One of each kind was changed since the moment, one deleted, one added, and one left alone.
+fn with_all_kinds() -> (Engine, History, i64) {
+    let net = Net::new(1, 0);
+    net.0.borrow_mut().faults = false;
+    let choice = Choice { kinds: ALL_KINDS.map(|(kind, _)| kind.into()).into(), ..Default::default() };
+    let mut mac = Engine::open(Connection::open_in_memory().unwrap(), session(1), choice).unwrap();
+    let moment = net.0.borrow().now;
+    for name in ["changed", "deleted", "same"] {
+        ALL_KINDS.iter().for_each(|(kind, _)| mac.edit(Key::new(kind, "", name), json!({"n": 1}), moment).unwrap());
+    }
+    sync(&mut mac, &net);
+    net.0.borrow_mut().now += HOUR;
+    for (kind, _) in ALL_KINDS {
+        mac.edit(Key::new(kind, "", "changed"), json!({"n": 2}), moment + HOUR).unwrap();
+        mac.delete(Key::new(kind, "", "deleted"), moment + HOUR).unwrap();
+        mac.edit(Key::new(kind, "", "added"), json!({"n": 3}), moment + HOUR).unwrap();
+    }
+    sync(&mut mac, &net);
+    let history = History::read(&net, mac.session()).unwrap();
+    (mac, history, moment)
+}
+
+#[test]
+fn a_moment_has_every_lasting_kind_that_this_device_syncs() {
+    let (mut mac, history, moment) = with_all_kinds();
+    let check = |mac: &Engine, without: &[&str]| {
+        let mut expected = Vec::new();
+        for (kind, _) in ALL_KINDS.iter().filter(|(kind, lasts)| *lasts && !without.contains(kind)) {
+            for (name, then, now) in [("added", None, Some(3)), ("changed", Some(1), Some(2)), ("deleted", Some(1), None)] {
+                let value = |n: Option<i32>| n.map(|n| json!({"n": n}));
+                expected.push((Key::new(kind, "", name), value(then), value(now)));
+            }
+        }
+        expected.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut found: Vec<_> = mac.compare(&history, moment).unwrap().into_iter().map(|d| (d.key, d.then, d.now)).collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(found, expected, "without {without:?}");
+    };
+    check(&mac, &[]);
+    let without = ["password", "setting"];
+    let kinds = ALL_KINDS.iter().map(|(kind, _)| *kind).filter(|kind| !without.contains(kind)).map(String::from).collect();
+    mac.choose(Choice { kinds, ..Default::default() }).unwrap();
+    check(&mac, &without);
+    mac.choose(Choice::default()).unwrap();
+    assert_eq!(mac.compare(&history, moment), Ok(vec![]));
+}
+
+#[test]
+fn only_what_can_come_back_has_to_be_readable_to_compare() {
+    let (mac, history, moment) = with_all_kinds();
+    let found = mac.compare(&history, moment).unwrap();
+    let must_read = || mac.must_read_everything(moment + HOUR).unwrap();
+    let spoil = |kind: &str| {
+        let id = Key::new(kind, "", "same").id(&mac.session().master);
+        assert_eq!(mac.db().execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE id = ?", [id.0]), Ok(1));
+    };
+    for (kind, _) in ALL_KINDS.iter().filter(|(_, lasts)| !lasts) {
+        spoil(kind);
+        assert_eq!(mac.compare(&history, moment).as_ref(), Ok(&found), "{kind}");
+    }
+    assert!(!must_read());
+    spoil("password");
+    assert_eq!(mac.compare(&history, moment), Err(Error::Unreadable));
+    assert!(must_read());
+}
+
 /// Two devices with the same account, and the time.
 /// On an account with nothing in it.
 fn new() -> ([Engine; 2], Net) {
