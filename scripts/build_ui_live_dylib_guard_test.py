@@ -22,6 +22,7 @@ class BuildUiLiveDylibGuardTest(unittest.TestCase):
         bin_dir.mkdir()
         (root / "tangent-ui" / "target" / "release").mkdir(parents=True)
         shutil.copy2(BUILD_UI, scripts / "build-ui.sh")
+        shutil.copy2(BUILD_UI.with_name("share-cores.py"), scripts / "share-cores.py")
         # Not a git checkout, so the shared tree resolves to root/chromium.
         for lib in ("chromium-tree.sh", "chromium_tree.py"):
             shutil.copy2(BUILD_UI.with_name("lib") / lib, scripts / "lib" / lib)

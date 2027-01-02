@@ -5,6 +5,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+# Wait for cores before the checks below, which must hold when cargo starts.
+if [ -z "${TANGENT_CORES:-}" ]; then
+    exec python3 "$SCRIPT_DIR/share-cores.py" "$SCRIPT_DIR/build-ui.sh" "$@"
+fi
 # shellcheck source=scripts/lib/chromium-tree.sh
 source "$SCRIPT_DIR/lib/chromium-tree.sh"
 tangent_chromium_tree "$PROJECT_ROOT"

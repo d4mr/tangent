@@ -14,6 +14,9 @@
 - Build with `./scripts/build-ui.sh` and `./scripts/build-chromium.sh`, never with raw `cargo build --release`, `ninja`,
   `siso` or `gn`. The scripts pin the toolchain, hold the lock and limit the load.
 - Run one build at a time. Check the end of the build log as well as the exit code.
+- Start other heavy commands with `scripts/share-cores.py`, for example `scripts/share-cores.py nice cargo test --lib`.
+  It waits until enough cores are free, so several agents can work on one machine. Don't add a lock or a wait loop of
+  your own. `build-ui.sh`, `check.sh`, `test-all.sh` and `sync/check.sh` already use it.
 - Quit Tangent before building the interface. Replacing a mapped library crashes the running app.
 - Start the app only with `./scripts/run-tangent.sh`. It refuses a second instance.
 - Run browser tests with `TANGENT_TEST_DISPLAY=offscreen`, so no window opens on somebody's desktop. If that fails,

@@ -15,6 +15,7 @@
 # SEED=123 RUNS=1 sync/check.sh browsers replays one browser history.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
+if [ -z "${TANGENT_CORES:-}" ]; then exec ../scripts/share-cores.py -n "${JOBS:-4}" ./check.sh "$@"; fi
 export CARGO_TERM_COLOR=never
 export JOBS="${JOBS:-4}"
 case "$JOBS" in [1-8]) ;; *) echo "Set JOBS to a number from 1 to 8" >&2; exit 2 ;; esac
