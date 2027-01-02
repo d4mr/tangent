@@ -5,6 +5,10 @@
 //! [`Session`] in the platform's secret store, reports local changes with [`Engine::edit`], and
 //! applies what arrives from [`Engine::arrived`].
 
+// The helpers in tests/common call this crate by its name.
+#[cfg(test)]
+extern crate self as tangent_sync;
+
 pub mod account;
 pub mod cookies;
 pub mod crypto;

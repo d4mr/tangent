@@ -12,6 +12,9 @@ use crate::crypto::random;
 use crate::engine::{Engine, Progress, Question};
 use crate::wire::{Answer, Error, NoAnswer, Transport};
 
+#[cfg(test)]
+mod tests;
+
 /// What the platform provides.
 pub trait Host: Transport + Send + Sync + 'static {
     /// Milliseconds since 1970 by this device's clock.
@@ -450,12 +453,16 @@ impl Running {
                 let _ = reply.send(self.engine.waiting()); // caller may have timed out
             }
             Message::Work(when, work) => {
+                // Counting takes long when a lot is waiting. Nothing below could ask for an earlier round than this one, and the work can't move it.
+                let soonest = self.pace.at_once.min(self.pace.soon);
+                let has_round = self.due.is_some_and(|due| due <= Instant::now() + soonest);
                 let mark = |engine: &Engine| (engine.waiting_mark(), engine.next_due());
-                let before = mark(&self.engine);
+                let before = (!has_round).then(|| mark(&self.engine));
                 self.engine.unhurried = when == When::Soon;
                 work(&mut self.engine);
                 self.engine.unhurried = false;
                 self.notify(Event::WorkFinished);
+                let Some(before) = before else { return };
                 let after = mark(&self.engine);
                 if self.engine.must_read_everything(self.host.now()).unwrap_or(true) {
                     self.sync_within(if when == When::AtOnce { self.pace.at_once } else { self.pace.soon });
@@ -530,7 +537,7 @@ impl Running {
     /// Returns whether there's more to do right away. `all`: also sends what could still wait.
     fn step(&mut self, all: bool) -> bool {
         (self.due, self.not_before) = (None, None);
-        let sends = |engine: &Engine| Ok::<_, Error>(engine.waiting()? > 0 && (all || engine.is_due(self.host.now())?));
+        let sends = |engine: &Engine| Ok::<_, Error>(engine.has_waiting()? && (all || engine.is_due(self.host.now())?));
         if self.state != Some(State::Stopped) && sends(&self.engine).unwrap_or(false) {
             self.set_state(State::Syncing);
         }

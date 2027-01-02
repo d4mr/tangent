@@ -729,6 +729,12 @@ impl Engine {
         Ok(self.waiting_mark()?.0)
     }
 
+    /// The same as `waiting() > 0`, without counting.
+    pub(crate) fn has_waiting(&self) -> Result<bool, Error> {
+        let any = "SELECT EXISTS(SELECT 1 FROM items INDEXED BY is_new WHERE time <= 0) OR EXISTS(SELECT 1 FROM items WHERE waiting)";
+        Ok(self.db.query_row(any, [], |r| r.get(0))?)
+    }
+
     /// Changes whenever there's something new to send.
     pub(crate) fn waiting_mark(&self) -> Result<(i64, Option<i64>), Error> {
         let new: i64 = self.db.query_row("SELECT count(*) FROM items INDEXED BY is_new WHERE time <= 0", [], |r| r.get(0))?;
