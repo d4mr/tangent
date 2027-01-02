@@ -799,6 +799,9 @@ typedef void (^AccountPage)(TangentAccountSheet* sheet, NSDictionary* result);
   BOOL _recovering;
   // What `perform` gets at the end of a few pages, with what was typed so far.
   NSMutableDictionary* _draft;
+  // What the account page shows, and since when, for the way back to it.
+  NSDictionary* _account;
+  NSDate* _accountAt;
   // Changes with every page, so that a late reply can't fill another one.
   NSUInteger _page;
   // What this page says instead of what it should show.
@@ -885,6 +888,7 @@ typedef void (^AccountPage)(TangentAccountSheet* sheet, NSDictionary* result);
   _password = nil;
   _preview = nil;
   _draft = nil;
+  _account = nil;
   _recovering = NO;
 }
 
@@ -1247,6 +1251,9 @@ typedef void (^AccountPage)(TangentAccountSheet* sheet, NSDictionary* result);
   BOOL long_one = [request[@"op"] isEqual:@"new-key"];
   // These answer with a key that's shown only once.
   BOOL commit = long_one || [request[@"op"] isEqual:@"new-recovery-key"];
+  // All but a code can change the account, even if the answer is an error.
+  if (![request[@"op"] isEqual:@"code"])
+    _account = nil;
   NSArray<NSControl*>* controls = [self
       waitWithTitle:long_one ? @"Encrypting everything…" : @"One moment…"
          committing:commit];
@@ -1963,8 +1970,23 @@ typedef void (^AccountPage)(TangentAccountSheet* sheet, NSDictionary* result);
        detail:@"Checking your account…"
       request:@{@"op" : @"account"}
          then:^(TangentAccountSheet* sheet, NSDictionary* info) {
+           sheet->_account = info;
+           sheet->_accountAt = NSDate.date;
            [sheet showAccount:info];
          }];
+}
+
+// Back from a page that changed nothing. Another device can change the account
+// too, so after a minute this asks again.
+- (void)backToAccount:(id)sender {
+  NSDictionary* info = _account;
+  if (!info || _accountAt.timeIntervalSinceNow < -60) {
+    [self account:sender];
+    return;
+  }
+  [self clearDraft];
+  _account = info;
+  [self showAccount:info];
 }
 
 - (void)showAccount:(NSDictionary*)info {
@@ -2074,7 +2096,7 @@ typedef void (^AccountPage)(TangentAccountSheet* sheet, NSDictionary* result);
   _y += 14;
   _others = [self check:@"Sign out my other devices" on:NO action:nil];
   [self finish:@"Change password" action:@selector(savePassword:) back:@"Back"];
-  _back.action = @selector(account:);
+  _back.action = @selector(backToAccount:);
 }
 
 - (void)savePassword:(id)sender {
@@ -2108,7 +2130,7 @@ typedef void (^AccountPage)(TangentAccountSheet* sheet, NSDictionary* result);
   _y += 13;
   [self field:@"Password" placeholder:@"Account password" secure:YES];
   [self finish:@"Continue" action:@selector(sendNewAddress:) back:@"Back"];
-  _back.action = @selector(account:);
+  _back.action = @selector(backToAccount:);
 }
 
 - (void)sendNewAddress:(id)sender {
@@ -2133,7 +2155,7 @@ typedef void (^AccountPage)(TangentAccountSheet* sheet, NSDictionary* result);
            @"The old key stops working."];
   _first = [self field:@"Password" placeholder:@"Account password" secure:YES];
   [self finish:@"Continue" action:@selector(sendForKey:) back:@"Back"];
-  _back.action = @selector(account:);
+  _back.action = @selector(backToAccount:);
 }
 
 - (void)sendForKey:(id)sender {
@@ -2156,7 +2178,7 @@ typedef void (^AccountPage)(TangentAccountSheet* sheet, NSDictionary* result);
                 secure:YES];
   [self newPasswordFields];
   [self finish:@"Continue" action:@selector(sendForNewKey:) back:@"Back"];
-  _back.action = @selector(account:);
+  _back.action = @selector(backToAccount:);
 }
 
 - (void)sendForNewKey:(id)sender {
@@ -2202,7 +2224,7 @@ typedef void (^AccountPage)(TangentAccountSheet* sheet, NSDictionary* result);
              secure:YES];
   }
   [self finish:@"Continue" action:@selector(sendProof:) back:@"Cancel"];
-  _back.action = @selector(account:);
+  _back.action = @selector(backToAccount:);
 }
 
 - (void)sendProof:(id)sender {
@@ -2262,7 +2284,7 @@ typedef void (^AccountPage)(TangentAccountSheet* sheet, NSDictionary* result);
            @"the data they have."];
   _first = [self field:@"Password" placeholder:@"Account password" secure:YES];
   [self finish:@"Erase account" action:@selector(confirmErase:) back:@"Cancel"];
-  _back.action = @selector(account:);
+  _back.action = @selector(backToAccount:);
 }
 
 - (void)confirmErase:(id)sender {
@@ -2536,7 +2558,7 @@ typedef void (^AccountPage)(TangentAccountSheet* sheet, NSDictionary* result);
 
 - (void)goBack:(id)sender {
   if ([_draft[@"op"] isEqual:@"recover"])
-    [self account:sender];
+    [self backToAccount:sender];
   else if (_confirm)
     [self showCode:_preview];
   else
