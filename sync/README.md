@@ -25,7 +25,7 @@ Sync is on or off for all regular profiles of a device, including those that are
 | What was typed into forms | Within 5 minutes and on leaving Tangent. Deleting it, at once |
 | Settings, search engines, site permissions, zoom per site, dictionary, themes | At once |
 | Extensions: which are installed, on or off, pinned, their site access and shortcuts, and what they save with `storage.sync` | At once |
-| Open tabs of each device | On change, batched for one second. A list that changes again within 5 minutes waits for the shared upload |
+| Open tabs of each device | On change, batched for one second. A list that changes again within 5 minutes waits for the shared upload. Titles that keep changing are read every 30 seconds |
 | Archived tabs and history, 90 days | Within 5 minutes and on leaving Tangent. Bringing a tab back or deleting something, at once |
 | Cookies, so that sign-ins carry over | Signing in and out, removed cookies and the first change of a cookie, at once. After that the same cookie at most every 5 minutes |
 

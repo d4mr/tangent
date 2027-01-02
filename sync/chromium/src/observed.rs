@@ -274,6 +274,63 @@ mod tests {
         bridge.shared(engine, "profile", local).unwrap().unwrap()
     }
 
+    /// The same account in memory, reached by the engine's thread.
+    struct Online(Mutex<memory::Net>, i64);
+    impl Transport for Online {
+        fn call(&self, method: &str, path: &str, credential: Option<&str>, body: Option<&[u8]>) -> Result<Answer, NoAnswer> {
+            self.0.lock().unwrap().call(method, path, credential, body)
+        }
+    }
+    impl Host for Online {
+        fn now(&self) -> i64 { self.1 }
+        fn tell(&self, _: News) {}
+        fn connect(&self, _: &str, _: Line) -> Box<dyn Socket> { panic!("only stopped") }
+    }
+
+    #[test]
+    fn a_list_reported_right_before_quitting_reaches_another_device() {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64;
+        let mine = Session { account: Bytes([1; 16]), device: Device::new("here"), master: Master::new(1), old: Vec::new() };
+        let choice = Choice { kinds: ["profile", "space", "tabs"].map(String::from).into(), ..Default::default() };
+        let other = Session { device: Device::new("there"), ..mine.clone() };
+        let mut engine = Engine::open(rusqlite::Connection::open_in_memory().unwrap(), mine, choice.clone()).unwrap();
+        let net = memory::Net::new(1, 1);
+        net.0.borrow_mut().faults = false;
+        net.0.borrow_mut().now = now;
+        let device = engine.session().device.id.text();
+        let mut bridge = Bridge::open(&mut engine, &device, &crate::build()).unwrap();
+        memory::sync(&mut engine, &net, &|| now).unwrap();
+        let (local, space) = (new_id(), new_id());
+        let home = join(&mut bridge, &mut engine, &local, now);
+        let contents = types::write(Type::Spaces, &space, &json!({"title":"Study","profile":local})).unwrap();
+        let hash = Type::Spaces.hash(&types::tag(Type::Spaces, &space, &contents));
+        bridge.start(&mut engine, "", Type::Spaces, None).unwrap();
+        bridge.commit(&mut engine, "", Type::Spaces, vec![Entity { hash, contents, version: -1, time: now, ..Entity::default() }], now).unwrap();
+        bridge.join(&mut engine, &[""], now).unwrap();
+        let shared = bridge.shared(&engine, "space", &space).unwrap().unwrap();
+        // A list was sent a moment ago, so the next one waits for the shared upload.
+        let list = |title: &str| vec![json!({"url":"https://example.test/","title":title})];
+        assert!(crate::tabs::report(&mut engine, &bridge, &local, &space, list("One"), now).unwrap());
+        memory::sync(&mut engine, &net, &|| now).unwrap();
+
+        let host = Arc::new(Online(Mutex::new(net), now));
+        let live = Live::paused(engine, host.clone(), Pace::default());
+        let port = live.port();
+        extern "C" fn reply(_: *mut c_void, _: *const u8, _: usize) {}
+        extern "C" fn release(_: *mut c_void) {}
+        let request = json!({"profile":local,"space":space,"tabs":list("Two")}).to_string();
+        // The account is still busy when the browser quits.
+        port.with(When::AtOnce, |_| std::thread::sleep(Duration::from_millis(100)));
+        assert!(unsafe { tabs(&port, request.as_ptr(), request.len(), Sink { context: std::ptr::null_mut(), send: reply, release }) });
+        port.stop(Duration::from_secs(2));
+        drop(live.stop(Duration::from_secs(2)));
+
+        let mut there = Engine::open(rusqlite::Connection::open_in_memory().unwrap(), other, choice).unwrap();
+        memory::sync(&mut there, &*host.0.lock().unwrap(), &|| now).unwrap();
+        let seen = there.get(&Key::of("tabs", &home, &[&device, &shared])).unwrap().unwrap();
+        assert_eq!(seen.value.unwrap()["tabs"], json!(list("Two")));
+    }
+
     #[test]
     #[ignore = "Queued cookie events can reach a replacement profile until profile binding is decided"]
     fn queued_cookie_events_do_not_follow_a_profile_into_another_account_profile() {
