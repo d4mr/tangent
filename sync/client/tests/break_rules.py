@@ -254,6 +254,8 @@ RECORDED = [
     ("an address put in later hides an earlier edit", BRIDGE, "AND part = ?3 AND time = ?4 AND", "AND part = ?3 AND time = ?4 AND 0 AND"),
     ("another billing address makes another card", "client/src/join.rs", '            "address" => kind == "card",\n', ""),
     ("an address is compared with one that goes with it", BRIDGE, "entities.extend(new_addresses);", "entities.splice(..0, new_addresses);"),
+    ("a failed page of changes is stored in part", BRIDGE, "engine.together(|engine| self.store_changes(engine, profile, &shared, t, entities, now))",
+     "self.store_changes(engine, profile, &shared, t, entities, now)"),
     ("a form entry goes back and forth", BRIDGE, 'if t == Type::Forms && stored["used"].as_i64() < value["used"].as_i64() {', "if false {"),
     ("merging a form entry is a use", BRIDGE, "if t == Type::Forms && let Some(old)", "if false && let Some(old)"),
     ("what Chromium left out is not given again", BRIDGE, "self.doubt_last_updates(engine, profile, &entities)?;", ""),
