@@ -455,6 +455,29 @@ class ProductionProjectionSource final
     }
     return state;
   }
+
+  std::optional<SpaceUuid> HostSpaceOf(
+      content::WebContents* contents) override {
+    tabs::TabInterface* tab =
+        tabs::TabInterface::MaybeGetFromContents(contents);
+    BrowserWindowInterface* owner =
+        tab ? tab->GetBrowserWindowInterface() : nullptr;
+    const InternalBrowserInfo* info =
+        owner ? GetInternalBrowserInfo(owner->GetSessionID().id()) : nullptr;
+    if (!info || info->role != InternalBrowserRole::kSpace) {
+      return std::nullopt;
+    }
+    // Only the catalog knows a space's live host: a closing or replaced one
+    // keeps its role. A tab names its next host before it is in the strip.
+    Browser* host = TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
+        info->space_id);
+    if (host != tangent::BrowserForInterface(owner) ||
+        host->tab_strip_model()->GetIndexOfWebContents(contents) ==
+            TabStripModel::kNoTab) {
+      return std::nullopt;
+    }
+    return ParseSpaceId(info->space_id);
+  }
 };
 
 // Observes every live space host's TabStripModel and turns each committed
@@ -794,14 +817,15 @@ bool TangentExtensionApi::ResolveTab(int tab_id,
     return false;
   }
   EnsureEventBridgeInstalled();
-  auto tab = ExtensionTopology::GetInstance()->TabByExtensionId(
-      ExtensionTabId(tab_id));
+  content::WebContents* contents =
+      ExtensionTopology::GetInstance()->ContentsForTab(ExtensionTabId(tab_id));
   Profile* requested = Profile::FromBrowserContext(browser_context);
-  if (!tab ||
-      !ProfileMatches(requested, tab->profile.get(), include_incognito)) {
+  if (!contents ||
+      !ProfileMatches(
+          requested, Profile::FromBrowserContext(contents->GetBrowserContext()),
+          include_incognito)) {
     return false;
   }
-  content::WebContents* contents = tab->contents.get();
   int physical_index = -1;
   WindowController* controller =
       ControllerForContents(contents, &physical_index);
@@ -1328,15 +1352,15 @@ void TangentExtensionApi::ResolveRequestEventIds(content::WebContents* contents,
 // static
 int TangentExtensionApi::LogicalTabId(content::WebContents* contents) {
   EnsureEventBridgeInstalled();
-  auto tab = ExtensionTopology::GetInstance()->TabForContents(contents);
-  return tab ? tab->extension_tab_id.value() : -1;
+  auto ids = ExtensionTopology::GetInstance()->IdsForContents(contents);
+  return ids ? ids->tab.value() : -1;
 }
 
 // static
 int TangentExtensionApi::LogicalWindowId(content::WebContents* contents) {
   EnsureEventBridgeInstalled();
-  auto tab = ExtensionTopology::GetInstance()->TabForContents(contents);
-  return tab ? tab->window_id.value() : -1;
+  auto ids = ExtensionTopology::GetInstance()->IdsForContents(contents);
+  return ids ? ids->window.value() : -1;
 }
 
 // static
@@ -1368,6 +1392,14 @@ int TangentExtensionApi::LogicalWindowId(WindowController* controller) {
       // A space host maps directly to its space's logical window (window =
       // Space) — no viewport indirection.
       if (std::optional<SpaceUuid> space = ParseSpaceId(info->space_id)) {
+        // Asked for each frame that commits.
+        if (TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
+                info->space_id) == tangent::BrowserForInterface(browser)) {
+          if (auto id = ExtensionTopology::GetInstance()->IndexedWindowId(
+                  *space, browser->GetProfile())) {
+            return id->value();
+          }
+        }
         if (auto window =
                 ExtensionTopology::GetInstance()->WindowForSpaceAndProfile(
                     *space, browser->GetProfile())) {
