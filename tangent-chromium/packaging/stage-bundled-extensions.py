@@ -18,6 +18,9 @@ Chromium integration hooks:
 - Wires Blink's native `window.__tangentObserveSelectorTokens` into
   `js/contentscript.js` (`vAPI.domSurveyor`) with automatic fallback to
   `MutationObserver`.
+- Sets uBlock Origin's "disable pre-fetching" off by default in
+  `js/background.js`. The browser only prefetches what a page asks for from its
+  own site, and shows those requests to uBlock Origin.
 """
 
 from __future__ import annotations
@@ -275,13 +278,21 @@ def stage_bundled_extension(
     dns_overlay = overlay_dir / "vapi-background-dns.js"
     ext_hook_path = overlay_dir / "vapi-background-ext.hook.js"
     cs_patch_path = overlay_dir / "contentscript-surveyor.patch.json"
+    bg_patch_path = overlay_dir / "background-prefetch.patch.json"
     mod_notice_path = overlay_dir / "TANGENT-MODIFICATIONS.txt"
-    for required in (dns_overlay, ext_hook_path, cs_patch_path, mod_notice_path):
+    for required in (
+        dns_overlay,
+        ext_hook_path,
+        cs_patch_path,
+        bg_patch_path,
+        mod_notice_path,
+    ):
         if not required.is_file():
             raise BundledExtensionError(f"missing uBlock overlay file: {required}")
 
     ext_hook_js = ext_hook_path.read_text(encoding="utf-8")
     cs_patch_spec = json.loads(cs_patch_path.read_text(encoding="utf-8"))
+    bg_patch_spec = json.loads(bg_patch_path.read_text(encoding="utf-8"))
 
     output_dir = output_dir.absolute()
     ext_dir = output_dir / "ublock-origin"
@@ -302,6 +313,8 @@ def stage_bundled_extension(
                 payload = _patch_vapi_background_ext(payload, ext_hook_js)
             elif rel == "js/contentscript.js":
                 payload = _apply_patch_spec(payload, cs_patch_spec)
+            elif rel == "js/background.js":
+                payload = _apply_patch_spec(payload, bg_patch_spec)
             _atomic_write_bytes(ext_dir / rel, payload)
 
     _atomic_write_bytes(ext_dir / "js/vapi-background-dns.js", dns_overlay.read_bytes())

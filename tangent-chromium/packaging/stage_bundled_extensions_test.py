@@ -92,6 +92,9 @@ class StageBundledExtensionsTest(unittest.TestCase):
             cs = (ext_dir / "js/contentscript.js").read_text(encoding="utf-8")
             self.assertIn("__tangentObserveSelectorTokens", cs)
             self.assertIn("TANGENT-MODIFICATIONS.txt", cs)
+            bg = (ext_dir / "js/background.js").read_text(encoding="utf-8")
+            self.assertIn("prefetchingDisabled: false", bg)
+            self.assertIn("TANGENT-MODIFICATIONS.txt", bg)
 
             runtime = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(len(runtime["extensions"]), 1)

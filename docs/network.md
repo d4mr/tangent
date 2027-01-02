@@ -18,7 +18,9 @@ requests are not listed. This comes from reading the source.
 | Safe Browsing reports, download checks, certificate lookups | Off, whatever a profile says |
 | Google Translate | Removed. Apple's translation runs on the Mac |
 | Cast discovery on the local network | Off by default |
-| Prefetching and preconnecting | Off by default |
+| Predictions by the browser: pages and connections guessed from typing, history, bookmarks or links | Off by default |
+| Connections a page suggests (`preconnect`, `dns-prefetch`) | Off by default |
+| Google's prefetch proxy | Tangent names no address for it |
 
 ## On
 
@@ -51,6 +53,28 @@ placeholder for Safe Browsing, Tangent sends none.
 By default Tangent blocks third-party cookies, sends the Global Privacy Control
 signal, removes known tracking parameters from links and adds noise to canvas
 readings. Each can be changed in Settings.
+
+## A page's own next page
+
+A page can name pages of its own site to load early, with
+[speculation rules](https://developer.mozilla.org/docs/Web/API/Speculation_Rules_API).
+
+- **Contacted:** only the site of the open page, over a secure connection, with
+  that site's cookies. A redirect to another site is not followed.
+- **Loaded:** the document alone. It does not run, and nothing in it is loaded,
+  until you open it. A rule for a prerendered page gets this too.
+- **When:** as the rule says: when the page opens, when you point at a link, or
+  when you press the mouse button. The site can tell, as it can with a script.
+- **Sent:** what a click sends, and `Sec-Purpose: prefetch`. An address with known
+  tracking parameters is not loaded early while Tangent removes those.
+- **Ad blocker:** uBlock Origin sees the request and can refuse it. It sees the
+  page again when you open it.
+- **Limits:** 50 documents that a page wants at once, 2 for pointing and 2 for
+  pressing, up to 5 MB each. They are usable for 5 minutes.
+- **Off:** in Incognito, in macOS's Low Power Mode, and with *Disable
+  Pre-fetching* under Privacy in Settings. That row is uBlock Origin's own
+  setting, and is there while uBlock Origin is on. Without it, turn off
+  *Preload pages* in `chrome://settings/performance`.
 
 ## Checking it
 

@@ -10,6 +10,7 @@
 #include "base/feature_list.h"
 #include "base/values.h"
 #include "build/branding_buildflags.h"
+#include "chrome/browser/preloading/preloading_prefs.h"
 #include "components/autofill/core/common/autofill_debug_features.h"
 #include "components/network_time/network_time_tracker.h"
 #include "components/prefs/testing_pref_service.h"
@@ -19,6 +20,8 @@
 #include "components/safe_browsing/core/browser/password_protection/password_protection_service_base.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
+#include "components/sync_preferences/testing_pref_service_syncable.h"
+#include "content/public/browser/preloading.h"
 #include "google_apis/google_api_keys.h"
 #include "tangent/browser/safe_browsing/tangent_sb_config.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -47,6 +50,18 @@ TEST(TangentOutboundDefaultsTest, FormsAreNotSentToGooglesAutofillServer) {
   EXPECT_EQ(autofill::features::debug::kAutofillServerCommunication
                 .GetDefaultState(),
             base::FEATURE_DISABLED_BY_DEFAULT);
+}
+
+// A page may have its own site's next document loaded early. Everything that
+// asks this setting instead is a guess by the browser, and stays off.
+TEST(TangentOutboundDefaultsTest, TheBrowserPredictsNothing) {
+  sync_preferences::TestingPrefServiceSyncable prefs;
+  prefetch::RegisterPredictionOptionsProfilePrefs(prefs.registry());
+  EXPECT_TRUE(prefetch::IsOwnSiteOnly(prefs));
+  EXPECT_EQ(prefetch::GetPreloadPagesState(prefs),
+            prefetch::PreloadPagesState::kNoPreloading);
+  EXPECT_EQ(prefetch::IsSomePreloadingEnabled(prefs),
+            content::PreloadingEligibility::kPreloadingDisabled);
 }
 
 // It is on exactly where there is a server to ask. Without one a profile, a

@@ -1500,7 +1500,7 @@ index 748fd88..6651d25 100644
    dict_.Set(keys::kParentFrameIdKey, request.frame_data.parent_frame_id);
    if (request.frame_data.document_id) {
 diff --git a/extensions/browser/api/web_request/web_request_info.cc b/extensions/browser/api/web_request/web_request_info.cc
-index fa2ae30..95e4f42 100644
+index fa2ae30..0197f5b 100644
 --- a/extensions/browser/api/web_request/web_request_info.cc
 +++ b/extensions/browser/api/web_request/web_request_info.cc
 @@ -21,6 +21,7 @@
@@ -1526,10 +1526,17 @@ index fa2ae30..95e4f42 100644
  WebRequestInfoInitParams::WebRequestInfoInitParams() = default;
  
  WebRequestInfoInitParams::WebRequestInfoInitParams(
-@@ -272,6 +281,28 @@ WebRequestInfoInitParams::WebRequestInfoInitParams(
+@@ -272,6 +281,35 @@ WebRequestInfoInitParams::WebRequestInfoInitParams(
    DCHECK_EQ(is_navigation_request, this->navigation_id.has_value());
  
    InitializeWebViewAndFrameData(navigation_ui_data.get());
++  // Tangent: a document a page prefetches belongs to no tab yet. With the tab
++  // of the page that asked, an ad blocker that refuses the document replaces
++  // that page with its warning.
++  if (!navigation_ui_data && !is_web_view &&
++      web_request_type == WebRequestResourceType::MAIN_FRAME) {
++    frame_data = ExtensionApiFrameIdMap::FrameData();
++  }
 +  if (g_event_id_resolver && frame_data.tab_id >= 0 && !is_web_view) {
 +    auto* contents = navigation_ui_data
 +        ? content::WebContents::FromFrameTreeNodeId(
@@ -1555,7 +1562,7 @@ index fa2ae30..95e4f42 100644
  
    // Determine whether this request is for privileged content (see //chrome's
    // PrivilegedWebContents), so that it can be hidden from the webRequest and
-@@ -361,6 +392,9 @@ WebRequestInfo::WebRequestInfo(WebRequestInfoInitParams params)
+@@ -361,6 +399,9 @@ WebRequestInfo::WebRequestInfo(WebRequestInfoInitParams params)
        is_navigation_request(params.is_navigation_request),
        initiator(std::move(params.initiator)),
        frame_data(std::move(params.frame_data)),
