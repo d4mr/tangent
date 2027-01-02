@@ -57,6 +57,10 @@ impl Network {
             .timeout_per_read(Some(patience.silence))
             .timeout_per_write(Some(patience.silence))
             .timeout_global(Some(patience.call))
+            // When the Mac wakes or changes network, an idle connection can be
+            // dead without a sign, and a call on it waits for all of `silence`.
+            // Pages that are fetched one after the other still share one.
+            .max_idle_age(Duration::from_secs(1))
             .http_status_as_error(false)
             .build()
             .into();
@@ -255,6 +259,8 @@ impl Host for Network {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
     use std::time::Instant;
 
     struct Counted(TcpStream, mpsc::Sender<()>);
@@ -354,5 +360,55 @@ mod tests {
         assert!(time < Duration::from_secs(3), "{time:?}");
         let (answer, _) = call(12, 500);
         assert_eq!(answer, None, "a call still ends at some time");
+    }
+
+    /// How many connections a server got, and how many of them, from the first
+    /// on, are lost: they stay open and nobody answers.
+    #[derive(Default)]
+    struct Connections {
+        all: AtomicUsize,
+        lost: AtomicUsize,
+    }
+
+    fn counting_server() -> (String, Arc<Connections>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let connections = Arc::new(Connections::default());
+        let counted = connections.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let connections = counted.clone();
+                let number = connections.all.fetch_add(1, SeqCst);
+                std::thread::spawn(move || {
+                    while let Ok(1..) = stream.read(&mut [0; 4096]) {
+                        if number >= connections.lost.load(SeqCst) {
+                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 1\r\n\r\nx");
+                        }
+                    }
+                });
+            }
+        });
+        (origin, connections)
+    }
+
+    #[test]
+    fn a_call_after_a_rest_does_not_use_a_lost_connection() {
+        let (origin, connections) = counting_server();
+        let patience = Patience {
+            connecting: Duration::from_secs(1),
+            silence: Duration::from_secs(2),
+            call: Duration::from_secs(10),
+        };
+        let network = Network::with(&origin, patience);
+        let status = || network.call("GET", "/", None, None).map(|a| a.status).ok();
+        assert_eq!((status(), status()), (Some(200), Some(200)));
+        assert_eq!(connections.all.load(SeqCst), 1, "calls in a row share one");
+
+        connections.lost.store(1, SeqCst);
+        std::thread::sleep(Duration::from_millis(1200));
+        let start = Instant::now();
+        assert_eq!(status(), Some(200), "after {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(connections.all.load(SeqCst), 2);
     }
 }

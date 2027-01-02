@@ -640,9 +640,9 @@ mod tests {
         std::thread::sleep(Duration::from_secs(4));
         way.back();
         arrives("while the server was away");
-        // A call would try a lost connection of the last 15 seconds again, and
-        // wait for its answer for a minute. This is about the socket.
-        let rest = Duration::from_secs(16);
+        // A call would try a lost connection of the last second again, and wait
+        // for its answer for a minute. This is about the socket.
+        let rest = Duration::from_secs(2);
         std::thread::sleep(rest);
 
         // Another network, which the browser hears of.
