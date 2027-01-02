@@ -234,14 +234,15 @@ diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
    chrome_extensions::EnsureBrowserContextKeyedServiceFactoriesBuilt();
    // EnsureBrowserContextKeyedServiceFactoriesBuilt() is invoked before the
 diff --git a/extensions/browser/api/dns/dns_api.cc b/extensions/browser/api/dns/dns_api.cc
-index 6ef96f3..76cc811 100644
+index 6ef96f3..eb80475 100644
 --- a/extensions/browser/api/dns/dns_api.cc
 +++ b/extensions/browser/api/dns/dns_api.cc
-@@ -4,16 +4,27 @@
+@@ -4,17 +4,32 @@
  
  #include "extensions/browser/api/dns/dns_api.h"
  
 +#include <algorithm>
++#include <optional>
 +#include <string>
 +#include <string_view>
 +#include <vector>
@@ -259,13 +260,17 @@ index 6ef96f3..76cc811 100644
  #include "net/base/net_errors.h"
 +#include "net/base/network_anonymization_key.h"
  #include "net/base/network_isolation_key.h"
++#include "net/base/url_util.h"
  #include "net/dns/public/resolve_error_info.h"
++#include "services/network/public/cpp/simple_host_resolver.h"
 +#include "services/network/public/mojom/host_resolver.mojom.h"
 +#include "url/gurl.h"
  #include "url/origin.h"
++#include "url/scheme_host_port.h"
  
  using content::BrowserThread;
-@@ -23,6 +34,17 @@ namespace Resolve = extensions::api::dns::Resolve;
+ using extensions::api::dns::ResolveCallbackResolveInfo;
+@@ -23,6 +38,31 @@ namespace Resolve = extensions::api::dns::Resolve;
  
  namespace extensions {
  
@@ -278,21 +283,37 @@ index 6ef96f3..76cc811 100644
 +  return base::ToLowerASCII(host);
 +}
 +
++// `url` the way its connection will look it up, if it is a lookup of
++// `hostname` that leaves this Mac.
++std::optional<url::SchemeHostPort> ConnectionHost(
++    const std::optional<std::string>& url,
++    const std::string& hostname) {
++  const GURL parsed_url(url.value_or(std::string()));
++  if (!parsed_url.is_valid() || !parsed_url.SchemeIsHTTPOrHTTPS() ||
++      net::IsLocalhost(parsed_url) ||
++      NormalizeDnsHostname(parsed_url.host()) != hostname) {
++    return std::nullopt;
++  }
++  return url::SchemeHostPort(parsed_url);
++}
++
 +}  // namespace
 +
  DnsResolveFunction::DnsResolveFunction() = default;
  
  DnsResolveFunction::~DnsResolveFunction() = default;
-@@ -32,18 +54,54 @@ ExtensionFunction::ResponseAction DnsResolveFunction::Run() {
+@@ -32,26 +72,117 @@ ExtensionFunction::ResponseAction DnsResolveFunction::Run() {
    std::optional<Resolve::Params> params = Resolve::Params::Create(args());
    EXTENSION_FUNCTION_VALIDATE(params);
  
++  hostname_ = params->hostname;
 +  queried_hostname_ = NormalizeDnsHostname(params->hostname);
 +  wants_canonical_name_ =
 +      params->flags.has_value() &&
 +      std::ranges::contains(*params->flags, std::string("canonical_name"));
 +
 +  net::NetworkAnonymizationKey nak;
++  std::optional<url::SchemeHostPort> connection_host;
 +  if (params->request_id.has_value() && !params->request_id->empty()) {
 +    uint64_t request_id = 0;
 +    if (base::StringToUint64(*params->request_id, &request_id)) {
@@ -300,6 +321,9 @@ index 6ef96f3..76cc811 100644
 +        if (auto found = router->GetNetworkAnonymizationKeyForRequest(
 +                browser_context(), request_id)) {
 +          nak = std::move(*found);
++          // Only a request that is waiting has the partition its connection
++          // will use. A guessed one must not fill that partition's cache.
++          connection_host = ConnectionHost(params->url, queried_hostname_);
 +        }
 +      }
 +    }
@@ -316,6 +340,36 @@ index 6ef96f3..76cc811 100644
 +    nak = net::NetworkAnonymizationKey::CreateSameSite(std::move(site));
 +  }
 +
++  network_anonymization_key_ = std::move(nak);
++
++  // Balanced in Finish().
++  AddRef();
++  if (wants_canonical_name_ && connection_host.has_value()) {
++    StartSharedLookup(*std::move(connection_host));
++  } else {
++    StartLookup();
++  }
++  return RespondLater();
++}
++
++void DnsResolveFunction::StartSharedLookup(url::SchemeHostPort host) {
++  // No flag that changes the cache key: the connection then finds this answer,
++  // or joins this lookup, instead of asking again.
++  auto resolve_params = network::mojom::ResolveHostParameters::New();
++  // Never leak DNS queries around a configured HTTP/SOCKS proxy.
++  resolve_params->direct_only = true;
++  shared_resolver_ =
++      network::SimpleHostResolver::Create(base::BindRepeating(
++          &content::StoragePartition::GetNetworkContext,
++          base::Unretained(browser_context()->GetDefaultStoragePartition())));
++  shared_resolver_->ResolveHost(
++      network::mojom::HostResolverHost::NewSchemeHostPort(std::move(host)),
++      network_anonymization_key_, std::move(resolve_params),
++      base::BindOnce(&DnsResolveFunction::OnSharedLookupComplete,
++                     base::Unretained(this)));
++}
++
++void DnsResolveFunction::StartLookup() {
 +  network::mojom::ResolveHostParametersPtr resolve_params;
 +  if (wants_canonical_name_) {
 +    resolve_params = network::mojom::ResolveHostParameters::New();
@@ -326,8 +380,9 @@ index 6ef96f3..76cc811 100644
 +
    // Intentionally pass host only (no scheme or non-zero port) to only get a
    // basic resolution for the hostname itself.
-   net::HostPortPair host_port_pair(params->hostname, 0);
+-  net::HostPortPair host_port_pair(params->hostname, 0);
 -  net::SchemefulSite site = net::SchemefulSite(extension_->origin());
++  net::HostPortPair host_port_pair(hostname_, 0);
    browser_context()
        ->GetDefaultStoragePartition()
        ->GetNetworkContext()
@@ -336,21 +391,58 @@ index 6ef96f3..76cc811 100644
                std::move(host_port_pair)),
 -          net::NetworkAnonymizationKey::CreateSameSite(std::move(site)),
 -          nullptr, receiver_.BindNewPipeAndPassRemote());
-+          nak, std::move(resolve_params),
++          network_anonymization_key_, std::move(resolve_params),
 +          receiver_.BindNewPipeAndPassRemote());
    receiver_.set_disconnect_handler(base::BindOnce(
        &DnsResolveFunction::OnComplete, base::Unretained(this),
        net::ERR_NAME_NOT_RESOLVED, net::ResolveErrorInfo(net::ERR_FAILED),
-@@ -62,11 +120,37 @@ void DnsResolveFunction::OnComplete(
+       net::AddressList(), net::HostResolverEndpointResults()));
++}
+ 
+-  // Balanced in OnComplete().
+-  AddRef();
+-  return RespondLater();
++void DnsResolveFunction::OnSharedLookupComplete(
++    int result,
++    const net::ResolveErrorInfo& resolve_error_info,
++    const net::AddressList& resolved_addresses,
++    const net::HostResolverEndpointResults& alternative_endpoints) {
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  shared_resolver_.reset();
++
++  // Chromium's resolver reports the names behind a host with every answer, at
++  // least the one that was asked for. An answer from the system resolver has no
++  // names here: HostResolverManager::Job drops them unless they were asked for.
++  const bool names_known =
++      result == net::OK && !resolved_addresses.dns_aliases().empty();
++  // The other lookup asks the same servers, so it can't find a host that this
++  // one could not. Every other result is a reason to ask it.
++  const bool host_not_found = result == net::ERR_NAME_NOT_RESOLVED ||
++                              result == net::ERR_INTERNET_DISCONNECTED;
++  if (names_known || host_not_found || !browser_context()) {
++    Finish(result, resolve_error_info, resolved_addresses);
++  } else {
++    StartLookup();
++  }
+ }
+ 
+ void DnsResolveFunction::OnComplete(
+@@ -61,12 +192,43 @@ void DnsResolveFunction::OnComplete(
+     const net::HostResolverEndpointResults& alternative_endpoints) {
    DCHECK_CURRENTLY_ON(BrowserThread::UI);
    receiver_.reset();
- 
++  Finish(result, resolve_error_info, resolved_addresses);
++}
++
++void DnsResolveFunction::Finish(int result,
++                                const net::ResolveErrorInfo& resolve_error_info,
++                                const net::AddressList& resolved_addresses) {
 +  if (wants_canonical_name_ && result == net::ERR_DNS_DIRECT_ONLY) {
 +    Respond(Error("net::ERR_DNS_DIRECT_ONLY"));
 +    Release();  // Added in Run().
 +    return;
 +  }
-+
+ 
    ResolveCallbackResolveInfo resolve_info;
    resolve_info.result_code = resolve_error_info.error;
    if (result == net::OK) {
@@ -380,15 +472,70 @@ index 6ef96f3..76cc811 100644
  
    Respond(ArgumentList(Resolve::Results::Create(resolve_info)));
 diff --git a/extensions/browser/api/dns/dns_api.h b/extensions/browser/api/dns/dns_api.h
-index 58cda71..7e6f649 100644
+index 58cda71..299aea9 100644
 --- a/extensions/browser/api/dns/dns_api.h
 +++ b/extensions/browser/api/dns/dns_api.h
-@@ -38,6 +38,9 @@ class DnsResolveFunction : public ExtensionFunction,
+@@ -5,16 +5,25 @@
+ #ifndef EXTENSIONS_BROWSER_API_DNS_DNS_API_H_
+ #define EXTENSIONS_BROWSER_API_DNS_DNS_API_H_
+ 
++#include <memory>
++#include <string>
++
+ #include "extensions/browser/extension_function.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "mojo/public/cpp/bindings/receiver.h"
+ #include "net/base/address_list.h"
++#include "net/base/network_anonymization_key.h"
+ #include "net/dns/public/host_resolver_results.h"
+ #include "services/network/public/cpp/resolve_host_client_base.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
++#include "url/scheme_host_port.h"
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
++namespace network {
++class SimpleHostResolver;
++}  // namespace network
++
+ namespace extensions {
+ 
+ class DnsResolveFunction : public ExtensionFunction,
+@@ -31,6 +40,18 @@ class DnsResolveFunction : public ExtensionFunction,
+   ResponseAction Run() override;
+ 
+  private:
++  // Asks what the connection to `host` will ask. One lookup then serves both.
++  void StartSharedLookup(url::SchemeHostPort host);
++
++  // Asks for the host's canonical name in a lookup of its own.
++  void StartLookup();
++
++  void OnSharedLookupComplete(
++      int result,
++      const net::ResolveErrorInfo& resolve_error_info,
++      const net::AddressList& resolved_addresses,
++      const net::HostResolverEndpointResults& alternative_endpoints);
++
+   // network::mojom::ResolveHostClient implementation:
+   void OnComplete(
+       int result,
+@@ -38,6 +59,19 @@ class DnsResolveFunction : public ExtensionFunction,
        const net::AddressList& resolved_addresses,
        const net::HostResolverEndpointResults& alternative_endpoints) override;
  
++  // Responds and drops the reference taken in Run().
++  void Finish(int result,
++              const net::ResolveErrorInfo& resolve_error_info,
++              const net::AddressList& resolved_addresses);
++
++  std::string hostname_;
 +  std::string queried_hostname_;
 +  bool wants_canonical_name_ = false;
++  net::NetworkAnonymizationKey network_anonymization_key_;
++
++  // Set while the shared lookup runs.
++  std::unique_ptr<network::SimpleHostResolver> shared_resolver_;
 +
    // A reference to `this` must be taken while the request is being made on this
    // receiver so the object is alive when the request completes.
@@ -677,6 +824,25 @@ index d1c6c35..009cd68 100644
      DCHECK(std::ranges::find(*out_tasks, TaskType::MDNS) == out_tasks->end());
    }
  }
+diff --git a/net/dns/host_resolver_manager_job.cc b/net/dns/host_resolver_manager_job.cc
+index 0ca0098..83059a9 100644
+--- a/net/dns/host_resolver_manager_job.cc
++++ b/net/dns/host_resolver_manager_job.cc
+@@ -958,7 +958,13 @@ void HostResolverManager::Job::OnSystemTaskComplete(
+     ttl = base::Seconds(kCacheEntryTTLSeconds);
+   }
+ 
+-  auto aliases = base::flat_set<std::string>(addr_list.dns_aliases());
++  // The system resolver tells the canonical name only when asked. Drop any name
++  // that comes without asking, so that an answer never looks as if it had the
++  // names when it does not. The content blocker relies on that (dns_api.cc).
++  base::flat_set<std::string> aliases;
++  if (key_.flags & HOST_RESOLVER_CANONNAME) {
++    aliases = base::flat_set<std::string>(addr_list.dns_aliases());
++  }
+ 
+   // Source unknown because the system resolver could have gotten it from a
+   // hosts file, its own cache, a DNS lookup or somewhere else.
 diff --git a/net/dns/host_resolver_manager_request_impl.cc b/net/dns/host_resolver_manager_request_impl.cc
 index 9792d40..3828225 100644
 --- a/net/dns/host_resolver_manager_request_impl.cc
