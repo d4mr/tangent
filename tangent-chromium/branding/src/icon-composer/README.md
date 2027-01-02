@@ -1,17 +1,25 @@
 # Icon Composer document for the Tangent app icon
 
-`tangent.icon` is the app icon: a painted night sky (`Assets/0-sky.png`), the
-cream T (`Assets/2-mark.svg`) and the amber dot (`Assets/3-dot.svg`). It has one
-appearance, used in light and dark mode alike. `scripts/make-icons.py` compiles
-it with `actool` into `theme/tangent/mac/app.icns` and `Assets.car`.
+`tangent.icon` is the app icon: the owner's reference artwork cropped to the
+icon face (822x822, no backdrop or drop shadow) and scaled to 1024 as the single
+background layer `Assets/0-face.png` — a navy starry sky, the cream T and the
+amber dot. It has one appearance, used in light and dark mode alike.
+`scripts/make-icons.py` compiles it with `actool` into
+`theme/tangent/mac/app.icns` and `Assets.car`.
 
 Run `./scripts/make-icons.py --nightly` from the repository root to compile
 the Nightly pair into `theme/tangent/mac/nightly/`. The generator copies
-`tangent.icon` to a temporary document and replaces the sky and dot with
-the red sunset painting (`nightly/0-sunset.png`) and gold crescent
-(`nightly/3-moon.svg`). Both versions keep the same T, material settings
-and `AppIcon` catalog name. Regenerate
-both pairs after changing a shared layer.
+`tangent.icon` to a temporary document and replaces the face with the red sky
+and gold crescent reference (`nightly/0-face.png`). Both versions keep the
+`AppIcon` catalog name. Regenerate both pairs after changing a shared layer.
+
+`tangent-dev.icon` is the Dev build's icon, compiled by
+`./scripts/make-icons.py --dev` into `theme/tangent-dev/mac/`. Its single
+background layer, `Assets/0-blueprint.png`, is the owner's reference artwork
+cropped to the icon face (no backdrop or drop shadow) and scaled to 1024:
+a blueprint-blue field of fine grid lines and construction circles, the cream
+T, and an amber gear in place of the dot. Icon Composer masks it to the family
+squircle.
 
 `../app.png` is a flat 1024 render of the same document, inset to 896, and is
 the source for every non-macOS slot. Regenerate it after changing the document:

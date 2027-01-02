@@ -85,28 +85,42 @@ TREE_LINKS = {
     # Tangent's C++, GN files and patch scripts: //tangent.
     "tangent": "tangent-chromium",
     # Branding. Chromium resolves every branded asset through
-    # `branding_path_component = "tangent"`: literal directories named
-    # `tangent` at four fixed locations. Links rather than overwriting
-    # chrome/app/theme/chromium/, because binary assets committed into the
-    # Chromium checkout fight every rebase, and because branding then keeps
-    # one owner. See tangent-chromium/branding/README.md.
+    # `branding_path_component`: literal directories named `tangent` for a
+    # release (and Nightly, whose icon is swapped at packaging) and
+    # `tangent-dev` for a dev build, which is how the dev app gets its own
+    # macOS icon. Links rather than overwriting chrome/app/theme/chromium/,
+    # because binary assets committed into the Chromium checkout fight every
+    # rebase, and because branding then keeps one owner. See
+    # tangent-chromium/branding/README.md.
     "chrome/app/theme/tangent":
         "tangent-chromium/branding/theme/tangent",
     "chrome/app/theme/default_100_percent/tangent":
         "tangent-chromium/branding/theme/default_100_percent/tangent",
     "chrome/app/theme/default_200_percent/tangent":
         "tangent-chromium/branding/theme/default_200_percent/tangent",
+    "chrome/app/theme/tangent-dev":
+        "tangent-chromium/branding/theme/tangent-dev",
+    "chrome/app/theme/default_100_percent/tangent-dev":
+        "tangent-chromium/branding/theme/default_100_percent/tangent-dev",
+    "chrome/app/theme/default_200_percent/tangent-dev":
+        "tangent-chromium/branding/theme/default_200_percent/tangent-dev",
     "components/vector_icons/tangent":
         "tangent-chromium/branding/vector_icons/tangent",
+    "components/vector_icons/tangent-dev":
+        "tangent-chromium/branding/vector_icons/tangent-dev",
 }
 
 # A dangling branding link fails deep inside grit with an unhelpful message,
 # so surface it here instead.
 BRANDING_PROBES = (
     "chrome/app/theme/tangent/BRANDING",
+    "chrome/app/theme/tangent-dev/mac/app.icns",
     "chrome/app/theme/default_100_percent/tangent/product_logo_32.png",
     "chrome/app/theme/default_200_percent/tangent/product_logo_32.png",
+    "chrome/app/theme/default_100_percent/tangent-dev/product_logo_32.png",
+    "chrome/app/theme/default_200_percent/tangent-dev/product_logo_32.png",
     "components/vector_icons/tangent/product.icon",
+    "components/vector_icons/tangent-dev/product.icon",
 )
 
 # Every link source lives under this directory, so walking it once covers

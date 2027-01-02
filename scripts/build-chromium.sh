@@ -232,8 +232,10 @@ treat_warnings_as_errors = false
 
 # Tangent branding. The dev build carries it too, so the app that runs every
 # day is the product.
-# BRANDING.dev is BRANDING with the dev bundle ID (see "Dev identity" below).
-branding_path_component = "tangent"
+# BRANDING.dev is BRANDING with the dev bundle ID (see "Dev identity" below),
+# and tangent-dev is the branded asset component, whose macOS icon is the
+# blueprint Dev icon.
+branding_path_component = "tangent-dev"
 branding_file_path = "//chrome/app/theme/tangent/BRANDING.dev"
 EOF
     echo "Wrote $BUILD_DIR/args.gn"
@@ -247,6 +249,7 @@ fi
 # is_official_build, which scripts/release-args.gn sets and package-release.sh
 # writes; this script never gives a release a dev identity.
 DEV_BRANDING_PATH="//chrome/app/theme/tangent/BRANDING.dev"
+DEV_BRANDING_COMPONENT="tangent-dev"
 DEV_PRODUCT_DIRNAME="Tangent Dev"
 dev_identity=1
 if grep -q '^is_official_build = true' "$BUILD_DIR/args.gn"; then
@@ -265,15 +268,28 @@ EOF
     echo "Added Tangent branding to existing $BUILD_DIR/args.gn"
 fi
 
-# A dev directory made before the dev identity still names the release
-# branding. Point it at the dev one, once.
-if [ "$dev_identity" -eq 1 ] && \
-    grep -q '^branding_file_path = "//chrome/app/theme/tangent/BRANDING"$' "$BUILD_DIR/args.gn"; then
-    sed -i.before-dev-identity \
-        's|^branding_file_path = "//chrome/app/theme/tangent/BRANDING"$|branding_file_path = "'"$DEV_BRANDING_PATH"'"|' \
-        "$BUILD_DIR/args.gn"
-    rm -f "$BUILD_DIR/args.gn.before-dev-identity"
-    echo "Gave existing $BUILD_DIR/args.gn the dev identity"
+# A dev directory made before the dev identity or the Dev icon still names the
+# release branding or the release asset component. Point it at the dev ones,
+# once.
+if [ "$dev_identity" -eq 1 ]; then
+    migrated=0
+    if grep -q '^branding_file_path = "//chrome/app/theme/tangent/BRANDING"$' "$BUILD_DIR/args.gn"; then
+        sed -i.before-dev-identity \
+            's|^branding_file_path = "//chrome/app/theme/tangent/BRANDING"$|branding_file_path = "'"$DEV_BRANDING_PATH"'"|' \
+            "$BUILD_DIR/args.gn"
+        rm -f "$BUILD_DIR/args.gn.before-dev-identity"
+        migrated=1
+    fi
+    if grep -q '^branding_path_component = "tangent"$' "$BUILD_DIR/args.gn"; then
+        sed -i.before-dev-icon \
+            's|^branding_path_component = "tangent"$|branding_path_component = "'"$DEV_BRANDING_COMPONENT"'"|' \
+            "$BUILD_DIR/args.gn"
+        rm -f "$BUILD_DIR/args.gn.before-dev-icon"
+        migrated=1
+    fi
+    if [ "$migrated" -eq 1 ]; then
+        echo "Gave existing $BUILD_DIR/args.gn the dev identity and Dev icon"
+    fi
 fi
 
 gn gen "$BUILD_DIR"

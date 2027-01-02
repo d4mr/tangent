@@ -3,6 +3,7 @@
 
     ./scripts/make-icons.py tangent-chromium/branding/src/app.png
     ./scripts/make-icons.py --nightly              # only the Nightly macOS icon
+    ./scripts/make-icons.py --dev                  # only the Dev macOS icon
     ./scripts/make-icons.py --placeholder          # synthesize obvious stand-ins
 
 Chromium keys every branded asset off `branding_path_component` and expects the
@@ -43,6 +44,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BRANDING = REPO_ROOT / "tangent-chromium" / "branding"
 THEME = BRANDING / "theme"
+# A dev build sets branding_path_component = "tangent-dev" so it resolves its
+# own macOS icon; every other branded file in that component is a symlink to
+# the shared art under tangent/.
+DEV_COMPONENT = "tangent-dev"
 
 # --------------------------------------------------------------------------
 # Manifest
@@ -69,6 +74,24 @@ def wordmarks():
             yield THEME / scale / "tangent" / f"product_logo_name_22{suffix}.png"
 
 
+def dev_shared_files() -> list[Path]:
+    """Dev component assets shared with the release component by symlink."""
+    out = [THEME / DEV_COMPONENT / "product_logo.svg",
+           THEME / DEV_COMPONENT / "product_logo_animation.svg",
+           THEME / DEV_COMPONENT / "product_logo_22_mono.png"]
+    out += [THEME / DEV_COMPONENT / f"product_logo_{s}.png" for s in ROOT_LOGOS]
+    for icon in ("product.icon", "product_refresh.icon"):
+        out.append(REPO_ROOT / "tangent-chromium" / "branding" / "vector_icons"
+                   / DEV_COMPONENT / icon)
+    for scale in ("default_100_percent", "default_200_percent"):
+        for base, _ in SCALED_SQUARE:
+            out.append(THEME / scale / DEV_COMPONENT / f"{base}.png")
+        for suffix in ("", "_white"):
+            out.append(THEME / scale / DEV_COMPONENT
+                       / f"product_logo_name_22{suffix}.png")
+    return out
+
+
 def expected_files() -> list[Path]:
     """Files consumed by the Chromium build and channel packaging."""
     out = [
@@ -77,6 +100,8 @@ def expected_files() -> list[Path]:
         THEME / "tangent" / "mac" / "Assets.car",
         THEME / "tangent" / "mac" / "nightly" / "app.icns",
         THEME / "tangent" / "mac" / "nightly" / "Assets.car",
+        THEME / DEV_COMPONENT / "mac" / "app.icns",
+        THEME / DEV_COMPONENT / "mac" / "Assets.car",
         THEME / "tangent" / "product_logo.svg",
         THEME / "tangent" / "product_logo_animation.svg",
         THEME / "tangent" / "product_logo_22_mono.png",
@@ -88,6 +113,7 @@ def expected_files() -> list[Path]:
         for base, _ in SCALED_SQUARE:
             out.append(THEME / scale / "tangent" / f"{base}.png")
     out.extend(wordmarks())
+    out.extend(dev_shared_files())
     return out
 
 
@@ -250,28 +276,25 @@ class Rasterizer:
 
 
 ICON_COMPOSER = BRANDING / "src" / "icon-composer" / "tangent.icon"
+DEV_ICON_COMPOSER = BRANDING / "src" / "icon-composer" / "tangent-dev.icon"
 
 
 def add_nightly_layers(document: Path) -> None:
-    """Keep Tangent's letterform and materials, swap in Nightly's sky and moon."""
+    """Swap the reference face for Nightly's red sky and crescent."""
     path = document / "icon.json"
     icon = json.loads(path.read_text())
-    foreground, background = icon["groups"]
-    dot, mark = foreground["layers"]
-    (sky,) = background["layers"]
-    if [layer["image-name"] for layer in (dot, mark, sky)] != [
-        "3-dot.svg", "2-mark.svg", "0-sky.png"
-    ]:
+    (background,) = [group for group in icon["groups"] if group["layers"]]
+    (face,) = background["layers"]
+    if face["image-name"] != "0-face.png":
         fail("the Tangent layers changed, review the Nightly composition")
-    assets = document / "Assets"
-    for layer, name in ((sky, "0-sunset.png"), (dot, "3-moon.svg")):
-        shutil.copyfile(ICON_COMPOSER.parent / "nightly" / name, assets / name)
-        (assets / layer["image-name"]).unlink()
-        layer.update({"name": Path(name).stem, "image-name": name})
+    shutil.copyfile(ICON_COMPOSER.parent / "nightly" / "0-face.png",
+                    document / "Assets" / "0-face.png")
+    face.update({"name": "0-face", "image-name": "0-face.png"})
     path.write_text(json.dumps(icon, indent=2))
 
 
-def build_mac_icon(mac_dir: Path, work: Path, *, nightly: bool = False) -> None:
+def build_mac_icon(mac_dir: Path, work: Path, *, nightly: bool = False,
+                   composer: Path = ICON_COMPOSER) -> None:
     """Compile the Icon Composer document into app.icns and Assets.car.
 
     Icon Composer owns the squircle, the specular lighting and the Dark/Tinted
@@ -282,8 +305,8 @@ def build_mac_icon(mac_dir: Path, work: Path, *, nightly: bool = False) -> None:
     non-macOS PNG slots below, which want a finished flat image rather than a
     layered material.
     """
-    if not ICON_COMPOSER.is_dir():
-        fail(f"missing Icon Composer document: {ICON_COMPOSER}")
+    if not composer.is_dir():
+        fail(f"missing Icon Composer document: {composer}")
 
     actool = shutil.which("actool") or subprocess.run(
         ["xcrun", "-f", "actool"], capture_output=True, text=True
@@ -295,7 +318,7 @@ def build_mac_icon(mac_dir: Path, work: Path, *, nightly: bool = False) -> None:
     # actool derives the catalog key from the document basename, even if
     # the emitted fallback .icns is subsequently renamed.
     document = work / "AppIcon.icon"
-    shutil.copytree(ICON_COMPOSER, document, dirs_exist_ok=True)
+    shutil.copytree(composer, document, dirs_exist_ok=True)
     if nightly:
         add_nightly_layers(document)
     compiled = work / "iconout"
@@ -316,7 +339,7 @@ def build_mac_icon(mac_dir: Path, work: Path, *, nightly: bool = False) -> None:
     icns = compiled / f"{document.stem}.icns"
     # actool has been known to exit 0 having emitted nothing; check artifacts.
     if proc.returncode != 0 or not car.exists() or not icns.exists():
-        fail(f"actool failed to compile {ICON_COMPOSER.name}:\n"
+        fail(f"actool failed to compile {composer.name}:\n"
              f"{proc.stdout}\n{proc.stderr}")
 
     mac_dir.mkdir(parents=True, exist_ok=True)
@@ -351,9 +374,12 @@ def verify() -> int:
         print(f"\n{len(missing)} missing.", file=sys.stderr)
         return 1
     mac = THEME / "tangent" / "mac"
+    dev_mac = THEME / DEV_COMPONENT / "mac"
     for name in ("app.icns", "Assets.car"):
         if (mac / "nightly" / name).read_bytes() == (mac / name).read_bytes():
             fail(f"Nightly has Stable's {name}")
+        if (dev_mac / name).read_bytes() == (mac / name).read_bytes():
+            fail(f"Dev has Stable's {name}")
     # The app icon's placeholder flag says nothing about the other artwork.
     stamp = BRANDING / "wordmarks.sha256"
     actual = hashlib.sha256(b"".join(p.read_bytes() for p in wordmarks())).hexdigest()
@@ -372,6 +398,8 @@ def main() -> int:
                     help="synthesize obviously-fake sources and build from them")
     ap.add_argument("--nightly", action="store_true",
                     help="regenerate only the Nightly macOS icon")
+    ap.add_argument("--dev", action="store_true",
+                    help="regenerate only the Dev macOS icon")
     ap.add_argument("--verify", action="store_true",
                     help="list the required asset set and report what is missing")
     args = ap.parse_args()
@@ -380,11 +408,20 @@ def main() -> int:
         return verify()
     if sys.platform != "darwin":
         fail("macOS only (needs iconutil, actool, sips)")
+    if args.nightly and args.dev:
+        ap.error("--nightly and --dev are separate icon sets")
     if args.nightly:
         if args.source or args.placeholder:
             ap.error("--nightly takes its layers from the Icon Composer sources")
         with tempfile.TemporaryDirectory() as work:
             build_mac_icon(THEME / "tangent" / "mac" / "nightly", Path(work), nightly=True)
+        return 0
+    if args.dev:
+        if args.source or args.placeholder:
+            ap.error("--dev takes its layers from the Icon Composer sources")
+        with tempfile.TemporaryDirectory() as work:
+            build_mac_icon(THEME / DEV_COMPONENT / "mac", Path(work),
+                           composer=DEV_ICON_COMPOSER)
         return 0
     if bool(args.source) == bool(args.placeholder):
         fail("give exactly one of: a source image, or --placeholder")

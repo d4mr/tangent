@@ -15,9 +15,20 @@ A fork should use its own name, icon, company and identifiers. See
 Two GN args, both `declare_args`, so **no Chromium source is patched**:
 
 ```gn
-branding_path_component = "tangent"
+branding_path_component = "tangent"      # release and Nightly
+branding_path_component = "tangent-dev"  # dev build (scripts/build-chromium.sh)
 branding_file_path      = "//chrome/app/theme/tangent/BRANDING"
+branding_file_path      = "//chrome/app/theme/tangent/BRANDING.dev"  # dev build
 ```
+
+`branding_path_component` selects the branded asset tree: `chrome/BUILD.gn`
+copies `mac/app.icns` and `mac/Assets.car` from
+`chrome/app/theme/$branding_path_component/mac/`, and the `.grd` files resolve
+every logo through the same component. A dev build therefore points at
+`tangent-dev`, whose `mac/` holds the Dev icon (blueprint field, construction
+lines, amber gear) and whose other files are symlinks to `tangent/` so it runs
+the same product art. A release keeps `tangent`; Nightly is the same binary
+with `tangent/mac/nightly/` swapped in during packaging.
 
 `branding_path_product` stays at Chromium's default. It selects the string
 files (`chrome/app/<product>_strings.grd` and two more), and Tangent's product
@@ -25,14 +36,18 @@ strings are the wired edits of `chromium_strings.grd`. Set to `"tangent"`, the
 build stops before compiling because nothing provides those files.
 
 `scripts/link-tangent.sh` symlinks this directory's contents into the Chromium
-checkout at the four locations the build expects:
+checkout at the locations the build expects:
 
 | Symlink in `chromium/src` | Target here |
 |---|---|
 | `chrome/app/theme/tangent` | `theme/tangent` |
 | `chrome/app/theme/default_100_percent/tangent` | `theme/default_100_percent/tangent` |
 | `chrome/app/theme/default_200_percent/tangent` | `theme/default_200_percent/tangent` |
+| `chrome/app/theme/tangent-dev` | `theme/tangent-dev` |
+| `chrome/app/theme/default_100_percent/tangent-dev` | `theme/default_100_percent/tangent-dev` |
+| `chrome/app/theme/default_200_percent/tangent-dev` | `theme/default_200_percent/tangent-dev` |
 | `components/vector_icons/tangent` | `vector_icons/tangent` |
+| `components/vector_icons/tangent-dev` | `vector_icons/tangent-dev` |
 
 Chromium's own `chromium/` branding stays untouched.
 
@@ -74,6 +89,20 @@ conditionals in `theme_resources.grd` and `chrome_unscaled_resources.grd`, plus
 | `product_logo_22_mono.png` | `IDR_STATUS_TRAY_ICON` — macOS menu bar |
 | `product_logo.svg` | `IDR_PRODUCT_LOGO_SVG` |
 | `product_logo_animation.svg` | `IDR_PRODUCT_LOGO_ANIMATION_SVG` |
+
+### `theme/tangent-dev/` and `theme/default_{100,200}_percent/tangent-dev/`
+
+The Dev build's branded asset component. Every file is a symlink to the
+matching file in `theme/tangent/` except the macOS icon:
+
+| File | Consumer |
+|---|---|
+| `mac/app.icns` | `chrome/BUILD.gn` — the Dock/Finder icon of a dev build |
+| `mac/Assets.car` | `chrome/BUILD.gn` — compiled asset catalog of a dev build |
+| everything else | symlinks to the matching `tangent/` asset |
+
+`vector_icons/tangent-dev/` likewise symlinks `product.icon` and
+`product_refresh.icon` to those in `vector_icons/tangent/`.
 
 ### `theme/default_{100,200}_percent/tangent/`
 
@@ -128,6 +157,7 @@ uv run scripts/brand_type.py
 uv run scripts/brand_type.py --check
 ./scripts/make-icons.py tangent-chromium/branding/src/app.png
 ./scripts/make-icons.py --nightly
+./scripts/make-icons.py --dev
 ./scripts/make-icons.py --verify
 ```
 
