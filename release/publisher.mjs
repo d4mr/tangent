@@ -17,13 +17,16 @@
 
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 import {
+  DELTAS_HEADER,
   appcastUrl,
   artifactKey,
   checkAppcast,
+  deltaKey,
   feedKey,
   historyKey,
   isArch,
@@ -44,6 +47,7 @@ const DMG_META = {
   contentType: "application/x-apple-diskimage",
   cacheControl: "public, max-age=31536000, immutable",
 };
+const DELTA_META = { ...DMG_META, contentType: "application/octet-stream" };
 const XML_META = { contentType: "application/xml; charset=utf-8", cacheControl: "no-store" };
 const JSON_META = { contentType: "application/json; charset=utf-8", cacheControl: "no-store" };
 
@@ -108,22 +112,23 @@ export async function verifyEd25519(bytes, signatureB64, publicKeyB64) {
   return crypto.subtle.verify({ name: "Ed25519" }, key, signature, bytes);
 }
 
-async function verifyArtifactBytes(bytes, release, publicKeyB64, where) {
+/** `artifact` is a release's disk image or one of its deltas. */
+export async function verifyArtifactBytes(bytes, artifact, publicKeyB64, where) {
   const problems = [];
-  if (bytes.byteLength !== release.artifact.length) problems.push(`${where}: length differs`);
-  if ((await sha256Hex(bytes)) !== release.artifact.sha256) problems.push(`${where}: SHA-256 differs`);
-  if (!(await verifyEd25519(bytes, release.artifact.ed_signature, publicKeyB64))) {
+  if (bytes.byteLength !== artifact.length) problems.push(`${where}: length differs`);
+  if ((await sha256Hex(bytes)) !== artifact.sha256) problems.push(`${where}: SHA-256 differs`);
+  if (!(await verifyEd25519(bytes, artifact.ed_signature, publicKeyB64))) {
     problems.push(`${where}: Sparkle EdDSA signature does not verify with this channel's key`);
   }
   fail("artifact verification failed", problems);
 }
 
 /** GET the public delivery URL independently and check bytes, signature and ranges. */
-async function verifyDelivered(fetchImpl, release, publicKeyB64) {
-  const url = release.artifact.url;
+async function verifyDelivered(fetchImpl, artifact, publicKeyB64) {
+  const url = artifact.url;
   const response = await fetchImpl(url);
   if (response.status !== 200) throw new PublishError(`GET ${url} returned ${response.status}`);
-  await verifyArtifactBytes(new Uint8Array(await response.arrayBuffer()), release, publicKeyB64, url);
+  await verifyArtifactBytes(new Uint8Array(await response.arrayBuffer()), artifact, publicKeyB64, url);
   const range = await fetchImpl(url, { headers: { range: "bytes=0-0" } });
   if (range.status !== 206) throw new PublishError(`${url} does not honour range requests`);
 }
@@ -164,6 +169,21 @@ async function checkCandidate(record, feedBytes, edPublicKey) {
     !(await verifyEd25519(feedBytes.subarray(0, Number(trailer[2])), trailer[1], edPublicKey))
   ) {
     throw new PublishError("Sparkle feed signature or signed byte length is invalid");
+  }
+}
+
+/**
+ * A Worker from before deltas refuses a record that has them, and then no copy
+ * gets a feed. Ask the one that is live before writing anything.
+ */
+async function requireDeltaSupport(fetchImpl, channel, arch, count) {
+  const response = await fetchImpl(releaseJsonUrl(channel, arch));
+  await response.body?.cancel();
+  if (!(Number(response.headers.get(DELTAS_HEADER)) >= count)) {
+    throw new PublishError(
+      `the deployed Worker does not serve records with ${count} delta(s). Deploy release/worker first, ` +
+        "or prepare and sign the feed again without --deltas",
+    );
   }
 }
 
@@ -267,6 +287,7 @@ export async function publishRelease({
   arch,
   release,
   dmgBytes,
+  deltaBytes = new Map(),
   feedBytes,
   edPublicKey,
   fetchImpl = fetch,
@@ -293,11 +314,24 @@ export async function publishRelease({
     feed: await feedRef(channel, arch, feedBytes),
   });
   await checkCandidate(record, feedBytes, edPublicKey);
-  await verifyArtifactBytes(dmgBytes, release, edPublicKey, "local DMG");
+  await verifyArtifactBytes(dmgBytes, release.artifact, edPublicKey, "local DMG");
+  const deltas = release.deltas ?? [];
+  for (const delta of deltas) {
+    const bytes = deltaBytes.get(delta.from_build);
+    if (bytes === undefined) throw new PublishError(`no file for the delta from ${delta.from_build}`);
+    await verifyArtifactBytes(bytes, delta, edPublicKey, `local delta from ${delta.from_build}`);
+  }
+  if (deltas.length !== 0) await requireDeltaSupport(fetchImpl, channel, arch, deltas.length);
 
   await createOnce(downloads, artifactKey(channel, release.build, arch), dmgBytes, DMG_META);
+  for (const { from_build } of deltas) {
+    const key = deltaKey(channel, release.build, arch, from_build);
+    await createOnce(downloads, key, deltaBytes.get(from_build), DELTA_META);
+  }
   await createOnce(control, record.feed.key, feedBytes, XML_META);
-  await verifyDelivered(fetchImpl, release, edPublicKey);
+  for (const artifact of [release.artifact, ...deltas]) {
+    await verifyDelivered(fetchImpl, artifact, edPublicKey);
+  }
   await advance(control, current, record);
   await verifyConsumers(fetchImpl, record, feedBytes);
   return record;
@@ -337,7 +371,7 @@ export async function haltChannel({
   await checkCandidate(record, feedBytes, edPublicKey);
   if (fallback !== undefined) {
     if (typeof edPublicKey !== "string") throw new PublishError("a fallback needs --ed-public-key");
-    await verifyDelivered(fetchImpl, fallback, edPublicKey);
+    await verifyDelivered(fetchImpl, fallback.artifact, edPublicKey);
   }
   await createOnce(control, record.feed.key, feedBytes, XML_META);
   await advance(control, current, record);
@@ -431,10 +465,24 @@ export function r2Store({
 const USAGE = `usage:
   publisher.mjs show      --channel C --arch A
   publisher.mjs bootstrap --channel C --arch A --feed empty.xml --ed-public-key B64 --highest-issued-build N --confirm-empty-history
-  publisher.mjs publish   --channel C --arch A --release release.json --dmg X.dmg --feed appcast.xml --ed-public-key B64
+  publisher.mjs publish   --channel C --arch A --release release.json --dmg X.dmg --feed appcast.xml --ed-public-key B64 [--deltas DIR]
   publisher.mjs halt      --channel C --arch A --reason TEXT --feed withheld.xml --ed-public-key B64 [--fallback prev.json]
 env: TANGENT_R2_ACCOUNT_ID TANGENT_R2_ACCESS_KEY_ID TANGENT_R2_SECRET_ACCESS_KEY
      TANGENT_R2_CONTROL_BUCKET TANGENT_R2_DOWNLOADS_BUCKET`;
+
+/** The delta files release.json names, by the build they start from. */
+function readDeltas(directory, release) {
+  const deltas = release.deltas ?? [];
+  if (deltas.length !== 0 && directory === undefined) {
+    throw new PublishError("release.json names deltas; pass their folder with --deltas");
+  }
+  return new Map(
+    deltas.map((delta) => [
+      delta.from_build,
+      new Uint8Array(readFileSync(join(directory, basename(delta.url)))),
+    ]),
+  );
+}
 
 async function main(argv) {
   const {
@@ -449,6 +497,7 @@ async function main(argv) {
       feed: { type: "string" },
       release: { type: "string" },
       dmg: { type: "string" },
+      deltas: { type: "string" },
       fallback: { type: "string" },
       reason: { type: "string" },
       "ed-public-key": { type: "string" },
@@ -493,18 +542,21 @@ async function main(argv) {
         confirmEmptyHistory: values["confirm-empty-history"] === true,
       });
       break;
-    case "publish":
+    case "publish": {
+      const release = json(values.release);
       result = await publishRelease({
         control: store("TANGENT_R2_CONTROL_BUCKET"),
         downloads: store("TANGENT_R2_DOWNLOADS_BUCKET"),
         channel,
         arch,
-        release: json(values.release),
+        release,
         dmgBytes: bytes(values.dmg),
+        deltaBytes: readDeltas(values.deltas, release),
         feedBytes: bytes(values.feed),
         edPublicKey: values["ed-public-key"],
       });
       break;
+    }
     case "halt":
       result = await haltChannel({
         control: store("TANGENT_R2_CONTROL_BUCKET"),

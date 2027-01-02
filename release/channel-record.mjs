@@ -20,6 +20,10 @@ export const CHANNELS = Object.freeze({
 });
 export const ARCHES = Object.freeze(["arm64"]);
 export const MINIMUM_MACOS_MAJOR = 14;
+/** A release names at most this many deltas, newest starting build first. */
+export const MAX_DELTAS = 3;
+/** The Worker states its MAX_DELTAS here. One without the header refuses a record with deltas. */
+export const DELTAS_HEADER = "x-tangent-max-deltas";
 export const DOWNLOAD_ORIGIN = "https://downloads.tangent.place";
 export const UPDATES_ORIGIN = "https://updates.tangent.place";
 const SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle";
@@ -39,6 +43,10 @@ export const artifactKey = (channel, build, arch) =>
   `releases/${channel}/${build}/${arch}/${CHANNELS[channel].dmgName}-${build}.dmg`;
 export const artifactUrl = (channel, build, arch) =>
   `${DOWNLOAD_ORIGIN}/${artifactKey(channel, build, arch)}`;
+export const deltaKey = (channel, build, arch, fromBuild) =>
+  `releases/${channel}/${build}/${arch}/${CHANNELS[channel].dmgName}-${build}-from-${fromBuild}.delta`;
+export const deltaUrl = (channel, build, arch, fromBuild) =>
+  `${DOWNLOAD_ORIGIN}/${deltaKey(channel, build, arch, fromBuild)}`;
 export const appcastUrl = (channel, arch) => `${UPDATES_ORIGIN}/macos/${channel}/${arch}/appcast.xml`;
 export const releaseJsonUrl = (channel, arch) =>
   `${UPDATES_ORIGIN}/macos/${channel}/${arch}/release.json`;
@@ -85,6 +93,19 @@ export function validateSchema(value, schema, root = schema, path = "$") {
       }
       problems.push(...validateSchema(child, childSchema, root, `${path}.${name}`));
     }
+  }
+  if (schema.type === "array") {
+    if (schema.minItems !== undefined && value.length < schema.minItems) {
+      problem(`must contain at least ${schema.minItems} item(s)`);
+    }
+    // Stop here: an oversized list is not walked.
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+      problem(`must contain at most ${schema.maxItems} item(s)`);
+      return problems;
+    }
+    value.forEach((item, index) => {
+      problems.push(...validateSchema(item, schema.items ?? {}, root, `${path}[${index}]`));
+    });
   }
   if (typeof value === "string") {
     if (schema.minLength !== undefined && value.trim().length < schema.minLength) {
@@ -147,7 +168,7 @@ export function validateChannelRecord(record, schema) {
   return problems;
 }
 
-function validateRelease(release, channel, arch, highest) {
+export function validateRelease(release, channel, arch, highest) {
   const problems = [];
   if (release.channel !== channel) problems.push("$.release.channel: does not match record");
   if (release.arch !== arch) problems.push("$.release.arch: does not match record");
@@ -164,6 +185,33 @@ function validateRelease(release, channel, arch, highest) {
   if (Number(release.minimum_os.split(".")[0]) < MINIMUM_MACOS_MAJOR) {
     problems.push(`$.release.minimum_os: must be at least ${MINIMUM_MACOS_MAJOR}.0`);
   }
+  problems.push(...checkDeltas(release));
+  return problems;
+}
+
+/**
+ * The rule for `release.deltas`, beyond its schema: older builds only, each once,
+ * newest first, at the derived URL, and at most half the full image. A copy that
+ * cannot use its delta downloads the full image after it, so a big one costs more
+ * than it saves.
+ */
+export function checkDeltas(release) {
+  const problems = [];
+  let newer = release.build;
+  (release.deltas ?? []).forEach((delta, index) => {
+    const at = `$.release.deltas[${index}]`;
+    if (delta.from_build >= newer) {
+      problems.push(`${at}.from_build: must be below ${newer}`);
+    }
+    newer = delta.from_build;
+    const expectedUrl = deltaUrl(release.channel, release.build, release.arch, delta.from_build);
+    if (delta.url !== expectedUrl) {
+      problems.push(`${at}.url: must be the immutable ${expectedUrl}`);
+    }
+    if (delta.length * 2 > release.artifact.length) {
+      problems.push(`${at}.length: must be at most half the full image`);
+    }
+  });
   return problems;
 }
 
@@ -188,7 +236,7 @@ function render(channel, r, escaped) {
       <sparkle:minimumSystemVersion>${r.minimum_os}</sparkle:minimumSystemVersion>
 ${channel === "stable" ? "      <sparkle:phasedRolloutInterval>86400</sparkle:phasedRolloutInterval>\n" : ""}      <description sparkle:format="plain-text">${escaped}</description>
       <enclosure url="${r.artifact.url}" length="${r.artifact.length}" type="application/octet-stream" sparkle:edSignature="${r.artifact.ed_signature}"/>
-    </item>
+${renderDeltas(r)}    </item>
 `
     : "";
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -199,6 +247,15 @@ ${channel === "stable" ? "      <sparkle:phasedRolloutInterval>86400</sparkle:ph
 ${item}  </channel>
 </rss>
 `;
+}
+
+function renderDeltas(r) {
+  if (r.deltas === undefined) return "";
+  const enclosures = r.deltas.map(
+    (d) =>
+      `        <enclosure url="${d.url}" sparkle:deltaFrom="${d.from_build}" length="${d.length}" type="application/octet-stream" sparkle:edSignature="${d.ed_signature}"/>\n`,
+  );
+  return `      <sparkle:deltas>\n${enclosures.join("")}      </sparkle:deltas>\n`;
 }
 
 export function checkAppcast(bytes, record) {
@@ -228,6 +285,8 @@ function matchesType(value, type) {
   switch (type) {
     case "object":
       return value !== null && typeof value === "object" && !Array.isArray(value);
+    case "array":
+      return Array.isArray(value);
     case "string":
       return typeof value === "string";
     case "integer":

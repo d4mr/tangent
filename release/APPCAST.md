@@ -10,6 +10,7 @@ in the app.
 | Where | What | Mutability |
 |---|---|---|
 | Public downloads bucket, served at `downloads.tangent.place` | `releases/<channel>/<build>/<arch>/<Tangent[-Nightly]>-<build>.dmg` | Create-only. Long immutable caching. Never deleted or overwritten, also when a build is halted |
+| same | `releases/<channel>/<build>/<arch>/<name>-<build>-from-<older build>.delta`: optional [deltas](#deltas) | As above |
 | Private control bucket | `channels/<channel>/<arch>.json`, **the channel record** | Written only through a conditional write against the ETag the publisher read |
 | same | `feeds/<channel>/<arch>/<sha256>.xml`: exact Sparkle-signed appcast bytes | Create-only. The key is derived from the content |
 | same | `history/<channel>/<arch>/<revision>-<sha256>.json`: each record the publisher attempted | Create-only audit trail |
@@ -34,7 +35,8 @@ schema. The Worker and the website read it and compute nothing.
   a direct write to the bucket cannot bypass the rules.
 - **Checks.** Before advancing, the publisher downloads the disk image through its
   public URL and checks length, SHA-256 and the Ed25519 signature against the
-  channel's public key, and that a range request returns 206. After advancing, it
+  channel's public key, and that a range request returns 206. It does the same for
+  each delta. After advancing, it
   checks that the Worker serves the same bytes and the new revision.
 - **Two writers.** A stale publisher loses the ETag precondition and stops. If a
   write ends without an answer, the publisher reads the record back and succeeds
@@ -65,6 +67,10 @@ schema. The Worker and the website read it and compute nothing.
   - offers no build above the highest issued build, and never the halted build
   - contains exactly one item, matching the record's release, or none when the
     record has no release
+- `release.deltas` may be absent. If present it holds one to three entries, each
+  from a different older build, newest first. Each has the derived URL, a length
+  of at most half the full image, a SHA-256 and a signature. The feed lists the
+  same entries and no others.
 - A new build must exceed `highest_issued_build`. A missing or malformed record
   is never overwritten or treated as empty. Bootstrap refuses to run if any
   object exists at the record key. It requires `--confirm-empty-history` and an
@@ -152,6 +158,47 @@ For an empty bootstrap or a halt, run `node release/prepare-appcast.mjs --channe
 and sign that XML with the same flags. Stable embeds a one-day interval between
 phased rollout groups. Nightly has a key of its own and no phasing.
 
+## Deltas
+
+A delta holds what changed between two builds. A copy whose build the feed names
+downloads that instead of the disk image, and Sparkle builds the new app from it
+and the installed one. Between two Nightlies on one Chromium version that was 12.2
+instead of 156.3 MB, and across a Chromium update 23.2 instead of 148.2 MB.
+
+The disk image stays in every feed. Sparkle downloads it when the feed has no delta
+for the copy's build, or when the delta is missing, cut off, damaged, badly signed
+or made for other files than the installed ones, such as an app somebody changed.
+
+Make the deltas after signing the disk image and before preparing the feed. Name the
+`release.json` of each of the last published builds, or a record saved from
+`publisher.mjs show`:
+
+```sh
+node release/make-deltas.mjs --channel nightly --dmg "$DMG" \
+  --previous release-1000.json --previous release-999.json --previous release-998.json \
+  --ed-public-key "$NIGHTLY_ED_PUBLIC_KEY" --account "$KEY_ACCOUNT" \
+  --sparkle-bin "$SPARKLE_TOOLS" --output deltas
+```
+
+`$SPARKLE_TOOLS` is the folder with Sparkle 2.11's `BinaryDelta` and `sign_update`.
+Then add `--deltas deltas/deltas.json` to `prepare-appcast.mjs` and `--deltas deltas`
+to `publisher.mjs publish`. Keep the folder until the release is published.
+
+- The tool checks each older image against its own release, makes the delta, applies
+  it to the older app, checks that the result is the new app and passes `codesign`,
+  signs it and verifies the signature.
+- **A delta never holds up a release.** One that fails, takes over 15 minutes or is
+  larger than half the disk image is left out, and `deltas.json` says why under
+  `skipped`. With none left, the feed is the same as without the tool.
+- Each takes 2 to 3 minutes and 3 GB of memory, so they are made one at a time. The
+  notes can be written meanwhile. To publish at once, leave out the tool and both
+  `--deltas`.
+- **Deploy the Worker first.** One from before deltas refuses a record that has them,
+  and then no copy gets a feed. The publisher asks the live Worker and stops before
+  writing anything. Don't put an older Worker back while the record has deltas.
+- If the publisher stops at a delta, the channel has not changed. Prepare and sign the
+  feed again without `--deltas` and publish that.
+
 ## Publishing
 
 Credentials come from a channel-scoped R2 API token in the environment:
@@ -167,7 +214,7 @@ node release/publisher.mjs bootstrap --channel nightly --arch arm64 \
   --feed empty-signed.xml --ed-public-key "$NIGHTLY_ED_PUBLIC_KEY" --highest-issued-build 0 --confirm-empty-history
 node release/publisher.mjs publish --channel nightly --arch arm64 \
   --release release.json --dmg Tangent-Nightly-1001.dmg --feed appcast-signed.xml \
-  --ed-public-key "$NIGHTLY_ED_PUBLIC_KEY"
+  --deltas deltas --ed-public-key "$NIGHTLY_ED_PUBLIC_KEY"
 node release/publisher.mjs halt --channel nightly --arch arm64 \
   --reason "Crashes on launch with ..." --feed withheld-signed.xml --ed-public-key "$NIGHTLY_ED_PUBLIC_KEY"
 ```
@@ -180,4 +227,6 @@ downloads bucket.
 `cd release/worker && npm ci && npm test && npm run typecheck`
 
 `test/index.test.ts` covers the Worker, and `test/publisher.test.ts` the whole flow
-against an in-memory R2 with real ETag preconditions. Neither talks to Cloudflare.
+against an in-memory R2 with real ETag preconditions. `test/deltas.test.ts` covers the
+rule, the feed and publishing of deltas, and `test/make-deltas.test.mjs` the tool with
+stand-ins for the macOS programs. None talks to Cloudflare.
