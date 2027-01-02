@@ -75,6 +75,37 @@ class BuildUiLiveDylibGuardTest(unittest.TestCase):
         self.assertIn("4242", output)
         self.assertFalse(cargo_marker.exists(), output)
 
+    @unittest.skipUnless(shutil.which("lsof"), "needs lsof")
+    def test_one_lookup_finds_a_process_holding_either_file(self) -> None:
+        """The gate's own lsof call, with only one of the two files open."""
+        source = BUILD_UI.read_text()
+        start = source.index('TANGENT_RUNNING_PIDS="$(')
+        gate = source[start:source.index('\n)"\n', start) + 4]
+        self.assertEqual(gate.count("$TANGENT_LSOF_BIN"), 1)
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        app, dylib = root / "Tangent", root / "libtangent_ui.dylib"
+
+        def running() -> str:
+            return subprocess.run(
+                ["/bin/bash", "-c", f'set -euo pipefail\n{gate}echo "$TANGENT_RUNNING_PIDS"'],
+                env={**os.environ, "TANGENT_LSOF_BIN": shutil.which("lsof"),
+                     "TANGENT_APP": str(app), "TANGENT_DYLIB": str(dylib)},
+                text=True, capture_output=True, check=True,
+            ).stdout.strip()
+
+        self.assertEqual(running(), "")
+        dylib.touch()
+        # A checkout with a built library and no app yet.
+        with dylib.open():
+            self.assertEqual(running(), str(os.getpid()))
+        app.touch()
+        with dylib.open():
+            self.assertEqual(running(), str(os.getpid()))
+        with app.open():
+            self.assertEqual(running(), str(os.getpid()))
+        self.assertEqual(running(), "")
+
 
 if __name__ == "__main__":
     unittest.main()
