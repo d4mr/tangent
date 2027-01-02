@@ -79,6 +79,8 @@ pub struct Engine {
     pub format: u32,
     /// The deletions that the person agreed to.
     confirmed: HashSet<(Bytes<16>, i64)>,
+    /// What a full read had downloaded when the network failed. The next try goes on from there. Only there while a full read is due.
+    unfinished: Option<Whole>,
     local: Local,
     pub(crate) patience: i64,
     /// What is changed meanwhile may wait that long, except deletions.
@@ -154,7 +156,7 @@ impl Engine {
              CREATE TEMP TRIGGER IF NOT EXISTS tree_removed AFTER DELETE ON items WHEN old.kind IN ('item','space','profile')
                BEGIN INSERT OR REPLACE INTO tree_changes SELECT profile, '' FROM tree_readers; END;",
         )?;
-        let mut engine = Engine { db, session, choice, format: FORMAT, confirmed: HashSet::new(), local: Local::new(), patience: PATIENCE, unhurried: false };
+        let mut engine = Engine { db, session, choice, format: FORMAT, confirmed: HashSet::new(), local: Local::new(), patience: PATIENCE, unhurried: false, unfinished: None };
         let account: Option<Vec<u8>> = engine.state("account")?;
         match account {
             Some(a) if a != engine.session.account.0 => return Err(OTHER_ACCOUNT),
@@ -783,6 +785,7 @@ impl Engine {
 
     /// Signed in again, or the app was updated.
     pub fn read_everything(&mut self) -> Result<(), Error> {
+        self.unfinished = None; // whoever asks wants to know what the account has now
         set(&self.db, "read everything", true)
     }
 
@@ -812,6 +815,7 @@ impl Engine {
         let result = if self.must_read_everything(now())? {
             self.full_read(net, now).map(|progress| (progress, false))
         } else {
+            self.unfinished = None;
             match self.download_then_upload(net, now, complete, all) {
                 Err(Error::Unreadable) => Ok((Progress::More, false)), // now it must read everything
                 other => other.map(|progress| (progress, true)),
@@ -861,22 +865,45 @@ impl Engine {
     }
 
     /// The whole store: its ID, key number, last upload, and the newest record of each ID.
-    fn whole_store(&self, net: &dyn Transport, store: Option<Bytes<16>>, now: &dyn Fn() -> i64) -> Result<Whole, Error> {
-        let mut page = self.page(net, store, 0, now)?;
-        let mut whole = Whole { store: page.store, key: page.key, last: 0, records: HashMap::new() };
+    ///
+    /// `part` is what earlier calls downloaded, and after an error what there is by now. Going on from there is the same as one slow download: the
+    /// server gets the same calls, only with a longer pause in between. Uploads keep their numbers, and a record only goes when a later upload has a
+    /// newer one or its `days` are over. So what replaced a record of `part` meanwhile is still to come.
+    fn whole_store(&self, net: &dyn Transport, store: Option<Bytes<16>>, part: &mut Option<Whole>, now: &dyn Fn() -> i64) -> Result<Whole, Error> {
         loop {
+            let (store, after) = part.as_ref().map_or((store, 0), |p| (Some(p.store), p.last));
+            let page = self.page(net, store, after, now)?;
+            let new = || Whole { store: page.store, key: page.key, last: 0, records: BTreeMap::new(), begun: now() };
+            let mut whole = part.take().unwrap_or_else(new);
+            // The server refuses to go on in another store, or after an upload it doesn't have. Two of them must never be mixed, even if it's wrong.
+            if page.store != whole.store || page.key != whole.key || page.last < whole.last {
+                return Err(Error::StoreChanged);
+            }
             let end = page.uploads.last().map(|u| u.n);
             whole.records.extend(page.uploads.into_iter().flat_map(|u| u.records).map(|r| (r.id, r)));
             if !page.more {
                 whole.last = page.last;
                 return Ok(whole);
             }
-            page = self.page(net, Some(whole.store), end.unwrap_or(0), now)?;
+            whole.last = end.unwrap_or(0);
+            *part = Some(whole);
         }
     }
 
+    /// How far a full read got that the network interrupted.
+    pub(crate) fn got_to(&self) -> u64 {
+        self.unfinished.as_ref().map_or(0, |part| part.last)
+    }
+
     fn full_read(&mut self, net: &dyn Transport, now: &dyn Fn() -> i64) -> Result<Progress, Error> {
-        let whole = self.whole_store(net, None, now)?;
+        let mut part = self.unfinished.take().filter(|part| now().abs_diff(part.begun) < DAY as u64);
+        let whole = match self.whole_store(net, None, &mut part, now) {
+            Err(why @ Error::Later(_)) => {
+                self.unfinished = part;
+                return Err(why);
+            }
+            done => done?,
+        };
         if whole.key > self.session.master.number {
             return Err(Error::SignedOut); // the master key was replaced, and the password opens the new one
         }
@@ -1123,7 +1150,7 @@ impl Engine {
         if self.sync(net, now)? != Progress::Idle {
             return Err(Error::Broken("finish syncing first"));
         }
-        let whole = self.whole_store(net, None, now)?;
+        let whole = self.whole_store(net, None, &mut None, now)?;
         let contents = self.everything(&whole, &self.session.master);
         let next = self.session.with_new_master();
         let new = self.write_store(net, &contents, &next.master, now)?;
@@ -1172,7 +1199,7 @@ impl Engine {
         if !batch.is_empty() {
             send(&mut batch)?;
         }
-        let back = self.whole_store(net, Some(new.store), now)?;
+        let back = self.whole_store(net, Some(new.store), &mut None, now)?;
         let same = |c: &Contents| {
             let record = back.records.get(&c.key.id(key));
             record.and_then(|r| Contents::open(r, &self.session.account.0, key).ok()).as_ref() == Some(c)
@@ -1330,7 +1357,10 @@ struct Whole {
     store: Bytes<16>,
     key: u32,
     last: u64,
-    records: HashMap<Bytes<16>, Record>,
+    /// In the order of their IDs, so that the same store always merges the same way.
+    records: BTreeMap<Bytes<16>, Record>,
+    /// When its first page arrived, by this device's clock.
+    begun: i64,
 }
 
 /// Merges one arriving record (5.3).

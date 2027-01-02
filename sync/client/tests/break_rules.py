@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Break one rule at a time in private copies. A test failure must expose each break.
 
-    tests/break_rules.py [archived|cookies|random|orders|history|decisions|live|browsers]
+    tests/break_rules.py [archived|cookies|random|orders|history|decisions|live|resume|browsers]
     tests/break_rules.py "wins a tie"    only rules with that in their name
     tests/break_rules.py --since HEAD~1 --jobs 8
 
@@ -94,6 +94,23 @@ ORDERS = [
     ("the last profile is deleted before there's a new one", "engine.rs", " AND EXISTS(SELECT 1 FROM items WHERE kind = 'profile' AND NOT gone)", ""),
     ("what was unsent in a deleted profile is sent", "engine.rs", "        empty(tx, session, &c.key.name)?;\n", ""),
     ("what others add to a deleted profile stays", "engine.rs", "return put(tx, &self.session, &gone_with_profile(&theirs), !theirs.deleted, false);", "return put(tx, &self.session, &theirs, false, false);"),
+]
+
+RESUME = [
+    ("a cut download starts again", "engine.rs", "                self.unfinished = part;\n", ""),
+    ("a page is asked for twice", "engine.rs", "whole.last = end.unwrap_or(0);", "whole.last = end.unwrap_or(0) - 1;"),
+    ("uploads are left out where a download was cut", "engine.rs", "(Some(p.store), p.last)", "(Some(p.store), p.last + 1)"),
+    ("what arrived before the cut is left out", "engine.rs", "                self.unfinished = part;\n", "                self.unfinished = part.map(|p| Whole { records: BTreeMap::new(), ..p });\n"),
+    ("two stores are mixed", "engine.rs", ("(Some(p.store), p.last)", "page.store != whole.store || "), ("(store, p.last)", "")),
+    ("a store that turns out to be another one is mixed in", "engine.rs", "page.store != whole.store || ", ""),
+    ("two master keys are mixed", "engine.rs", "page.key != whole.key || ", ""),
+    ("a store that went back is mixed with what it had", "engine.rs", " || page.last < whole.last {", " {"),
+    ("a part is kept after an answer that makes no sense", "engine.rs", "Err(why @ Error::Later(_)) => {", "Err(why) => {"),
+    ("someone who asks for a full read gets an old part", "engine.rs", "        self.unfinished = None; // whoever asks wants to know what the account has now\n", ""),
+    ("a part is kept for ever", "engine.rs", ".filter(|part| now().abs_diff(part.begun) < DAY as u64)", ""),
+    ("a part is kept when no full read is due", "engine.rs", "            self.unfinished = None;\n            match", "            match"),
+    ("the wait grows while a download gets further", "live.rs", "if self.engine.got_to() > before {", "if false {"),
+    ("the wait never grows", "live.rs", "if self.engine.got_to() > before {", "if true {"),
 ]
 
 LIVE = [
@@ -318,7 +335,7 @@ ARCHIVED = [
     ("the list is compared before the account was read", ARCHIVE, "if engine.must_read_everything(now)? {\n        changes", "if false {\n        changes"),
 ]
 
-GROUPS = {"archived": ARCHIVED, "cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE, "recorded": RECORDED}
+GROUPS = {"archived": ARCHIVED, "cookies": COOKIES, "random": ENGINE, "orders": ORDERS, "history": HISTORY, "decisions": DECISIONS, "live": LIVE, "resume": RESUME, "recorded": RECORDED}
 
 CHROMIUM = ("recorded", "archived")  # Tests of sync/chromium instead of sync/client.
 
@@ -332,6 +349,7 @@ HISTORIES = {
     "history": ["every_moment_can_be_brought_back"],
     "decisions": ["decisions_hold"],
     "live": ["devices_left_alone_agree"],
+    "resume": ["pieces_give_the_same_as_one_read", "a_cut_at_any_page_changes_nothing", "a_read_that_misses_something_loses_nothing"],
     "browsers": ["browsers_agree"],
     "archived": ["random_archives"],
 }
