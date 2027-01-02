@@ -781,7 +781,19 @@ impl Engine {
         Ok(())
     }
 
-    /// Signed in again, or the app was updated.
+    /// The app was updated, or an older version came back. Reads everything, unless this device surely has all that this version could take from the
+    /// account: the last full read was done by the same source, every record since then could be read, and so can everything that's here.
+    /// Kinds that weren't wanted need no note, because another [`Choice`] reads everything anyway.
+    pub fn updated(&mut self) -> Result<(), Error> {
+        let last = readable(self.state("read at")?.unwrap_or(0), self.format);
+        let same = self.state::<rusqlite::types::Value>(READABLE)? == Some(last.into());
+        if !same || !unreadable(&self.db, &self.session)?.is_empty() {
+            self.read_everything()?;
+        }
+        Ok(())
+    }
+
+    /// Signed in again, or this device may lack something.
     pub fn read_everything(&mut self) -> Result<(), Error> {
         set(&self.db, "read everything", true)
     }
@@ -903,6 +915,7 @@ impl Engine {
         drop_unreadable(&tx, &self.session)?;
         let mut taker = self.taker(corrected)?;
         tx.execute("DELETE FROM newer", [])?;
+        set(&tx, READABLE, readable(now, self.format))?; // until one of these can't be read
         for record in whole.records.values() {
             taker.take(&tx, record)?;
         }
@@ -1297,6 +1310,15 @@ impl Engine {
 /// In the table `state`.
 const LOCAL_KEY: &str = "local key";
 
+/// In the table `state`, as long as every record since the last full read could be read: when that was, the format it knew and the source of the library
+/// that did it. A version from before this note reads everything when it takes over. That changes `read at`, so the note doesn't speak for what
+/// that version skipped.
+const READABLE: &str = "readable";
+
+fn readable(read_at: i64, format: u32) -> String {
+    json!([read_at, format, env!("TANGENT_SYNC_SOURCE")]).to_string()
+}
+
 /// What the tables look like. Give it a new number with every change to them, also to those that a host adds to this database. Only a new table that
 /// other versions can ignore, and that may start empty, needs none.
 const LAYOUT: i64 = 5;
@@ -1360,6 +1382,7 @@ impl Taker {
             self.join(tx, &record.id, theirs.as_ref())?;
         }
         let Some(theirs) = theirs else {
+            tx.execute("DELETE FROM state WHERE name = ?", [READABLE])?;
             tx.execute("UPDATE items SET waiting = 1 WHERE id = ?", [record.id.0])?;
             return Ok(());
         };
@@ -1616,7 +1639,14 @@ fn open(session: &Session, id: &Bytes<16>, kind: &str, sealed: Vec<u8>) -> Optio
 
 /// Only in the same transaction as a full read, which brings back what the account has. The browser still has the rest, and offers it again.
 fn drop_unreadable(tx: &Transaction, session: &Session) -> Result<(), Error> {
-    let mut rows = tx.prepare("SELECT id, kind, sealed FROM items")?;
+    for id in unreadable(tx, session)? {
+        tx.execute("DELETE FROM items WHERE id = ?", [id.0])?;
+    }
+    Ok(())
+}
+
+fn unreadable(db: &Connection, session: &Session) -> Result<Vec<Bytes<16>>, Error> {
+    let mut rows = db.prepare("SELECT id, kind, sealed FROM items")?;
     let mut rows = rows.query([])?;
     let mut unreadable = Vec::new();
     while let Some(r) = rows.next()? {
@@ -1625,10 +1655,7 @@ fn drop_unreadable(tx: &Transaction, session: &Session) -> Result<(), Error> {
             unreadable.push(id);
         }
     }
-    for id in unreadable {
-        tx.execute("DELETE FROM items WHERE id = ?", [id.0])?;
-    }
-    Ok(())
+    Ok(unreadable)
 }
 
 fn ids(tx: &Transaction, filter: &str) -> Result<Vec<Bytes<16>>, Error> {

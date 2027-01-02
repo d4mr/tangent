@@ -215,7 +215,7 @@ impl Bridge {
         )?;
         let bridge = Bridge { device: device.into(), staged: Staged::default(), places: HashMap::new(), resumed: HashMap::new(), homes: HashMap::new() };
         if engine.db().query_row("SELECT version <> ? FROM app_number", [version], |r| r.get::<_, bool>(0))? {
-            engine.read_everything()?;
+            engine.updated()?;
             for kind in ["profile", "space"] {
                 engine.arrive_again(kind, "")?;
             }

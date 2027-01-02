@@ -35,6 +35,8 @@ class Device:
         d.w, d.skew, d.store, d.seen, d.phone, d.fmt = w, skew, 0, 0, False, 1
         d.copy, d.wait, d.newer, d.reread = {i: (0, v) for i, v in (own or {}).items()}, set(), {}, False    # never synced: edit time 0
         d.job = d.run()
+    def update(d):                                                 # only another format needs a full read. No version can read junk
+        if d.fmt == 1: d.fmt = 2; d.reread = d.reread or BAD != 'no_reread_after_update'
     def knows(d, i): return not d.phone or i < 3
     def edit(d, i, v):
         old, t = d.copy.get(i), d.w.now + d.skew
@@ -147,7 +149,7 @@ def history(seed):
             own = {}
             for i in g.sample(range(3), 2): v += 1; own[i] = v
             new = Device(w, g.choice((-7, 0, 5)), own); w.devices.append(new); w.joined += [(new, i, x) for i, x in own.items()]
-        elif p < .978: d.fmt = 2; d.reread = BAD != 'no_reread_after_update'; d.job = d.run()  # the app updates itself on one device
+        elif p < .978: d.update(); d.job = d.run()                                             # the app updates itself on one device
         elif p < .982 and d.phone: d.phone, d.reread = False, BAD != 'no_reread_after_update'; d.job = d.run()   # and learns the rest of the data
         elif p < .987: w.now += g.choice((50, 400, 2000))                                      # nothing happens for a long time
         elif p < .990 and len(w.devices) > 2 and not w.gone and not lost and not backup: w.devices.remove(d); lost = True
@@ -166,7 +168,7 @@ def history(seed):
         for d in w.devices: d.reread = BAD != 'no_check'
         if not settle(): return 'never settles'
     for d in w.devices:
-        if d.fmt == 1: d.fmt = 2; d.reread = BAD != 'no_reread_after_update'
+        d.update()
     if not settle(): return 'never settles'
     s.merge(w.now); live = {}
     for n, t, recs in s.log:

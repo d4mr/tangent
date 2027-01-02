@@ -4,6 +4,7 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use common::{Net, Store};
 use rusqlite::Connection;
@@ -333,7 +334,7 @@ fn an_older_app_takes_a_newer_format_along() {
 
     // Once this app is updated as well, it reads them.
     old.format = 2;
-    old.read_everything().unwrap();
+    old.updated().unwrap();
     assert_eq!(old.sync(&mac.net, &clock), Ok(Progress::Idle));
     assert_eq!(names(&old).len(), 3);
 }
@@ -450,4 +451,275 @@ fn another_versions_database_starts_over() {
         drop(mac);
         std::fs::remove_file(&path).unwrap();
     }
+}
+
+/// Another device writes this, and what arrives of it doesn't open here, until [`mend`].
+fn write_unreadable(mac: &Mac) -> Vec<tangent_sync::wire::Record> {
+    let (mut other, clock) = (other(mac), || mac.net.0.borrow().now);
+    other.edit(Key::new("password", "p", "odd"), json!({"n": "odd"}), clock()).unwrap();
+    assert_eq!(other.sync(&mac.net, &clock), Ok(Progress::Idle));
+    let mut server = mac.net.0.borrow_mut();
+    let records = &mut server.store.log.last_mut().unwrap().2;
+    let good = records.clone();
+    records[0].sealed.0 = vec![7; 60];
+    good
+}
+
+fn mend(mac: &Mac, n: usize, good: Vec<tangent_sync::wire::Record>) {
+    mac.net.0.borrow_mut().store.log[n].2 = good;
+}
+
+fn other(mac: &Mac) -> Engine {
+    let session = Session { device: Device::new("other"), ..mac.session.clone() };
+    let mut other = Engine::open(Connection::open_in_memory().unwrap(), session, choice("")).unwrap();
+    other.sync(&mac.net, &|| mac.net.0.borrow().now).unwrap();
+    other
+}
+
+impl Mac {
+    fn must_read(&self) -> bool {
+        self.engine.must_read_everything(self.net.0.borrow().now).unwrap()
+    }
+
+    /// Whether another version of the app reads everything when it takes over.
+    fn update_reads(&mut self) -> bool {
+        assert!(!self.must_read());
+        self.engine.updated().unwrap();
+        self.must_read()
+    }
+
+    fn has_odd(&self) -> bool {
+        self.engine.get(&Key::new("password", "p", "odd")).unwrap().is_some()
+    }
+}
+
+/// The version before may have skipped a record that this one can read. Nothing else needs a full read after an update.
+#[test]
+fn an_update_reads_everything_only_if_something_could_not_be_read() {
+    // The record can arrive in a download, over the socket or in a full read, which must not forget what it skipped itself.
+    for how in ["download", "socket", "full read"] {
+        let mut mac = Mac::new();
+        mac.edit_all("password", 0..3);
+        mac.sync();
+        assert!(!mac.update_reads(), "{how}: it has all of it");
+        let good = write_unreadable(&mac);
+        let n = mac.store().log.len() - 1;
+        match how {
+            "socket" => {
+                let message = {
+                    let server = mac.net.0.borrow();
+                    let (number, at, records) = server.store.log.last().unwrap();
+                    json!({"store": server.store.id, "upload": {"n": number, "at": at, "records": records}}).to_string()
+                };
+                let now = mac.now();
+                assert_eq!(mac.engine.received(message.as_bytes(), now), Ok(true));
+            }
+            "full read" => mac.engine.read_everything().unwrap(),
+            _ => {}
+        }
+        mac.sync();
+        assert!(!mac.has_odd());
+        assert!(mac.update_reads(), "{how}");
+        mac.engine.updated().unwrap(); // another update before the first sync
+        assert!(mac.must_read(), "{how}");
+        mac.sync();
+        assert!(mac.update_reads(), "{how}: this version couldn't read it either");
+        mend(&mac, n, good);
+        mac.sync();
+        assert!(mac.has_odd(), "{how}");
+        assert!(!mac.update_reads(), "{how}: it has all of it again");
+    }
+}
+
+/// The note about a record that can't be read is stored together with the position after it, or not at all.
+#[test]
+fn an_interrupted_download_still_knows_what_it_skipped() {
+    let mut mac = Mac::new();
+    write_unreadable(&mac);
+    let full = "CREATE TEMP TRIGGER full BEFORE INSERT ON state WHEN NEW.name = 'position' BEGIN SELECT RAISE(ABORT, 'full'); END";
+    let state = |mac: &Mac| -> Vec<(String, String)> {
+        let mut rows = mac.engine.db().prepare("SELECT name, CAST(value AS TEXT) FROM state WHERE name IN ('position', 'readable') ORDER BY name").unwrap();
+        rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+    };
+    let before = state(&mac);
+    assert_eq!(before.len(), 2);
+    mac.engine.db().execute_batch(full).unwrap();
+    assert!(matches!(mac.engine.sync(&mac.net, &|| mac.net.0.borrow().now), Err(Error::Local(_))));
+    assert_eq!(state(&mac), before);
+    mac.engine.db().execute_batch("DROP TRIGGER full").unwrap();
+    mac.sync();
+    assert_eq!(state(&mac), [("position".to_string(), "1".to_string())]);
+    // The full read that follows an update is stopped too. It's still due, and so is the reason for it.
+    assert!(mac.update_reads());
+    mac.engine.db().execute_batch(full).unwrap();
+    assert!(mac.engine.sync(&mac.net, &|| mac.net.0.borrow().now).is_err());
+    mac.engine.db().execute_batch("DROP TRIGGER full").unwrap();
+    assert!(mac.must_read());
+    assert_eq!(state(&mac), [("position".to_string(), "1".to_string())]);
+}
+
+/// Nobody knows what a version without the note skipped, neither the one before the first that has it nor one that someone went back to.
+#[test]
+fn a_version_that_took_no_notes_proves_nothing() {
+    let mut mac = Mac::new();
+    mac.edit_all("password", 0..3);
+    mac.sync();
+    assert_eq!(mac.engine.db().execute("DELETE FROM state WHERE name = 'readable'", []), Ok(1));
+    assert!(mac.update_reads(), "a database from before");
+    mac.sync();
+    assert!(!mac.update_reads(), "only once");
+    // An older version always reads everything when it takes over, and skips this without a word.
+    mac.now();
+    let kept = "CREATE TEMP TRIGGER kept BEFORE DELETE ON state WHEN OLD.name = 'readable' BEGIN SELECT RAISE(IGNORE); END;
+                CREATE TEMP TRIGGER same BEFORE INSERT ON state WHEN NEW.name = 'readable' BEGIN SELECT RAISE(IGNORE); END;";
+    mac.engine.db().execute_batch(kept).unwrap();
+    write_unreadable(&mac);
+    mac.engine.read_everything().unwrap();
+    mac.sync();
+    mac.engine.db().execute_batch("DROP TRIGGER kept; DROP TRIGGER same").unwrap();
+    assert!(mac.update_reads());
+}
+
+#[path = "../build.rs"]
+mod build;
+
+/// Whoever changes how records are taken from the account needn't remember anything: any change to any file of the library is another number.
+#[test]
+fn every_file_of_the_library_counts() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let (path, to) = (entry.as_ref().unwrap().path(), to.join(entry.as_ref().unwrap().file_name()));
+            if path.is_dir() { copy(&path, &to) } else { std::fs::copy(&path, &to).map(|_| ()).unwrap() }
+        }
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let there = std::env::temp_dir().join(format!("tangent-source-{}", std::process::id()));
+    copy(&source, &there);
+    let now = build::number(&source);
+    assert_eq!(build::number(&there), now, "it doesn't depend on where the source is");
+    let note: String = Mac::new().engine.db().query_row("SELECT value FROM state WHERE name = 'readable'", [], |r| r.get(0)).unwrap();
+    assert!(note.contains(&now), "{note} isn't from this source");
+    for file in ["engine.rs", "record.rs", "crypto.rs", "wire.rs", "join.rs", "cookies.rs", "cookies/events.rs", "lib.rs"].map(|f| there.join(f)) {
+        let before = std::fs::read(&file).unwrap();
+        std::fs::write(&file, [&before[..], b"\n"].concat()).unwrap();
+        assert_ne!(build::number(&there), now, "{file:?}");
+        std::fs::write(&file, before).unwrap();
+    }
+    std::fs::write(there.join("cookies/new.rs"), "").unwrap();
+    assert_ne!(build::number(&there), now, "a new file");
+    std::fs::remove_dir_all(there).unwrap();
+}
+
+/// Whatever is there instead of the note of this very source, from another version or by accident, is no reason to skip a full read.
+#[test]
+fn only_the_exact_note_of_this_source_saves_a_full_read() {
+    let mut mac = Mac::new();
+    mac.edit_all("password", 0..3);
+    mac.sync();
+    let note: String = mac.engine.db().query_row("SELECT value FROM state WHERE name = 'readable'", [], |r| r.get(0)).unwrap();
+    let mut other: Value = serde_json::from_str(&note).unwrap();
+    other[2] = json!("");
+    let without = json!([other[0], other[1]]).to_string();
+    for odd in [json!(other.to_string()), json!(without), json!(""), json!("null"), json!(1), json!(null)] {
+        mac.engine.db().execute("UPDATE state SET value = json_extract(?, '$[0]') WHERE name = 'readable'", [json!([odd]).to_string()]).unwrap();
+        assert!(mac.update_reads(), "{odd}");
+        mac.sync();
+        assert!(!mac.update_reads(), "only once");
+    }
+    mac.engine.db().execute("UPDATE state SET value = zeroblob(9) WHERE name = 'readable'", []).unwrap();
+    assert!(mac.update_reads());
+}
+
+/// What this device can't read any more isn't noticed until someone asks for it. An update looks, without the network.
+#[test]
+fn an_update_finds_what_is_damaged_here() {
+    let mut mac = Mac::new();
+    mac.edit_all("password", 0..3);
+    mac.sync();
+    let id = Key::new("password", "p", "1").id(&mac.session.master);
+    assert_eq!(mac.engine.db().execute("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE id = ?", [id.0]), Ok(1));
+    assert!(mac.update_reads());
+    mac.sync();
+    assert_eq!(mac.engine.list("password", "p").unwrap().len(), 3);
+}
+
+/// Someone sets up another Mac from this one, or copies the profile, now or from a backup. The note goes along with exactly what it's about.
+#[test]
+fn a_copied_database_knows_what_its_copy_lacks() {
+    let mut mac = Mac::new();
+    mac.edit_all("password", 0..3);
+    mac.sync();
+    let copy = |mac: &Mac| {
+        let mut db = Connection::open_in_memory().unwrap();
+        assert_eq!(rusqlite::backup::Backup::new(mac.engine.db(), &mut db).unwrap().step(-1), Ok(rusqlite::backup::StepResult::Done));
+        let session = Session { device: Device::new("another Mac"), ..mac.session.clone() };
+        let store = Net::new(1, 1);
+        store.0.borrow_mut().faults = false;
+        Mac { net: store, session: session.clone(), engine: Engine::open(db, session, choice("")).unwrap() }
+    };
+    let (whole, good) = (copy(&mac), write_unreadable(&mac));
+    let n = mac.store().log.len() - 1;
+    mac.sync();
+    for (what, mut other, reads) in [("from before", whole, false), ("after it skipped something", copy(&mac), true)] {
+        {
+            let (here, mut there) = (mac.net.0.borrow(), other.net.0.borrow_mut());
+            (there.now, there.store) = (here.now, here.store.clone());
+        }
+        assert_eq!(other.update_reads(), reads, "{what}");
+        other.sync();
+        assert!(!other.has_odd() && other.update_reads(), "{what}: now it has skipped that as well");
+        mend(&other, n, good.clone());
+        other.sync();
+        assert!(other.has_odd(), "{what}");
+        assert_eq!(other.engine.list("password", "p").unwrap().len(), 4);
+    }
+}
+
+/// Newer and older versions that know another format look again. One that knows the same can't do more with those records.
+#[test]
+fn an_update_reads_everything_if_it_knows_another_format() {
+    let mut mac = Mac::new();
+    let mut newer = other(&mac);
+    newer.format = 2;
+    let clock = || mac.net.0.borrow().now;
+    newer.edit(Key::new("password", "p", "odd"), json!({"n": "in a newer format"}), clock()).unwrap();
+    newer.sync(&mac.net, &clock).unwrap();
+    mac.sync();
+    assert!(mac.engine.needs_update().unwrap() && !mac.has_odd());
+    assert!(!mac.update_reads(), "it still can't read that");
+    mac.engine.format = 2;
+    assert!(mac.update_reads());
+    mac.sync();
+    assert!(mac.has_odd() && !mac.engine.needs_update().unwrap());
+    // Back to the older version, which would misread it.
+    mac.engine.format = 1;
+    assert!(mac.update_reads());
+    mac.edit("password", "p", "odd", json!({"n": "from an older app"}));
+    mac.sync();
+    assert!(mac.engine.needs_update().unwrap());
+    assert_eq!(mac.account()[&Key::new("password", "p", "odd")].value, Some(json!({"n": "in a newer format"})));
+}
+
+/// An update that knows another kind takes what this device skipped so far, and one that knows fewer leaves it in the account.
+#[test]
+fn an_update_that_knows_another_kind_reads_everything() {
+    let mut mac = Mac::new();
+    mac.edit_all("password", 0..3);
+    mac.edit_all("visit", 0..3);
+    mac.sync();
+    let reopen = |mac: Mac, without: &str| {
+        let engine = Engine::open(mac.engine.close(), mac.session.clone(), choice(without)).unwrap();
+        Mac { engine, ..mac }
+    };
+    let visits = |mac: &Mac| mac.engine.list("visit", "p").unwrap().len();
+    mac = reopen(mac, "visit");
+    mac.sync();
+    assert_eq!(visits(&mac), 0);
+    mac = reopen(mac, "visit");
+    assert!(!mac.update_reads(), "nothing to gain while it's still unknown or turned off");
+    mac = reopen(mac, "");
+    assert!(mac.must_read());
+    mac.sync();
+    assert_eq!(visits(&mac), 3);
 }
