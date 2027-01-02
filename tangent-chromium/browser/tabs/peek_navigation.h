@@ -54,6 +54,20 @@ PeekClickSnapshotFor(content::WebContents *contents,
 void RecordPeekClickOrigin(content::WebContents *contents,
                            const blink::WebInputEvent &event);
 
+// Only a press on a displayed favourite asks the page for its link and copies
+// the link's pixels. This does it for the last press in `contents` if the page
+// has become one since. Called when a window's displayed page is projected.
+void MeasurePeekClickIfFavorite(content::WebContents *contents);
+
+// What mouse presses have cost so far, counted for tests.
+struct PeekPressWork {
+  int hit_tests = 0;
+  int copies = 0;
+  int pictures = 0;
+  int refreshes = 0;
+};
+PeekPressWork &PeekPressWorkForTesting();
+
 // The SCREEN-space rect a Peek grows from, held on the Peek's OWN contents from
 // creation until that contents dies. The growth replays from here on every
 // reattach, so it survives parking; a Peek that parks and reattaches in another

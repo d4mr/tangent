@@ -7,6 +7,7 @@
 
 #include <memory>
 #include <optional>
+#include <utility>
 
 #include "base/logging.h"
 #include "base/uuid.h"
@@ -57,7 +58,16 @@ struct QualifiedAnchor {
   workspace::PeekOpenIntent intent;
 };
 
+std::optional<workspace::ViewportId>
+DisplayedFavoriteViewport(content::WebContents *source);
+bool HasPeek(content::WebContents *anchor);
+
 } // namespace
+
+PeekPressWork &PeekPressWorkForTesting() {
+  static PeekPressWork work;
+  return work;
+}
 
 // Where the last click landed inside one WebContents, in screen coordinates,
 // and what it landed ON.
@@ -77,6 +87,9 @@ struct QualifiedAnchor {
 //     CopyFromSurface`, PNG) -- the link itself, which GPUI paints as the
 //     card's first frame.
 //
+// Only a displayed favourite can open a Peek, so 2 and 3 wait until the pressed
+// page is one. Any other press costs no more than the point.
+//
 // Each mouse-down starts a new serial; a late answer for an older click is
 // dropped. Screen coordinates because that is the only frame the input event
 // and every viewport agree on. The presenting view converts to its own window
@@ -93,6 +106,13 @@ public:
     }
     CreateForWebContents(contents);
     FromWebContents(contents)->OnMouseDown(mouse);
+  }
+
+  static void MeasureIfFavorite(content::WebContents *contents) {
+    if (PeekClickOrigin *origin =
+            contents ? FromWebContents(contents) : nullptr) {
+      origin->MeasureLink();
+    }
   }
 
   static std::optional<gfx::Rect> For(content::WebContents *contents) {
@@ -126,6 +146,15 @@ private:
     // of losing them mid-fade. A new snapshot replaces it when one lands.
     const gfx::Point screen_point = gfx::ToRoundedPoint(mouse.PositionInScreen());
     last_click_in_screen_ = gfx::Rect(screen_point, gfx::Size());
+    unmeasured_press_ = mouse.PositionInWidget();
+    MeasureLink();
+  }
+
+  void MeasureLink() {
+    if (!unmeasured_press_ || !DisplayedFavoriteViewport(contents_)) {
+      return;
+    }
+    const gfx::PointF in_widget = *std::exchange(unmeasured_press_, std::nullopt);
     content::RenderFrameHost *frame = contents_->GetPrimaryMainFrame();
     content::RenderWidgetHostView *view =
         contents_->GetRenderWidgetHostView();
@@ -139,7 +168,6 @@ private:
     if (!(zoom > 0.0)) {
       return;
     }
-    const gfx::PointF in_widget = mouse.PositionInWidget();
     const double css_x = in_widget.x() / zoom;
     const double css_y = in_widget.y() / zoom;
     const std::u16string script = base::UTF8ToUTF16(base::StringPrintf(
@@ -149,6 +177,7 @@ private:
         "if(!(r.width>0&&r.height>0))return null;"
         "return [r.left,r.top,r.width,r.height];})(%f,%f)",
         css_x, css_y));
+    ++PeekPressWorkForTesting().hit_tests;
     frame->ExecuteJavaScriptInIsolatedWorld(
         script,
         base::BindOnce(&PeekClickOrigin::OnAnchorRect,
@@ -193,6 +222,7 @@ private:
     const float dsf = std::max(1.0f, view->GetDeviceScaleFactor());
     const gfx::Size output(static_cast<int>(std::lround(in_view.width() * dsf)),
                            static_cast<int>(std::lround(in_view.height() * dsf)));
+    ++PeekPressWorkForTesting().copies;
     view->CopyFromSurface(
         in_view, output, base::Milliseconds(120),
         base::BindOnce(&PeekClickOrigin::OnSnapshot, weak_factory_.GetWeakPtr(),
@@ -217,9 +247,14 @@ private:
     }
     snapshot_png_ = std::move(*png);
     snapshot_rect_in_screen_ = in_screen;
+    ++PeekPressWorkForTesting().pictures;
     // The Peek may already be Opening for this click: re-project so the
-    // first card frame can use the link's pixels.
-    TangentBrowserView::SyncPeekProjectionsToAllWindows();
+    // first card frame can use the link's pixels. One that opens later is
+    // projected with them when it commits.
+    if (HasPeek(contents_)) {
+      ++PeekPressWorkForTesting().refreshes;
+      TangentBrowserView::SyncPeekProjectionsToAllWindows();
+    }
   }
 
   // Isolated world for the one read-only hit-test; content scripts' worlds
@@ -230,6 +265,8 @@ private:
   raw_ptr<content::WebContents> contents_;
   uint64_t serial_ = 0;
   std::optional<gfx::Rect> last_click_in_screen_;
+  // The last press, until its link has been asked for.
+  std::optional<gfx::PointF> unmeasured_press_;
   std::vector<uint8_t> snapshot_png_;
   gfx::Rect snapshot_rect_in_screen_;
   base::WeakPtrFactory<PeekClickOrigin> weak_factory_{this};
@@ -246,6 +283,10 @@ void RecordPeekClickOrigin(content::WebContents *contents,
   const blink::WebMouseEvent &mouse =
       static_cast<const blink::WebMouseEvent &>(event);
   PeekClickOrigin::RecordMouseDown(contents, mouse);
+}
+
+void MeasurePeekClickIfFavorite(content::WebContents *contents) {
+  PeekClickOrigin::MeasureIfFavorite(contents);
 }
 
 const std::vector<uint8_t> *
@@ -590,6 +631,17 @@ DisplayedFavoriteViewport(content::WebContents *source) {
     return std::nullopt;
   }
   return placement->viewport_id;
+}
+
+// Whether the favourite `anchor` has a Peek, Opening or Live.
+bool HasPeek(content::WebContents *anchor) {
+  const base::Uuid *anchor_uuid = TangentTabId::Get(anchor);
+  Profile *profile = Profile::FromBrowserContext(anchor->GetBrowserContext());
+  return anchor_uuid && profile &&
+         TangentWorkspaceService::GetInstance()->state().FindPeek(
+             workspace::ProfileScopedAnchor{
+                 workspace::ProfileKey(ProfileRuntimeKey(profile)),
+                 workspace::TabId(anchor_uuid->AsLowercaseString())});
 }
 
 } // namespace

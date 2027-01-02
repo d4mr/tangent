@@ -9,8 +9,12 @@
 #include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/task/current_thread.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/task/task_observer.h"
 #include "base/timer/timer.h"
+#include "content/public/browser/render_widget_host.h"
+#include "tangent/browser/tabs/peek_navigation.h"
 #include "tangent/browser/test/chrome_control_test.h"
 #include "tangent/browser/ui/views/tangent_frame_clock.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
@@ -1181,6 +1185,426 @@ IN_PROC_BROWSER_TEST_F(TangentPeekParkingTest,
   EXPECT_LT(Badge(second, @"second-closed"), 1);
   EXPECT_LT(Badge(view_, @"first-closed"), 1);
   ExpectSystemInvariants();
+}
+
+// What a mouse press costs. Only a displayed favourite can open a Peek, so
+// only there is a pressed link looked up and its picture taken.
+class TangentPeekPictureTest : public TangentPeekNavigationBrowserTest {
+ protected:
+  static constexpr gfx::Size kLink{300, 120};
+
+  void SetUpOnMainThread() override {
+    TangentPeekNavigationBrowserTest::SetUpOnMainThread();
+    space_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    host_ = AddBoundSpace(space_);
+    ASSERT_TRUE(host_);
+    SelectSpace(space_);
+    // Where GPUI would lay the Peek card; the native attach needs it.
+    view_->peek_presentation().SetBounds(gfx::Rect(40, 40, 640, 480),
+                                         /*corner_radius=*/12);
+  }
+
+  void TearDownOnMainThread() override {
+    host_ = nullptr;
+    TangentPeekNavigationBrowserTest::TearDownOnMainThread();
+  }
+
+  content::WebContents* Page(const std::string& tab) {
+    return TangentTabId::FindLive(profile_key_,
+                                  base::Uuid::ParseLowercase(tab));
+  }
+
+  // Shows a page with a link in its top left corner, plain text below it and
+  // then a frame with a link of its own. No click follows a link while
+  // `hold` is set.
+  void ShowPage(std::string* tab, gfx::Size link = kLink) {
+    *tab = AddTab(host_, true,
+                  embedded_test_server()->GetURL("anchor.test", "/anchor"));
+    content::WebContents* page = Page(*tab);
+    ASSERT_TRUE(page);
+    ASSERT_TRUE(content::WaitForLoadStop(page));
+    SelectTab(*tab);
+    ASSERT_TRUE(content::ExecJs(page, content::JsReplace(R"(
+        new Promise(ready => {
+          window.hold = true;
+          window.presses = 0;
+          const watch = target => {
+            target.addEventListener('mousedown', () => ++presses, true);
+            target.addEventListener(
+                'click', e => { if (hold) e.preventDefault(); }, true);
+          };
+          watch(window);
+          document.body.style.margin = 0;
+          const link = document.getElementById('peek-link');
+          link.style = `display: block; width: $1px; height: $2px;
+              background: repeating-linear-gradient(
+                  45deg, red, blue 7px, green 13px)`;
+          const text = document.createElement('p');
+          text.id = 'text';
+          text.textContent = 'Plain text';
+          const frame = document.createElement('iframe');
+          frame.id = 'frame';
+          frame.srcdoc =
+              "<a href='http://frame.test/' style='position:fixed;inset:0'>";
+          frame.onload = () => { watch(frame.contentWindow); ready(); };
+          document.body.append(text, frame);
+        }))", link.width(), link.height())));
+    ASSERT_EQ(content::EvalJs(page, R"((() => {
+        const box =
+            document.getElementById('peek-link').getBoundingClientRect();
+        const [x, y, width, height] =
+            [box.x, box.y, box.width, box.height].map(Math.round);
+        return `${x},${y} ${width}x${height}`; })())")
+                  .ExtractString(),
+              "0,0 " + link.ToString());
+    PointLinkAt(page, "destination.test", "_self");
+    Settle(page);
+  }
+
+  void PointLinkAt(content::WebContents* page, const std::string& site,
+                   const std::string& target,
+                   const std::string& path = "/peek") {
+    ASSERT_TRUE(content::ExecJs(
+        page, content::JsReplace(
+                  "document.getElementById('peek-link').href = $1;"
+                  "document.getElementById('peek-link').target = $2;",
+                  embedded_test_server()->GetURL(site, path), target)));
+  }
+
+  // From here on the page takes input and its pixels can be copied.
+  static void Settle(content::WebContents* page) {
+    content::WaitForCopyableViewInWebContents(page);
+    content::SimulateEndOfPaintHoldingOnPrimaryMainFrame(page);
+  }
+
+  void MakeFavorite(const std::string& tab) {
+    const auto saved =
+        TangentSavedTabBridge::GetForProfile(browser()->GetProfile())
+            ->AddRow(base::Uuid::ParseLowercase(space_), "Test space",
+                     Page(tab)->GetLastCommittedURL(), u"Favorite",
+                     std::nullopt, base::Uuid::ParseLowercase(tab));
+    ASSERT_TRUE(saved);
+    base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+    service_->SetFavorite(SavedTarget(space_, saved->AsLowercaseString()), tab,
+                          true, favorited.GetCallback());
+    ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+    SelectTab(tab);
+  }
+
+  static void Send(content::WebContents* page, blink::WebInputEvent::Type type,
+                   const gfx::PointF& at) {
+    content::RenderWidgetHostView* view = page->GetRenderWidgetHostView();
+    blink::WebMouseEvent event(type, 0, base::TimeTicks::Now());
+    event.button = blink::WebMouseEvent::Button::kLeft;
+    event.click_count = 1;
+    event.SetPositionInWidget(at);
+    event.SetPositionInScreen(at + view->GetViewBounds().OffsetFromOrigin());
+    view->GetRenderWidgetHost()->ForwardMouseEvent(event);
+  }
+
+  // Presses the element and waits until the page has seen it. Returns where.
+  gfx::PointF Press(content::WebContents* page, const std::string& id) {
+    const int before = content::EvalJs(page, "presses").ExtractInt();
+    const gfx::PointF at =
+        content::GetCenterCoordinatesOfElementWithId(page, id);
+    Send(page, blink::WebInputEvent::Type::kMouseDown, at);
+    EXPECT_TRUE(base::test::RunUntil([&] {
+      return content::EvalJs(page, "presses").ExtractInt() == before + 1;
+    })) << id;
+    return at;
+  }
+
+  void Click(content::WebContents* page, const std::string& id) {
+    const gfx::PointF at = Press(page, id);
+    Send(page, blink::WebInputEvent::Type::kMouseUp, at);
+  }
+
+  // What all presses since the last call cost, once nothing more can follow.
+  void ExpectWork(int hit_tests, int pictures, int refreshes) {
+    PeekPressWork& work = PeekPressWorkForTesting();
+    EXPECT_TRUE(
+        base::test::RunUntil([&] { return work.pictures >= pictures; }));
+    control_test::Frames(300);
+    EXPECT_EQ(work.hit_tests, hit_tests);
+    EXPECT_EQ(work.copies, pictures);
+    EXPECT_EQ(work.pictures, pictures);
+    EXPECT_EQ(work.refreshes, refreshes);
+    work = {};
+  }
+
+  void DismissOnlyPeek(content::WebContents* anchor) {
+    const auto peeks = service_->CatalogSnapshot().peeks;
+    ASSERT_EQ(peeks.size(), 1u);
+    AttachedPeek peek;
+    peek.anchor = anchor;
+    peek.target = workspace::PeekCommandTarget{
+        workspace::ViewportId(view_->viewport_id()),
+        peeks[0].anchor.profile_key, peeks[0].anchor.anchor_tab_id,
+        peeks[0].generation, peeks[0].peek_tab_id};
+    DismissPeek(peek);
+  }
+
+  // The screen rectangle of the link, if its picture is held. The browser takes
+  // whole pixels around the page's box, so a box of 120.00001 gives 121.
+  static std::optional<gfx::Rect> PicturedLink(content::WebContents* page) {
+    const gfx::Point origin =
+        page->GetRenderWidgetHostView()->GetViewBounds().origin();
+    for (const int right : {0, 1}) {
+      for (const int bottom : {0, 1}) {
+        const gfx::Rect link(origin, gfx::Size(kLink.width() + right,
+                                               kLink.height() + bottom));
+        if (PeekClickSnapshotFor(page, link)) {
+          return link;
+        }
+      }
+    }
+    return std::nullopt;
+  }
+
+  std::string space_;
+  raw_ptr<Browser> host_ = nullptr;
+};
+
+IN_PROC_BROWSER_TEST_F(TangentPeekPictureTest,
+                       APressInAnOrdinaryTabLeavesThePageAlone) {
+  std::string tab;
+  ASSERT_NO_FATAL_FAILURE(ShowPage(&tab));
+  PeekPressWorkForTesting() = {};
+  for (const char* target : {"_self", "_blank"}) {
+    PointLinkAt(Page(tab), "destination.test", target);
+    Click(Page(tab), "peek-link");
+  }
+  Click(Page(tab), "text");
+  Click(Page(tab), "frame");
+  ExpectWork(/*hit_tests=*/0, /*pictures=*/0, /*refreshes=*/0);
+}
+
+// A link within the site can still open a Peek, through a redirect or a new
+// tab, so it has its picture too. With no Peek to show it, no window is
+// projected again.
+IN_PROC_BROWSER_TEST_F(TangentPeekPictureTest,
+                       APressInAFavoriteTakesThePictureOfItsLink) {
+  std::string tab;
+  ASSERT_NO_FATAL_FAILURE(ShowPage(&tab));
+  ASSERT_NO_FATAL_FAILURE(MakeFavorite(tab));
+  Settle(Page(tab));
+  PeekPressWorkForTesting() = {};
+  for (const char* site : {"destination.test", "anchor.test"}) {
+    SCOPED_TRACE(site);
+    PointLinkAt(Page(tab), site, "_self");
+    Click(Page(tab), "peek-link");
+    ExpectWork(/*hit_tests=*/1, /*pictures=*/1, /*refreshes=*/0);
+    EXPECT_TRUE(PicturedLink(Page(tab)));
+  }
+  // Neither text nor a frame is a link of the page.
+  Click(Page(tab), "text");
+  Click(Page(tab), "frame");
+  ExpectWork(/*hit_tests=*/2, /*pictures=*/0, /*refreshes=*/0);
+  EXPECT_TRUE(service_->CatalogSnapshot().peeks.empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentPeekPictureTest,
+                       APeekGrowsFromThePictureOfItsLink) {
+  std::string tab;
+  ASSERT_NO_FATAL_FAILURE(ShowPage(&tab));
+  ASSERT_NO_FATAL_FAILURE(MakeFavorite(tab));
+  content::WebContents* page = Page(tab);
+  Settle(page);
+  PeekPressWorkForTesting() = {};
+  for (const bool blank : {false, true}) {
+    SCOPED_TRACE(blank ? "new tab, same site" : "same tab, other site");
+    PointLinkAt(page, blank ? "anchor.test" : "destination.test",
+                blank ? "_blank" : "_self");
+    ASSERT_TRUE(content::ExecJs(page, "hold = false"));
+    const gfx::PointF at = Press(page, "peek-link");
+    ExpectWork(/*hit_tests=*/1, /*pictures=*/1, /*refreshes=*/0);
+    Send(page, blink::WebInputEvent::Type::kMouseUp, at);
+    PeekOverlayPresenter* presenter = nullptr;
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      const auto peeks = service_->CatalogSnapshot().peeks;
+      presenter = view_->transplant_controller()->peek_presenter();
+      return peeks.size() == 1u &&
+             peeks.front().phase == workspace::PeekPhase::kLive && presenter &&
+             presenter->is_attached();
+    }));
+    content::WebContents* peek = presenter->target().contents;
+    ASSERT_TRUE(content::WaitForLoadStop(peek));
+    EXPECT_TRUE(PicturedLink(page));
+    EXPECT_EQ(PeekGrowthOriginFor(peek), PicturedLink(page));
+
+    // A link in the Peek's own page opens no second one.
+    ASSERT_TRUE(content::ExecJs(peek, R"(
+        window.presses = 0;
+        addEventListener('mousedown', () => ++presses, true);
+        addEventListener('click', e => e.preventDefault(), true);
+        document.body.innerHTML = `<a id=inner href='http://other.test/'
+            style='position:fixed;inset:0'>Inner</a>`;)"));
+    Settle(peek);
+    Click(peek, "inner");
+    ExpectWork(/*hit_tests=*/0, /*pictures=*/0, /*refreshes=*/0);
+
+    ASSERT_NO_FATAL_FAILURE(DismissOnlyPeek(page));
+  }
+  ExpectSystemInvariants();
+}
+
+// The page never answers, so the Peek stays Opening, and the window still
+// observes the favourite under it.
+IN_PROC_BROWSER_TEST_F(TangentPeekPictureTest,
+                       APictureThatLandsWhileAPeekOpensIsProjected) {
+  std::string tab;
+  ASSERT_NO_FATAL_FAILURE(ShowPage(&tab));
+  ASSERT_NO_FATAL_FAILURE(MakeFavorite(tab));
+  content::WebContents* page = Page(tab);
+  Settle(page);
+  PointLinkAt(page, "destination.test", "_self", "/hung");
+  ASSERT_TRUE(content::ExecJs(page, "hold = false"));
+  Click(page, "peek-link");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return service_->CatalogSnapshot().peeks.size() == 1u; }));
+  ASSERT_TRUE(content::ExecJs(page, "hold = true"));
+  control_test::Frames(300);
+  PeekPressWorkForTesting() = {};
+  Click(page, "peek-link");
+  ExpectWork(/*hit_tests=*/1, /*pictures=*/1, /*refreshes=*/1);
+  EXPECT_EQ(service_->CatalogSnapshot().peeks.front().phase,
+            workspace::PeekPhase::kOpening);
+  ASSERT_NO_FATAL_FAILURE(DismissOnlyPeek(page));
+  ExpectSystemInvariants();
+}
+
+// The press is made in an ordinary tab, its release in a favourite.
+IN_PROC_BROWSER_TEST_F(TangentPeekPictureTest,
+                       APageMadeAFavoriteDuringAPressGetsThePicture) {
+  std::string tab;
+  ASSERT_NO_FATAL_FAILURE(ShowPage(&tab));
+  PeekPressWorkForTesting() = {};
+  Press(Page(tab), "peek-link");
+  ExpectWork(/*hit_tests=*/0, /*pictures=*/0, /*refreshes=*/0);
+  ASSERT_NO_FATAL_FAILURE(MakeFavorite(tab));
+  ExpectWork(/*hit_tests=*/1, /*pictures=*/1, /*refreshes=*/0);
+  EXPECT_TRUE(PicturedLink(Page(tab)));
+
+  // One press is measured once, however often the window is projected.
+  view_->tabs_projection().SyncTabs();
+  ExpectWork(/*hit_tests=*/0, /*pictures=*/0, /*refreshes=*/0);
+}
+
+// CPU time of the UI thread's tasks, without those that ran a nested loop.
+class UiThreadWork : public base::TaskObserver {
+ public:
+  UiThreadWork() { base::CurrentThread::Get()->AddTaskObserver(this); }
+  ~UiThreadWork() override {
+    base::CurrentThread::Get()->RemoveTaskObserver(this);
+  }
+
+  double total_ms() const { return total_.InMillisecondsF(); }
+  double longest_ms() const { return longest_.InMillisecondsF(); }
+
+  void WillProcessTask(const base::PendingTask&, bool) override {
+    if (!open_.empty()) {
+      open_.back().nests = true;
+    }
+    open_.push_back({base::ThreadTicks::Now()});
+  }
+  void DidProcessTask(const base::PendingTask&) override {
+    if (open_.empty()) {
+      return;
+    }
+    const Task done = open_.back();
+    open_.pop_back();
+    if (!done.nests) {
+      const base::TimeDelta spent = base::ThreadTicks::Now() - done.start;
+      total_ += spent;
+      longest_ = std::max(longest_, spent);
+    }
+  }
+
+ private:
+  struct Task {
+    base::ThreadTicks start;
+    bool nests = false;
+  };
+  std::vector<Task> open_;
+  base::TimeDelta total_;
+  base::TimeDelta longest_;
+};
+
+// What a press on a card-sized link costs the UI thread, in the log. The
+// favourite still does what every page did before, except the refresh of all
+// windows, which has a line of its own: before = favourite + refresh, after =
+// ordinary tab.
+IN_PROC_BROWSER_TEST_F(TangentPeekPictureTest, MANUAL_PressCost) {
+  constexpr int kRounds = 15;
+  NSWindow* window = view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  [window orderFront:nil];
+  std::string ordinary, favorite;
+  ASSERT_NO_FATAL_FAILURE(ShowPage(&ordinary, gfx::Size(600, 400)));
+  ASSERT_NO_FATAL_FAILURE(ShowPage(&favorite, gfx::Size(600, 400)));
+  ASSERT_NO_FATAL_FAILURE(MakeFavorite(favorite));
+
+  const NSRect screen = window.screen.visibleFrame;
+  for (const gfx::Size size : {gfx::Size(1200, 800), gfx::Size(1600, 1000)}) {
+    [window setFrame:NSMakeRect(NSMinX(screen), NSMinY(screen),
+                                std::min<double>(size.width(), NSWidth(screen)),
+                                std::min<double>(size.height(),
+                                                 NSHeight(screen)))
+             display:YES];
+    control_test::Frames(1000);
+    struct Case {
+      const char* name;
+      std::string tab;
+      const char* element;
+      std::vector<double> total, longest;
+    };
+    Case cases[] = {{"idle", ordinary, nullptr},
+                    {"ordinary tab, text", ordinary, "text"},
+                    {"ordinary tab, card link", ordinary, "peek-link"},
+                    {"favorite, card link", favorite, "peek-link"},
+                    {"refresh of all windows", favorite, nullptr}};
+    for (int round = 0; round < kRounds; ++round) {
+      for (Case& each : cases) {
+        SelectTab(each.tab);
+        content::WebContents* page = Page(each.tab);
+        Settle(page);
+        const gfx::PointF at =
+            each.element ? content::GetCenterCoordinatesOfElementWithId(
+                               page, each.element)
+                         : gfx::PointF();
+        control_test::Frames(400);
+        PeekPressWorkForTesting() = {};
+        UiThreadWork work;
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindLambdaForTesting([&] {
+              if (each.element) {
+                Send(page, blink::WebInputEvent::Type::kMouseDown, at);
+                Send(page, blink::WebInputEvent::Type::kMouseUp, at);
+              } else if (each.tab == favorite) {
+                TangentBrowserView::SyncPeekProjectionsToAllWindows();
+              }
+            }));
+        control_test::Frames(250);
+        each.total.push_back(work.total_ms());
+        each.longest.push_back(work.longest_ms());
+        const bool pictured = each.element && each.tab == favorite;
+        EXPECT_EQ(PeekPressWorkForTesting().pictures, pictured ? 1 : 0)
+            << each.name;
+      }
+    }
+    content::RenderWidgetHostView* view =
+        Page(favorite)->GetRenderWidgetHostView();
+    for (Case& each : cases) {
+      std::ranges::sort(each.total);
+      std::ranges::sort(each.longest);
+      LOG(INFO) << base::StringPrintf(
+          "PressCost window=%.0fx%.0f page=%s scale=%.0f case=\"%s\" "
+          "ui_ms median=%.2f min=%.2f longest_task_ms median=%.2f",
+          NSWidth(window.frame), NSHeight(window.frame),
+          view->GetViewBounds().size().ToString().c_str(),
+          view->GetDeviceScaleFactor(), each.name, each.total[kRounds / 2],
+          each.total[0], each.longest[kRounds / 2]);
+    }
+  }
 }
 
 }  // namespace tangent::presentation_test
