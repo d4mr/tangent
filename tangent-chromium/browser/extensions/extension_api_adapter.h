@@ -205,8 +205,11 @@ class TangentExtensionApi {
   // Every extension read of "the active tab" without a tabId answers from
   // here, never from a hidden host's physical active index.
   static content::WebContents* LogicalActiveContents(int window_id);
+  // `logical` is the caller's snapshot of `contents`, taken in the same
+  // call. Without it the tab is looked up in every space.
   static void OverrideTab(content::WebContents* contents,
-                          extensions::api::tabs::Tab* tab);
+                          extensions::api::tabs::Tab* tab,
+                          const LogicalTabSnapshot* logical = nullptr);
 
   static base::ListValue CreateTabList(int logical_window_id,
                                        const extensions::Extension* extension,
