@@ -1,0 +1,211 @@
+diff --git a/components/history/core/browser/url_database.cc b/components/history/core/browser/url_database.cc
+--- a/components/history/core/browser/url_database.cc
++++ b/components/history/core/browser/url_database.cc
+@@ -5,7 +5,9 @@
+ #include "components/history/core/browser/url_database.h"
+ 
+ #include <algorithm>
++#include <optional>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+ 
+@@ -15,6 +17,7 @@
+ #include "base/logging.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/time/time.h"
+@@ -29,6 +32,94 @@
+ 
+ namespace history {
+ 
++namespace {
++
++// Drops a URL that can't match before its text is split into words, which is
++// most of the time of a search. It can let one through that doesn't match, but
++// never drops a match: each word of the query has to be in the address, the
++// title or the host as it is shown. In ASCII text a word starts and ends where
++// letters and digits do.
++class TextFilter {
++ public:
++  TextFilter(const query_parser::QueryNodeVector& nodes,
++             query_parser::MatchingAlgorithm algorithm) {
++    for (const auto& node : nodes) {
++      std::vector<std::u16string> texts;
++      node->AppendWords(&texts);
++      for (std::u16string& text : texts) {
++        const bool whole =
++            !node->IsWord() ||
++            !query_parser::QueryParser::IsWordLongEnoughForPrefixSearch(
++                text, algorithm);
++        std::string ascii = base::IsStringASCII(text) ? base::UTF16ToASCII(text)
++                                                      : std::string();
++        words_.push_back({std::move(text), std::move(ascii), whole});
++      }
++    }
++  }
++
++  bool MayMatch(std::string_view url, std::string_view title) const {
++    if (url.find("xn--") != std::string_view::npos) {
++      return true;
++    }
++    Field fields[] = {{url, base::IsStringASCII(url)},
++                      {title, base::IsStringASCII(title)}};
++    return std::ranges::all_of(words_, [&](const Word& word) {
++      return std::ranges::any_of(
++          fields, [&](Field& field) { return Contains(field, word); });
++    });
++  }
++
++ private:
++  struct Word {
++    std::u16string text;  // In lower case.
++    std::string ascii;    // Empty if `text` has other letters.
++    bool whole;           // The beginning of a longer word is no match.
++  };
++  struct Field {
++    std::string_view text;
++    bool is_ascii;
++    std::u16string lower = {};  // Filled when it is needed.
++  };
++
++  static bool Contains(Field& field, const Word& word) {
++    if (field.is_ascii && !word.ascii.empty()) {
++      return ContainsWord(field.text, word);
++    }
++    // The only ASCII letter with another lower case, in Turkish, is "I".
++    if (field.is_ascii && field.text.find('I') == std::string_view::npos) {
++      return false;
++    }
++    if (field.lower.empty()) {
++      field.lower = base::i18n::ToLower(base::UTF8ToUTF16(field.text));
++    }
++    return field.lower.find(word.text) != std::u16string::npos;
++  }
++
++  static bool ContainsWord(std::string_view text, const Word& word) {
++    const auto lower = [](char c) { return base::ToLowerASCII(c); };
++    for (std::string_view rest = text;;) {
++      const auto found = std::ranges::search(rest, word.ascii, {}, lower);
++      if (found.empty()) {
++        return false;
++      }
++      const size_t start = text.size() - rest.size() +
++                           static_cast<size_t>(found.begin() - rest.begin());
++      const size_t end = start + word.ascii.size();
++      if ((start == 0 || !base::IsAsciiAlphaNumeric(text[start - 1])) &&
++          (!word.whole || end == text.size() ||
++           !base::IsAsciiAlphaNumeric(text[end]))) {
++        return true;
++      }
++      rest = text.substr(start + 1);
++    }
++  }
++
++  std::vector<Word> words_;
++};
++
++}  // namespace
++
+ const int URLDatabase::kNumURLRowFields = 9;
+ 
+ URLDatabase::URLEnumeratorBase::URLEnumeratorBase()
+@@ -531,15 +622,36 @@
+ 
+ URLRows URLDatabase::GetTextMatchesWithAlgorithm(
+     const std::u16string& query,
+-    query_parser::MatchingAlgorithm algorithm) {
++    query_parser::MatchingAlgorithm algorithm,
++    std::optional<base::span<const URLID>> among) {
+   query_parser::QueryNodeVector query_nodes;
+   query_parser::QueryParser::ParseQueryNodes(query, algorithm, &query_nodes);
+ 
+   URLRows results;
+-  sql::Statement statement(GetDB().GetCachedStatement(SQL_FROM_HERE,
+-      "SELECT" HISTORY_URL_ROW_FIELDS "FROM urls WHERE hidden = 0"));
++  sql::Statement statement;
++  if (among) {
++    std::vector<std::string> ids;
++    ids.reserve(among->size());
++    for (URLID id : *among) {
++      ids.push_back(base::NumberToString(id));
++    }
++    statement.Assign(GetDB().GetUniqueStatement(base::StrCat(
++        {"SELECT" HISTORY_URL_ROW_FIELDS "FROM urls WHERE hidden = 0 "
++         "AND id IN (",
++         base::JoinString(ids, ","), ")"})));
++  } else {
++    statement.Assign(GetDB().GetCachedStatement(SQL_FROM_HERE,
++                                                "SELECT" HISTORY_URL_ROW_FIELDS
++                                                "FROM urls WHERE hidden = 0"));
++  }
+ 
++  const TextFilter filter(query_nodes, algorithm);
+   while (statement.Step()) {
++    if (!filter.MayMatch(statement.ColumnStringView(1),
++                         statement.ColumnStringView(2))) {
++      continue;
++    }
++    ++text_rows_split_;
+     query_parser::QueryWordVector query_words;
+     std::u16string url = base::i18n::ToLower(statement.ColumnString16(1));
+     query_parser::QueryParser::ExtractQueryWords(url, &query_words);
+@@ -564,6 +676,13 @@
+   return results;
+ }
+ 
++size_t URLDatabase::CountURLs(size_t limit) {
++  sql::Statement statement(GetDB().GetCachedStatement(
++      SQL_FROM_HERE, "SELECT COUNT(*) FROM (SELECT id FROM urls LIMIT ?)"));
++  statement.BindInt64(0, static_cast<int64_t>(limit));
++  return statement.Step() ? static_cast<size_t>(statement.ColumnInt64(0)) : 0;
++}
++
+ bool URLDatabase::InitKeywordSearchTermsTable() {
+   has_keyword_search_terms_ = true;
+   if (!GetDB().DoesTableExist("keyword_search_terms")) {
+diff --git a/components/history/core/browser/url_database.h b/components/history/core/browser/url_database.h
+--- a/components/history/core/browser/url_database.h
++++ b/components/history/core/browser/url_database.h
+@@ -8,6 +8,7 @@
+ #include <stddef.h>
+ 
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+@@ -224,10 +225,17 @@
+   URLRows GetTextMatches(const std::u16string& query);
+ 
+   // Same as GetTextMatches, using `algorithm` as the text matching
+-  // algorithm.
++  // algorithm. With `among`, only those URLs are read.
+   URLRows GetTextMatchesWithAlgorithm(
+       const std::u16string& query,
+-      query_parser::MatchingAlgorithm algorithm);
++      query_parser::MatchingAlgorithm algorithm,
++      std::optional<base::span<const URLID>> among = std::nullopt);
++
++  // The number of URLs, or `limit` if there are more.
++  size_t CountURLs(size_t limit);
++
++  // How many rows the searches so far had to split into words.
++  size_t text_rows_split_for_testing() const { return text_rows_split_; }
+ 
+   // Keyword Search Terms ------------------------------------------------------
+ 
+@@ -364,6 +372,9 @@
+   // True if InitKeywordSearchTermsTable() has been invoked. Not all subclasses
+   // have keyword search terms.
+   bool has_keyword_search_terms_;
++
++  // Rows whose text a search has split into words.
++  size_t text_rows_split_ = 0;
+ };
+ 
+ // The fields and order expected by FillURLRow(). ID is guaranteed to be first
