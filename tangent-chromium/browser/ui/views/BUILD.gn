@@ -96,7 +96,13 @@ if (is_mac) {
     # Cargo's output, through a tracked relative symlink inside //tangent:
     # it follows the tree's `tangent` link to whichever checkout the shared
     # Chromium tree serves (scripts/point-chromium-tree.py).
-    inputs = [ "//tangent/packaging/libtangent_ui.dylib" ]
+    # An official build takes the shipping profile's library, from its own
+    # folder. scripts/build-chromium.sh builds the matching one.
+    if (is_official_build) {
+      inputs = [ "//tangent/packaging/ship/libtangent_ui.dylib" ]
+    } else {
+      inputs = [ "//tangent/packaging/libtangent_ui.dylib" ]
+    }
     outputs = [ "$root_out_dir/libtangent_ui.dylib" ]
     args = [
       "--source",
