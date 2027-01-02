@@ -27,6 +27,8 @@ const PATIENCE: Patience = Patience {
 /// For each address of the server. One of them can be unreachable, such as
 /// IPv6 on a network that only claims to have it.
 const PER_ADDRESS: Duration = Duration::from_secs(5);
+/// The most an answer can have, once unpacked.
+const LIMIT: u64 = 16 << 20;
 pub const VERSION: &str = include_str!("../../../TANGENT_VERSION");
 
 pub struct Network {
@@ -51,6 +53,7 @@ impl Network {
         let agent = ureq::Agent::config_builder()
             .proxy(None)
             .user_agent(app())
+            .accept_encoding("identity")
             .max_redirects(0)
             .timeout_resolve(Some(patience.connecting))
             .timeout_connect(Some(patience.connecting))
@@ -81,12 +84,17 @@ impl Transport for Network {
         let app = app();
         let auth = credential.map(|c| format!("Bearer {c}"));
         let result = match method {
-            "GET" => auth
-                .iter()
-                .fold(self.agent.get(url).header("Sync-App", &app), |r, a| {
-                    r.header("Authorization", a)
-                })
-                .call(),
+            "GET" => {
+                let mut request = self.agent.get(url).header("Sync-App", &app);
+                // Records arrive sealed. Any other answer can hold a secret,
+                // and a compressed size can give one away.
+                if path.starts_with("/v1/records") {
+                    request = request.header("Accept-Encoding", "gzip");
+                }
+                auth.iter()
+                    .fold(request, |r, a| r.header("Authorization", a))
+                    .call()
+            }
             "POST" => auth
                 .iter()
                 .fold(self.agent.post(url).header("Sync-App", &app), |r, a| {
@@ -100,7 +108,7 @@ impl Transport for Network {
         let body = response
             .body_mut()
             .with_config()
-            .limit(16 << 20)
+            .limit(LIMIT)
             .read_to_vec()
             .map_err(|_| NoAnswer)?;
         Ok(Answer {
@@ -254,6 +262,7 @@ impl Host for Network {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
     use std::time::Instant;
 
@@ -354,5 +363,73 @@ mod tests {
         assert!(time < Duration::from_secs(3), "{time:?}");
         let (answer, _) = call(12, 500);
         assert_eq!(answer, None, "a call still ends at some time");
+    }
+
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        packed.write_all(bytes).unwrap();
+        packed.finish().unwrap()
+    }
+
+    /// Gives these answers in turn on a single connection, and what each call
+    /// said it accepts.
+    fn server(answers: Vec<(&'static str, Vec<u8>)>) -> (Network, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (accepts, accepted) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut stream = BufReader::new(listener.accept().unwrap().0);
+            for (encoding, body) in answers {
+                let head: Vec<_> = stream.by_ref().lines().map_while(Result::ok)
+                    .take_while(|line| !line.is_empty()).collect();
+                let accept = head.iter().find_map(|line| line.strip_prefix("accept-encoding: "));
+                accepts.send(accept.unwrap_or("nothing").into()).unwrap();
+                let head = format!("HTTP/1.1 200 OK\r\ncontent-encoding: {encoding}\r\ncontent-length: {}\r\n\r\n", body.len());
+                let _ = stream.get_mut().write_all(&[head.as_bytes(), &body].concat());
+            }
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
+        });
+        let patience = Patience {
+            connecting: Duration::from_secs(1),
+            silence: Duration::from_secs(5),
+            call: Duration::from_secs(20),
+        };
+        (Network::with(&origin, patience), accepted)
+    }
+
+    #[test]
+    fn only_records_come_compressed_and_the_connection_stays() {
+        let page = br#"{"id":"AAAA","days":0,"sealed":"BBBB"},"#.repeat(20_000);
+        let calls = [
+            ("GET", "/v1/records?after=0", "gzip"),
+            ("GET", "/v1/records?after=9", "gzip"),
+            ("GET", "/v1/account", "identity"),
+            ("POST", "/v1/records", "identity"),
+        ];
+        let answers = calls.map(|(_, _, encoding)| {
+            (encoding, if encoding == "gzip" { gzip(&page) } else { page.clone() })
+        });
+        let (network, accepted) = server(answers.into());
+        for (method, path, encoding) in calls {
+            let answer = network.call(method, path, Some("a.b.c"), None).unwrap();
+            assert!(answer.body == page, "{method} {path}");
+            assert_eq!(accepted.recv().unwrap(), encoding, "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn a_compressed_answer_is_whole_and_within_the_limit_or_none() {
+        let most = vec![b' '; LIMIT as usize];
+        let packed = gzip(&most);
+        let cut = packed[..packed.len() - 9].to_vec();
+        for (body, expected) in [
+            (packed, Some(most.len())),
+            (gzip(&[&most[..], b" "].concat()), None),
+            (cut, None),
+        ] {
+            let (network, _accepted) = server(vec![("gzip", body)]);
+            let answer = network.call("GET", "/v1/records?after=0", None, None);
+            assert_eq!(answer.ok().map(|a| a.body.len()), expected);
+        }
     }
 }
