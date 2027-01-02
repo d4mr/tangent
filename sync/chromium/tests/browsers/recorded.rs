@@ -194,6 +194,13 @@ impl Store {
         self.profile.update(self.t, updates.entities);
     }
 
+    /// The next updates stop at this fault, and Chromium hears of none.
+    fn fail(&mut self, fault: &str) {
+        self.engine.db().execute_batch(fault).unwrap();
+        assert!(self.bridge.updates(&mut self.engine, PROFILE, self.t).is_err());
+        self.engine.db().execute_batch("DROP TRIGGER temp.fault").unwrap();
+    }
+
     fn fetch(&mut self, at: i64) -> (Vec<(String, u64)>, Committed) {
         let t = self.t;
         self.part().no_icon.clear();
@@ -1263,6 +1270,210 @@ fn merging_a_form_entry_is_not_a_use() {
     assert!(s.engine.lost_edits().unwrap().is_empty());
 }
 
+/// At the sixth entry of a delivery, while the arrivals are confirmed, and when the transaction ends.
+const FAULTS: [&str; 3] = [
+    "CREATE TEMP TRIGGER fault BEFORE INSERT ON app_shown WHEN (SELECT count(*) FROM app_shown WHERE part = NEW.part AND number = NEW.number) = 5
+       BEGIN SELECT RAISE(ABORT, 'fault'); END",
+    "CREATE TEMP TRIGGER fault BEFORE UPDATE OF fresh ON items WHEN OLD.fresh AND NOT NEW.fresh BEGIN SELECT RAISE(ABORT, 'fault'); END",
+    "PRAGMA foreign_keys = ON;
+     CREATE TEMP TABLE IF NOT EXISTS missing(id INTEGER PRIMARY KEY);
+     CREATE TEMP TABLE IF NOT EXISTS broken(id INTEGER REFERENCES missing DEFERRABLE INITIALLY DEFERRED);
+     CREATE TEMP TRIGGER fault AFTER INSERT ON app_told BEGIN INSERT INTO broken VALUES (1); END",
+];
+
+/// The names and values of ten entries from another device.
+fn ten(s: &Store) -> Vec<(String, Value)> {
+    (0..10).map(|i| match s.t {
+        Type::Visits => {
+            let m = visit("other", i, "https://a.example/");
+            let mut value = types::read(s.t, &m);
+            value["device"] = json!("other");
+            (types::name(s.t, &m, "other").unwrap(), value)
+        }
+        Type::Passwords => (format!("https://a.example/\nhttps://a.example/login\nuser{i}\n\n"), json!({"password":"theirs"})),
+        _ => (new_id(), json!({"type":"link","title":"theirs","url":"https://a.example/","parent":"bar","profile":s.shared,"order":format!("{i}1")})),
+    }).collect()
+}
+
+/// A connection asks again after a failure without starting its type again. After a crash it does start again.
+#[test]
+fn an_interrupted_delivery_is_given_again_whole() {
+    for (t, deletes) in [(Type::Visits, false), (Type::Passwords, false), (Type::Passwords, true), (Type::Bookmarks, false), (Type::Bookmarks, true)] {
+        // Without a fault the browser stops before it has stored what it was given.
+        for (fault, restarts) in FAULTS.iter().map(Some).flat_map(|f| [(f, false), (f, true)]).chain([(None, true)]) {
+            let mut s = if t == Type::Visits { visits().0 } else { Store::new(t) };
+            s.commit(START); // the browser stores a number, and can go on from it
+            s.give();
+            let all = ten(&s);
+            for (name, value) in &all {
+                s.key.name.clone_from(name);
+                s.arrive(START + 1, Some(value.clone()));
+            }
+            if deletes {
+                s.give();
+                assert_eq!(s.part().live().count(), 10);
+                for (name, _) in &all {
+                    s.key.name.clone_from(name);
+                    s.arrive(START + 2, None);
+                }
+            }
+            if let Some(fault) = fault {
+                s.fail(fault);
+            } else {
+                s.bridge.updates(&mut s.engine, PROFILE, t).unwrap();
+            }
+            if restarts {
+                s.restart();
+            }
+            s.give();
+            assert_eq!(s.part().live().count(), if deletes { 0 } else { 10 }, "{t:?}, deletes: {deletes}, restarts: {restarts}, {fault:?}");
+            assert!(!s.bridge.has_arrived(&s.engine, PROFILE, t).unwrap());
+        }
+    }
+}
+
+/// Each entry takes this long to store, as if there were thousands.
+fn slow_down(s: &Store, each: std::time::Duration) {
+    use rusqlite::ffi::{SQLITE_UTF8, sqlite3_context, sqlite3_create_function_v2, sqlite3_value, sqlite3_value_int64};
+    unsafe extern "C" fn pause(_: *mut sqlite3_context, _: i32, values: *mut *mut sqlite3_value) {
+        std::thread::sleep(std::time::Duration::from_millis(unsafe { sqlite3_value_int64(*values) } as u64));
+    }
+    let (db, none) = (s.engine.db(), std::ptr::null_mut());
+    assert_eq!(unsafe { sqlite3_create_function_v2(db.handle(), c"pause".as_ptr(), 1, SQLITE_UTF8, none, Some(pause), None, None, None) }, 0);
+    db.execute_batch(&format!("CREATE TEMP TRIGGER slow BEFORE INSERT ON app_shown BEGIN SELECT pause({}); END", each.as_millis())).unwrap();
+}
+
+/// A long delivery is stored in parts. If one fails, the browser gets none of them, and can store something newer before it asks again.
+/// Until then none of it counts as shown, unless even taking it back fails.
+#[test]
+fn a_long_delivery_that_fails_is_given_again_whole() {
+    for (t, edits, restarts, stuck) in [
+        (Type::Visits, false, true, false), (Type::Bookmarks, false, false, false),
+        (Type::Passwords, false, false, true), (Type::Passwords, true, true, true),
+    ] {
+        let mut s = if t == Type::Visits { visits().0 } else { Store::new(t) };
+        s.commit(START);
+        s.give();
+        for (name, value) in ten(&s) {
+            s.key.name = name;
+            s.arrive(START + 1, Some(value));
+        }
+        slow_down(&s, std::time::Duration::from_millis(300));
+        if stuck {
+            s.engine.db().execute_batch("CREATE TEMP TRIGGER stuck BEFORE UPDATE OF digest ON app_shown BEGIN SELECT RAISE(ABORT, 'stuck'); END").unwrap();
+        }
+        s.fail(FAULTS[0]);
+        s.engine.db().execute_batch("DROP TRIGGER slow; DROP TRIGGER IF EXISTS stuck").unwrap();
+        let stored = "SELECT count(*) FROM app_shown WHERE part = ? AND number = (SELECT number FROM app_number)";
+        assert_ne!(s.engine.db().query_row(stored, [t.part()], |r| r.get::<_, i64>(0)), Ok(0), "{t:?} wasn't stored in parts");
+        let shown = format!("{stored} AND digest IS NOT NULL");
+        assert_eq!(s.engine.db().query_row(&shown, [t.part()], |r| r.get::<_, i64>(0)).unwrap() > 0, stuck, "{t:?}");
+        if edits {
+            s.turn_to(t, "https://a.example/\nhttps://a.example/login\nme\n\n");
+            s.edit(START + 2, Some(&json!({"password":"mine"})));
+            s.commit(START + 2);
+        }
+        if restarts {
+            s.restart();
+        }
+        s.give();
+        assert_eq!(s.part().live().count(), 10 + usize::from(edits), "{t:?}, edits: {edits}, restarts: {restarts}");
+        assert!(!s.bridge.has_arrived(&s.engine, PROFILE, t).unwrap());
+    }
+}
+
+/// The browser records cookies through a connection of its own. If that ever fails, it stops recording. It waits for five seconds at most.
+#[test]
+fn cookies_are_recorded_during_a_long_delivery() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tangent_sync::cookies::{Event, Journal};
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cookies-{}", std::process::id()));
+    let mut s = Store::with_db(Type::Passwords, Connection::open(&path).unwrap());
+    for (name, value) in ten(&s) {
+        s.key.name = name;
+        s.arrive(START + 1, Some(value));
+    }
+    slow_down(&s, std::time::Duration::from_millis(600));
+    let cookies = Journal::new(&s.engine).writer(PROFILE).unwrap();
+    let done = &AtomicBool::new(false);
+    let recorded = std::thread::scope(|threads| {
+        let recorder = threads.spawn(move || {
+            let (mut count, begin) = (0, std::time::Instant::now());
+            while !done.load(Ordering::Relaxed) && begin.elapsed().as_secs() < 20 {
+                let start = std::time::Instant::now();
+                let cookie = serde_json::from_value(json!({"name":"n", "value":count.to_string(), "domain":"a.example", "path":"/"})).unwrap();
+                let event = Event::Cookie { cause: tangent_sync::cookies::Cause::Inserted, cookie };
+                if let Err(why) = cookies.append("a.example".into(), event, START) {
+                    return Err(format!("{why:?} after {:?}", start.elapsed()));
+                }
+                count += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Ok(count)
+        });
+        s.give();
+        done.store(true, Ordering::Relaxed);
+        recorder.join().unwrap()
+    });
+    assert_eq!(s.part().live().count(), 10);
+    assert_eq!(s.engine.db().query_row("SELECT count(*) FROM cookie_events", [], |r| r.get(0)), Ok(recorded.unwrap()));
+    drop(s);
+    std::fs::remove_file(path).unwrap();
+}
+
+/// The person changes one of them while the browser waits for the others, whether they come or have to be given again.
+#[test]
+fn an_edit_during_a_delivery_survives_it() {
+    for fault in FAULTS.iter().map(Some).chain([None]) {
+        let mut s = Store::new(Type::Passwords);
+        let all = ten(&s);
+        for (at, note) in [(START + 1, "before"), (START + 2, "after")] {
+            s.give();
+            for (name, _) in &all {
+                s.key.name.clone_from(name);
+                s.arrive(at, Some(json!({"password":"theirs", "note":note})));
+            }
+        }
+        s.turn_to(Type::Passwords, &all[7].0);
+        let mine = json!({"password":"mine", "note":"before"});
+        if let Some(fault) = fault {
+            s.fail(fault);
+            s.edit(START + 3, Some(&mine));
+        } else {
+            let (t, hash) = (s.t, s.hash.clone());
+            let m = types::write(t, &s.key.name, &t.wrap(mine, &s.key)).unwrap();
+            s.give_during(|profile| {
+                CLOCK.set(START + 3);
+                profile.parts.get_mut(&t).unwrap().put(hash, m);
+            });
+        }
+        s.commit(START + 3);
+        s.check("password", &json!("mine"));
+        s.check("note", &json!("after"));
+        let notes = s.part().live().filter(|(_, m)| types::read(Type::Passwords, m)["note"] == "after").count();
+        assert_eq!(notes, 10, "{fault:?}");
+    }
+}
+
+/// The rollback must not take back the request for a full read.
+#[test]
+fn an_unreadable_record_in_a_delivery_orders_a_full_read() {
+    for t in [Type::Visits, Type::Passwords, Type::Bookmarks] {
+        let mut s = if t == Type::Visits { visits().0 } else { Store::new(t) };
+        for (name, value) in ten(&s) {
+            s.key.name = name;
+            s.arrive(START + 1, Some(value));
+        }
+        let id = "(SELECT max(id) FROM items WHERE fresh)";
+        assert_eq!(s.engine.db().execute(&format!("UPDATE items SET sealed = zeroblob(length(sealed)) WHERE id = {id}"), []), Ok(1));
+        assert_eq!(s.bridge.updates(&mut s.engine, PROFILE, t), Err(Error::Unreadable));
+        assert!(s.engine.must_read_everything(START + 1).unwrap());
+        memory::sync(&mut s.engine, &s.net, &|| START + 1).unwrap();
+        s.give();
+        assert_eq!(s.part().live().count(), 10, "{t:?}");
+    }
+}
+
 /// Chromium says nothing about an update that it leaves out because of what the person did in that moment.
 #[test]
 fn bookmarks_that_chromium_left_out_are_given_again() {
@@ -1836,6 +2047,7 @@ fn an_address_can_come_after_its_card() {
     assert_eq!(cards(&s), [json!({"number": NUMBER, "nickname": "Work", "address": OTHERS})], "nobody removed the address");
     s.turn_to(Type::Addresses, OTHERS);
     s.arrive(START + 3, Some(json!({"name": "Grace"})));
+    s.fail(FAULTS[2]);
     s.give();
     s.turn_to(Type::Payments, CARD);
     assert!(s.bridge.has_arrived(&s.engine, PROFILE, s.t).unwrap());
@@ -2059,6 +2271,7 @@ fn a_default_engine_can_come_before_its_engine() {
         s.give();
         assert!(!s.bridge.has_arrived(&s.engine, PROFILE, Type::Preferences).unwrap(), "still no engine, so no new setting after {had:?}");
         s.arrive(START + 3, Some(wiki()));
+        s.fail(FAULTS[2]);
         s.give();
         s.turn_to(Type::Preferences, DEFAULT);
         assert!(s.bridge.has_arrived(&s.engine, PROFILE, s.t).unwrap());
